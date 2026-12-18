@@ -1,14 +1,51 @@
 > [!IMPORTANT]
 > Remove this line to confirm you've reviewed this PR before submitting.
-# Feather IDE
 
-Feather IDE is a fast IDE for every language, with a JetBrains-style layout. It is in early development and runs on Windows 11 only for now. It is not affiliated with or endorsed by JetBrains.
+<p align="center">
+  <img src="crates/zed/resources/app-icon.png" alt="Feather IDE icon" width="128" height="128">
+</p>
 
-### Features
+<h1 align="center">Feather IDE</h1>
 
-- Efficiency mode: lowers CPU priority and power use while the IDE is in the background
+<p align="center">A fast, lightweight IDE for every language, with the layout and workflows of JetBrains IDEs.</p>
 
-### Building on Windows
+Feather IDE is in early development and runs on Windows 11 only for now. It is not affiliated with or endorsed by JetBrains.
+
+## Contents
+
+- [Features](#features)
+- [Roadmap](#roadmap)
+- [Performance](#performance)
+- [Building on Windows](#building-on-windows)
+- [Contributing](#contributing)
+- [Licensing](#licensing)
+
+## Features
+
+Available in the current test builds:
+
+- **Every language through language servers.** Highlighting, completion, navigation, diagnostics and formatting come from the Language Server Protocol, so no language needs its own edition of the IDE.
+- **IntelliJ keymap by default.** The shortcuts of the default JetBrains Windows keymap work out of the box; other base keymaps stay selectable.
+- **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
+- **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
+- **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
+- **No account, no telemetry.** There is no sign-in, and nothing is reported. Updates are read from this repository's GitHub Releases.
+
+## Roadmap
+
+Planned for version 1, not built yet:
+
+- The JetBrains window layout: tool-window stripes, main toolbar, navigation bar, Search Everywhere and a Settings dialog, built from Material components.
+- `.idea` as the native project format, readable and writable alongside JetBrains IDEs.
+- Run configurations, the commit tool window with log and shelf, local history.
+- Database tools and an HTTP client.
+- A tray application for updates and recent projects, and settings backup to a local file.
+
+## Performance
+
+Feather IDE is built to start quickly and stay light. While it sits in the background it lowers its own CPU priority and power use, and returns to full speed the moment its window is focused.
+
+## Building on Windows
 
 Install these first:
 
@@ -34,10 +71,10 @@ script/bundle-windows.ps1
 
 The installer is written to `target/`. Releases are not code signed unless a signing certificate is configured.
 
-### Contributing
+## Contributing
 
 Issues and pull requests are welcome at <https://github.com/Fly-onlyone/FeatherCode>.
 
-### Licensing
+## Licensing
 
-Feather IDE is licensed under GPL-3.0-or-later, see [LICENSE-GPL](./LICENSE-GPL). GPUI (`crates/gpui`) is licensed under Apache-2.0, see [LICENSE-APACHE](./LICENSE-APACHE). Third-party and origin notices are in [NOTICE-FEATHER.md](./NOTICE-FEATHER.md).
+Feather IDE is licensed under GPL-3.0-or-later, see [LICENSE-GPL](./LICENSE-GPL). The GPUI framework it is built on is licensed under Apache-2.0, see [LICENSE-APACHE](./LICENSE-APACHE). Third-party and origin notices are in [NOTICE-FEATHER.md](./NOTICE-FEATHER.md).
