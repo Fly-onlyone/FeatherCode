@@ -185,7 +185,16 @@ pub(super) fn open_pty(
     bounds: TerminalBounds,
     window_id: u64,
 ) -> io::Result<AlacrittyPty> {
-    tty::new(options, window_size_from_terminal_bounds(bounds), window_id)
+    let pty = tty::new(options, window_size_from_terminal_bounds(bounds), window_id)?;
+    // Feather: the PTY child is created without creation flags, so it inherits Feather's idle
+    // priority in efficiency mode and would keep it.
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(process_id) = pty.child_watcher().pid() {
+            util::process::reset_to_normal_priority(u32::from(process_id));
+        }
+    }
+    Ok(pty)
 }
 
 pub(super) fn new_term(

@@ -11,6 +11,11 @@ pub use darwin::{Child, Command, Stdio};
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000_u32;
 
+// Feather: a child started while Feather is in efficiency mode would inherit IDLE_PRIORITY_CLASS
+// and keep it after Feather leaves efficiency mode.
+#[cfg(target_os = "windows")]
+const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020_u32;
+
 pub use gpui_util::new_std_command;
 
 pub fn new_command(program: impl AsRef<OsStr>) -> Command {
@@ -35,7 +40,7 @@ impl Command {
         {
             use smol::process::windows::CommandExt;
             let mut cmd = smol::process::Command::new(program);
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS);
             Self(cmd)
         }
         #[cfg(not(target_os = "windows"))]

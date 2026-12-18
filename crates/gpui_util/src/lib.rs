@@ -18,12 +18,17 @@ pub mod arc_cow;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000_u32;
 
+// Feather: a child started while Feather is in efficiency mode would inherit IDLE_PRIORITY_CLASS
+// and keep it after Feather leaves efficiency mode.
+#[cfg(target_os = "windows")]
+const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020_u32;
+
 #[cfg(target_os = "windows")]
 pub fn new_std_command(program: impl AsRef<OsStr>) -> std::process::Command {
     use std::os::windows::process::CommandExt;
 
     let mut command = std::process::Command::new(program);
-    command.creation_flags(CREATE_NO_WINDOW);
+    command.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS);
     command
 }
 

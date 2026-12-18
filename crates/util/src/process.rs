@@ -233,6 +233,35 @@ mod windows_job {
     }
 }
 
+/// Gives a process started outside `command::new_command` normal priority, so it
+/// does not keep the idle priority it inherits when Feather starts it in efficiency mode.
+/// Failures are only logged: the process may already have exited.
+#[cfg(windows)]
+pub fn reset_to_normal_priority(process_id: u32) {
+    use crate::ResultExt as _;
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{
+            NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION, SetPriorityClass,
+        },
+    };
+
+    // SAFETY: OpenProcess has no memory-safety preconditions; failure is returned as an error.
+    let process = match unsafe { OpenProcess(PROCESS_SET_INFORMATION, false, process_id) } {
+        Ok(process) => process,
+        Err(error) => {
+            log::warn!("failed to open process {process_id} to reset its priority: {error}");
+            return;
+        }
+    };
+    // SAFETY: process is a valid handle opened above with PROCESS_SET_INFORMATION.
+    unsafe { SetPriorityClass(process, NORMAL_PRIORITY_CLASS) }
+        .with_context(|| format!("failed to reset the priority of process {process_id}"))
+        .warn_on_err();
+    // SAFETY: process was opened above and is closed exactly once.
+    unsafe { CloseHandle(process) }.log_err();
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;

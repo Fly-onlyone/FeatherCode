@@ -317,6 +317,10 @@ pub struct SettingsContent {
     // Settings related to calls in Zed
     pub calls: Option<CallSettingsContent>,
 
+    /// Settings for efficiency mode, which lowers the CPU priority and power use
+    /// of Feather while none of its windows is active (Windows only).
+    pub efficiency_mode: Option<EfficiencyModeSettingsContent>,
+
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
 
@@ -412,7 +416,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
-        title_bar, vim_mode, calls, which_key, vim, modeline_lines, feature_flags,
+        title_bar, vim_mode, calls, efficiency_mode, which_key, vim, modeline_lines, feature_flags,
         instrumentation,
     },
     defaults: {},
@@ -735,6 +739,32 @@ pub struct CallSettingsContent {
     ///
     /// Default: false
     pub share_on_join: Option<bool>,
+}
+
+/// Configuration of efficiency mode (Windows only).
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct EfficiencyModeSettingsContent {
+    /// Whether Feather enters efficiency mode while none of its windows has been
+    /// active for `idle_delay_seconds` and no task, debug session, terminal command
+    /// or language server work is running. In efficiency mode, Windows runs Feather
+    /// and its idle language servers at low priority with power throttling.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+
+    /// How many seconds none of Feather's windows must be active before
+    /// efficiency mode starts.
+    ///
+    /// Default: 60
+    pub idle_delay_seconds: Option<u64>,
+
+    /// Whether efficiency mode also covers the agents, terminals, tasks and
+    /// other programs Feather started. When false, they keep running at
+    /// normal speed while Feather is in efficiency mode.
+    ///
+    /// Default: false
+    pub include_agent_processes: Option<bool>,
 }
 
 #[with_fallible_options]
