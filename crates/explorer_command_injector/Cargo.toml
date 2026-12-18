@@ -15,7 +15,8 @@ doctest = false
 test = false
 
 [features]
-default = ["nightly"]
+# Feather: the single release channel builds the stable variant.
+default = ["stable"]
 stable = []
 preview = []
 nightly = []

@@ -40,8 +40,22 @@ function Get-VSArch {
     }
 }
 
+# Feather: locate Visual Studio with vswhere instead of a hard-coded 2022 Community path,
+# so the script also works with Build Tools and on GitHub runners.
+function Get-VSInstallPath {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) {
+        throw "vswhere.exe not found. Install Visual Studio or the Build Tools with the C++ workload."
+    }
+    $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ([string]::IsNullOrWhiteSpace($installPath)) {
+        throw "No Visual Studio installation with the C++ build tools was found."
+    }
+    return ($installPath | Select-Object -First 1)
+}
+
 Push-Location
-& "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
+& "$(Get-VSInstallPath)\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
 Pop-Location
 
 $target = "$Architecture-pc-windows-msvc"
@@ -105,6 +119,8 @@ function PrepareForBundle {
     New-Item -Path "$innoDir\appx" -ItemType Directory -Force
     New-Item -Path "$innoDir\bin" -ItemType Directory -Force
     New-Item -Path "$innoDir\tools" -ItemType Directory -Force
+    # Feather: the installer licence page shows the GPL-3.0 text (zed.iss reads it as a plain-text LicenseFile).
+    Copy-Item -Path "$env:ZED_WORKSPACE\LICENSE-GPL" -Destination "$innoDir\LICENSE-GPL.txt" -Force
 
     rustup target add $target
 }
@@ -114,105 +130,39 @@ function GenerateLicenses {
 }
 
 function BuildZedAndItsFriends {
-    Write-Output "Building Zed and its friends, for channel: $channel"
-    # Build zed.exe, cli.exe and auto-update-helper.exe
+    Write-Output "Building Feather IDE and its friends"
+    # Build feathercode.exe, cli.exe and auto-update-helper.exe
     cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
-    Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\Zed.exe" -Force
+    Copy-Item -Path ".\$CargoOutDir\feathercode.exe" -Destination "$innoDir\feathercode.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
     # Build explorer_command_injector.dll
-    switch ($channel) {
-        "stable" {
-            cargo --config .cargo/bundle-config.toml build --release --features stable --no-default-features --package explorer_command_injector --target $target
-        }
-        "preview" {
-            cargo --config .cargo/bundle-config.toml build --release --features preview --no-default-features --package explorer_command_injector --target $target
-        }
-        default {
-            cargo --config .cargo/bundle-config.toml build --release --package explorer_command_injector --target $target
-        }
-    }
-    Copy-Item -Path ".\$CargoOutDir\explorer_command_injector.dll" -Destination "$innoDir\zed_explorer_command_injector.dll" -Force
-}
-
-function BuildRemoteServer {
-    Write-Output "Building remote_server for $target"
-    cargo --config .cargo/bundle-config.toml build --release --package remote_server --target $target
-
-    # SSH clients expect remote_server.exe inside the archive.
-    Copy-Item -Path ".\$CargoOutDir\remote-server.exe" -Destination "$innoDir\remote_server.exe" -Force
-    $remoteServerSrc = (Resolve-Path "$innoDir\remote_server.exe").Path
-
-    if ($canCodeSign) {
-        Write-Output "Code signing remote_server.exe"
-        & "$innoDir\sign.ps1" $remoteServerSrc
-    }
-
-    $remoteServerDst = "$env:ZED_WORKSPACE\target\zed-remote-server-windows-$Architecture.zip"
-    Write-Output "Compressing remote_server to $remoteServerDst"
-    Compress-Archive -Path $remoteServerSrc -DestinationPath $remoteServerDst -Force
-    Remove-Item -Path $remoteServerSrc -Force
-
-    Write-Output "Remote server compressed successfully"
+    cargo --config .cargo/bundle-config.toml build --release --features stable --no-default-features --package explorer_command_injector --target $target
+    Copy-Item -Path ".\$CargoOutDir\explorer_command_injector.dll" -Destination "$innoDir\feathercode_explorer_command_injector.dll" -Force
 }
 
 function ZipZedAndItsFriendsDebug {
     $items = @(
-        ".\$CargoOutDir\zed.pdb",
+        ".\$CargoOutDir\feathercode.pdb",
         ".\$CargoOutDir\cli.pdb",
         ".\$CargoOutDir\auto_update_helper.pdb",
-        ".\$CargoOutDir\explorer_command_injector.pdb",
-        ".\$CargoOutDir\remote_server.pdb"
-    )
+        ".\$CargoOutDir\explorer_command_injector.pdb"
+    ) | Where-Object { Test-Path $_ }
 
-    Compress-Archive -Path $items -DestinationPath ".\$CargoOutDir\zed-$env:RELEASE_VERSION-$env:ZED_RELEASE_CHANNEL.dbg.zip" -Force
-}
-
-
-function UploadToSentry {
-    if (-not (Get-Command "sentry-cli" -ErrorAction SilentlyContinue)) {
-        Write-Output "sentry-cli not found. skipping sentry upload."
-        Write-Output "install with: 'winget install -e --id=Sentry.sentry-cli'"
-        return
-    }
-    if ([string]::IsNullOrWhiteSpace($env:SENTRY_AUTH_TOKEN)) {
-        Write-Output "missing SENTRY_AUTH_TOKEN. skipping sentry upload."
-        return
-    }
-    Write-Output "Uploading zed debug symbols to sentry..."
-    for ($i = 1; $i -le 3; $i++) {
-        try {
-            sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev $CargoOutDir
-            break
-        }
-        catch {
-            Write-Output "Sentry upload attempt $i failed: $_"
-            if ($i -eq 3) {
-                Write-Output "All sentry upload attempts failed"
-                throw
-            }
-            Start-Sleep -Seconds 2
-        }
-    }
+    Compress-Archive -Path $items -DestinationPath ".\$CargoOutDir\feathercode-$env:RELEASE_VERSION.dbg.zip" -Force
 }
 
 function MakeAppx {
-    switch ($channel) {
-        "stable" {
-            $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest.xml"
-        }
-        "preview" {
-            $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest-Preview.xml"
-        }
-        default {
-            $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest-Nightly.xml"
-        }
-    }
+    $manifestFile = "$env:ZED_WORKSPACE\crates\explorer_command_injector\AppxManifest.xml"
     Copy-Item -Path "$manifestFile" -Destination "$innoDir\make_appx\AppxManifest.xml"
-    # Add makeAppx.exe to Path
-    $sdk = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64"
-    $env:Path += ';' + $sdk
-    makeAppx.exe pack /d "$innoDir\make_appx" /p "$innoDir\zed_explorer_command_injector.appx" /nv
+    # Feather: pick the newest installed Windows SDK instead of a hard-coded SDK version.
+    $makeAppx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+        Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+        Select-Object -First 1
+    if (-not $makeAppx) {
+        throw "makeappx.exe not found. Install the Windows 10/11 SDK."
+    }
+    & $makeAppx.FullName pack /d "$innoDir\make_appx" /p "$innoDir\feathercode_explorer_command_injector.appx" /nv
 }
 
 function SignZedAndItsFriends {
@@ -220,7 +170,7 @@ function SignZedAndItsFriends {
         return
     }
 
-    $files = "$innoDir\Zed.exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
+    $files = "$innoDir\feathercode.exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\feathercode_explorer_command_injector.dll,$innoDir\feathercode_explorer_command_injector.appx"
     & "$innoDir\sign.ps1" $files
 }
 
@@ -233,10 +183,10 @@ function DownloadConpty {
 }
 
 function CollectFiles {
-    Move-Item -Path "$innoDir\zed_explorer_command_injector.appx" -Destination "$innoDir\appx\zed_explorer_command_injector.appx" -Force
-    Move-Item -Path "$innoDir\zed_explorer_command_injector.dll" -Destination "$innoDir\appx\zed_explorer_command_injector.dll" -Force
-    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\zed.exe" -Force
-    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\zed" -Force
+    Move-Item -Path "$innoDir\feathercode_explorer_command_injector.appx" -Destination "$innoDir\appx\feathercode_explorer_command_injector.appx" -Force
+    Move-Item -Path "$innoDir\feathercode_explorer_command_injector.dll" -Destination "$innoDir\appx\feathercode_explorer_command_injector.dll" -Force
+    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\feathercode.exe" -Force
+    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\feathercode" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
@@ -252,75 +202,69 @@ function CollectFiles {
     }
 }
 
-function BuildInstaller {
-    $issFilePath = "$innoDir\zed.iss"
-    switch ($channel) {
-        "stable" {
-            $appId = "{{2DB0DA96-CA55-49BB-AF4F-64AF36A86712}"
-            $appIconName = "app-icon"
-            $appName = "Zed"
-            $appDisplayName = "Zed"
-            $appSetupName = "Zed-$Architecture"
-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
-            $appMutex = "Zed-Stable-Instance-Mutex"
-            $appExeName = "Zed"
-            $regValueName = "Zed"
-            $appUserId = "ZedIndustries.Zed"
-            $appShellNameShort = "Z&ed"
-            $appAppxFullName = "ZedIndustries.Zed_1.0.0.0_neutral__japxn1gcva8rg"
-        }
-        "preview" {
-            $appId = "{{F70E4811-D0E2-4D88-AC99-D63752799F95}"
-            $appIconName = "app-icon-preview"
-            $appName = "Zed Preview"
-            $appDisplayName = "Zed Preview"
-            $appSetupName = "Zed-$Architecture"
-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
-            $appMutex = "Zed-Preview-Instance-Mutex"
-            $appExeName = "Zed"
-            $regValueName = "ZedPreview"
-            $appUserId = "ZedIndustries.Zed.Preview"
-            $appShellNameShort = "Z&ed Preview"
-            $appAppxFullName = "ZedIndustries.Zed.Preview_1.0.0.0_neutral__japxn1gcva8rg"
-        }
-        "nightly" {
-            $appId = "{{1BDB21D3-14E7-433C-843C-9C97382B2FE0}"
-            $appIconName = "app-icon-nightly"
-            $appName = "Zed Nightly"
-            $appDisplayName = "Zed Nightly"
-            $appSetupName = "Zed-$Architecture"
-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
-            $appMutex = "Zed-Nightly-Instance-Mutex"
-            $appExeName = "Zed"
-            $regValueName = "ZedNightly"
-            $appUserId = "ZedIndustries.Zed.Nightly"
-            $appShellNameShort = "Z&ed Editor Nightly"
-            $appAppxFullName = "ZedIndustries.Zed.Nightly_1.0.0.0_neutral__japxn1gcva8rg"
-        }
-        "dev" {
-            $appId = "{{8357632E-24A4-4F32-BA97-E575B4D1FE5D}"
-            $appIconName = "app-icon-dev"
-            $appName = "Zed Dev"
-            $appDisplayName = "Zed Dev"
-            $appSetupName = "Zed-$Architecture"
-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
-            $appMutex = "Zed-Dev-Instance-Mutex"
-            $appExeName = "Zed"
-            $regValueName = "ZedDev"
-            $appUserId = "ZedIndustries.Zed.Dev"
-            $appShellNameShort = "Z&ed Dev"
-            $appAppxFullName = "ZedIndustries.Zed.Dev_1.0.0.0_neutral__japxn1gcva8rg"
-        }
-        default {
-            Write-Error "can't bundle installer for $channel."
-            exit 1
+function Get-AppIdentifier {
+    # The installer mutex must equal release_channel::app_identifier(), which windows_only_instance.rs
+    # turns into "<identifier>-Instance-Mutex". Read it from the source so the two cannot drift.
+    $source = Get-Content -Raw "$env:ZED_WORKSPACE\crates\release_channel\src\lib.rs"
+    if ($source -match '(?s)fn app_identifier\(\).*?ReleaseChannel::Stable => "([^"]+)"') {
+        return $Matches[1]
+    }
+    throw "Could not read app_identifier() from crates/release_channel/src/lib.rs"
+}
+
+function Get-InnoSetupPath {
+    $command = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+    $candidates = @(
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    )
+    $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($found) {
+        return $found
+    }
+    # Feather: GitHub windows-latest runners do not always ship Inno Setup, but they do ship Chocolatey.
+    if ($env:CI -and (Get-Command "choco" -ErrorAction SilentlyContinue)) {
+        choco install innosetup --no-progress -y
+        $installed = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        if (Test-Path $installed) {
+            return $installed
         }
     }
+    throw "ISCC.exe not found. Install Inno Setup 6 (winget install JRSoftware.InnoSetup)."
+}
 
-    # Windows runner 2022 default has iscc in PATH, https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md
-    # Currently, we are using Windows 2022 runner.
-    # Windows runner 2025 doesn't have iscc in PATH for now, https://github.com/actions/runner-images/issues/11228
-    $innoSetupPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+function BuildInstaller {
+    $issFilePath = "$innoDir\zed.iss"
+
+    # One release channel: every channel builds the same Feather IDE identity.
+    $appId = "{{18B253E5-5973-497D-84B3-2B0987E8C157}"
+    $appIconName = "app-icon"
+    $appName = "Feather IDE"
+    $appDisplayName = "Feather IDE"
+    $appSetupName = "FeatherCode-$Architecture"
+    $appMutex = "$(Get-AppIdentifier)-Instance-Mutex"
+    $appExeName = "feathercode"
+    $regValueName = "FeatherCode"
+    $appUserId = "FeatherCode.Editor"
+    $appShellNameShort = "&Feather IDE"
+    # Package full name = <Identity Name>_<Version>_<Architecture>__<publisher id>. The publisher id is
+    # derived from the Publisher in AppxManifest.xml (CN=Feather IDE contributors).
+    $appAppxFullName = "FeatherCode.Editor_1.0.0.0_neutral__5brz4na7zv4ht"
+
+    $innoSetupPath = Get-InnoSetupPath
+
+    # Feather: the shown version may carry a pre-release suffix (0.1.0-pre.1); Inno Setup's
+    # VersionInfoVersion must be numeric, so it gets the four-part form (0.1.0.0).
+    $appVersion = if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION.TrimStart('v') } else {
+        (Select-String -Path "$env:ZED_WORKSPACE\crates\zed\Cargo.toml" -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+    }
+    $numericParts = @((($appVersion -split '[-+]')[0] -split '\.') | Select-Object -First 4)
+    while ($numericParts.Count -lt 4) { $numericParts += "0" }
+    $versionInfoVersion = $numericParts -join "."
 
     $definitions = @{
         "AppId"          = $appId
@@ -335,7 +279,8 @@ function BuildInstaller {
         "ResourcesDir"   = "$innoDir"
         "ShellNameShort" = $appShellNameShort
         "AppUserId"      = $appUserId
-        "Version"        = "$env:RELEASE_VERSION"
+        "Version"        = $appVersion
+        "VersionInfoVersion" = $versionInfoVersion
         "SourceDir"      = "$env:ZED_WORKSPACE"
         "AppxFullName"   = $appAppxFullName
     }
@@ -354,30 +299,30 @@ function BuildInstaller {
     }
 
     # Execute Inno Setup
-    Write-Host "🚀 Running Inno Setup: $innoSetupPath $innoArgs"
+    Write-Host "Running Inno Setup: $innoSetupPath $innoArgs"
     $process = Start-Process -FilePath $innoSetupPath -ArgumentList $innoArgs -NoNewWindow -Wait -PassThru
 
     if ($process.ExitCode -eq 0) {
-        Write-Host "✅ Inno Setup successfully compiled the installer"
-        Write-Output "SETUP_PATH=target/$appSetupName.exe" >> $env:GITHUB_ENV
+        Write-Host "Inno Setup successfully compiled the installer"
+        $script:setupPath = "target/$appSetupName.exe"
+        if ($env:GITHUB_ENV) {
+            Write-Output "SETUP_PATH=$script:setupPath" >> $env:GITHUB_ENV
+        }
         $script:buildSuccess = $true
     }
     else {
-        Write-Host "❌ Inno Setup failed: $($process.ExitCode)"
+        Write-Host "Inno Setup failed: $($process.ExitCode)"
         $script:buildSuccess = $false
     }
 }
 
 ParseZedWorkspace
 $innoDir = "$env:ZED_WORKSPACE\inno\$Architecture"
-$debugArchive = "$CargoOutDir\zed-$env:RELEASE_VERSION-$env:ZED_RELEASE_CHANNEL.dbg.zip"
-$debugStoreKey = "$env:ZED_RELEASE_CHANNEL/zed-$env:RELEASE_VERSION-$env:ZED_RELEASE_CHANNEL.dbg.zip"
 
 CheckEnvironmentVariables
 PrepareForBundle
 GenerateLicenses
 BuildZedAndItsFriends
-BuildRemoteServer
 MakeAppx
 SignZedAndItsFriends
 ZipZedAndItsFriendsDebug
@@ -385,15 +330,11 @@ DownloadConpty
 CollectFiles
 BuildInstaller
 
-if($env:CI) {
-    UploadToSentry
-}
-
 if ($buildSuccess) {
     Write-Output "Build successful"
     if ($Install) {
-        Write-Output "Installing Zed..."
-        Start-Process -FilePath "$env:ZED_WORKSPACE/target/ZedEditorUserSetup-x64-$env:RELEASE_VERSION.exe"
+        Write-Output "Installing Feather IDE..."
+        Start-Process -FilePath "$env:ZED_WORKSPACE/$script:setupPath"
     }
     exit 0
 }

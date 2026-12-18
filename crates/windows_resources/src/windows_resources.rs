@@ -43,11 +43,12 @@ const MANIFEST_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/mani
 
 pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
     let channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
+    // Feather: one icon and one product name for every channel.
     let (icon_filename, product_name) = match channel {
-        "stable" => ("app-icon.ico", "Zed"),
-        "preview" => ("app-icon-preview.ico", "Zed Preview"),
-        "nightly" => ("app-icon-nightly.ico", "Zed Nightly"),
-        _ => ("app-icon-dev.ico", "Zed Dev"),
+        "stable" => ("app-icon.ico", "Feather IDE"),
+        "preview" => ("app-icon.ico", "Feather IDE"),
+        "nightly" => ("app-icon.ico", "Feather IDE"),
+        _ => ("app-icon.ico", "Feather IDE"),
     };
     let icon = std::path::PathBuf::from(ICON_DIR).join(icon_filename);
     let icon_escaped = icon.to_string_lossy().replace('\\', "\\\\");
@@ -61,7 +62,9 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let product_version = product_version();
-    let mut version_parts = pkg_version
+    // Feather: Windows file versions are four numbers, so drop any semver pre-release or build suffix.
+    let numeric_version = pkg_version.split(['-', '+']).next().unwrap_or_default();
+    let mut version_parts = numeric_version
         .split('.')
         .map(|part| part.parse::<u16>().unwrap_or(0))
         .chain(std::iter::repeat(0));
@@ -100,8 +103,8 @@ BEGIN
             VALUE "FileVersion", "{pkg_version}\0"
             VALUE "ProductName", "{product_name}\0"
             VALUE "ProductVersion", "{product_version}\0"
-            VALUE "CompanyName", "Zed Industries, Inc.\0"
-            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc.\0"
+            VALUE "CompanyName", "Feather IDE contributors\0"
+            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc. Copyright 2026 Feather IDE contributors\0"
         END
     END
     BLOCK "VarFileInfo"

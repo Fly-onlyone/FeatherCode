@@ -225,6 +225,8 @@ fn register_compatible_providers(
     }
 }
 
+const ZED_CLOUD_PROVIDER_ENABLED: bool = false;
+
 fn register_language_model_providers(
     registry: &mut LanguageModelRegistry,
     user_store: Entity<UserStore>,
@@ -232,14 +234,17 @@ fn register_language_model_providers(
     credentials_provider: Arc<dyn CredentialsProvider>,
     cx: &mut Context<LanguageModelRegistry>,
 ) {
-    registry.register_provider(
-        Arc::new(CloudLanguageModelProvider::new(
-            user_store,
-            client.clone(),
+    // Feather: the Zed cloud provider talks to Zed's servers, so it is not registered.
+    if ZED_CLOUD_PROVIDER_ENABLED {
+        registry.register_provider(
+            Arc::new(CloudLanguageModelProvider::new(
+                user_store,
+                client.clone(),
+                cx,
+            )),
             cx,
-        )),
-        cx,
-    );
+        );
+    }
     registry.register_provider(
         Arc::new(AnthropicLanguageModelProvider::new(
             client.http_client(),

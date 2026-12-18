@@ -1,0 +1,83 @@
+{
+  "name": "Material File Icons",
+  "author": "Feather IDE",
+  "themes": [
+    {
+      "name": "Material File Icons",
+      "appearance": "dark",
+      "directory_icons": {
+        "collapsed": "icons/material_file_icons/folder.svg",
+        "expanded": "icons/feather_file_icons/folder_open.svg"
+      },
+      "chevron_icons": {
+        "collapsed": "icons/file_icons/chevron_right.svg",
+        "expanded": "icons/file_icons/chevron_down.svg"
+      },
+      "file_icons": {
+        "default": {
+          "path": "icons/material_file_icons/document.svg"
+        },
+        "document": {
+          "path": "icons/material_file_icons/document.svg"
+        },
+        "rust": {
+          "path": "icons/feather_file_icons/rust.svg"
+        },
+        "python": {
+          "path": "icons/feather_file_icons/python.svg"
+        },
+        "go": {
+          "path": "icons/feather_file_icons/go.svg"
+        },
+        "java": {
+          "path": "icons/feather_file_icons/java.svg"
+        },
+        "javascript": {
+          "path": "icons/feather_file_icons/javascript.svg"
+        },
+        "typescript": {
+          "path": "icons/feather_file_icons/typescript.svg"
+        },
+        "html": {
+          "path": "icons/feather_file_icons/html.svg"
+        },
+        "css": {
+          "path": "icons/feather_file_icons/css.svg"
+        },
+        "vcs": {
+          "path": "icons/feather_file_icons/vcs.svg"
+        },
+        "c": {
+          "path": "icons/material_file_icons/c.svg"
+        },
+        "cpp": {
+          "path": "icons/material_file_icons/cpp.svg"
+        },
+        "json": {
+          "path": "icons/material_file_icons/json.svg"
+        },
+        "markdown": {
+          "path": "icons/material_file_icons/markdown.svg"
+        },
+        "yaml": {
+          "path": "icons/material_file_icons/yaml.svg"
+        },
+        "toml": {
+          "path": "icons/material_file_icons/toml.svg"
+        },
+        "terminal": {
+          "path": "icons/material_file_icons/terminal.svg"
+        },
+        "image": {
+          "path": "icons/material_file_icons/image.svg"
+        },
+        "lock": {
+          "path": "icons/material_file_icons/lock.svg"
+        },
+        "settings": {
+          "path": "icons/material_file_icons/settings.svg"
+        }
+      }
+    }
+  ]
+}

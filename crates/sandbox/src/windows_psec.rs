@@ -318,7 +318,7 @@ pub fn run_launcher_if_invoked() {
     {
         Ok(exit_code) => exit_code as i32,
         Err(error) => {
-            eprintln!("zed: failed to start the sandboxed command: {error:#}");
+            eprintln!("feathercode: failed to start the sandboxed command: {error:#}");
             126
         }
     };
@@ -802,7 +802,7 @@ mod tests {
             return None;
         }
         let command_line = format!(
-            "zed.exe {LAUNCHER_FLAG} {} cmd.exe /c {script}",
+            "feathercode.exe {LAUNCHER_FLAG} {} cmd.exe /c {script}",
             URL_SAFE_NO_PAD.encode(spec)
         );
         // The tests' working directory may be on a drive left out of the sandbox.
@@ -1002,7 +1002,7 @@ mod tests {
         };
         let spec = encode_spec(&paths, NetworkAccess::None).unwrap();
         let command_line = format!(
-            "zed.exe {LAUNCHER_FLAG} {} cmd.exe /c exit 0",
+            "feathercode.exe {LAUNCHER_FLAG} {} cmd.exe /c exit 0",
             URL_SAFE_NO_PAD.encode(spec)
         );
         let error = run_launcher(&command_line, None).unwrap_err();

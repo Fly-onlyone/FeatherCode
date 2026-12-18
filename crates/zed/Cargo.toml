@@ -2,10 +2,10 @@
 description = "The fast, collaborative code editor."
 edition.workspace = true
 name = "zed"
-version = "1.31.0"
+version = "0.1.0-pre.1"
 publish.workspace = true
 license = "GPL-3.0-or-later"
-default-run = "zed"
+default-run = "feathercode"
 
 [lints]
 workspace = true
@@ -54,7 +54,8 @@ visual-tests = [
 ]
 
 [[bin]]
-name = "zed"
+# Feather: must match paths::APP_NAME_LOWERCASE (const assert in main.rs).
+name = "feathercode"
 path = "src/main.rs"
 
 [[bin]]
@@ -110,6 +111,7 @@ env_logger = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
 extensions_ui.workspace = true
+feather_efficiency.workspace = true
 feature_flags.workspace = true
 feedback.workspace = true
 file_finder.workspace = true
@@ -206,6 +208,7 @@ tab_switcher.workspace = true
 tasks_ui.workspace = true
 telemetry.workspace = true
 telemetry_events.workspace = true
+terminal.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_extension.workspace = true

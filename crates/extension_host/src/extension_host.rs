@@ -77,6 +77,9 @@ use crate::headless_host::hash_directory_contents;
 
 pub const RELOAD_DEBOUNCE_DURATION: Duration = Duration::from_millis(200);
 const FS_WATCH_LATENCY: Duration = Duration::from_millis(100);
+
+// Feather: the Zed extension registry is off; no request goes to the registry.
+const EXTENSION_REGISTRY_ENABLED: bool = false;
 pub(crate) const REMOTE_SYNC_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub(crate) const MAX_REMOTE_SYNC_RETRY_DELAY: Duration = Duration::from_secs(60);
 pub(crate) const MAX_REMOTE_SYNC_ATTEMPTS: usize = 10;
@@ -816,6 +819,10 @@ impl ExtensionStore {
         query: &[(&str, &str)],
         cx: &mut Context<ExtensionStore>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
+        if !EXTENSION_REGISTRY_ENABLED {
+            log::debug!("extension registry is disabled, skipping {path}");
+            return Task::ready(Ok(Vec::new()));
+        }
         let url = self.http_client.build_zed_api_url(path, query);
         let http_client = self.http_client.clone();
         cx.spawn(async move |_, _| {
@@ -973,6 +980,10 @@ impl ExtensionStore {
     }
 
     pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
+        if !EXTENSION_REGISTRY_ENABLED {
+            log::warn!("extension registry is disabled, not installing {extension_id}");
+            return;
+        }
         log::info!("installing extension {extension_id} latest version");
 
         let schema_versions = schema_version_range();
@@ -1022,6 +1033,11 @@ impl ExtensionStore {
         operation: ExtensionOperation,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if !EXTENSION_REGISTRY_ENABLED {
+            return Task::ready(Err(anyhow!(
+                "the extension registry is disabled, cannot install {extension_id} {version}"
+            )));
+        }
         log::info!("installing extension {extension_id} {version}");
         let Some(url) = self
             .http_client

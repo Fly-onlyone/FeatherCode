@@ -7,7 +7,8 @@ use std::{env, str::FromStr, sync::LazyLock};
 use gpui::{App, Global};
 use semver::Version;
 
-const ZED_DOCS_URL: &str = "https://zed.dev/docs";
+// Feather: docs live in the repository README; there is no separate docs site.
+const ZED_DOCS_URL: &str = "https://github.com/Fly-onlyone/FeatherCode/blob/feather/README.md";
 
 /// stable | dev | nightly | preview
 pub static RELEASE_CHANNEL_NAME: LazyLock<String> = LazyLock::new(|| {
@@ -43,11 +44,12 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
 /// The app identifier for the current release channel, Windows only.
 #[cfg(target_os = "windows")]
 pub fn app_identifier() -> &'static str {
+    // Feather: one identity for every channel; it derives the mutex and pipe names.
     match *RELEASE_CHANNEL {
-        ReleaseChannel::Dev => "Zed-Editor-Dev",
-        ReleaseChannel::Nightly => "Zed-Editor-Nightly",
-        ReleaseChannel::Preview => "Zed-Editor-Preview",
-        ReleaseChannel::Stable => "Zed-Editor-Stable",
+        ReleaseChannel::Dev => "FeatherCode-Editor",
+        ReleaseChannel::Nightly => "FeatherCode-Editor",
+        ReleaseChannel::Preview => "FeatherCode-Editor",
+        ReleaseChannel::Stable => "FeatherCode-Editor",
     }
 }
 
@@ -204,11 +206,12 @@ impl ReleaseChannel {
 
     /// Returns the display name for this [`ReleaseChannel`].
     pub fn display_name(&self) -> &'static str {
+        // Feather: no channel suffix in the display name.
         match self {
-            ReleaseChannel::Dev => "Zed Dev",
-            ReleaseChannel::Nightly => "Zed Nightly",
-            ReleaseChannel::Preview => "Zed Preview",
-            ReleaseChannel::Stable => "Zed",
+            ReleaseChannel::Dev => "Feather IDE",
+            ReleaseChannel::Nightly => "Feather IDE",
+            ReleaseChannel::Preview => "Feather IDE",
+            ReleaseChannel::Stable => "Feather IDE",
         }
     }
 
@@ -226,11 +229,12 @@ impl ReleaseChannel {
     /// and WM_CLASS on X11.
     /// This also has to match the bundle identifier for Zed on macOS.
     pub fn app_id(&self) -> &'static str {
+        // Feather: one application ID for every channel.
         match self {
-            ReleaseChannel::Dev => "dev.zed.Zed-Dev",
-            ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
-            ReleaseChannel::Preview => "dev.zed.Zed-Preview",
-            ReleaseChannel::Stable => "dev.zed.Zed",
+            ReleaseChannel::Dev => "io.github.Fly-onlyone.FeatherCode",
+            ReleaseChannel::Nightly => "io.github.Fly-onlyone.FeatherCode",
+            ReleaseChannel::Preview => "io.github.Fly-onlyone.FeatherCode",
+            ReleaseChannel::Stable => "io.github.Fly-onlyone.FeatherCode",
         }
     }
 
@@ -244,21 +248,10 @@ impl ReleaseChannel {
         }
     }
 
-    /// Returns the Zed docs URL for this [`ReleaseChannel`] for the given
-    /// `slug`.
-    pub fn docs_url(&self, slug: &str) -> String {
-        let channel_path_segment = match self {
-            Self::Dev | Self::Nightly => Some("nightly"),
-            Self::Preview => Some("preview"),
-            Self::Stable => None,
-        };
-
-        match channel_path_segment {
-            Some(channel) if slug.is_empty() => format!("{ZED_DOCS_URL}/{channel}"),
-            Some(channel) => format!("{ZED_DOCS_URL}/{channel}/{slug}"),
-            None if slug.is_empty() => ZED_DOCS_URL.to_string(),
-            None => format!("{ZED_DOCS_URL}/{slug}"),
-        }
+    /// Returns the docs URL for this [`ReleaseChannel`]. Every slug maps to the
+    /// repository README, because the upstream docs describe Zed, not Feather.
+    pub fn docs_url(&self, _slug: &str) -> String {
+        ZED_DOCS_URL.to_string()
     }
 }
 
@@ -286,21 +279,11 @@ mod tests {
 
     #[test]
     fn test_docs_url_for_release_channel() {
-        assert_eq!(
-            ReleaseChannel::Dev.docs_url("settings"),
-            "https://zed.dev/docs/nightly/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Nightly.docs_url("settings"),
-            "https://zed.dev/docs/nightly/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Preview.docs_url("settings"),
-            "https://zed.dev/docs/preview/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Stable.docs_url("settings"),
-            "https://zed.dev/docs/settings"
-        );
+        for channel in ReleaseChannel::ALL {
+            assert_eq!(
+                channel.docs_url("settings"),
+                "https://github.com/Fly-onlyone/FeatherCode/blob/feather/README.md"
+            );
+        }
     }
 }

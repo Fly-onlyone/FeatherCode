@@ -238,6 +238,31 @@ pub fn load_bundled_themes(registry: &ThemeRegistry) {
         let refined = refine_theme_family(theme_family);
         registry.insert_theme_families([refined]);
     }
+
+    // Feather: bundled icon theme, registered through the same path as extension icon themes.
+    load_bundled_icon_themes(registry);
+}
+
+fn load_bundled_icon_themes(registry: &ThemeRegistry) {
+    const MATERIAL_FILE_ICONS_PATH: &str = "icons/material_file_icons/material_file_icons.json";
+
+    let Some(contents) = registry
+        .assets()
+        .load(MATERIAL_FILE_ICONS_PATH)
+        .log_err()
+        .flatten()
+    else {
+        return;
+    };
+
+    // Icon paths inside the file are already relative to the asset root.
+    registry
+        .load_icon_theme(
+            std::path::Path::new(MATERIAL_FILE_ICONS_PATH),
+            std::path::Path::new(""),
+            contents.into_owned(),
+        )
+        .log_err();
 }
 
 /// Loads a user theme from the given bytes into the registry.

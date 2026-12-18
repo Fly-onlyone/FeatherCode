@@ -1,48 +1,43 @@
-# Zed
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
+# Feather IDE
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+Feather IDE is a fast IDE for every language, with a JetBrains-style layout. It is in early development and runs on Windows 11 only for now. It is not affiliated with or endorsed by JetBrains.
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+### Features
 
----
+- Efficiency mode: lowers CPU priority and power use while the IDE is in the background
 
-### Installation
+### Building on Windows
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+Install these first:
 
-Other platforms are not yet available:
+- [Rust](https://rustup.rs/) through rustup (the toolchain version is pinned in `rust-toolchain.toml`).
+- Visual Studio, or the Visual Studio Build Tools with the "Desktop development with C++" workload, including the components `MSVC Build Tools for x64/x86 (Latest)` and `C++ Spectre-mitigated libraries for x64/x86 (Latest MSVC)` (on Visual Studio 2022 and older: `MSVC v*** - VS YYYY C++ x64/x86 build tools` and the matching Spectre-mitigated libs). With the Build Tools only, start the build from the Developer shell in the Start menu.
+- The Windows 11 or 10 SDK, at least version 10.0.20348.0.
+- [CMake](https://cmake.org/download), on `PATH` (the one in Visual Studio's "C++ CMake tools for Windows" component also works if you add its `bin` folder to `PATH`).
+- Git, with long paths enabled: `git config --system core.longpaths true`.
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+Do not set the `RUSTFLAGS` environment variable: it replaces the flags in `.cargo/config.toml` and breaks the build.
 
-### Developing Zed
+Run the IDE from source:
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+```
+cargo run --release
+```
+
+Build the installer (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and the Windows SDK):
+
+```
+script/bundle-windows.ps1
+```
+
+The installer is written to `target/`. Releases are not code signed unless a signing certificate is configured.
 
 ### Contributing
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
-
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+Issues and pull requests are welcome at <https://github.com/Fly-onlyone/FeatherCode>.
 
 ### Licensing
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
-
-License information for third party dependencies must be correctly provided for CI to pass.
-
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
-
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
-
-## Sponsorship
-
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
-
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+Feather IDE is licensed under GPL-3.0-or-later, see [LICENSE-GPL](./LICENSE-GPL). GPUI (`crates/gpui`) is licensed under Apache-2.0, see [LICENSE-APACHE](./LICENSE-APACHE). Third-party and origin notices are in [NOTICE-FEATHER.md](./NOTICE-FEATHER.md).

@@ -16,26 +16,25 @@ actions!(
     ]
 );
 
-const ZED_REPO_URL: &str = "https://github.com/zed-industries/zed";
+// Feather: all links point at the Feather repository; there is no feedback mailbox.
+const ZED_REPO_URL: &str = "https://github.com/Fly-onlyone/FeatherCode";
 
-const REQUEST_FEATURE_URL: &str = "https://github.com/zed-industries/zed/discussions/new/choose";
+const REQUEST_FEATURE_URL: &str = "https://github.com/Fly-onlyone/FeatherCode/issues/new";
 
 fn file_bug_report_url(specs: &SystemSpecs) -> String {
     format!(
         concat!(
-            "https://github.com/zed-industries/zed/issues/new",
+            "https://github.com/Fly-onlyone/FeatherCode/issues/new",
             "?",
-            "template=10_bug_report.yml",
-            "&",
-            "environment={}"
+            "body={}"
         ),
-        urlencoding::encode(&specs.to_string())
+        email_body(specs)
     )
 }
 
 fn email_zed_url(specs: &SystemSpecs) -> String {
     format!(
-        concat!("mailto:hi@zed.dev", "?", "body={}"),
+        concat!("https://github.com/Fly-onlyone/FeatherCode/issues/new", "?", "body={}"),
         email_body(specs)
     )
 }

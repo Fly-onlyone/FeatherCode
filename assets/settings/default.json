@@ -7,11 +7,13 @@
   // - "light": Use the theme indicated by the "light" field
   // - "dark": Use the theme indicated by the "dark" field
   "theme": {
-    "mode": "system",
+    "mode": "dark",
     "light": "One Light",
-    "dark": "One Dark",
+    "dark": "Material Oceanic Contrast",
   },
-  "icon_theme": "Zed (Default)",
+  "icon_theme": "Material File Icons",
+  // Feather: the most compact UI density.
+  "unstable.ui_density": "compact",
   // The name of a base set of key bindings to use.
   // This setting can take the following values:
   //
@@ -24,11 +26,11 @@
   // 7. "Emacs"
   // 8. "Cursor"
   // 9. "None"
-  "base_keymap": "Zed",
+  "base_keymap": "JetBrains",
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to Lilex
   // but this may change in the future.
-  "buffer_font_family": ".ZedMono",
+  "buffer_font_family": "JetBrains Mono",
   // Set the buffer text's font fallbacks, this will be merged with
   // the platform's default fallbacks.
   "buffer_font_fallbacks": null,
@@ -38,7 +40,7 @@
     // "calt": false
   },
   // The default font size for text in the editor
-  "buffer_font_size": 15,
+  "buffer_font_size": 12,
   // The weight of the editor font in standard CSS units from 100 to 900.
   "buffer_font_weight": 400,
   // Set the buffer's line height.
@@ -51,12 +53,14 @@
   //         "buffer_line_height": {
   //           "custom": 2
   //         },
-  "buffer_line_height": "comfortable",
+  "buffer_line_height": {
+    "custom": 1.4,
+  },
   // The name of a font to use for rendering text in the UI
   // You can set this to ".SystemUIFont" to use the system font
   // ".ZedSans" currently aliases to "IBM Plex Sans", but this may
   // change in the future
-  "ui_font_family": ".ZedSans",
+  "ui_font_family": "Inter",
   // Set the UI's font fallbacks, this will be merged with the platform's
   // default font fallbacks.
   "ui_font_fallbacks": null,
@@ -629,13 +633,13 @@
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
     // Whether to show onboarding banners in the titlebar.
-    "show_onboarding_banner": true,
+    "show_onboarding_banner": false,
     // Whether to show user picture in the titlebar.
-    "show_user_picture": true,
+    "show_user_picture": false,
     // Whether to show the user menu in the titlebar.
-    "show_user_menu": true,
+    "show_user_menu": false,
     // Whether to show the sign in button in the titlebar.
-    "show_sign_in": true,
+    "show_sign_in": false,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // Whether to open the menus in the titlebar on hover.
@@ -1079,7 +1083,7 @@
   },
   "collaboration_panel": {
     // Whether to show the collaboration panel button in the status bar.
-    "button": true,
+    "button": false,
     // Where to dock the collaboration panel. Can be 'left' or 'right'.
     "dock": "right",
     // Default width of the collaboration panel.
@@ -1218,10 +1222,11 @@
     "max_content_width": 850,
     // The default model to use when creating new threads.
     "default_model": {
-      // The provider to use.
-      "provider": "zed.dev",
+      // Feather: no provider is registered under this id, so no default model is selected and the
+      // agent panel shows "no model configured" until the user picks one in their own settings.
+      "provider": "unconfigured",
       // The model to use.
-      "model": "claude-sonnet-4",
+      "model": "none",
       // Whether thinking is enabled.
       "enable_thinking": false,
     },
@@ -1438,7 +1443,7 @@
     "auto_generate_thread_titles": true,
   },
   // Whether the screen sharing icon is shown in the os status bar.
-  "show_call_status_icon": true,
+  "show_call_status_icon": false,
   // Whether to use language servers to provide code intelligence.
   "enable_language_server": true,
   // Whether to perform linked edits of associated ranges, if the language server supports it.
@@ -1734,9 +1739,9 @@
   // Control what info is collected by Zed.
   "telemetry": {
     // Send debug info like crash reports.
-    "diagnostics": true,
+    "diagnostics": false,
     // Send anonymized usage data like what languages you're using Zed with.
-    "metrics": true,
+    "metrics": false,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
@@ -1748,6 +1753,22 @@
   // Automatically update Zed. This setting may be ignored on Linux if
   // installed through a package manager.
   "auto_update": true,
+  // Efficiency mode (Windows only). While none of Feather's windows is active
+  // and no task, debug session, terminal command or language server work is
+  // running, Windows runs Feather and its idle language servers at low priority
+  // with power throttling. An agent that is working does not keep Feather out
+  // of efficiency mode.
+  "efficiency_mode": {
+    // Whether to enter efficiency mode.
+    "enabled": true,
+    // How many seconds none of Feather's windows must be active before
+    // efficiency mode starts.
+    "idle_delay_seconds": 60,
+    // Whether efficiency mode also covers the agents, terminals, tasks and
+    // other programs Feather started. When false, they keep running at normal
+    // speed.
+    "include_agent_processes": false,
+  },
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -1972,7 +1993,7 @@
     // Whether to show the edit prediction button in the status bar.
     "button": true,
     // Which edit prediction provider to use.
-    "provider": "zed",
+    "provider": "none",
     // Disable edit predictions for files matching these glob patterns.
     //
     // Use `"..."` to add patterns without repeating Zed's defaults. In project
@@ -2402,11 +2423,9 @@
   //
   // If you don't want any of these extensions, add this field to your settings
   // and change the value to `false`.
-  "auto_install_extensions": {
-    "html": true,
-  },
+  "auto_install_extensions": {},
   // Whether to suggest installing extensions based on the files you open.
-  "suggest_extensions": true,
+  "suggest_extensions": false,
   // The capabilities granted to extensions.
   //
   // This list can be customized to restrict what extensions are able to do.
@@ -2932,7 +2951,7 @@
   },
   // The server to connect to. If the environment variable
   // ZED_SERVER_URL is set, it will override this setting.
-  "server_url": "https://zed.dev",
+  "server_url": "https://github.com/Fly-onlyone/FeatherCode",
   // Settings overrides to use when using Zed Preview.
   // Mostly useful for developers who are managing multiple instances of Zed.
   "preview": {

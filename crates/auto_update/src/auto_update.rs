@@ -314,7 +314,7 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
     {
         drop(window.prompt(
             gpui::PromptLevel::Info,
-            "Zed was installed via a package manager.",
+            "Feather was installed via a package manager.",
             Some(&message),
             &["OK"],
             cx,
@@ -344,21 +344,15 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
 
 pub fn release_notes_url(cx: &mut App) -> Option<String> {
     let release_channel = ReleaseChannel::try_global(cx)?;
+    // Feather: release notes live on the GitHub releases page of the Feather repository.
     let url = match release_channel {
-        ReleaseChannel::Stable | ReleaseChannel::Preview => {
-            let auto_updater = AutoUpdater::get(cx)?;
-            let auto_updater = auto_updater.read(cx);
-            let mut current_version = auto_updater.current_version.clone();
-            current_version.pre = semver::Prerelease::EMPTY;
-            current_version.build = semver::BuildMetadata::EMPTY;
-            let release_channel = release_channel.dev_name();
-            let path = format!("/releases/{release_channel}/{current_version}");
-            auto_updater.client.http_client().build_url(&path)
+        ReleaseChannel::Stable | ReleaseChannel::Preview => feather_update::releases_page_url(),
+        ReleaseChannel::Nightly | ReleaseChannel::Dev => {
+            format!(
+                "{}/commits/main/",
+                feather_update::repository_url()
+            )
         }
-        ReleaseChannel::Nightly => {
-            "https://github.com/zed-industries/zed/commits/nightly/".to_string()
-        }
-        ReleaseChannel::Dev => "https://github.com/zed-industries/zed/commits/main/".to_string(),
     };
     Some(url)
 }
@@ -398,7 +392,7 @@ impl InstallerDir {
     async fn new() -> Result<Self> {
         let installer_dir = std::env::current_exe()?
             .parent()
-            .context("No parent dir for Zed.exe")?
+            .context("No parent dir for feathercode.exe")?
             .join("updates");
         if smol::fs::metadata(&installer_dir).await.is_ok() {
             smol::fs::remove_dir_all(&installer_dir).await?;
@@ -674,66 +668,42 @@ impl AutoUpdater {
         Ok(Some(release.url))
     }
 
+    // Feather: release metadata comes from the GitHub Releases of the Feather repository,
+    // not from Zed's servers. Only the Windows installer ("zed" asset) is published.
     async fn get_release_asset(
         this: &Entity<Self>,
-        release_channel: ReleaseChannel,
-        version: Option<Version>,
+        _release_channel: ReleaseChannel,
+        _version: Option<Version>,
         asset: &str,
-        os: &str,
-        arch: &str,
+        _os: &str,
+        _arch: &str,
         cx: &mut AsyncApp,
     ) -> Result<ReleaseAsset> {
-        let client = this.read_with(cx, |this, _| this.client.clone());
-
-        let (system_id, metrics_id, is_staff) = if client.telemetry().metrics_enabled() {
-            (
-                client.telemetry().system_id(),
-                client.telemetry().metrics_id(),
-                client.telemetry().is_staff(),
-            )
-        } else {
-            (None, None, None)
-        };
-
-        let version = if let Some(mut version) = version {
-            version.pre = semver::Prerelease::EMPTY;
-            version.build = semver::BuildMetadata::EMPTY;
-            version.to_string()
-        } else {
-            "latest".to_string()
-        };
-        let http_client = client.http_client();
-
-        let path = format!("/releases/{}/{}/asset", release_channel.dev_name(), version,);
-        let url = http_client.build_zed_cloud_url_with_query(
-            &path,
-            AssetQuery {
-                os,
-                arch,
-                asset,
-                metrics_id: metrics_id.as_deref(),
-                system_id: system_id.as_deref(),
-                is_staff,
-            },
-        )?;
-
-        let mut response = http_client
-            .get(url.as_str(), Default::default(), true)
-            .await?;
-        let mut body = Vec::new();
-        response.body_mut().read_to_end(&mut body).await?;
-
         anyhow::ensure!(
-            response.status().is_success(),
-            "failed to fetch release: {:?}",
-            String::from_utf8_lossy(&body),
+            asset == "zed",
+            "Feather does not publish the {asset} download yet"
+        );
+        anyhow::ensure!(
+            cfg!(any(target_os = "windows", test)),
+            "Feather updates are only published for Windows"
         );
 
-        serde_json::from_slice(body.as_slice()).with_context(|| {
-            format!(
-                "error deserializing release {:?}",
-                String::from_utf8_lossy(&body),
-            )
+        let (http_client, installed_version) = this.read_with(cx, |this, _| {
+            (this.client.http_client(), this.current_version.clone())
+        });
+
+        let release =
+            feather_update::fetch_newer_release(&*http_client, &installed_version, ARCH).await?;
+        Ok(match release {
+            Some(release) => ReleaseAsset {
+                version: release.version.to_string(),
+                url: release.installer_url,
+            },
+            // Reporting the installed version makes the caller see "no newer version".
+            None => ReleaseAsset {
+                version: installed_version.to_string(),
+                url: String::new(),
+            },
         })
     }
 
@@ -924,7 +894,7 @@ impl AutoUpdater {
         let filename = match OS {
             "macos" => anyhow::Ok("Zed.dmg"),
             "linux" => Ok("zed.tar.gz"),
-            "windows" => Ok("Zed.exe"),
+            "windows" => Ok("FeatherCode.exe"),
             unsupported_os => anyhow::bail!("not supported: {unsupported_os}"),
         }?;
 
@@ -961,8 +931,7 @@ impl AutoUpdater {
         mut installed_version: Version,
         fetched_version: Version,
     ) -> Option<Version> {
-        // For non-nightly releases, ignore build and pre-release fields as they're not provided by our endpoints right now.
-        installed_version.pre = semver::Prerelease::EMPTY;
+        // Feather: pre-release tags (test builds) are real versions here, so only build metadata is ignored.
         installed_version.build = semver::BuildMetadata::EMPTY;
         (fetched_version > installed_version).then_some(fetched_version)
     }
@@ -1299,7 +1268,7 @@ async fn cleanup_stale_installer_dirs() {
 async fn cleanup_windows() -> Result<()> {
     let parent = std::env::current_exe()?
         .parent()
-        .context("No parent dir for Zed.exe")?
+        .context("No parent dir for feathercode.exe")?
         .to_owned();
 
     // keep in sync with crates/auto_update_helper/src/updater.rs
@@ -1326,7 +1295,7 @@ async fn install_release_windows(downloaded_installer: &Path) -> Result<Option<P
     // deleting the old one, and launching the new binary.
     let helper_path = std::env::current_exe()?
         .parent()
-        .context("No parent dir for Zed.exe")?
+        .context("No parent dir for feathercode.exe")?
         .join("tools")
         .join("auto_update_helper.exe");
     Ok(Some(helper_path))
@@ -1419,14 +1388,14 @@ mod tests {
                 let release_available = release_available.load(atomic::Ordering::Relaxed);
                 let dmg_rx = dmg_rx.clone();
                 async move {
-                if req.uri().path() == "/releases/stable/latest/asset" {
+                if req.uri().path() == "/repos/Fly-onlyone/FeatherCode/releases" {
                     if release_available {
                         return Ok(Response::builder().status(200).body(
-                            r#"{"version":"0.100.1","url":"https://test.example/new-download"}"#.into()
+                            r#"[{"tag_name":"v0.100.1","draft":false,"prerelease":false,"assets":[{"name":"FeatherCode-Setup-0.100.1.exe","browser_download_url":"https://test.example/new-download"}]}]"#.into()
                         ).unwrap());
                     } else {
                         return Ok(Response::builder().status(200).body(
-                            r#"{"version":"0.100.0","url":"https://test.example/old-download"}"#.into()
+                            r#"[{"tag_name":"v0.100.0","draft":false,"prerelease":false,"assets":[{"name":"FeatherCode-Setup-0.100.0.exe","browser_download_url":"https://test.example/old-download"}]}]"#.into()
                         ).unwrap());
                     }
                 } else if req.uri().path() == "/new-download" {
