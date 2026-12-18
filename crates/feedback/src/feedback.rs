@@ -34,7 +34,11 @@ fn file_bug_report_url(specs: &SystemSpecs) -> String {
 
 fn email_zed_url(specs: &SystemSpecs) -> String {
     format!(
-        concat!("https://github.com/Fly-onlyone/FeatherCode/issues/new", "?", "body={}"),
+        concat!(
+            "https://github.com/Fly-onlyone/FeatherCode/issues/new",
+            "?",
+            "body={}"
+        ),
         email_body(specs)
     )
 }

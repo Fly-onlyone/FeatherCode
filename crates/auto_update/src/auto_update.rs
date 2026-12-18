@@ -347,10 +347,7 @@ pub fn release_notes_url(cx: &mut App) -> Option<String> {
     let url = match release_channel {
         ReleaseChannel::Stable | ReleaseChannel::Preview => feather_update::releases_page_url(),
         ReleaseChannel::Nightly | ReleaseChannel::Dev => {
-            format!(
-                "{}/commits/main/",
-                feather_update::repository_url()
-            )
+            format!("{}/commits/main/", feather_update::repository_url())
         }
     };
     Some(url)

@@ -233,12 +233,9 @@ mod tests {
     #[test]
     fn picks_newest_prerelease_and_skips_drafts_and_unusable_releases() -> Result<()> {
         let current_version = Version::parse("0.1.0")?;
-        let release = select_newer_release(
-            RELEASES_FIXTURE.as_bytes(),
-            &current_version,
-            "x86_64",
-        )?
-        .context("a newer release should be found")?;
+        let release =
+            select_newer_release(RELEASES_FIXTURE.as_bytes(), &current_version, "x86_64")?
+                .context("a newer release should be found")?;
 
         assert_eq!(release.version, Version::parse("0.2.0-test.2")?);
         assert_eq!(
@@ -255,12 +252,9 @@ mod tests {
     #[test]
     fn picks_the_installer_for_the_running_architecture() -> Result<()> {
         let current_version = Version::parse("0.1.0")?;
-        let release = select_newer_release(
-            RELEASES_FIXTURE.as_bytes(),
-            &current_version,
-            "aarch64",
-        )?
-        .context("a newer release should be found")?;
+        let release =
+            select_newer_release(RELEASES_FIXTURE.as_bytes(), &current_version, "aarch64")?
+                .context("a newer release should be found")?;
 
         assert_eq!(
             release.installer_name,
@@ -272,11 +266,8 @@ mod tests {
     #[test]
     fn returns_none_when_the_installed_version_is_the_newest() -> Result<()> {
         let current_version = Version::parse("0.2.0-test.2+abc123")?;
-        let release = select_newer_release(
-            RELEASES_FIXTURE.as_bytes(),
-            &current_version,
-            "x86_64",
-        )?;
+        let release =
+            select_newer_release(RELEASES_FIXTURE.as_bytes(), &current_version, "x86_64")?;
         assert_eq!(release, None);
         Ok(())
     }
