@@ -198,6 +198,7 @@ impl VsCodeSettings {
             debugger: None,
             diagnostics: None,
             editor: self.editor_settings_content(),
+            efficiency_mode: None,
             experimental: Default::default(),
             extension: ExtensionSettingsContent::default(),
             call_hierarchy: None,

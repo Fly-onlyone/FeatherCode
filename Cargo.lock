@@ -1403,6 +1403,7 @@ dependencies = [
  "clock",
  "ctor",
  "db",
+ "feather_update",
  "futures 0.3.34",
  "futures-lite 2.6.1",
  "gpui",
@@ -6285,6 +6286,32 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+
+[[package]]
+name = "feather_efficiency"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "log",
+ "settings",
+ "sysinfo 0.39.6",
+ "util",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "feather_update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures 0.3.34",
+ "http_client",
+ "log",
+ "semver",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "feature_flags"
@@ -23073,7 +23100,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.33.0"
+version = "0.1.0-pre.1"
 dependencies = [
  "acp_thread",
  "acp_tools",
@@ -23126,6 +23153,7 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
+ "feather_efficiency",
  "feature_flags",
  "feedback",
  "file_finder",
@@ -23217,6 +23245,7 @@ dependencies = [
  "telemetry",
  "telemetry_events",
  "tempfile",
+ "terminal",
  "terminal_view",
  "theme",
  "theme_extension",

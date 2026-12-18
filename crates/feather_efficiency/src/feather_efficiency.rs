@@ -78,16 +78,18 @@ pub fn init(work_snapshot: impl Fn(&App) -> WorkSnapshot + 'static, cx: &mut App
         );
         controller
             .subscriptions
-            .push(cx.observe_global::<SettingsStore>(|controller, cx| {
-                let settings = *EfficiencyModeSettings::get_global(cx);
-                controller.apply_settings(settings, cx);
-            }));
-        controller
-            .subscriptions
-            .push(cx.on_app_quit(|controller, _| {
+            .push(cx.observe_global::<SettingsStore>(
+                |controller: &mut EfficiencyController, cx: &mut Context<EfficiencyController>| {
+                    let settings = *EfficiencyModeSettings::get_global(cx);
+                    controller.apply_settings(settings, cx);
+                },
+            ));
+        controller.subscriptions.push(cx.on_app_quit(
+            |controller: &mut EfficiencyController, _| {
                 controller.stop();
                 async {}
-            }));
+            },
+        ));
         controller
     });
     let any_window_active = cx.active_window().is_some();
