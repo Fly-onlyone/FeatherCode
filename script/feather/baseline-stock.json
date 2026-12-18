@@ -1,0 +1,100 @@
+{
+  "label": "stock",
+  "exe": "D:\\FastIdea\\target\\feather-bench\\stock-bin\\zed.exe",
+  "exe_size_bytes": 378918912,
+  "date": "2026-12-18T07:50:43.0057128+07:00",
+  "machine": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700F",
+    "ram_total_gb": 15.8,
+    "free_ram_mb_at_start": 1762.0
+  },
+  "settings": {
+    "repetitions": 7,
+    "failed_runs": 0,
+    "settle_seconds": 10,
+    "keystrokes_per_run": 20,
+    "profile": "fresh per run, trust_all_worktrees, cursor_blink off, auto_update off"
+  },
+  "window_ready": "visible unowned Zed::Window of a process under the build folder, PrintWindow capture not uniform",
+  "foreground_ever_taken_by_build": false,
+  "startup_ms": {
+    "median": 604.0,
+    "min": 392.0,
+    "max": 3656.0,
+    "runs": [
+      1604.0,
+      413.0,
+      3656.0,
+      604.0,
+      944.0,
+      408.0,
+      392.0
+    ]
+  },
+  "idle_private_mb": {
+    "median": 149.0,
+    "min": 145.0,
+    "max": 167.0,
+    "runs": [
+      149.0,
+      145.0,
+      149.0,
+      150.0,
+      167.0,
+      146.0,
+      150.0
+    ]
+  },
+  "idle_working_set_mb": {
+    "median": 186.0,
+    "min": 183.0,
+    "max": 189.0,
+    "runs": [
+      186.0,
+      183.0,
+      183.0,
+      186.0,
+      189.0,
+      185.0,
+      187.0
+    ]
+  },
+  "process_count": {
+    "median": 1.0,
+    "min": 1.0,
+    "max": 1.0,
+    "runs": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "typing_latency_ms": {
+    "per_run_median": {
+      "median": 27.1,
+      "min": 26.9,
+      "max": 27.4,
+      "runs": [
+        27.4,
+        27.2,
+        27.2,
+        27.1,
+        26.9,
+        26.9,
+        27.0
+      ]
+    },
+    "all_keystrokes": {
+      "median": 27.0,
+      "min": 16.6,
+      "max": 49.5
+    },
+    "capture_period_ms": 13.7,
+    "misses": 0
+  },
+  "typing_note": null
+}

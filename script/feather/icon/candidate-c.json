@@ -1,0 +1,143 @@
+[
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "path",
+   "name": "VaneOutline",
+   "path": {
+    "subpaths": [
+     {
+      "closed": true,
+      "op": "combine",
+      "knots": [
+       {
+        "anchor": [
+         263.3,
+         756.7
+        ],
+        "in": [
+         263.3,
+         756.7
+        ],
+        "out": [
+         531.7,
+         760.6
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         800.0,
+         220.0
+        ],
+        "in": [
+         807.8,
+         523.3
+        ],
+        "out": [
+         800.0,
+         220.0
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         800.0,
+         220.0
+        ],
+        "in": [
+         800.0,
+         220.0
+        ],
+        "out": [
+         496.7,
+         212.2
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         263.3,
+         756.7
+        ],
+        "in": [
+         259.4,
+         488.3
+        ],
+        "out": [
+         263.3,
+         756.7
+        ],
+        "smooth": false
+       }
+      ]
+     }
+    ],
+    "fillRule": "nonzero"
+   },
+   "fill": null,
+   "stroke": {
+    "width": 80,
+    "color": "#009688",
+    "align": "center",
+    "cap": "round",
+    "join": "round"
+   }
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "path",
+   "name": "Shaft",
+   "path": {
+    "subpaths": [
+     {
+      "closed": false,
+      "op": "combine",
+      "knots": [
+       {
+        "anchor": [
+         714.5,
+         305.5
+        ],
+        "in": [
+         714.5,
+         305.5
+        ],
+        "out": [
+         714.5,
+         305.5
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         193.3,
+         826.7
+        ],
+        "in": [
+         193.3,
+         826.7
+        ],
+        "out": [
+         193.3,
+         826.7
+        ],
+        "smooth": false
+       }
+      ]
+     }
+    ]
+   },
+   "fill": null,
+   "stroke": {
+    "width": 80,
+    "color": "#009688",
+    "align": "center",
+    "cap": "round",
+    "join": "round"
+   }
+  }
+ }
+]

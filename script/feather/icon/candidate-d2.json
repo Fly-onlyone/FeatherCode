@@ -1,0 +1,532 @@
+[
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "rect": [
+    64,
+    64,
+    896,
+    896
+   ],
+   "radii": 197,
+   "name": "Tile",
+   "fill": {
+    "gradient": {
+     "stops": [
+      [
+       0,
+       "#37474F"
+      ],
+      [
+       1,
+       "#0F111A"
+      ]
+     ],
+     "angle": 270,
+     "style": "linear"
+    }
+   }
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Window",
+   "rect": [
+    120,
+    240,
+    720,
+    580
+   ],
+   "radii": 48,
+   "fill": "#2E3C43"
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "TitleStrip",
+   "rect": [
+    120,
+    240,
+    720,
+    80
+   ],
+   "radii": [
+    48,
+    48,
+    0,
+    0
+   ],
+   "fill": "#4A5B64"
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Gutter",
+   "rect": [
+    120,
+    320,
+    100,
+    500
+   ],
+   "radii": [
+    0,
+    0,
+    0,
+    48
+   ],
+   "fill": "#222D33"
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Line0",
+   "rect": [
+    250,
+    360,
+    260,
+    46
+   ],
+   "radii": 23,
+   "fill": [
+    0.7804,
+    0.5725,
+    0.9176,
+    0.5882
+   ]
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Line1",
+   "rect": [
+    306,
+    470,
+    380,
+    46
+   ],
+   "radii": 23,
+   "fill": [
+    0.5098,
+    0.6667,
+    1.0,
+    0.5882
+   ]
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Line2",
+   "rect": [
+    306,
+    580,
+    300,
+    46
+   ],
+   "radii": 23,
+   "fill": [
+    0.7647,
+    0.9098,
+    0.5529,
+    0.5882
+   ]
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Line3",
+   "rect": [
+    362,
+    690,
+    420,
+    46
+   ],
+   "radii": 23,
+   "fill": [
+    0.9686,
+    0.549,
+    0.4235,
+    0.5882
+   ]
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "roundedRect",
+   "name": "Line4",
+   "rect": [
+    250,
+    800,
+    240,
+    46
+   ],
+   "radii": 23,
+   "fill": [
+    0.3294,
+    0.4314,
+    0.4784,
+    0.5882
+   ]
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "path",
+   "name": "FeatherHalo",
+   "path": {
+    "subpaths": [
+     {
+      "closed": true,
+      "op": "combine",
+      "knots": [
+       {
+        "anchor": [
+         276.7,
+         763.3
+        ],
+        "in": [
+         276.7,
+         763.3
+        ],
+        "out": [
+         557.2,
+         767.4
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         837.7,
+         202.3
+        ],
+        "in": [
+         845.9,
+         519.4
+        ],
+        "out": [
+         837.7,
+         202.3
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         837.7,
+         202.3
+        ],
+        "in": [
+         837.7,
+         202.3
+        ],
+        "out": [
+         520.6,
+         194.1
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         276.7,
+         763.3
+        ],
+        "in": [
+         272.6,
+         482.8
+        ],
+        "out": [
+         276.7,
+         763.3
+        ],
+        "smooth": false
+       }
+      ]
+     }
+    ],
+    "fillRule": "nonzero"
+   },
+   "fill": "#0F111A",
+   "stroke": {
+    "width": 15,
+    "color": "#0F111A",
+    "opacity": 90,
+    "align": "outside",
+    "join": "round"
+   }
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "path",
+   "name": "Vane",
+   "path": {
+    "subpaths": [
+     {
+      "closed": true,
+      "op": "combine",
+      "knots": [
+       {
+        "anchor": [
+         276.7,
+         763.3
+        ],
+        "in": [
+         276.7,
+         763.3
+        ],
+        "out": [
+         557.2,
+         767.4
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         837.7,
+         202.3
+        ],
+        "in": [
+         845.9,
+         519.4
+        ],
+        "out": [
+         837.7,
+         202.3
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         837.7,
+         202.3
+        ],
+        "in": [
+         837.7,
+         202.3
+        ],
+        "out": [
+         520.6,
+         194.1
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         276.7,
+         763.3
+        ],
+        "in": [
+         272.6,
+         482.8
+        ],
+        "out": [
+         276.7,
+         763.3
+        ],
+        "smooth": false
+       }
+      ]
+     },
+     {
+      "closed": true,
+      "op": "subtract",
+      "knots": [
+       {
+        "anchor": [
+         927.2,
+         600.7
+        ],
+        "in": [
+         927.2,
+         600.7
+        ],
+        "out": [
+         927.2,
+         600.7
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         627.9,
+         529.2
+        ],
+        "in": [
+         627.9,
+         529.2
+        ],
+        "out": [
+         627.9,
+         529.2
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         707.6,
+         820.3
+        ],
+        "in": [
+         707.6,
+         820.3
+        ],
+        "out": [
+         707.6,
+         820.3
+        ],
+        "smooth": false
+       }
+      ]
+     },
+     {
+      "closed": true,
+      "op": "subtract",
+      "knots": [
+       {
+        "anchor": [
+         292.9,
+         259.2
+        ],
+        "in": [
+         292.9,
+         259.2
+        ],
+        "out": [
+         292.9,
+         259.2
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         374.2,
+         535.7
+        ],
+        "in": [
+         374.2,
+         535.7
+        ],
+        "out": [
+         374.2,
+         535.7
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         97.8,
+         454.3
+        ],
+        "in": [
+         97.8,
+         454.3
+        ],
+        "out": [
+         97.8,
+         454.3
+        ],
+        "smooth": false
+       }
+      ]
+     }
+    ],
+    "fillRule": "nonzero"
+   },
+   "fill": "#009688"
+  }
+ },
+ {
+  "cmd": "shape.create",
+  "params": {
+   "kind": "path",
+   "name": "Shaft",
+   "path": {
+    "subpaths": [
+     {
+      "closed": true,
+      "op": "combine",
+      "knots": [
+       {
+        "anchor": [
+         797.1,
+         210.4
+        ],
+        "in": [
+         797.1,
+         210.4
+        ],
+        "out": [
+         797.1,
+         210.4
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         829.6,
+         242.9
+        ],
+        "in": [
+         829.6,
+         242.9
+        ],
+        "out": [
+         829.6,
+         242.9
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         211.6,
+         877.2
+        ],
+        "in": [
+         211.6,
+         877.2
+        ],
+        "out": [
+         211.6,
+         877.2
+        ],
+        "smooth": false
+       },
+       {
+        "anchor": [
+         162.8,
+         828.4
+        ],
+        "in": [
+         162.8,
+         828.4
+        ],
+        "out": [
+         162.8,
+         828.4
+        ],
+        "smooth": false
+       }
+      ]
+     }
+    ]
+   },
+   "fill": "#80CBC4"
+  }
+ }
+]
