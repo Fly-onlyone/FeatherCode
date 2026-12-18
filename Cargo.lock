@@ -275,11 +275,11 @@ dependencies = [
  "futures 0.3.34",
  "git",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
  "handlebars 4.5.0",
  "heck 0.5.0",
  "html_to_markdown",
- "http_client",
  "http_proxy",
  "indoc",
  "itertools 0.14.0",
@@ -391,8 +391,8 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
- "http_client",
  "indoc",
  "language_model",
  "log",
@@ -496,10 +496,10 @@ dependencies = [
  "git",
  "git_ui_core",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
  "heapless",
  "html_to_markdown",
- "http_client",
  "idna",
  "image",
  "indoc",
@@ -802,7 +802,7 @@ dependencies = [
  "chrono",
  "collections",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "log",
  "schemars 1.0.4",
@@ -1407,7 +1407,7 @@ dependencies = [
  "futures 0.3.34",
  "futures-lite 2.6.1",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "log",
  "parking_lot",
  "paths",
@@ -2057,7 +2057,7 @@ version = "0.1.0"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
- "http_client",
+ "gpui_http_client",
 ]
 
 [[package]]
@@ -2177,7 +2177,7 @@ dependencies = [
  "aws-sdk-bedrockruntime",
  "aws-smithy-types",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "log",
  "schemars 1.0.4",
  "serde",
@@ -2190,17 +2190,6 @@ name = "beef"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
-
-[[package]]
-name = "bench_metrics"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "anyhow",
- "criterion",
- "libc",
- "perf-event2",
-]
 
 [[package]]
 name = "benchmarks"
@@ -2525,6 +2514,7 @@ dependencies = [
  "clock",
  "ctor",
  "gpui",
+ "gpui_sum_tree",
  "imara-diff",
  "language",
  "log",
@@ -2532,7 +2522,6 @@ dependencies = [
  "rand 0.9.4",
  "rope",
  "settings",
- "sum_tree",
  "text",
  "tracing",
  "unindent",
@@ -2914,7 +2903,7 @@ dependencies = [
  "collections",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language",
  "log",
  "postage",
@@ -3118,8 +3107,8 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
- "http_client",
  "http_client_tls",
  "log",
  "objc2-foundation 0.3.2",
@@ -3174,8 +3163,8 @@ dependencies = [
  "futures 0.3.34",
  "futures-lite 2.6.1",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
- "http_client",
  "http_client_tls",
  "parking_lot",
  "serde",
@@ -3256,7 +3245,7 @@ dependencies = [
  "edit_prediction_types",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "icons",
  "language",
  "language_model",
@@ -3306,9 +3295,9 @@ dependencies = [
  "git_hosting_providers",
  "git_ui",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
  "hex",
- "http_client",
  "indoc",
  "language",
  "language_model",
@@ -3659,7 +3648,7 @@ dependencies = [
  "futures 0.3.34",
  "futures-lite 2.6.1",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "log",
  "net",
  "oauth_callback_server",
@@ -3708,6 +3697,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_sum_tree",
  "icons",
  "indoc",
  "language",
@@ -3723,7 +3713,6 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
- "sum_tree",
  "theme",
  "theme_settings",
  "util",
@@ -3741,7 +3730,7 @@ dependencies = [
  "credentials_provider",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language_model",
  "log",
  "serde",
@@ -4182,7 +4171,7 @@ dependencies = [
  "chrono",
  "derive_more",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -4521,7 +4510,7 @@ dependencies = [
  "futures 0.3.34",
  "github_releases",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language",
  "log",
  "managed_resources",
@@ -4562,7 +4551,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language",
  "log",
  "managed_resources",
@@ -4856,7 +4845,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -4924,16 +4913,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derive_refineable"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "derive_setters"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4956,8 +4935,8 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "http 1.3.1",
- "http_client",
  "indoc",
  "log",
  "menu",
@@ -5366,9 +5345,9 @@ dependencies = [
  "futures 0.3.34",
  "gaoya",
  "gpui",
+ "gpui_http_client",
  "gpui_platform",
  "gpui_tokio",
- "http_client",
  "indoc",
  "language",
  "language_extension",
@@ -5521,6 +5500,7 @@ dependencies = [
  "fuzzy",
  "git",
  "gpui",
+ "gpui_sum_tree",
  "indoc",
  "itertools 0.14.0",
  "language",
@@ -5550,7 +5530,6 @@ dependencies = [
  "settings",
  "smallvec",
  "snippet",
- "sum_tree",
  "task",
  "telemetry",
  "text",
@@ -6057,8 +6036,8 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "heck 0.5.0",
- "http_client",
  "indoc",
  "language",
  "log",
@@ -6092,8 +6071,8 @@ dependencies = [
  "extension",
  "fs",
  "futures 0.3.34",
+ "gpui_http_client",
  "gpui_platform",
- "http_client",
  "language",
  "log",
  "reqwest_client",
@@ -6129,8 +6108,8 @@ dependencies = [
  "futures 0.3.34",
  "github_releases",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
- "http_client",
  "language",
  "language_extension",
  "log",
@@ -6191,7 +6170,7 @@ dependencies = [
  "fuzzy",
  "git",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language",
  "log",
  "markdown",
@@ -6306,7 +6285,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "log",
  "semver",
  "serde",
@@ -7092,7 +7071,8 @@ dependencies = [
  "file_content",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
+ "gpui_sum_tree",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -7105,7 +7085,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "smol",
- "sum_tree",
  "tempfile",
  "text",
  "thiserror 2.0.21",
@@ -7126,7 +7105,7 @@ dependencies = [
  "futures 0.3.34",
  "git",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "indoc",
  "itertools 0.14.0",
  "pretty_assertions",
@@ -7264,7 +7243,7 @@ dependencies = [
  "async-tar",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "log",
  "serde",
  "serde_json",
@@ -7429,7 +7408,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "log",
  "serde",
@@ -7453,15 +7432,15 @@ dependencies = [
 
 [[package]]
 name = "gpui"
-version = "0.2.2"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 dependencies = [
  "accesskit",
  "anyhow",
  "async-channel 2.5.0",
  "async-task",
  "backtrace",
- "bench_metrics",
  "bitflags 2.13.2",
  "criterion",
  "derive_more",
@@ -7470,12 +7449,16 @@ dependencies = [
  "futures 0.3.34",
  "futures-concurrency",
  "getrandom 0.3.4",
- "gpui_macros",
+ "gpui-macros",
+ "gpui_bench_metrics",
+ "gpui_http_client",
+ "gpui_refineable",
+ "gpui_scheduler",
  "gpui_shared_string",
+ "gpui_sum_tree",
  "gpui_util",
  "hdrhistogram",
  "heapless",
- "http_client",
  "icu_segmenter",
  "image",
  "inventory",
@@ -7496,10 +7479,8 @@ dependencies = [
  "proptest",
  "rand 0.9.4",
  "raw-window-handle",
- "refineable",
  "regex",
  "resvg",
- "scheduler",
  "schemars 1.0.4",
  "seahash",
  "serde",
@@ -7509,7 +7490,6 @@ dependencies = [
  "spin 0.10.0",
  "stacksafe",
  "strum 0.28.0",
- "sum_tree",
  "taffy",
  "thiserror 2.0.21",
  "tiny-skia-path",
@@ -7521,13 +7501,86 @@ dependencies = [
  "waker-fn",
  "web-time",
  "windows 0.62.2",
+ "windows-capture",
  "zed-scap",
 ]
 
 [[package]]
-name = "gpui_apple"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui-macros"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "162fc413a9240af4af03d54e03eb4d0f27854334243891dbcb53bf4a50662dfe"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "gpui_bench_metrics"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89df62468082126ca5285a4dfe8c4ede72be81cb344f64c78b2a8827d7273123"
+dependencies = [
+ "anyhow",
+ "criterion",
+ "libc",
+ "perf-event2",
+]
+
+[[package]]
+name = "gpui_derive_refineable"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0b133cb9d3240776386a31856e5d91c719bad71decc729a76a5ff71082aa902"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "gpui_http_client"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d2edae5a297bdf0a19a91d7d6ec370d85ae18cd966690c3aa004d5578b4c85b"
+dependencies = [
+ "anyhow",
+ "bytes 1.12.1",
+ "futures 0.3.34",
+ "http 1.3.1",
+ "http-body 1.0.1",
+ "log",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "url",
+]
+
+[[package]]
+name = "gpui_platform"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7efcdfacb024cdf0e542353fb81900d74208ccf616cae844d9e7442a106d42d1"
+dependencies = [
+ "anyhow",
+ "console_error_panic_hook",
+ "gpui",
+ "gpui_platform_ios",
+ "gpui_platform_linux",
+ "gpui_platform_macos",
+ "gpui_platform_web",
+ "gpui_platform_windows",
+ "gpui_renderer_wgpu",
+]
+
+[[package]]
+name = "gpui_platform_apple"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40c66e5c761edd470af0006b280667165bc660767e4baf1f426eed6315ee7c52"
 dependencies = [
  "anyhow",
  "async-task",
@@ -7557,38 +7610,23 @@ dependencies = [
  "objc2-security",
  "parking_lot",
  "pathfinder_geometry",
+ "serde_json",
  "smallvec",
  "thiserror 2.0.21",
  "zed-font-kit",
 ]
 
 [[package]]
-name = "gpui_d3d11"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "anyhow",
- "etagere",
- "find-msvc-tools",
- "gpui",
- "gpui_util",
- "image",
- "itertools 0.14.0",
- "log",
- "parking_lot",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "gpui_ios"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui_platform_ios"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68f752d40996a598e51779e512495de347f1e7320c496da2e203b7fc663e5bfd"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
  "futures 0.3.34",
  "gpui",
- "gpui_apple",
+ "gpui_platform_apple",
  "log",
  "objc2 0.6.3",
  "objc2-core-foundation",
@@ -7601,9 +7639,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui_linux"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui_platform_linux"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -7616,9 +7655,9 @@ dependencies = [
  "filedescriptor",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
+ "gpui_renderer_wgpu",
  "gpui_util",
- "gpui_wgpu",
- "http_client",
  "libc",
  "log",
  "notify-rust",
@@ -7644,9 +7683,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui_macos"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui_platform_macos"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -7660,7 +7700,8 @@ dependencies = [
  "foreign-types 0.5.0",
  "futures 0.3.34",
  "gpui",
- "gpui_apple",
+ "gpui_platform_apple",
+ "gpui_scheduler",
  "gpui_util",
  "image",
  "itertools 0.14.0",
@@ -7676,7 +7717,6 @@ dependencies = [
  "objc2-user-notifications",
  "parking_lot",
  "raw-window-handle",
- "scheduler",
  "semver",
  "serde_json",
  "smallvec",
@@ -7685,81 +7725,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui_macros"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "heck 0.5.0",
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "gpui_platform"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "anyhow",
- "console_error_panic_hook",
- "gpui",
- "gpui_ios",
- "gpui_linux",
- "gpui_macos",
- "gpui_web",
- "gpui_wgpu",
- "gpui_windows",
-]
-
-[[package]]
-name = "gpui_shared_string"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "schemars 1.0.4",
- "serde",
- "smol_str",
-]
-
-[[package]]
-name = "gpui_tokio"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gpui",
- "gpui_util",
- "tokio",
-]
-
-[[package]]
-name = "gpui_util"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "anyhow",
- "log",
- "rustc-hash 2.1.3",
- "which",
-]
-
-[[package]]
-name = "gpui_web"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui_platform_web"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d7d976cfb355527f06b3b5733649b0f0403dbf4187b8fb4c28bd2ce835cf5fa"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "console_error_panic_hook",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
+ "gpui_renderer_wgpu",
+ "gpui_scheduler",
  "gpui_util",
- "gpui_wgpu",
- "http_client",
  "js-sys",
  "log",
  "parking_lot",
  "raw-window-handle",
- "scheduler",
  "smallvec",
  "unicode-properties",
  "unicode-script",
@@ -7772,9 +7755,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui_wgpu"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui_platform_windows"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700"
+dependencies = [
+ "accesskit",
+ "accesskit_windows",
+ "anyhow",
+ "dunce",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_renderer_d3d11",
+ "gpui_scheduler",
+ "gpui_util",
+ "image",
+ "itertools 0.14.0",
+ "log",
+ "parking_lot",
+ "rand 0.9.4",
+ "raw-window-handle",
+ "smallvec",
+ "uuid",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-numerics 0.3.1",
+ "windows-registry 0.6.1",
+ "zed-scap",
+]
+
+[[package]]
+name = "gpui_refineable"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "924741e3deba138f55e8801224f068d6a9c9c5241f05b641d29e1a5589f9c40f"
+dependencies = [
+ "gpui_derive_refineable",
+]
+
+[[package]]
+name = "gpui_renderer_d3d11"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447"
+dependencies = [
+ "anyhow",
+ "etagere",
+ "find-msvc-tools",
+ "gpui",
+ "gpui_util",
+ "image",
+ "itertools 0.14.0",
+ "log",
+ "parking_lot",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "gpui_renderer_wgpu"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7800,32 +7841,61 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui_windows"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
+name = "gpui_scheduler"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "888a4074ecd3f9269c411edfa8b57a91cc2c3c10ea241c24d82dcf7ca06eb62d"
 dependencies = [
- "accesskit",
- "accesskit_windows",
- "anyhow",
- "dunce",
+ "async-task",
+ "backtrace",
+ "flume 0.12.0",
  "futures 0.3.34",
- "gpui",
- "gpui_d3d11",
- "gpui_util",
- "image",
- "itertools 0.14.0",
- "log",
  "parking_lot",
  "rand 0.9.4",
- "raw-window-handle",
- "scheduler",
- "smallvec",
- "uuid",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-numerics 0.3.1",
- "windows-registry 0.6.1",
- "zed-scap",
+ "web-time",
+]
+
+[[package]]
+name = "gpui_shared_string"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c978d41b4790e369ce7b8162a99d4a37eca58e289058caeef73f3d5fe1a2d4c"
+dependencies = [
+ "schemars 1.0.4",
+ "serde",
+ "smol_str",
+]
+
+[[package]]
+name = "gpui_sum_tree"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cdf681a11f7069d6824434fc2a8e58fb24b3f65e69a1ffdc74142536e70d986"
+dependencies = [
+ "heapless",
+ "rayon",
+]
+
+[[package]]
+name = "gpui_tokio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "gpui_util",
+ "tokio",
+]
+
+[[package]]
+name = "gpui_util"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a095d367b36e56d5923ca5fbae008dc35a9b59d18469e00b5847a1a1ca5d90aa"
+dependencies = [
+ "anyhow",
+ "log",
+ "rustc-hash 2.1.3",
+ "which",
 ]
 
 [[package]]
@@ -8369,24 +8439,6 @@ name = "http-range-header"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "add0ab9360ddbd88cfeb3bd9574a1d85cfdfa14db10b3e21d3700dbc4328758f"
-
-[[package]]
-name = "http_client"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "anyhow",
- "bytes 1.12.1",
- "futures 0.3.34",
- "http 1.3.1",
- "http-body 1.0.1",
- "log",
- "parking_lot",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "url",
-]
 
 [[package]]
 name = "http_client_tls"
@@ -9608,8 +9660,9 @@ dependencies = [
  "fuzzy_nucleo",
  "globset",
  "gpui",
+ "gpui_http_client",
+ "gpui_sum_tree",
  "grammars",
- "http_client",
  "imara-diff",
  "indoc",
  "itertools 0.14.0",
@@ -9630,7 +9683,6 @@ dependencies = [
  "smallvec",
  "streaming-iterator",
  "strsim",
- "sum_tree",
  "task",
  "text",
  "theme",
@@ -9801,8 +9853,8 @@ dependencies = [
  "futures 0.3.34",
  "google_ai",
  "gpui",
+ "gpui_http_client",
  "gpui_tokio",
- "http_client",
  "language_model",
  "language_models_cloud",
  "llama_cpp",
@@ -9843,7 +9895,7 @@ dependencies = [
  "futures 0.3.34",
  "google_ai",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language_model",
  "log",
  "open_ai",
@@ -9937,8 +9989,8 @@ dependencies = [
  "github_releases",
  "globset",
  "gpui",
+ "gpui_http_client",
  "grammars",
- "http_client",
  "indoc",
  "itertools 0.14.0",
  "json_schema_store",
@@ -10346,7 +10398,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "schemars 1.0.4",
  "serde",
@@ -10371,7 +10423,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "schemars 1.0.4",
  "serde",
@@ -10696,6 +10748,7 @@ dependencies = [
  "fs",
  "gpui",
  "gpui_platform",
+ "gpui_sum_tree",
  "html5ever 0.39.0",
  "image",
  "indoc",
@@ -10710,7 +10763,6 @@ dependencies = [
  "settings",
  "smallvec",
  "stacksafe",
- "sum_tree",
  "theme",
  "theme_settings",
  "ui",
@@ -11544,7 +11596,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -11599,6 +11651,7 @@ dependencies = [
  "ctor",
  "futures-lite 2.6.1",
  "gpui",
+ "gpui_sum_tree",
  "indoc",
  "itertools 0.14.0",
  "language",
@@ -11612,7 +11665,6 @@ dependencies = [
  "serde",
  "settings",
  "smallvec",
- "sum_tree",
  "text",
  "theme",
  "tracing",
@@ -11804,7 +11856,7 @@ dependencies = [
  "chrono",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "log",
  "managed_resources",
  "paths",
@@ -11864,8 +11916,8 @@ dependencies = [
  "component",
  "futures-lite 2.6.1",
  "gpui",
+ "gpui_sum_tree",
  "rpc",
- "sum_tree",
  "time",
  "ui",
  "util",
@@ -12576,7 +12628,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -12683,7 +12735,7 @@ dependencies = [
  "anyhow",
  "collections",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "log",
  "pretty_assertions",
@@ -12725,7 +12777,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures 0.3.34",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "open_ai",
  "schemars 1.0.4",
@@ -12744,8 +12796,8 @@ dependencies = [
  "credentials_provider",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "gpui_util",
- "http_client",
  "language_model",
  "log",
  "oauth_callback_server",
@@ -12767,7 +12819,7 @@ dependencies = [
  "anyhow",
  "futures 0.3.34",
  "google_ai",
- "http_client",
+ "gpui_http_client",
  "language_model_core",
  "log",
  "open_ai",
@@ -14487,7 +14539,8 @@ dependencies = [
  "github_releases",
  "globset",
  "gpui",
- "http_client",
+ "gpui_http_client",
+ "gpui_sum_tree",
  "image",
  "indexmap 2.14.2",
  "itertools 0.14.0",
@@ -14521,7 +14574,6 @@ dependencies = [
  "smol",
  "snippet",
  "snippet_provider",
- "sum_tree",
  "task",
  "tempfile",
  "terminal",
@@ -14553,8 +14605,8 @@ dependencies = [
  "client",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "gpui_platform",
- "http_client",
  "language",
  "managed_resources",
  "project",
@@ -15404,7 +15456,7 @@ dependencies = [
  "futures 0.3.34",
  "fuzzy_nucleo",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "indoc",
  "language",
  "log",
@@ -15495,14 +15547,6 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "serde_json",
-]
-
-[[package]]
-name = "refineable"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "derive_refineable",
 ]
 
 [[package]]
@@ -15646,9 +15690,9 @@ dependencies = [
  "git",
  "git_hosting_providers",
  "gpui",
+ "gpui_http_client",
  "gpui_platform",
  "gpui_tokio",
- "http_client",
  "image",
  "json_schema_store",
  "language",
@@ -15716,8 +15760,8 @@ dependencies = [
  "file_icons",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "html_to_markdown",
- "http_client",
  "image",
  "indoc",
  "jupyter-protocol",
@@ -15841,8 +15885,8 @@ dependencies = [
  "anyhow",
  "bytes 1.12.1",
  "futures 0.3.34",
+ "gpui_http_client",
  "gpui_util",
- "http_client",
  "http_client_tls",
  "log",
  "regex",
@@ -15949,12 +15993,12 @@ dependencies = [
  "criterion",
  "ctor",
  "gpui",
+ "gpui_sum_tree",
  "gpui_util",
  "heapless",
  "log",
  "rand 0.9.4",
  "rayon",
- "sum_tree",
  "tracing",
  "unicode-segmentation",
  "util",
@@ -16382,20 +16426,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "891d81b926048e76efe18581bf793546b4c0eaf8448d72be8de2bbee5fd166e1"
 dependencies = [
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "scheduler"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "async-task",
- "backtrace",
- "flume 0.12.0",
- "futures 0.3.34",
- "parking_lot",
- "rand 0.9.4",
- "web-time",
 ]
 
 [[package]]
@@ -17047,8 +17077,8 @@ dependencies = [
  "futures 0.3.34",
  "fuzzy",
  "gpui",
+ "gpui_http_client",
  "heck 0.5.0",
- "http_client",
  "http_proxy",
  "itertools 0.14.0",
  "language",
@@ -17216,7 +17246,7 @@ dependencies = [
  "git",
  "git_ui_core",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "itertools 0.14.0",
  "language",
  "language_model",
@@ -18013,15 +18043,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "sum_tree"
-version = "0.1.0"
-source = "git+https://github.com/zed-industries/gpui?rev=72729192efec27c9f1072f5fba3c272dc38ee2fa#72729192efec27c9f1072f5fba3c272dc38ee2fa"
-dependencies = [
- "heapless",
- "rayon",
-]
-
-[[package]]
 name = "sval"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18669,6 +18690,7 @@ dependencies = [
  "collections",
  "ctor",
  "gpui",
+ "gpui_sum_tree",
  "gpui_util",
  "log",
  "parking_lot",
@@ -18677,7 +18699,6 @@ dependencies = [
  "regex",
  "rope",
  "smallvec",
- "sum_tree",
  "util",
  "zlog",
 ]
@@ -18689,9 +18710,9 @@ dependencies = [
  "anyhow",
  "collections",
  "gpui",
+ "gpui_refineable",
  "palette",
  "parking_lot",
- "refineable",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -18764,10 +18785,10 @@ dependencies = [
  "anyhow",
  "collections",
  "gpui",
+ "gpui_refineable",
  "gpui_util",
  "log",
  "palette",
- "refineable",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -19813,7 +19834,7 @@ dependencies = [
  "component",
  "documented",
  "gpui",
- "gpui_macros",
+ "gpui-macros",
  "gpui_util",
  "icons",
  "itertools 0.14.0",
@@ -21051,7 +21072,7 @@ dependencies = [
  "cloud_llm_client",
  "futures 0.3.34",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "language_model",
  "serde_json",
  "web_search",
@@ -22544,7 +22565,7 @@ dependencies = [
  "futures-lite 2.6.1",
  "git",
  "gpui",
- "http_client",
+ "gpui_http_client",
  "itertools 0.14.0",
  "language",
  "log",
@@ -22600,6 +22621,7 @@ dependencies = [
  "fuzzy",
  "git",
  "gpui",
+ "gpui_sum_tree",
  "ignore",
  "language",
  "log",
@@ -22612,7 +22634,6 @@ dependencies = [
  "serde_json",
  "settings",
  "smallvec",
- "sum_tree",
  "text",
  "tracing",
  "util",
@@ -22697,8 +22718,8 @@ dependencies = [
  "credentials_provider",
  "futures 0.3.34",
  "gpui",
+ "gpui_http_client",
  "gpui_util",
- "http_client",
  "language_model",
  "log",
  "oauth_callback_server",
@@ -22740,22 +22761,6 @@ name = "xcursor"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bec9e4a500ca8864c5b47b8b482a73d62e4237670e5b5f1d6b9e3cae50f28f2b"
-
-[[package]]
-name = "xim-ctext"
-version = "0.3.0"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
-dependencies = [
- "encoding_rs",
-]
-
-[[package]]
-name = "xim-parser"
-version = "0.2.1"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
-dependencies = [
- "bitflags 2.13.2",
-]
 
 [[package]]
 name = "xkbcommon"
@@ -23165,10 +23170,10 @@ dependencies = [
  "git_ui_core",
  "go_to_line",
  "gpui",
+ "gpui_http_client",
  "gpui_platform",
  "gpui_tokio",
  "hang_telemetry",
- "http_client",
  "image",
  "image_viewer",
  "input_latency_ui",
@@ -23281,8 +23286,9 @@ dependencies = [
 
 [[package]]
 name = "zed-font-kit"
-version = "0.14.1-zed"
-source = "git+https://github.com/zed-industries/font-kit?rev=94b0f28166665e8fd2f53ff6d268a14955c82269#94b0f28166665e8fd2f53ff6d268a14955c82269"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45d338313a83b800bcf8a90080799024d0dcab5785127b2f2c28e5863c908c74"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",
@@ -23354,8 +23360,9 @@ dependencies = [
 
 [[package]]
 name = "zed-scap"
-version = "0.0.8-zed"
-source = "git+https://github.com/zed-industries/scap?rev=b5c86ec58dd4b6b7732bf6ac8be03d6b1f190a82#b5c86ec58dd4b6b7732bf6ac8be03d6b1f190a82"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29d5b3ed3a2a132c9a30899c847610a15495b79c819072e5bcf46df50cc4ffcd"
 dependencies = [
  "anyhow",
  "log",
@@ -23369,15 +23376,34 @@ dependencies = [
 
 [[package]]
 name = "zed-xim"
-version = "0.4.0-zed"
-source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3dc92e83160e7754e56e465c4859734da70b01b4f47f33339ada5fa2f27af0cf"
 dependencies = [
  "ahash",
  "hashbrown 0.14.5",
  "log",
  "x11rb",
- "xim-ctext",
- "xim-parser",
+ "zed-xim-ctext",
+ "zed-xim-parser",
+]
+
+[[package]]
+name = "zed-xim-ctext"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b072c7a07c47f1c1867d654ae92de34089343f8f59627c083a8e9313fdebeb93"
+dependencies = [
+ "encoding_rs",
+]
+
+[[package]]
+name = "zed-xim-parser"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b566e80ae6f9f91310138a094e57664ad37915c165f8bff497dbd30cb22539d"
+dependencies = [
+ "bitflags 2.13.2",
 ]
 
 [[package]]
