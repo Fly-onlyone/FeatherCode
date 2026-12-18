@@ -1,0 +1,131 @@
+name: Feather Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feather-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows_installer:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    env:
+      # Debug information is the biggest part of target/; the bundle script
+      # builds with --release and .cargo/bundle-config.toml sets no debug level.
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      # Without this Cargo strips by default when debug is off, and the bundle
+      # script's Compress-Archive step fails when no .pdb exists.
+      CARGO_PROFILE_RELEASE_STRIP: "none"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Enable long paths
+        shell: pwsh
+        run: git config --system core.longpaths true
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag against the crate version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $match = Select-String -Path crates/zed/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          $version = $match.Matches[0].Groups[1].Value
+          $tagVersion = $env:TAG_NAME -replace '^v', ''
+          if ($tagVersion -ne $version) {
+            throw "Tag $env:TAG_NAME does not match crates/zed/Cargo.toml version $version"
+          }
+
+      - name: Put the build output on the emptiest drive
+        shell: pwsh
+        run: |
+          function Show-FreeSpace {
+            Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } |
+              ForEach-Object { '{0}: {1:N1} GB free' -f $_.Name, ($_.Free / 1GB) }
+          }
+          Show-FreeSpace
+          $drive = Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } |
+            Sort-Object Free -Descending | Select-Object -First 1
+          $targetRoot = Join-Path "$($drive.Name):\" 'feather-target'
+          New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
+          # bundle-windows.ps1 reads ./target/<triple>/release and writes the installer to ./target,
+          # so it ignores CARGO_TARGET_DIR. A junction keeps those paths valid.
+          New-Item -ItemType Junction -Path (Join-Path $env:GITHUB_WORKSPACE 'target') -Target $targetRoot | Out-Null
+          "TARGET_ROOT=$targetRoot" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$targetRoot" >> $env:GITHUB_ENV
+          Write-Host "Build output: $targetRoot"
+
+      - name: Check build tools
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found after install' }
+          }
+          cmake --version
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -requires Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre -property installationPath
+          if ($LASTEXITCODE -ne 0) { throw 'vswhere failed' }
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          ./script/bundle-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Show free disk space
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } |
+            ForEach-Object { '{0}: {1:N1} GB free' -f $_.Name, ($_.Free / 1GB) }
+
+      - name: Locate the installer
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:TARGET_ROOT 'FeatherCode-x86_64.exe'
+          if (-not (Test-Path $installer)) { throw "Installer not found: $installer" }
+          "INSTALLER_PATH=$installer" >> $env:GITHUB_ENV
+
+      - name: Upload the installer as a workflow artifact
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FeatherCode-x86_64
+          path: ${{ env.INSTALLER_PATH }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish the pre-release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG_NAME -replace '^v', ''
+          gh release create $env:TAG_NAME $env:INSTALLER_PATH `
+            --repo $env:GITHUB_REPOSITORY `
+            --verify-tag `
+            --prerelease `
+            --title "Feather IDE $version (test build)" `
+            --notes 'Unannounced test build, not code signed.'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
