@@ -225,16 +225,27 @@ impl ReleaseChannel {
         }
     }
 
-    /// Returns the application ID that's used by Wayland as application ID
-    /// and WM_CLASS on X11.
-    /// This also has to match the bundle identifier for Zed on macOS.
+    /// Returns the platform-specific application ID for this release channel.
     pub fn app_id(&self) -> &'static str {
         // Feather: one application ID for every channel.
-        match self {
-            ReleaseChannel::Dev => "io.github.Fly-onlyone.FeatherCode",
-            ReleaseChannel::Nightly => "io.github.Fly-onlyone.FeatherCode",
-            ReleaseChannel::Preview => "io.github.Fly-onlyone.FeatherCode",
-            ReleaseChannel::Stable => "io.github.Fly-onlyone.FeatherCode",
+        if cfg!(target_os = "windows") {
+            // Must match the AppUserModelID on the Windows installer's shortcuts
+            // (`$appUserId` in `script/bundle-windows.ps1`).
+            match self {
+                ReleaseChannel::Dev
+                | ReleaseChannel::Nightly
+                | ReleaseChannel::Preview
+                | ReleaseChannel::Stable => "FeatherCode.Editor",
+            }
+        } else {
+            // Used as the Wayland application ID and X11 WM_CLASS.
+            // Must also match the macOS bundle identifier.
+            match self {
+                ReleaseChannel::Dev
+                | ReleaseChannel::Nightly
+                | ReleaseChannel::Preview
+                | ReleaseChannel::Stable => "io.github.Fly-onlyone.FeatherCode",
+            }
         }
     }
 
