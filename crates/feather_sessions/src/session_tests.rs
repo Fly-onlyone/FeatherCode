@@ -154,7 +154,22 @@ async fn test_a_session_opens_its_worktree_and_gives_the_task_to_the_agent(
     wait_for_git(&workspace, cx).await;
     let session = workspace
         .read_with(cx, |workspace, cx| open_session(workspace, cx))
-        .expect("the worktree belongs to a session");
+        .unwrap_or_else(|| {
+            let (roots, repositories) = workspace.read_with(cx, |workspace, cx| {
+                let folders = workspace
+                    .project()
+                    .read(cx)
+                    .repositories(cx)
+                    .values()
+                    .map(|repository| repository.read(cx).work_directory_abs_path.clone())
+                    .collect::<Vec<_>>();
+                (workspace.root_paths(cx), folders)
+            });
+            let worktrees = git(&app, &["worktree", "list"]);
+            panic!(
+                "no session for the project {roots:?} with the repositories {repositories:?}; Git has {worktrees}"
+            );
+        });
     assert_eq!(session.record.title, "Fix the login bug");
     assert_eq!(session.part.branch, "feather/fix-the-login-bug");
     assert_eq!(
