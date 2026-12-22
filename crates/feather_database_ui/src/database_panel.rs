@@ -1057,7 +1057,7 @@ impl DatabasePanel {
                         this.toggle(toggled.clone(), window, cx)
                     }),
                 )
-                .start_slot(
+                .start_slot::<Icon>(
                     row.icon
                         .map(|icon| Icon::new(icon).size(IconSize::Small).color(row.icon_color)),
                 )

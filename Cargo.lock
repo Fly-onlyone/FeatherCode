@@ -6536,6 +6536,7 @@ dependencies = [
  "menu",
  "paths",
  "project",
+ "recent_projects",
  "rusqlite",
  "serde",
  "serde_json",
