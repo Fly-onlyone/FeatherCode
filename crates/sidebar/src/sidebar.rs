@@ -137,6 +137,9 @@ struct SerializedSidebar {
     width_set_by_user: bool,
     #[serde(default)]
     active_view: SerializedSidebarView,
+    // Feather: a finished session stays unread after a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread_threads: Vec<ThreadId>,
 }
 
 #[derive(Debug, Default)]
@@ -366,7 +369,18 @@ struct TerminalEntry {
     workspace: ThreadEntryWorkspace,
     worktrees: Vec<ThreadItemWorktreeInfo>,
     has_notification: bool,
+    // Feather: whether the shell of the terminal still runs.
+    is_running: bool,
     highlight_positions: Vec<usize>,
+}
+
+impl TerminalEntry {
+    // Feather: upstream shows every terminal as completed.
+    fn state_and_time(&self) -> String {
+        let state = if self.is_running { "Running" } else { "Ended" };
+        let time = format_history_entry_timestamp(self.metadata.created_at);
+        format!("{state} · {time}")
+    }
 }
 
 impl ThreadEntry {
@@ -1644,6 +1658,9 @@ impl Sidebar {
 
         let groups = mw.project_groups(cx);
         let mut live_notified_terminal_ids: HashSet<TerminalId> = HashSet::new();
+        // Feather: what the panels still run, and the threads that can be unread.
+        let mut running_terminal_ids: HashSet<TerminalId> = HashSet::new();
+        let mut known_thread_ids: HashSet<agent_ui::ThreadId> = HashSet::new();
         for workspace in &workspaces {
             if let Some(agent_panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
                 live_notified_terminal_ids.extend(
@@ -1652,6 +1669,13 @@ impl Sidebar {
                         .terminals(cx)
                         .into_iter()
                         .filter_map(|terminal| terminal.has_notification.then_some(terminal.id)),
+                );
+                running_terminal_ids.extend(
+                    agent_panel
+                        .read(cx)
+                        .terminals(cx)
+                        .into_iter()
+                        .filter_map(|terminal| (!terminal.has_exited).then_some(terminal.id)),
                 );
             }
         }
@@ -1716,11 +1740,13 @@ impl Sidebar {
                         worktree_info_from_thread_paths(&metadata.worktree_paths, &branch_by_path);
                     let has_notification =
                         live_notified_terminal_ids.contains(&metadata.terminal_id);
+                    let is_running = running_terminal_ids.contains(&metadata.terminal_id);
                     TerminalEntry {
                         metadata,
                         workspace,
                         worktrees,
                         has_notification,
+                        is_running,
                         highlight_positions: Vec::new(),
                     }
                 };
@@ -2049,6 +2075,18 @@ impl Sidebar {
                 }
             }
 
+            // Feather: a collapsed project and a search hide threads without making them read.
+            known_thread_ids.extend(threads.iter().map(|thread| thread.metadata.thread_id));
+            if !should_load_threads {
+                let store = ThreadMetadataStore::global(cx).read(cx);
+                known_thread_ids.extend(
+                    store
+                        .entries_for_main_worktree_path(group_key.path_list(), group_host)
+                        .chain(store.entries_for_path(group_key.path_list(), group_host))
+                        .map(|metadata| metadata.thread_id),
+                );
+            }
+
             let has_visible_rows = !threads.is_empty() || !terminals.is_empty();
             let has_stored_thread_rows = !should_load_threads && !has_visible_rows && {
                 let store = ThreadMetadataStore::global(cx).read(cx);
@@ -2208,7 +2246,10 @@ impl Sidebar {
             }
         }
 
-        notified_threads.retain(|id| current_thread_ids.contains(id));
+        // Feather: after a start the threads are not known until the store has loaded them.
+        if ThreadMetadataStore::global(cx).read(cx).is_loaded() {
+            notified_threads.retain(|id| known_thread_ids.contains(id));
+        }
 
         self.thread_last_accessed
             .retain(|id, _| current_thread_ids.contains(id));
@@ -2257,6 +2298,7 @@ impl Sidebar {
         regroup_unused_legacy_delta_project_groups(&multi_workspace, cx);
 
         let had_notifications = self.has_notifications(cx);
+        let previously_unread = self.contents.notified_threads.clone();
         let previous_shapes: Vec<EntryShape> =
             self.entry_shapes(multi_workspace.read(cx)).collect();
 
@@ -2268,6 +2310,11 @@ impl Sidebar {
         self.apply_list_state_diff(&previous_shapes, multi_workspace.read(cx));
 
         self.prefetch_worktree_default_branches(cx);
+
+        // Feather: "unread" survives a restart.
+        if previously_unread != self.contents.notified_threads {
+            self.serialize(cx);
+        }
 
         if had_notifications != self.has_notifications(cx) {
             multi_workspace.update(cx, |_, cx| {
@@ -2924,6 +2971,22 @@ impl Sidebar {
                         &open_workspaces,
                         cx,
                     );
+                    // Feather: a session has a worktree and a branch of its own.
+                    if let Some((base_workspace, _)) = base_workspaces.first().cloned() {
+                        let this = this.clone();
+                        menu = menu
+                            .separator()
+                            .entry("New Session…", None, move |window, cx| {
+                                this.update(cx, |sidebar, cx| {
+                                    sidebar.activate_workspace(&base_workspace, window, cx);
+                                })
+                                .log_err();
+                                window.dispatch_action(
+                                    Box::new(zed_actions::feather_sessions::NewSession),
+                                    cx,
+                                );
+                            });
+                    }
                     let mut has_creation_submenu = false;
                     for (base_workspace, is_named) in base_workspaces {
                         // Only offer worktree creation when the base project can
@@ -6216,8 +6279,7 @@ impl Sidebar {
                     }))
                 }
                 ListEntry::Terminal(terminal) => {
-                    let timestamp: SharedString =
-                        format_history_entry_timestamp(terminal.metadata.created_at).into();
+                    let timestamp: SharedString = terminal.state_and_time().into();
                     Some(ThreadSwitcherEntry::Terminal(ThreadSwitcherTerminalEntry {
                         metadata: terminal.metadata.clone(),
                         workspace: terminal.workspace.clone(),
@@ -6899,7 +6961,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = ElementId::from(format!("terminal-{}", terminal.metadata.terminal_id));
-        let timestamp = format_history_entry_timestamp(terminal.metadata.created_at);
+        let timestamp = terminal.state_and_time();
         let is_hovered = self.hovered_thread_index == Some(ix);
         let color = cx.theme().colors();
         let sidebar_bg = color.panel_background;
@@ -8280,6 +8342,7 @@ impl WorkspaceSidebar for Sidebar {
                 SidebarView::ThreadList => SerializedSidebarView::ThreadList,
                 SidebarView::Archive(_) => SerializedSidebarView::History,
             },
+            unread_threads: self.contents.notified_threads.iter().copied().collect(),
         };
         serde_json::to_string(&serialized).ok()
     }
@@ -8299,6 +8362,10 @@ impl WorkspaceSidebar for Sidebar {
                 self.width = px(width).clamp(THREADS_LIST_MIN_WIDTH, THREADS_LIST_MAX_WIDTH);
                 self.width_set_by_user = true;
             }
+            self.contents
+                .notified_threads
+                .extend(serialized.unread_threads);
+            self.schedule_update_entries(false, cx);
             if serialized.active_view == SerializedSidebarView::History {
                 cx.defer_in(window, |this, window, cx| {
                     this.show_archive(window, cx);

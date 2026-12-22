@@ -46,6 +46,8 @@ urlencoding.workspace = true
 vte.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
+# Feather: the types of the pseudoterminal trait that alacritty_terminal does not re-export.
+polling.workspace = true
 # Feather: what is copied here goes into the clipboard history.
 zed_actions.workspace = true
 

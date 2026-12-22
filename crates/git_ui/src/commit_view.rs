@@ -352,7 +352,8 @@ impl CommitView {
             editor.rhs_editor().update(cx, |editor, cx| {
                 editor.set_show_bookmarks(false, cx);
                 editor.set_show_breakpoints(false, cx);
-                editor.set_show_diff_review_button(true, cx);
+                // Feather: this view has no button that sends the comments.
+                editor.set_show_diff_review_button(false, cx);
             });
 
             editor
@@ -1497,7 +1498,7 @@ impl Item for CommitView {
                     editor.rhs_editor().update(cx, |editor, cx| {
                         editor.set_show_bookmarks(false, cx);
                         editor.set_show_breakpoints(false, cx);
-                        editor.set_show_diff_review_button(true, cx);
+                        editor.set_show_diff_review_button(false, cx);
                         editor.register_addon(CommitDiffAddon {
                             file_statuses,
                             commit_view,

@@ -49335,8 +49335,9 @@ fn test_orphaned_comments_are_cleaned_up(cx: &mut TestAppContext) {
     editor
         .update(cx, |editor, _window, cx| {
             editor.cleanup_orphaned_review_comments(cx);
-            // Comment should be removed because its anchor is invalid
-            assert_eq!(editor.total_review_comment_count(), 0);
+            // Feather: the comment has no place in the text any more, but it is kept and is sent.
+            assert!(editor.stored_review_comments.is_empty());
+            assert_eq!(editor.total_review_comment_count(), 1);
         })
         .unwrap();
 }
@@ -49379,9 +49380,9 @@ fn test_orphaned_comments_cleanup_called_on_buffer_edit(cx: &mut TestAppContext)
     // Verify cleanup happened automatically (not manually triggered)
     editor
         .update(cx, |editor, _window, _cx| {
-            // Comment should be removed because its anchor became invalid
-            // and cleanup was called automatically on buffer edit
-            assert_eq!(editor.total_review_comment_count(), 0);
+            // Feather: the comment has no place in the text any more, but it is kept and is sent.
+            assert!(editor.stored_review_comments.is_empty());
+            assert_eq!(editor.total_review_comment_count(), 1);
         })
         .unwrap();
 }

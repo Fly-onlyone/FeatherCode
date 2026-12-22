@@ -528,6 +528,8 @@ pub struct SplittableEditor {
     searched_side: Option<SplitSide>,
     /// The preferred diff style.
     diff_view_style: DiffViewStyle,
+    // Feather: a change of the setting leaves this view as it is.
+    keeps_diff_view_style: bool,
     /// True when the current width is below the minimum threshold for split
     /// mode, regardless of the current diff view style setting.
     too_narrow_for_split: bool,
@@ -560,6 +562,15 @@ impl SplittableEditor {
             lhs.editor.update(cx, &f);
         }
         self.rhs_editor.update(cx, &f);
+    }
+
+    /// Feather: shows deleted lines between the others, whatever the setting says, until the user
+    /// switches this view. A review needs them there, because it takes comments on them.
+    pub fn keep_unified(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keeps_diff_view_style = true;
+        if self.diff_view_style == DiffViewStyle::Split {
+            self.toggle_split(&ToggleSplitDiff, window, cx);
+        }
     }
 
     pub fn diff_view_style(&self) -> DiffViewStyle {
@@ -646,7 +657,7 @@ impl SplittableEditor {
             }),
             cx.observe_global_in::<SettingsStore>(window, move |this, window, cx| {
                 let diff_view_style = EditorSettings::get_global(cx).diff_view_style;
-                if this.diff_view_style() != diff_view_style {
+                if this.diff_view_style() != diff_view_style && !this.keeps_diff_view_style {
                     this.toggle_split(&ToggleSplitDiff, window, cx);
                     cx.notify();
                 }
@@ -676,7 +687,10 @@ impl SplittableEditor {
                     .ok();
                 if style == DiffViewStyle::Split {
                     this.update(cx, |this, cx| {
-                        this.split(window, cx);
+                        // Feather: `keep_unified` may have changed the style by now.
+                        if this.diff_view_style == DiffViewStyle::Split {
+                            this.split(window, cx);
+                        }
                     })
                     .ok();
                 }
@@ -685,6 +699,7 @@ impl SplittableEditor {
         let split_state = cx.new(|cx| SplitEditorState::new(cx));
         Self {
             diff_view_style: style,
+            keeps_diff_view_style: false,
             rhs_editor,
             rhs_multibuffer,
             lhs: None,

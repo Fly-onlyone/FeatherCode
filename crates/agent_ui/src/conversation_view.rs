@@ -3669,10 +3669,10 @@ impl ConversationView {
             return false;
         };
 
-        let multi_workspace = multi_workspace.read(cx);
-        multi_workspace.sidebar_open() && multi_workspace.is_threads_list_view_active(cx)
-            || multi_workspace.workspace() == &workspace
-                && self.is_visible_in_agent_panel(&workspace, cx)
+        // Feather: only the thread itself counts. The list of threads, which may always be open,
+        // does not say what a thread needs.
+        multi_workspace.read(cx).workspace() == &workspace
+            && self.is_visible_in_agent_panel(&workspace, cx)
     }
 
     fn is_visible_in_agent_panel(&self, workspace: &Entity<Workspace>, cx: &Context<Self>) -> bool {
@@ -10560,7 +10560,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn test_no_notification_when_sidebar_open_but_different_thread_focused(
+    async fn test_notification_when_sidebar_open_but_different_thread_focused(
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
@@ -10639,9 +10639,11 @@ pub(crate) mod tests {
 
         cx.run_until_parked();
 
-        assert!(
-            cx.delivered_system_notifications().is_empty(),
-            "Expected no notification when the sidebar is open, even if focused on another thread"
+        // Feather: only the thread itself on screen holds a toast back.
+        assert_eq!(
+            cx.delivered_system_notifications().len(),
+            1,
+            "Expected a notification when the sidebar is open but the thread is not on screen"
         );
     }
 
@@ -10717,7 +10719,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn test_notification_dismissed_when_sidebar_opens(cx: &mut TestAppContext) {
+    async fn test_notification_stays_when_sidebar_opens(cx: &mut TestAppContext) {
         init_test(cx);
 
         let fs = FakeFs::new(cx.executor());
@@ -10793,8 +10795,8 @@ pub(crate) mod tests {
 
         assert_eq!(
             cx.delivered_system_notifications().len(),
-            0,
-            "Notification should auto-dismiss when the sidebar opens and makes the thread visible"
+            1,
+            "Notification should stay when the sidebar opens, because the thread is not on screen"
         );
     }
 

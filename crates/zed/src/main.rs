@@ -741,6 +741,7 @@ fn main() {
         feather_material::init(cx);
         feather_shell::init(cx);
         feather_search::init(cx);
+        feather_sessions::init(cx);
         feather_editor::init(cx);
         feather_run::init(cx);
         feather_sync::init(app_state.fs.clone(), cx);

@@ -1,5 +1,5 @@
 use crate::{
-    conflict_view,
+    conflict_view, feather_review,
     git_panel::{GitPanel, GitStatusEntry},
     git_panel_settings::GitPanelSettings,
 };
@@ -58,6 +58,7 @@ pub struct DiffMultibuffer {
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
     review_comment_count: usize,
+    review: feather_review::ReviewState,
     empty_label: SharedString,
     _task: Task<Result<()>>,
     _subscription: Subscription,
@@ -75,6 +76,7 @@ impl DiffMultibuffer {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let review_base = branch_diff.read(cx).diff_base().clone();
         let multibuffer = cx.new(|cx| {
             let mut multibuffer = MultiBuffer::new(multibuffer_capability);
             multibuffer.set_all_diff_hunks_expanded(cx);
@@ -90,9 +92,8 @@ impl DiffMultibuffer {
                 cx,
             );
             configure_editor(&mut diff_display_editor, cx);
-            diff_display_editor.rhs_editor().update(cx, |editor, cx| {
-                editor.set_show_diff_review_button(true, cx);
-            });
+            // Feather: only the views with a button that sends the comments take comments.
+            feather_review::configure_editor(&mut diff_display_editor, &review_base, window, cx);
             diff_display_editor
         });
         let editor_subscription = cx.subscribe_in(&editor, window, Self::handle_editor_event);
@@ -102,6 +103,7 @@ impl DiffMultibuffer {
             cx.subscribe(&primary_editor, |this, _editor, event: &EditorEvent, cx| {
                 if let EditorEvent::ReviewCommentsChanged { total_count } = event {
                     this.review_comment_count = *total_count;
+                    this.save_review_comments(cx);
                     cx.notify();
                 }
             });
@@ -170,6 +172,7 @@ impl DiffMultibuffer {
             buffer_subscriptions: Default::default(),
             pending_scroll: None,
             review_comment_count: 0,
+            review: feather_review::ReviewState::default(),
             empty_label: empty_label.into(),
             _task: task,
             _subscription: Subscription::join(
@@ -177,6 +180,11 @@ impl DiffMultibuffer {
                 Subscription::join(editor_subscription, review_comment_subscription),
             ),
         }
+    }
+
+    // Feather: the state of `feather_review`.
+    pub(crate) fn review_state(&mut self) -> &mut feather_review::ReviewState {
+        &mut self.review
     }
 
     pub(crate) fn diff_base<'a>(&'a self, cx: &'a App) -> &'a DiffBase {
@@ -596,6 +604,7 @@ impl DiffMultibuffer {
             window,
             cx,
         );
+        self.place_review_comments(window, cx);
     }
 
     #[instrument(skip(this, cx))]
@@ -701,7 +710,7 @@ impl DiffMultibuffer {
                 })?;
             }
         }
-        this.update(cx, |this, cx| {
+        this.update_in(cx, |this, window, cx| {
             if !buffers_to_fold.is_empty() {
                 this.editor.update(cx, |editor, cx| {
                     editor
@@ -713,6 +722,7 @@ impl DiffMultibuffer {
             // waits for the refresh that brings them.
             if !list_was_loading {
                 this.pending_scroll.take();
+                this.place_review_comments(window, cx);
             }
             cx.notify();
         })?;

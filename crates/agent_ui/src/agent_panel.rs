@@ -35,6 +35,10 @@ use zed_actions::{
     },
 };
 
+mod feather_sessions;
+
+pub use feather_sessions::{SessionConversation, TextDelivery};
+
 use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
 use crate::agent_connection_store::AgentConnectionStore;
@@ -213,7 +217,9 @@ fn terminal_program_to_report(
     program_to_report
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub struct TerminalId(uuid::Uuid);
 
 impl TerminalId {
@@ -247,6 +253,8 @@ pub struct AgentPanelTerminalInfo {
     pub title: SharedString,
     pub created_at: DateTime<Utc>,
     pub has_notification: bool,
+    /// Feather: the shell in the terminal ended.
+    pub has_exited: bool,
     pub custom_title: Option<SharedString>,
     pub working_directory: Option<PathBuf>,
 }
@@ -1072,6 +1080,9 @@ struct AgentTerminal {
     working_directory: Option<PathBuf>,
     created_at: DateTime<Utc>,
     has_notification: bool,
+    // Feather: for the session list and for the toasts.
+    has_exited: bool,
+    last_notification_at: Option<std::time::Instant>,
     search_bar: Option<Entity<BufferSearchBar>>,
     notification_tag: Option<NotificationTag>,
     notification_subscriptions: Vec<Subscription>,
@@ -1240,6 +1251,8 @@ pub struct AgentPanel {
     retained_threads: HashMap<ThreadId, Entity<ConversationView>>,
     terminals: HashMap<TerminalId, AgentTerminal>,
     pending_terminal_spawn: Option<TerminalId>,
+    // Feather: the task of a new session, until an agent in its terminal can take it.
+    pending_terminal_tasks: HashMap<TerminalId, String>,
     #[cfg(test)]
     test_terminal_spawn_gate: Option<futures::channel::oneshot::Receiver<()>>,
     new_thread_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1661,6 +1674,7 @@ impl AgentPanel {
             retained_threads: HashMap::default(),
             terminals: HashMap::default(),
             pending_terminal_spawn: None,
+            pending_terminal_tasks: HashMap::default(),
             #[cfg(test)]
             test_terminal_spawn_gate: None,
             new_thread_menu_handle: PopoverMenuHandle::default(),
@@ -2353,14 +2367,24 @@ impl AgentPanel {
         let terminal_subscription = cx.subscribe_in(
             &terminal_entity,
             window,
-            move |this, _terminal, event: &TerminalEvent, window, cx| match event {
+            move |this, terminal, event: &TerminalEvent, window, cx| match event {
                 TerminalEvent::TitleChanged
                 | TerminalEvent::Wakeup
                 | TerminalEvent::BreadcrumbsChanged => {
                     this.refresh_terminal_metadata(terminal_id, cx);
                     this.report_terminal_program(terminal_id, source, cx);
+                    this.terminal_progressed(terminal_id, terminal, cx);
                 }
-                TerminalEvent::Bell => this.mark_terminal_notification(terminal_id, window, cx),
+                TerminalEvent::Bell => {
+                    this.mark_terminal_notification(terminal_id, None, window, cx)
+                }
+                // Feather: agents say here what they need.
+                TerminalEvent::Notification(message) => this.mark_terminal_notification(
+                    terminal_id,
+                    Some(message.clone().into()),
+                    window,
+                    cx,
+                ),
                 TerminalEvent::CloseTerminal => {
                     this.request_close_terminal_from_terminal_event(terminal_id, cx);
                 }
@@ -2386,6 +2410,8 @@ impl AgentPanel {
             working_directory,
             created_at: created_at.unwrap_or_else(Utc::now),
             has_notification: false,
+            has_exited: false,
+            last_notification_at: None,
             search_bar: None,
             notification_tag: None,
             notification_subscriptions: Vec::new(),
@@ -2769,10 +2795,13 @@ impl AgentPanel {
     fn mark_terminal_notification(
         &mut self,
         terminal_id: TerminalId,
+        message: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_terminal_visible(terminal_id, window, cx) {
+        if self.active_terminal_visible(terminal_id, window, cx)
+            || self.repeats_notification(terminal_id, message.as_ref(), cx)
+        {
             return;
         }
         let newly_notified = {
@@ -2789,35 +2818,36 @@ impl AgentPanel {
         if newly_notified {
             cx.emit(AgentPanelEvent::EntryChanged);
             cx.notify();
-            #[cfg(feature = "audio")]
-            self.play_terminal_notification_sound(
-                self.terminal_status_visible(terminal_id, window, cx),
-                cx,
-            );
-            self.show_terminal_notification(terminal_id, window, cx);
         }
+        // Feather: a notification the user has not looked at does not hold back the next one.
+        #[cfg(feature = "audio")]
+        self.play_terminal_notification_sound(
+            self.terminal_status_visible(terminal_id, window, cx),
+            cx,
+        );
+        self.show_terminal_notification(terminal_id, message, window, cx);
     }
 
     fn show_terminal_notification(
         &mut self,
         terminal_id: TerminalId,
+        message: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(terminal) = self.terminals.get(&terminal_id) else {
             return;
         };
-        if terminal.notification_tag.is_some() {
-            return;
-        }
         let title = terminal.title(cx);
         if self.terminal_status_visible(terminal_id, window, cx) {
             return;
         }
         let settings = AgentSettings::get_global(cx);
         if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never {
+            // Feather: a newer toast replaces the one before, one per terminal at a time.
+            self.dismiss_terminal_notifications(terminal_id, cx);
             window.request_attention();
-            self.post_terminal_system_notification(terminal_id, &title, window, cx);
+            self.post_terminal_system_notification(terminal_id, &title, message, window, cx);
         }
     }
 
@@ -2825,6 +2855,7 @@ impl AgentPanel {
         &mut self,
         terminal_id: TerminalId,
         title: &SharedString,
+        message: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2848,7 +2879,7 @@ impl AgentPanel {
             cx,
             tag.clone(),
             title.clone(),
-            project_name.unwrap_or_default().into(),
+            self.terminal_notification_body(terminal_id, message, project_name),
             move |cx| {
                 if let Some(panel) = panel.upgrade() {
                     panel.update(cx, |panel, cx| {
@@ -2976,29 +3007,9 @@ impl AgentPanel {
             && matches!(self.visible_surface(), VisibleSurface::Terminal(_))
     }
 
+    // Feather: an open list of threads does not count, because it names no reason.
     fn terminal_status_visible(&self, terminal_id: TerminalId, window: &Window, cx: &App) -> bool {
-        if !window.is_window_active() {
-            return false;
-        }
-
-        if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
-            let multi_workspace = multi_workspace.read(cx);
-            if multi_workspace.sidebar_open() && multi_workspace.is_threads_list_view_active(cx) {
-                return true;
-            }
-
-            let Some(workspace) = self.workspace.upgrade() else {
-                return false;
-            };
-
-            return multi_workspace.workspace() == &workspace
-                && self.terminal_surface_visible(terminal_id)
-                && AgentPanel::is_visible(&workspace, cx);
-        }
-
-        self.workspace.upgrade().is_some_and(|workspace| {
-            self.terminal_surface_visible(terminal_id) && AgentPanel::is_visible(&workspace, cx)
-        })
+        self.active_terminal_visible(terminal_id, window, cx)
     }
 
     fn dismiss_terminal_notification_if_visible(
@@ -3464,6 +3475,7 @@ impl AgentPanel {
                 title: terminal.title(cx),
                 created_at: terminal.created_at,
                 has_notification: terminal.has_notification,
+                has_exited: terminal.has_exited,
                 custom_title: terminal.custom_title(cx),
                 working_directory: terminal.working_directory.clone(),
             })
@@ -5768,6 +5780,7 @@ impl AgentPanel {
             .is_some();
 
         let workspace = self.workspace.clone();
+        let is_session = self.is_session(cx);
 
         PopoverMenu::new("agent-options-menu")
             .trigger_with_tooltip(
@@ -5788,6 +5801,11 @@ impl AgentPanel {
                 move |window, cx| {
                     Some(ContextMenu::build(window, cx, |mut menu, _window, cx| {
                         menu = menu.context(menu_action_context.clone());
+
+                        // Feather: review the session's changes and bring them back.
+                        if is_session {
+                            menu = feather_sessions::session_menu(menu);
+                        }
 
                         if has_thread_messages {
                             menu = menu.header("Current Thread");
@@ -6013,6 +6031,12 @@ impl AgentPanel {
             Rc::new(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |menu, _window, cx| {
                     menu.context(focus_handle.clone())
+                        // Feather: a session has a worktree and a branch of its own.
+                        .action(
+                            "New Session…",
+                            Box::new(zed_actions::feather_sessions::NewSession),
+                        )
+                        .separator()
                         .item(
                             // Feather: the built-in agent's user-visible name.
                             ContextMenuEntry::new("Feather Agent")
@@ -11139,7 +11163,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_terminal_bell_marks_without_popup_when_sidebar_open(cx: &mut TestAppContext) {
+    async fn test_terminal_bell_notifies_when_sidebar_open(cx: &mut TestAppContext) {
         let (panel, mut cx) = setup_visible_panel(cx).await;
         let first_terminal_id = panel
             .update_in(&mut cx, |panel, window, cx| {
@@ -11180,7 +11204,8 @@ mod tests {
                 .expect("first terminal should remain in the panel");
             assert!(first_terminal.has_notification);
         });
-        assert!(cx.delivered_system_notifications().is_empty());
+        // Feather: the open list of threads does not hold the toast back.
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
     }
 
     #[gpui::test]
@@ -11232,7 +11257,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_terminal_notification_dismissed_when_sidebar_opens(cx: &mut TestAppContext) {
+    async fn test_terminal_notification_stays_when_sidebar_opens(cx: &mut TestAppContext) {
         let (panel, mut cx) = setup_visible_panel(cx).await;
         let first_terminal_id = panel
             .update_in(&mut cx, |panel, window, cx| {
@@ -11278,7 +11303,8 @@ mod tests {
                 .expect("first terminal should remain in the panel");
             assert!(first_terminal.has_notification);
         });
-        assert!(cx.delivered_system_notifications().is_empty());
+        // Feather: the list of threads does not say what the terminal needs.
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
     }
 
     #[gpui::test]

@@ -6481,6 +6481,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_sessions"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "agent_ui",
+ "anyhow",
+ "collections",
+ "editor",
+ "fs",
+ "git",
+ "git_ui",
+ "git_ui_core",
+ "globset",
+ "gpui",
+ "language_model",
+ "menu",
+ "notifications",
+ "project",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "ui",
+ "util",
+ "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_shell"
 version = "0.1.0"
 dependencies = [
@@ -19020,6 +19050,7 @@ dependencies = [
  "log",
  "parking_lot",
  "percent-encoding",
+ "polling",
  "rand 0.9.4",
  "regex",
  "release_channel",
@@ -23576,6 +23607,7 @@ dependencies = [
  "feather_material",
  "feather_run",
  "feather_search",
+ "feather_sessions",
  "feather_shell",
  "feather_sync",
  "feather_templates",

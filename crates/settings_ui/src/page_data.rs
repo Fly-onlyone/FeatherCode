@@ -9883,6 +9883,33 @@ fn ai_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            // Feather: sessions with a worktree of their own.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Files Copied Into Sessions",
+                description: "Ignored files, such as .env, that a new agent session gets a copy of in its worktree.",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("agent.session_copy_files"),
+                        pick: |settings_content| {
+                            settings_content
+                                .agent
+                                .as_ref()?
+                                .session_copy_files
+                                .as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content
+                                .agent
+                                .get_or_insert_default()
+                                .session_copy_files = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Expand Edit Card",
                 description: "Whether to have edit cards in the agent panel expanded, showing a Preview of the diff.",

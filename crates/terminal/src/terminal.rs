@@ -1,6 +1,7 @@
 mod mappings;
 
 mod alacritty;
+mod feather_sessions;
 mod pty_info;
 pub mod terminal_settings;
 
@@ -666,6 +667,8 @@ pub enum Event {
     OutputReplaced,
     CloseTerminal,
     Bell,
+    /// Feather: the program sent a notification (`OSC 9` or `OSC 777`).
+    Notification(String),
     Wakeup,
     BlinkChanged(bool),
     SelectionsChanged,
@@ -728,6 +731,7 @@ pub(crate) enum TerminalBackendEvent {
     CursorBlinkingChange,
     Wakeup,
     Bell,
+    Notification(String),
     Exit,
     ChildExit(ExitStatus),
 }
@@ -746,6 +750,7 @@ impl fmt::Debug for TerminalBackendEvent {
             Self::CursorBlinkingChange => f.write_str("CursorBlinkingChange"),
             Self::Wakeup => f.write_str("Wakeup"),
             Self::Bell => f.write_str("Bell"),
+            Self::Notification(message) => write!(f, "Notification({message})"),
             Self::Exit => f.write_str("Exit"),
             Self::ChildExit(status) => write!(f, "ChildExit({status})"),
         }
@@ -1686,6 +1691,9 @@ impl Terminal {
             }
             TerminalBackendEvent::Bell => {
                 cx.emit(Event::Bell);
+            }
+            TerminalBackendEvent::Notification(message) => {
+                cx.emit(Event::Notification(message));
             }
             TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
             TerminalBackendEvent::MouseCursorDirty => {

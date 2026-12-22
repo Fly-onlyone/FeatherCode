@@ -123,7 +123,7 @@ pub fn worktree_create_targets(
 /// Whether a worktree operation is creating a new one or switching to an
 /// existing one. Controls whether the source workspace's state (dock layout,
 /// open files, agent panel draft) is inherited by the destination.
-enum WorktreeOperation {
+pub(crate) enum WorktreeOperation {
     Create,
     Switch,
 }
@@ -1158,7 +1158,7 @@ async fn do_switch_worktree(
 /// Core workspace opening logic shared by both create and switch flows.
 /// Returns the newly opened workspace entity so callers can do post-open
 /// work (e.g., the `create_thread` agent tool spawns a thread inside it).
-async fn open_worktree_workspace(
+pub(crate) async fn open_worktree_workspace(
     all_paths: Vec<PathBuf>,
     path_remapping: Vec<(PathBuf, PathBuf)>,
     non_git_paths: Vec<PathBuf>,

@@ -1269,6 +1269,10 @@
     // agent panel. Set to 0 to unload every eligible idle thread when it is
     // no longer active.
     "max_idle_retained_threads": 5,
+    // Feather: ignored files that a new agent session gets a copy of in its worktree.
+    // A pattern without a slash is compared with the name of a file in any folder, a pattern
+    // with a slash with its path. Folders are not copied, and links are not followed.
+    "session_copy_files": [".env*"],
     // Settings for the sidebar holding the agent panel and the list of agent threads.
     "threads_sidebar": {
       // Where to position the Threads Sidebar. Can be 'left' or 'right'.

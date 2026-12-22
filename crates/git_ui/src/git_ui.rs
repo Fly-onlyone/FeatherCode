@@ -51,6 +51,7 @@ mod feather_fields_modal;
 mod feather_git_actions;
 pub mod feather_git_window;
 mod feather_log_filters;
+pub mod feather_review;
 pub mod git_graph;
 pub mod git_panel;
 mod git_panel_settings;

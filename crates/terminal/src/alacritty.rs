@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use std::os::fd::AsRawFd;
 use std::{borrow::Cow, io, ops::RangeInclusive, path::PathBuf, sync::Arc};
 
+mod feather_notifications;
 mod hyperlinks;
 
 use alacritty_terminal::{
@@ -226,17 +227,14 @@ pub(super) fn spawn_event_loop(
     pty: AlacrittyPty,
     drain_on_exit: bool,
 ) -> Result<PtySender> {
-    let event_loop = EventLoop::new(
-        term,
-        ZedListener {
-            sender: events_tx,
-            generation: 0,
-        },
-        pty,
-        drain_on_exit,
-        false,
-    )
-    .context("failed to create event loop")?;
+    let listener = ZedListener {
+        sender: events_tx,
+        generation: 0,
+    };
+    // Feather: the wrapper reports the notifications that the emulator drops.
+    let pty = feather_notifications::NotifyingPty::new(pty, listener.clone());
+    let event_loop = EventLoop::new(term, listener, pty, drain_on_exit, false)
+        .context("failed to create event loop")?;
     let pty_tx = event_loop.channel();
     let _io_thread = event_loop.spawn();
 

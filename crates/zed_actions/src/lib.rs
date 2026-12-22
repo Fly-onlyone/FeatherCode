@@ -246,6 +246,28 @@ pub mod feather_clipboard {
     }
 }
 
+// Feather: the crate `feather_sessions` handles these. They are here because the agent panel and
+// the list of threads, which that crate builds on, offer them too.
+pub mod feather_sessions {
+    use gpui::actions;
+
+    actions!(
+        feather_sessions,
+        [
+            /// Starts an agent session with a worktree and a branch of its own.
+            NewSession,
+            /// Shows what the session changed since it began.
+            ReviewSession,
+            /// Adds a review comment to the selected lines of a diff.
+            AddReviewComment,
+            /// Merges, squashes or applies the session's changes to the checkout it came from.
+            BringSessionBack,
+            /// Removes the session's worktree and, if wanted, its branch.
+            RemoveSession,
+        ]
+    );
+}
+
 pub mod editor {
     use gpui::actions;
     actions!(

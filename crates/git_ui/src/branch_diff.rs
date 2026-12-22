@@ -1,6 +1,7 @@
 use crate::{
     branch_picker,
     diff_multibuffer::DiffMultibuffer,
+    feather_review,
     git_panel::GitStatusEntry,
     project_diff::{
         self, CompareWithBranch, DeployBranchDiff, ProjectDiff, ReviewDiff,
@@ -471,7 +472,7 @@ impl Item for BranchDiff {
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         match self.diff_base(cx) {
-            DiffBase::Merge { base_ref } => format!("Changes since {}", base_ref).into(),
+            DiffBase::Merge { base_ref } => feather_review::branch_diff_title(base_ref),
             DiffBase::Head | DiffBase::Index | DiffBase::Staged => "Changes".into(),
         }
     }
@@ -768,7 +769,7 @@ impl Render for BranchDiffToolbar {
             return div();
         };
         let selected_base_ref = base_ref.clone();
-        let base_ref_label = format!("Base: {base_ref}");
+        let base_ref_label = feather_review::base_label(&base_ref);
         let repository = branch_diff.read(cx).repo(cx);
         let workspace = branch_diff.read(cx).workspace.clone();
         let project = branch_diff.read(cx).project.clone();
@@ -890,6 +891,17 @@ impl Render for BranchDiffToolbar {
                         })),
                 )
             })
+            // Feather: the lines of a comment may be gone, and its text still counts.
+            .children(feather_review::render_unplaced_comments(
+                branch_diff
+                    .read(cx)
+                    .diff
+                    .read(cx)
+                    .editor()
+                    .read(cx)
+                    .rhs_editor(),
+                cx,
+            ))
             .when(review_count > 0, |this| {
                 this.child(Divider::vertical()).child(
                     render_send_review_to_agent_button(review_count, &focus_handle).on_click(
@@ -897,6 +909,20 @@ impl Render for BranchDiffToolbar {
                             this.dispatch_action(&SendReviewToAgent, window, cx)
                         }),
                     ),
+                )
+            })
+            // Feather: the way from the review to the checkout the session came from.
+            .when(feather_review::is_commit(&base_ref), |this| {
+                this.child(Divider::vertical()).child(
+                    Button::new("bring-session-back", "Bring Back…").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.dispatch_action(
+                                &zed_actions::feather_sessions::BringSessionBack,
+                                window,
+                                cx,
+                            )
+                        },
+                    )),
                 )
             })
     }

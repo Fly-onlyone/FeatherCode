@@ -120,6 +120,7 @@ fn label_of_git_job(description: &str) -> Option<&'static str> {
         "stash_pop" | "stash_apply" => "Before Applying a Git Stash",
         "stash_entries" | "stash_staged" => "Before Git Stash",
         "pull" => "Before Git Pull",
+        "bring_session_back" => "Before Taking Over an Agent Session",
         "feather_merge" => "Before Git Merge",
         "feather_continue" => "Before Continuing a Git Operation",
         "feather_skip" => "Before Skipping a Commit",
@@ -159,6 +160,7 @@ mod tests {
             "feather_abort",
             "discard changes",
             "take shelved changes out",
+            "bring_session_back",
         ] {
             assert!(label_of_git_job(job).is_some(), "{job}");
         }

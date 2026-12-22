@@ -1314,6 +1314,9 @@ fn subscribe_for_terminal_events(
                     cx.emit(Event::Wakeup);
                 }
 
+                // Feather: the agent panel turns it into a toast.
+                Event::Notification(_) => {}
+
                 Event::BlinkChanged(blinking) => {
                     terminal_view.blinking_terminal_enabled = *blinking;
 

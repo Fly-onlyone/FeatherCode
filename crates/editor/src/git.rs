@@ -186,6 +186,10 @@ pub(super) struct StoredReviewComment {
     pub(super) range: Range<Anchor>,
     /// Whether this comment is currently being edited inline.
     pub(super) is_editing: bool,
+    /// Feather: the lines as they were when the comment was written.
+    pub(super) location: ReviewLocation,
+    /// Feather: whether an agent has the comment.
+    pub(super) is_sent: bool,
 }
 
 /// Represents an active diff review overlay that appears when clicking the "Add Review" button.
@@ -230,6 +234,8 @@ impl StoredReviewComment {
             comment,
             range: anchor_range,
             is_editing: false,
+            location: ReviewLocation::default(),
+            is_sent: false,
         }
     }
 }
@@ -568,6 +574,17 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_diff_review_overlay(display_range, true, window, cx);
+    }
+
+    // Feather: saved comments come back without taking the focus from what the user is doing.
+    pub(super) fn open_diff_review_overlay(
+        &mut self,
+        display_range: Range<DisplayRow>,
+        takes_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Range { start, end } = display_range.sorted();
 
         let buffer_snapshot = self.buffer.read(cx).snapshot(cx);
@@ -606,13 +623,17 @@ impl Editor {
             Self::hunk_keys_match(&overlay.hunk_key, &new_hunk_key, &buffer_snapshot)
         }) {
             // Just focus the existing overlay's prompt editor
-            let focus_handle = existing_overlay.prompt_editor.focus_handle(cx);
-            window.focus(&focus_handle, cx);
+            if takes_focus {
+                let focus_handle = existing_overlay.prompt_editor.focus_handle(cx);
+                window.focus(&focus_handle, cx);
+            }
             return;
         }
 
         // Dismiss overlays that have no comments for their hunks
-        self.dismiss_overlays_without_comments(cx);
+        if takes_focus {
+            self.dismiss_overlays_without_comments(cx);
+        }
 
         // Get the current user's avatar URI from the project's user_store
         let user_avatar_uri = self.project.as_ref().and_then(|project| {
@@ -641,7 +662,7 @@ impl Editor {
         // Register the Newline action on the prompt editor to submit the review
         let parent_editor = cx.entity().downgrade();
         let subscription = prompt_editor.update(cx, |prompt_editor, _cx| {
-            prompt_editor.register_action({
+            let on_newline = prompt_editor.register_action({
                 let parent_editor = parent_editor.clone();
                 move |_: &crate::actions::Newline, window, cx| {
                     if let Some(editor) = parent_editor.upgrade() {
@@ -650,7 +671,19 @@ impl Editor {
                         });
                     }
                 }
-            })
+            });
+            // Feather: Enter in a field with a single line means `menu::Confirm`.
+            let on_confirm = prompt_editor.register_action({
+                let parent_editor = parent_editor.clone();
+                move |_: &menu::Confirm, window, cx| {
+                    if let Some(editor) = parent_editor.upgrade() {
+                        editor.update(cx, |editor, cx| {
+                            editor.submit_diff_review_comment(window, cx);
+                        });
+                    }
+                }
+            });
+            Subscription::join(on_newline, on_confirm)
         });
 
         // Calculate initial height based on existing comments for this hunk
@@ -694,8 +727,10 @@ impl Editor {
         });
 
         // Focus the prompt editor
-        let focus_handle = prompt_editor.focus_handle(cx);
-        window.focus(&focus_handle, cx);
+        if takes_focus {
+            let focus_handle = prompt_editor.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        }
 
         cx.notify();
     }
@@ -755,10 +790,8 @@ impl Editor {
 
     /// Returns the total count of stored review comments across all hunks.
     pub(super) fn total_review_comment_count(&self) -> usize {
-        self.stored_review_comments
-            .iter()
-            .map(|(_, v)| v.len())
-            .sum()
+        // Feather: the count is what "Send Review to Agent" will send.
+        self.unsent_review_comment_count()
     }
 
     /// Adds a new review comment to a specific hunk.
@@ -772,9 +805,11 @@ impl Editor {
         let id = self.next_review_comment_id;
         self.next_review_comment_id += 1;
 
-        let stored_comment = StoredReviewComment::new(id, comment, anchor_range);
+        let mut stored_comment = StoredReviewComment::new(id, comment, anchor_range);
 
         let snapshot = self.buffer.read(cx).snapshot(cx);
+        stored_comment.location =
+            crate::feather_review::review_location(&snapshot, &stored_comment.range);
         let key_point = hunk_key.hunk_start_anchor.to_point(&snapshot);
 
         // Find existing entry for this hunk or add a new one
@@ -1194,6 +1229,8 @@ impl Editor {
             if let Some(comment) = comments.iter_mut().find(|c| c.id == id) {
                 comment.comment = new_comment;
                 comment.is_editing = false;
+                // Feather: the agent does not have the new text yet.
+                comment.is_sent = false;
                 cx.emit(EditorEvent::ReviewCommentsChanged {
                     total_count: self.total_review_comment_count(),
                 });
@@ -1227,6 +1264,8 @@ impl Editor {
     /// from accumulating.
     pub(super) fn cleanup_orphaned_review_comments(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
+        // Feather: a comment outlives a change of its lines.
+        self.keep_orphaned_review_comments(&snapshot, cx);
         let original_count = self.total_review_comment_count();
 
         // Remove comments with invalid hunk anchors
@@ -1340,7 +1379,7 @@ impl Editor {
 
                     // Register the Newline action to confirm the edit
                     let subscription = inline_editor.update(cx, |inline_editor, _cx| {
-                        inline_editor.register_action({
+                        let on_newline = inline_editor.register_action({
                             let parent_editor = parent_editor.clone();
                             move |_: &crate::actions::Newline, window, cx| {
                                 if let Some(editor) = parent_editor.upgrade() {
@@ -1349,7 +1388,19 @@ impl Editor {
                                     });
                                 }
                             }
-                        })
+                        });
+                        // Feather: see the prompt of a new comment.
+                        let on_confirm = inline_editor.register_action({
+                            let parent_editor = parent_editor.clone();
+                            move |_: &menu::Confirm, window, cx| {
+                                if let Some(editor) = parent_editor.upgrade() {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.confirm_edit_review_comment(comment_id, window, cx);
+                                    });
+                                }
+                            }
+                        });
+                        Subscription::join(on_newline, on_confirm)
                     });
 
                     // Store the subscription to keep the action handler alive
@@ -2403,7 +2454,7 @@ impl Editor {
 
     /// Dismisses overlays that have no comments stored for their hunks.
     /// Keeps overlays that have at least one comment.
-    fn dismiss_overlays_without_comments(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_overlays_without_comments(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
 
         // First, compute which overlays have comments (to avoid borrow issues with retain)
@@ -2432,7 +2483,7 @@ impl Editor {
 
     /// Refreshes the diff review overlay block to update its height and render function.
     /// Uses resize_blocks and replace_blocks to avoid visual flicker from remove+insert.
-    fn refresh_diff_review_overlay_height(
+    pub(super) fn refresh_diff_review_overlay_height(
         &mut self,
         hunk_key: &DiffHunkKey,
         _window: &mut Window,
@@ -2749,6 +2800,7 @@ impl Editor {
     ) -> impl IntoElement {
         let comment_id = comment.id;
         let is_editing = inline_editor.is_some();
+        let is_sent = comment.is_sent;
 
         h_flex()
             .w_full()
@@ -2837,8 +2889,8 @@ impl Editor {
                     )
                     .into_any_element()
             } else {
-                // Display mode: no action buttons for now (edit/delete not yet implemented)
-                gpui::Empty.into_any_element()
+                // Feather: upstream has the actions and no buttons for them.
+                crate::feather_review::render_comment_actions(comment_id, is_sent, action_icon_size)
             })
     }
 

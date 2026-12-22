@@ -118,6 +118,7 @@ feather_local_history.workspace = true
 feather_material.workspace = true
 feather_run.workspace = true
 feather_search.workspace = true
+feather_sessions.workspace = true
 feather_shell.workspace = true
 feather_sync.workspace = true
 feather_todo.workspace = true

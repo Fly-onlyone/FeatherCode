@@ -258,6 +258,12 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 5
     pub max_idle_retained_threads: Option<usize>,
+    /// Ignored files that a new agent session gets a copy of in its worktree, such as `.env`.
+    /// A pattern without a slash is compared with the name of a file in any folder, a pattern
+    /// with a slash with its path. Folders are not copied, and links are not followed.
+    ///
+    /// Default: [".env*"]
+    pub session_copy_files: Option<Vec<String>>,
     /// Settings for the threads sidebar.
     pub threads_sidebar: Option<ThreadsSidebarSettingsContent>,
     /// Default fixed width in pixels when the agent panel is docked to the left or right and

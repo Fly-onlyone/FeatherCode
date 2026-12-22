@@ -2130,6 +2130,7 @@ async fn test_restore_serialized_archive_view_does_not_panic(cx: &mut TestAppCon
         width: Some(400.0),
         width_set_by_user: true,
         active_view: SerializedSidebarView::History,
+        unread_threads: Vec::new(),
     })
     .expect("serialization should succeed");
 
@@ -18695,4 +18696,107 @@ fn updated_entries(sidebar: &Entity<Sidebar>, cx: &mut gpui::VisualTestContext) 
     sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
     cx.run_until_parked();
     visible_entries_as_strings(sidebar, cx)
+}
+
+// Feather: "unread" belongs to the thread, not to the rows on screen.
+#[gpui::test]
+async fn test_unread_survives_collapse_search_and_restart(cx: &mut TestAppContext) {
+    let project_a = init_test_project_with_agent_panel("/project-a", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
+    let (sidebar, panel_a) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+
+    let connection = StubAgentConnection::new();
+    open_thread_with_connection(&panel_a, connection.clone(), cx);
+    send_message(&panel_a, cx);
+    let session_id = active_session_id(&panel_a, cx);
+    save_test_thread_metadata(&session_id, &project_a, cx).await;
+
+    let fs = cx.update(|_, cx| <dyn fs::Fs>::global(cx));
+    let project_b = project::Project::test(fs, [], cx).await;
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.test_add_workspace(project_b, window, cx);
+    });
+    cx.run_until_parked();
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+
+    let unread = sidebar.read_with(cx, |sidebar, _| sidebar.contents.notified_threads.clone());
+    assert_eq!(unread.len(), 1);
+
+    let group_key = multi_workspace
+        .read_with(cx, |multi_workspace, _| {
+            multi_workspace.project_group_keys()
+        })
+        .into_iter()
+        .find(|key| !key.path_list().paths().is_empty())
+        .unwrap();
+    for expanded in [false, true] {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_group_expanded(&group_key, expanded, cx);
+            sidebar.update_entries(cx);
+        });
+        cx.run_until_parked();
+        sidebar.read_with(cx, |sidebar, _| {
+            assert_eq!(sidebar.contents.notified_threads, unread);
+        });
+    }
+    type_in_search(&sidebar, "matches nothing", cx);
+    sidebar.read_with(cx, |sidebar, _| {
+        assert_eq!(sidebar.contents.notified_threads, unread);
+    });
+
+    let state = sidebar
+        .read_with(cx, |sidebar, cx| sidebar.serialized_state(cx))
+        .unwrap();
+    let restarted =
+        cx.update(|window, cx| cx.new(|cx| Sidebar::new(multi_workspace.clone(), window, cx)));
+    restarted.update_in(cx, |sidebar, window, cx| {
+        sidebar.restore_serialized_state(&state, window, cx);
+    });
+    cx.run_until_parked();
+    restarted.read_with(cx, |sidebar, _| {
+        assert_eq!(sidebar.contents.notified_threads, unread);
+    });
+}
+
+// Feather: a terminal is running or ended, and nothing more is claimed.
+#[gpui::test]
+async fn test_terminals_show_whether_they_run(cx: &mut TestAppContext) {
+    let project = init_test_project_with_agent_panel("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let (sidebar, panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+    let running_id = panel
+        .update_in(cx, |panel, window, cx| {
+            panel.insert_test_terminal("Agent", true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let ended_id = TerminalId::test_new();
+    cx.update(|_, cx| {
+        TerminalThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            let mut metadata = store.entry(running_id).unwrap().clone();
+            metadata.terminal_id = ended_id;
+            store.save(metadata, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    sidebar.read_with(cx, |sidebar, _| {
+        let states = sidebar
+            .contents
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Terminal(terminal) => {
+                    Some((terminal.metadata.terminal_id, terminal.state_and_time()))
+                }
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>();
+        assert!(states[&running_id].starts_with("Running"));
+        assert!(states[&ended_id].starts_with("Ended"));
+    });
 }

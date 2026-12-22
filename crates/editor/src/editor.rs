@@ -29,6 +29,7 @@ mod feather_bracket_scope;
 // Feather: opens a component of `.idea/feather.xml`.
 mod feather_component;
 mod feather_indent_backgrounds;
+mod feather_review;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -116,6 +117,7 @@ pub use element::{
     file_status_label_color, render_breadcrumb_text,
 };
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
+pub use feather_review::{ReviewComment, ReviewLocation};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
@@ -1180,6 +1182,8 @@ pub struct Editor {
     /// Uses a Vec instead of HashMap because DiffHunkKey contains an Anchor
     /// which doesn't implement Hash/Eq in a way suitable for HashMap keys.
     stored_review_comments: Vec<(DiffHunkKey, Vec<StoredReviewComment>)>,
+    // Feather: comments whose lines are not in the diff at the moment.
+    unplaced_review_comments: Vec<ReviewComment>,
     /// Counter for generating unique comment IDs.
     next_review_comment_id: usize,
     hovered_diff_hunk_row: Option<DisplayRow>,
@@ -2552,6 +2556,7 @@ impl Editor {
             diff_review_drag_state: None,
             diff_review_overlays: Vec::new(),
             stored_review_comments: Vec::new(),
+            unplaced_review_comments: Vec::new(),
             next_review_comment_id: 0,
             hovered_diff_hunk_row: None,
             _subscriptions: (!is_minimap)
@@ -3614,8 +3619,8 @@ impl Editor {
             dismissed = true;
         }
         if !self.diff_review_overlays.is_empty() {
-            self.dismiss_all_diff_review_overlays(cx);
-            dismissed = true;
+            // Feather: a review comment stays on screen, an empty prompt closes.
+            dismissed |= self.leave_review_prompts(window, cx);
         }
 
         if self.mode.is_full() && self.has_active_diagnostic_group() {

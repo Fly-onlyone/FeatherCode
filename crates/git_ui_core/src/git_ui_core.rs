@@ -9,6 +9,8 @@ use workspace::Workspace;
 
 pub mod askpass_modal;
 pub mod created_worktrees;
+pub mod feather_session_records;
+pub mod feather_session_worktree;
 pub mod file_diff_view;
 pub mod notifications;
 pub mod worktree_labels;
