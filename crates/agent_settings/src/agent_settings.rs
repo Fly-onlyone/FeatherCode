@@ -1335,7 +1335,6 @@ mod tests {
                 Field::DefaultWidth => px(300.),
                 Field::Position | Field::AutoOpen => px(360.),
             };
-            let expected_auto_open = matches!(field, Field::AutoOpen);
             for rewritten in [reset_text, reset_after_set_text] {
                 SettingsStore::update_global(cx, |store, cx| {
                     let result = store.set_user_settings(&rewritten, cx);
@@ -1344,7 +1343,8 @@ mod tests {
                 let settings = AgentSettings::get_global(cx);
                 assert_eq!(settings.threads_sidebar.position, SidebarDockPosition::Left);
                 assert_eq!(settings.threads_sidebar.default_width, expected_width);
-                assert_eq!(settings.threads_sidebar.auto_open, expected_auto_open);
+                // Feather: off by default, so a reset ends where the settings already were.
+                assert!(!settings.threads_sidebar.auto_open);
             }
         }
     }
@@ -2028,7 +2028,9 @@ mod tests {
 
     #[gpui::test]
     fn test_get_layout(cx: &mut gpui::App) {
-        let store = SettingsStore::test(cx);
+        let mut store = SettingsStore::test(cx);
+        // Feather: this test is about the upstream layout, which is not the default here.
+        store.update_default_settings(cx, |settings| PanelLayout::AGENT.write_to(settings));
         cx.set_global(store);
         project::DisableAiSettings::register(cx);
         AgentSettings::register(cx);
@@ -2160,7 +2162,9 @@ mod tests {
         .unwrap();
 
         cx.update(|cx| {
-            let store = SettingsStore::test(cx);
+            let mut store = SettingsStore::test(cx);
+            // Feather: this test is about the upstream layout, which is not the default here.
+            store.update_default_settings(cx, |settings| PanelLayout::AGENT.write_to(settings));
             cx.set_global(store);
             project::DisableAiSettings::register(cx);
             AgentSettings::register(cx);
