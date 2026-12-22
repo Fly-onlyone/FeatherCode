@@ -2383,6 +2383,21 @@ pub fn load_default_keymap(cx: &mut App) {
         ));
     }
 
+    // Feather: the IntelliJ shortcuts missing from the upstream JetBrains keymap live in their own
+    // file, which has to load after that keymap to win over it. Its chords are the Windows and
+    // Linux ones, so macOS, whose JetBrains keymap is a different file, does not load it.
+    if base_keymap == BaseKeymap::JetBrains
+        && cfg!(not(target_os = "macos"))
+        && let Some(key_bindings) = KeymapFile::load_asset(
+            "keymaps/feather/jetbrains.json",
+            Some(KeybindSource::Base),
+            cx,
+        )
+        .log_err()
+    {
+        cx.bind_keys(filter_disabled_ai_bindings(key_bindings, cx));
+    }
+
     if VimModeSetting::get_global(cx).0 || vim_mode_setting::HelixModeSetting::get_global(cx).0 {
         cx.bind_keys(filter_disabled_ai_bindings(
             KeymapFile::load_asset(VIM_KEYMAP_PATH, Some(KeybindSource::Vim), cx).unwrap(),

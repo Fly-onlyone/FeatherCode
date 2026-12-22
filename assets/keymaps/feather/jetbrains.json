@@ -1,0 +1,64 @@
+// Feather: IntelliJ default shortcuts that the upstream JetBrains keymap lacks or leaves to the
+// default keymap. It is loaded right after that keymap whenever the base keymap is JetBrains, and
+// is kept apart from it so that upstream merges stay cheap.
+[
+  {
+    // No context: the default bindings for these chords have none either, so a binding with a
+    // context loses to them whenever a child of that context is focused.
+    "use_key_equivalents": true,
+    "unbind": {
+      "ctrl-q": "zed::Quit",
+    },
+    "bindings": {
+      "ctrl-alt-shift-s": "zed::OpenProjectSettings",
+    },
+  },
+  {
+    "context": "Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-/": "editor::ToggleBlockComments",
+      "shift-f10": "task::Rerun",
+      "alt-left": "pane::ActivatePreviousItem",
+      "alt-right": "pane::ActivateNextItem",
+      "ctrl-shift-up": "editor::MoveLineUp",
+      "ctrl-shift-down": "editor::MoveLineDown",
+    },
+  },
+  {
+    "context": "Editor && mode == full",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f11": "editor::ToggleBookmark",
+      "ctrl-f11": "editor::ToggleBookmarkWithLabel",
+    },
+  },
+  {
+    "context": "Workspace",
+    "use_key_equivalents": true,
+    "unbind": {
+      "ctrl-j": "workspace::ToggleBottomDock",
+    },
+    "bindings": {
+      "shift-f10": "task::Rerun",
+      "shift-f11": "editor::ViewBookmarks",
+      "ctrl-t": "git::Pull",
+      "alt-`": "git::Branch",
+      "alt-2": "project_bookmarks::Toggle",
+      "alt-3": "pane::DeploySearch",
+      "alt-4": "task::Spawn",
+      "alt-9": "git_graph::Open",
+    },
+  },
+  {
+    // The JetBrains keymap sets these to null in `Pane`, which hides the `Workspace` bindings above.
+    "context": "Pane",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-2": "project_bookmarks::Toggle",
+      "alt-3": "pane::DeploySearch",
+      "alt-4": "task::Spawn",
+      "alt-9": "git_graph::Open",
+    },
+  },
+]
