@@ -62,3 +62,8 @@ crates/docs_preprocessor/actions.json
 
 .local*
 .cache
+
+# Left in the root by script/bundle-windows.ps1
+/conpty/
+/inno/
+/*.nupkg
