@@ -366,6 +366,10 @@ go_to_line = { path = "crates/go_to_line" }
 google_ai = { path = "crates/google_ai" }
 # Feather: the released GPUI crates, so that gpui-mui and gpui-kinetic (which pin gpui 0.3.0) share one GPUI with the IDE.
 gpui = { version = "=0.3.0", default-features = false }
+# Feather: the Material components' motion, at the line they are built on.
+gpui-kinetic = "0.2.1"
+# Feather: pinned to a git revision because the release on crates.io (0.3.1) requires gpui-kit.
+gpui-mui = { git = "https://github.com/Fly-onlyone/gpui-mui", rev = "7b6252ff8131071a7201e09096b919be5576af10", default-features = false }
 gpui_macros = { package = "gpui-macros", version = "=0.3.0" }
 gpui_platform = { version = "=0.3.0", default-features = false }
 gpui_shared_string = { version = "=0.3.0" }

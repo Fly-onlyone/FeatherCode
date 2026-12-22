@@ -14,3 +14,13 @@ doctest = false
 
 [dependencies]
 gpui.workspace = true
+gpui-kinetic.workspace = true
+gpui-mui.workspace = true
+settings.workspace = true
+theme.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true

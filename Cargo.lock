@@ -6283,7 +6283,13 @@ dependencies = [
 name = "feather_material"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "gpui",
+ "gpui-kinetic",
+ "gpui-mui",
+ "settings",
+ "theme",
+ "theme_settings",
 ]
 
 [[package]]
@@ -7531,6 +7537,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-kinetic"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3500b0f4feaf1f58490ded5c18b47f6b4d49d0e75cacae670145740386fc7aa"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
 name = "gpui-macros"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7540,6 +7555,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "gpui-mui"
+version = "0.3.1"
+source = "git+https://github.com/Fly-onlyone/gpui-mui?rev=7b6252ff8131071a7201e09096b919be5576af10#7b6252ff8131071a7201e09096b919be5576af10"
+dependencies = [
+ "gpui",
+ "gpui-kinetic",
 ]
 
 [[package]]

@@ -344,7 +344,7 @@ fn main() {
         .unwrap();
 
     log::info!(
-        "========== starting Feather IDE version {}, sha {} ==========",
+        "========== starting Feather version {}, sha {} ==========",
         app_version,
         app_commit_sha
             .as_ref()
@@ -357,7 +357,8 @@ fn main() {
     check_for_conpty_dll();
 
     let app = build_application()
-        .with_assets(Assets)
+        // Feather: the Material components' icons are not among the IDE's assets.
+        .with_assets(feather_material::AssetsWithFallback(Assets))
         .with_restart_arguments(restart_arguments);
 
     let app_db = db::AppDatabase::new();
