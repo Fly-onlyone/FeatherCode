@@ -45,6 +45,13 @@ fn composite(top: Hsla, bottom: Hsla) -> Hsla {
     .into()
 }
 
+/// The fill of a surface that carries a status color, such as an alert or a selected segment.
+// Laid over the darkest or lightest background rather than over whatever is behind it: a tint over
+// an elevated surface would leave the text on it under 4.5:1.
+pub fn tonal_fill(tint: Hsla, cx: &App) -> Hsla {
+    cx.theme().colors().background.blend(tint)
+}
+
 /// The theme background that reads best on `fill`.
 pub fn color_on_fill(fill: Hsla, cx: &App) -> Hsla {
     let colors = cx.theme().colors();
@@ -79,7 +86,7 @@ pub fn focus_ring(cx: &App) -> BoxShadow {
 
 /// The corners and the shadow of a menu or a popover.
 pub fn popup_shape<E: Styled>(element: E) -> E {
-    element.rounded_md().shadow(tokens::elevation(8))
+    element.rounded_lg().shadow(tokens::elevation(8))
 }
 
 /// The box around a text field. The caller keeps its own padding and size, and the border has

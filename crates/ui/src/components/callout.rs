@@ -1,6 +1,6 @@
 use gpui::AnyElement;
 
-use crate::prelude::*;
+use crate::{prelude::*, tonal_fill};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalloutBorderPosition {
@@ -125,26 +125,27 @@ impl RenderOnce for Callout {
 
         let has_actions = self.actions_slot.is_some() || self.dismiss_action.is_some();
 
+        // Feather: each severity is a tonal fill of the theme's status color.
         let (icon, icon_color, bg_color) = match self.severity {
             Severity::Info => (
                 IconName::Info,
-                Color::Muted,
-                cx.theme().status().info_background.opacity(0.1),
+                Color::Info,
+                tonal_fill(cx.theme().status().info_background, cx),
             ),
             Severity::Success => (
                 IconName::Check,
                 Color::Success,
-                cx.theme().status().success.opacity(0.1),
+                tonal_fill(cx.theme().status().success_background, cx),
             ),
             Severity::Warning => (
                 IconName::Warning,
                 Color::Warning,
-                cx.theme().status().warning_background.opacity(0.2),
+                tonal_fill(cx.theme().status().warning_background, cx),
             ),
             Severity::Error => (
                 IconName::XCircle,
                 Color::Error,
-                cx.theme().status().error.opacity(0.08),
+                tonal_fill(cx.theme().status().error_background, cx),
             ),
         };
 

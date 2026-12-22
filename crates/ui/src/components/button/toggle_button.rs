@@ -2,7 +2,10 @@ use std::rc::Rc;
 
 use gpui::{AnyView, ClickEvent, relative};
 
-use crate::{ButtonLike, ButtonLikeRounding, TintColor, Tooltip, prelude::*};
+use crate::{
+    ButtonLike, ButtonLikeRounding, TintColor, Tooltip, hover_state_layer, prelude::*,
+    pressed_state_layer, tonal_fill,
+};
 
 /// The position of a [`ToggleButton`] within a group of buttons.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -299,6 +302,11 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
         };
         let button_height = custom_height.unwrap_or_else(|| button_size.rems());
 
+        // Feather: the selected segment keeps its tonal fill under the state layers.
+        let selected_fill = tonal_fill(cx.theme().status().info_background, cx);
+        let selected_hover = hover_state_layer(selected_fill, cx);
+        let selected_pressed = pressed_state_layer(selected_fill, cx);
+
         let entries =
             self.rows.into_iter().enumerate().map(|(row_index, row)| {
                 let group_name = self.group_name.clone();
@@ -330,10 +338,16 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
                         .when_some(self.tab_index, |this, tab_index| {
                             this.tab_index(tab_index + entry_index as isize)
                         })
-                        .when(entry_index == self.selected_index || selected, |this| {
-                            this.toggle_state(true)
-                                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        })
+                        .when(
+                            entry_index == self.selected_index || selected,
+                            |mut this| {
+                                this.background = Some(selected_fill);
+                                this.hover_background = Some(selected_hover);
+                                this.active_background = Some(selected_pressed);
+                                this.toggle_state(true)
+                                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                            },
+                        )
                         .when(self.style == ToggleButtonGroupStyle::Filled, |button| {
                             button.style(ButtonStyle::Filled)
                         })
@@ -391,7 +405,8 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
                     this.w_full()
                 }
             })
-            .rounded_md()
+            // Feather: the radius of the segments, so that their focus rings fit the outline.
+            .rounded_sm()
             .overflow_hidden()
             .map(|this| {
                 if is_transparent {

@@ -23,7 +23,8 @@ impl ProgressBar {
             id: id.into(),
             value,
             max_value,
-            bg_color: cx.theme().colors().background,
+            // Feather: the track of gpui-mui's linear progress.
+            bg_color: cx.theme().colors().text_muted.opacity(0.3),
             over_color: cx.theme().status().error,
             fg_color: cx.theme().status().info,
         }
@@ -64,26 +65,18 @@ impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let fill_width = (self.value / self.max_value).clamp(0.02, 1.0);
 
-        div()
-            .id(self.id.clone())
-            .w_full()
-            .h_2()
-            .p_0p5()
-            .rounded_full()
-            .bg(self.bg_color)
-            .shadow(vec![gpui::BoxShadow::new(
-                px(0.),
-                px(1.),
-                gpui::black().opacity(0.08),
-            )])
-            .child(
+        // Feather: Material's flat linear progress, a thin track that the bar fills. The outer
+        // box keeps the height that the component had.
+        div().id(self.id.clone()).w_full().h_2().py_0p5().child(
+            div().size_full().rounded_full().bg(self.bg_color).child(
                 div()
                     .h_full()
                     .rounded_full()
                     .when(self.value > self.max_value, |div| div.bg(self.over_color))
                     .when(self.value <= self.max_value, |div| div.bg(self.fg_color))
                     .w(relative(fill_width)),
-            )
+            ),
+        )
     }
 }
 

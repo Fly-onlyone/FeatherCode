@@ -1,20 +1,36 @@
-use gpui::{App, Styled, hsla};
+use gpui::{App, Styled, hsla, transparent_black};
+use gpui_mui::tokens;
 
-use crate::ElevationIndex;
 use crate::prelude::*;
+use crate::{ElevationIndex, popup_shape};
+
+// Feather: each level takes the corners and the shadow of its Material surface.
+fn surface_shape<E: Styled>(this: E, index: ElevationIndex) -> E {
+    match index {
+        ElevationIndex::ElevatedSurface => popup_shape(this),
+        ElevationIndex::ModalSurface => this.rounded_lg().shadow(tokens::elevation(24)),
+        _ => this.rounded_md().shadow(tokens::elevation(1)),
+    }
+}
 
 fn elevated<E: Styled>(this: E, cx: &App, index: ElevationIndex) -> E {
-    this.bg(cx.theme().colors().elevated_surface_background)
-        .rounded_lg()
+    // Feather: a dialog stands out by its color and its shadow. A lower level can lie on a
+    // surface of its own color, such as a submenu or a menu in a dialog, so it keeps a hairline.
+    // The dialog's border stays as a clear one, so that its size does not change.
+    let border_color = match index {
+        ElevationIndex::ModalSurface => transparent_black(),
+        _ => cx.theme().colors().border_variant,
+    };
+    let this = this
+        .bg(cx.theme().colors().elevated_surface_background)
         .border_1()
-        .border_color(cx.theme().colors().border_variant)
-        .shadow(index.shadow(cx))
+        .border_color(border_color);
+    surface_shape(this, index)
 }
 
 fn elevated_borderless<E: Styled>(this: E, cx: &mut App, index: ElevationIndex) -> E {
-    this.bg(cx.theme().colors().elevated_surface_background)
-        .rounded_lg()
-        .shadow(index.shadow(cx))
+    let this = this.bg(cx.theme().colors().elevated_surface_background);
+    surface_shape(this, index)
 }
 
 /// Extends [`gpui::Styled`] with Zed-specific styling methods.
@@ -81,6 +97,12 @@ pub trait StyledExt: Styled + Sized {
     /// Examples: Settings Modal, Channel Management, Wizards/Setup UI, Dialogs
     fn elevation_3(self, cx: &App) -> Self {
         elevated(self, cx, ElevationIndex::ModalSurface)
+    }
+
+    /// Feather: [`elevation_3`](Self::elevation_3) with the shadow of a Material snackbar, for a
+    /// toast, which lies lower than a dialog.
+    fn elevation_toast(self, cx: &App) -> Self {
+        self.elevation_3(cx).shadow(tokens::elevation(6))
     }
 
     /// See [`elevation_3`](Self::elevation_3).

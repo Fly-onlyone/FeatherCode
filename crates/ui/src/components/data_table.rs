@@ -7,8 +7,9 @@ use crate::{
     RESIZE_DIVIDER_WIDTH, RedistributableColumnsState, RegisterComponent, RenderOnce, ScrollAxes,
     ScrollableHandle, Scrollbars, SharedString, StatefulInteractiveElement, Styled, StyledExt as _,
     StyledTypography, TableResizeBehavior, Window, WithScrollbar, bind_redistributable_columns,
-    div, example_group_with_title, h_flex, px, redistribute_hidden_widths,
-    render_column_resize_divider, render_redistributable_columns_resize_handles, single_example,
+    div, example_group_with_title, h_flex, hover_state_layer, pressed_state_layer, px,
+    redistribute_hidden_widths, render_column_resize_divider,
+    render_redistributable_columns_resize_handles, single_example,
     table_row::{IntoTableRow as _, TableRow},
     v_flex,
 };
@@ -650,7 +651,12 @@ pub fn render_table_row(
         .size_full()
         .when_some(bg, |row, bg| row.bg(bg))
         .when(table_context.show_row_hover, |row| {
-            row.hover(|s| s.bg(cx.theme().colors().element_hover.opacity(0.6)))
+            // Feather: Material state layers over the row's own fill.
+            let resting_background = bg.unwrap_or_else(transparent_black);
+            let hover_background = hover_state_layer(resting_background, cx);
+            let pressed_background = pressed_state_layer(resting_background, cx);
+            row.hover(|s| s.bg(hover_background))
+                .active(|s| s.bg(pressed_background))
         });
 
     let pinned_cols = table_context.pinned_cols;

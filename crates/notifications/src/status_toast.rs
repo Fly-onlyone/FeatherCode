@@ -78,7 +78,8 @@ impl Render for StatusToast {
 
         h_flex()
             .id("status-toast")
-            .elevation_3(cx)
+            // Feather: a toast, not a dialog.
+            .elevation_toast(cx)
             .gap_2()
             .py_1p5()
             .pl_2p5()
@@ -91,7 +92,8 @@ impl Render for StatusToast {
             })
             .flex_none()
             .bg(cx.theme().colors().surface_background)
-            .shadow_lg()
+            // Feather: a hairline, because this toast has the color of the panels behind it.
+            .border_color(cx.theme().colors().border_variant)
             .when_some(self.icon.clone(), |this, icon| this.child(icon))
             .child(Label::new(self.text.clone()).color(Color::Default))
             .when_some(self.action.as_ref(), |this, action| {

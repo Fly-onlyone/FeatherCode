@@ -1,5 +1,5 @@
-use crate::prelude::*;
-use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled};
+use crate::{hover_state_layer, prelude::*};
+use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled, transparent_black};
 
 /// Chips provide a container for an informative label.
 ///
@@ -97,11 +97,13 @@ impl Chip {
 
 impl RenderOnce for Chip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Feather: a Material filled chip, a tonal fill with no outline. The layer keeps it
+        // apart from surfaces of the element color, and the clear border keeps the size.
         let bg_color = self
             .bg_color
-            .unwrap_or(cx.theme().colors().element_background);
+            .unwrap_or_else(|| hover_state_layer(cx.theme().colors().element_background, cx));
 
-        let border_color = self.border_color.unwrap_or(cx.theme().colors().border);
+        let border_color = self.border_color.unwrap_or_else(transparent_black);
 
         h_flex()
             .when_some(self.height, |this, h| this.h(h))

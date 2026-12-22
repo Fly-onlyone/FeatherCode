@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Role};
 
-use crate::{Disclosure, prelude::*};
+use crate::{Disclosure, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer};
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct TreeViewItem {
@@ -129,7 +129,17 @@ impl RenderOnce for TreeViewItem {
 
         let transparent_border = cx.theme().colors().border.opacity(0.);
         let selected_border = cx.theme().colors().border.opacity(0.4);
-        let focused_border = cx.theme().colors().border_focused;
+        // Feather: the same color as every other focus ring.
+        let focused_border = focus_ring_color(cx);
+        // Feather: Material state layers. A selected row keeps its fill under the pointer.
+        let (hover_background, pressed_background) = if self.selected {
+            (selected_bg, selected_bg)
+        } else {
+            (
+                hover_state_layer(gpui::transparent_black(), cx),
+                pressed_state_layer(gpui::transparent_black(), cx),
+            )
+        };
 
         let item_size = rems_from_px(28_f32);
         let indentation_line = h_flex()
@@ -178,7 +188,10 @@ impl RenderOnce for TreeViewItem {
                     .when(self.selected, |this| {
                         this.border_color(selected_border).bg(selected_bg)
                     })
-                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                    .hover(|s| s.bg(hover_background))
+                    .when(!self.disabled, |this| {
+                        this.active(|s| s.bg(pressed_background))
+                    })
                     .map(|this| {
                         let label = self.label;
 

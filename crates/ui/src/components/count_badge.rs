@@ -1,4 +1,4 @@
-use gpui::FontWeight;
+use gpui::{FontWeight, transparent_black};
 
 use crate::prelude::*;
 
@@ -28,7 +28,8 @@ impl RenderOnce for CountBadge {
             .theme()
             .colors()
             .editor_background
-            .blend(cx.theme().status().error.opacity(0.4));
+            // Feather: light enough a tone for the count to read at 4.5:1.
+            .blend(cx.theme().status().error.opacity(0.3));
 
         h_flex()
             .absolute()
@@ -40,10 +41,10 @@ impl RenderOnce for CountBadge {
             .rounded_full()
             .justify_center()
             .text_center()
+            // Feather: a flat Material badge with no outline. The clear border keeps the size.
             .border_1()
-            .border_color(cx.theme().colors().border)
+            .border_color(transparent_black())
             .bg(bg)
-            .shadow_sm()
             .child(
                 Label::new(label)
                     .size(LabelSize::Custom(rems_from_px(9_f32)))

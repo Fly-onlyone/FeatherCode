@@ -4,7 +4,7 @@ use component::{Component, ComponentScope, example_group_with_title, single_exam
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, Role, px};
 use smallvec::SmallVec;
 
-use crate::{Disclosure, hover_state_layer, prelude::*, pressed_state_layer};
+use crate::{Disclosure, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
@@ -64,8 +64,6 @@ pub struct ListItem {
     aria_keyshortcuts: Option<SharedString>,
     aria_checked: Option<bool>,
     aria_active_descendant: bool,
-    // Feather: set by menus, whose rows take Material state layers.
-    state_layers: bool,
 }
 
 impl ListItem {
@@ -102,7 +100,6 @@ impl ListItem {
             aria_keyshortcuts: None,
             aria_checked: None,
             aria_active_descendant: false,
-            state_layers: false,
         }
     }
 
@@ -159,12 +156,6 @@ impl ListItem {
 
     pub fn spacing(mut self, spacing: ListItemSpacing) -> Self {
         self.spacing = spacing;
-        self
-    }
-
-    // Feather: see the field.
-    pub(crate) fn state_layers(mut self) -> Self {
-        self.state_layers = true;
         self
     }
 
@@ -306,6 +297,19 @@ impl ParentElement for ListItem {
 
 impl RenderOnce for ListItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Feather: Material state layers also show on an elevated surface, where a theme's ghost
+        // hover can equal the surface. A selected row keeps its fill under the pointer, so that the
+        // selection stays visible and the text on it loses no contrast.
+        let (hover_background, pressed_background) = if self.selected {
+            let selected = cx.theme().colors().ghost_element_selected;
+            (selected, selected)
+        } else {
+            (
+                hover_state_layer(gpui::transparent_black(), cx),
+                pressed_state_layer(gpui::transparent_black(), cx),
+            )
+        };
+
         h_flex()
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
@@ -325,12 +329,13 @@ impl RenderOnce for ListItem {
                             DockSide::Right => this.border_r_2(),
                         })
                         .when(focused && !self.disabled, |this| {
-                            this.border_color(cx.theme().colors().border_focused)
+                            // Feather: the same color as every other focus ring.
+                            this.border_color(focus_ring_color(cx))
                         })
                 })
                 .when(self.selectable && !self.disabled, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-                        .active(|style| style.bg(cx.theme().colors().ghost_element_active))
+                    this.hover(|style| style.bg(hover_background))
+                        .active(|style| style.bg(pressed_background))
                         .when(self.outlined, |this| this.rounded_sm())
                         .when(self.selected, |this| {
                             this.bg(cx.theme().colors().ghost_element_selected)
@@ -379,28 +384,15 @@ impl RenderOnce for ListItem {
                     .when(self.inset, |this| {
                         this.when_some(self.focused, |this, focused| {
                             if focused && !self.disabled {
-                                this.border_1()
-                                    .border_color(cx.theme().colors().border_focused)
+                                // Feather: the same color as every other focus ring.
+                                this.border_1().border_color(focus_ring_color(cx))
                             } else {
                                 this.border_1()
                             }
                         })
                         .when(self.selectable && !self.disabled, |this| {
-                            // Feather: a menu row's state layer also shows on an elevated
-                            // surface, where a theme's ghost hover can equal the surface.
-                            let (hover, active) = if self.state_layers {
-                                (
-                                    hover_state_layer(gpui::transparent_black(), cx),
-                                    pressed_state_layer(gpui::transparent_black(), cx),
-                                )
-                            } else {
-                                (
-                                    cx.theme().colors().ghost_element_hover,
-                                    cx.theme().colors().ghost_element_active,
-                                )
-                            };
-                            this.hover(|style| style.bg(hover))
-                                .active(|style| style.bg(active))
+                            this.hover(|style| style.bg(hover_background))
+                                .active(|style| style.bg(pressed_background))
                                 .when(self.selected, |this| {
                                     this.bg(cx.theme().colors().ghost_element_selected)
                                 })

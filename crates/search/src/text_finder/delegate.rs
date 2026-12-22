@@ -45,8 +45,8 @@ use smol::future::yield_now;
 use text::Anchor;
 use theme_settings::ThemeSettings;
 use ui::{
-    Disclosure, Divider, FluentBuilder, ListItem, ListItemSpacing, Toggleable, Tooltip, prelude::*,
-    text_for_keystroke,
+    Disclosure, Divider, FluentBuilder, ListItem, ListItemSpacing, Toggleable, Tooltip,
+    hover_state_layer, prelude::*, pressed_state_layer, text_for_keystroke,
 };
 use util::ResultExt;
 use workspace::SplitDirection;
@@ -1143,6 +1143,8 @@ impl Delegate {
                         .px_1()
                         .child(
                             h_flex()
+                                // Feather: an id for the pressed state.
+                                .id(("text-finder-header", ix))
                                 .w_full()
                                 .min_w_0()
                                 .p_1()
@@ -1150,6 +1152,15 @@ impl Delegate {
                                 .rounded_sm()
                                 .when(selected, |this| {
                                     this.bg(cx.theme().colors().ghost_element_selected)
+                                })
+                                // Feather: Material state layers, as on the match rows.
+                                .when(!selected, |this| {
+                                    let hover_background =
+                                        hover_state_layer(gpui::transparent_black(), cx);
+                                    let pressed_background =
+                                        pressed_state_layer(gpui::transparent_black(), cx);
+                                    this.hover(|style| style.bg(hover_background))
+                                        .active(|style| style.bg(pressed_background))
                                 })
                                 .child(
                                     h_flex()

@@ -105,7 +105,8 @@ impl RenderOnce for AnnouncementToast {
             .occlude()
             .relative()
             .w_full()
-            .elevation_3(cx)
+            // Feather: a toast, not a dialog.
+            .elevation_toast(cx)
             .when_some(illustration, |this, i| this.child(i))
             .child(
                 v_flex()

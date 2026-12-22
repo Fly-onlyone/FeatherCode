@@ -54,6 +54,8 @@ pub struct KeyBinding {
     vim_mode: bool,
     /// Indicates whether the keybinding is currently disabled.
     disabled: bool,
+    /// Feather: false where the caller draws the box around the keys itself.
+    has_key_cap: bool,
 }
 
 /// Controls how a [`KeyBinding`] is presented.
@@ -134,6 +136,7 @@ impl KeyBinding {
             vim_mode: KeyBinding::is_vim_mode(cx),
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            has_key_cap: true,
         }
     }
 
@@ -146,6 +149,7 @@ impl KeyBinding {
             vim_mode,
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            has_key_cap: true,
         }
     }
 
@@ -177,6 +181,11 @@ impl KeyBinding {
     /// Disabled keybinds will be rendered in a dimmed state.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub(crate) fn without_key_cap(mut self) -> Self {
+        self.has_key_cap = false;
         self
     }
 
@@ -282,8 +291,12 @@ impl RenderOnce for KeyBinding {
                 .children(keystrokes.iter().map(|keystroke| {
                     h_flex()
                         .flex_none()
-                        .when(self.style == KeyBindingStyle::Default, |this| this.py_0p5())
-                        .rounded_xs()
+                        // Feather: a Material key cap, with no padding that was not there.
+                        .when(self.style == KeyBindingStyle::Default, |this| {
+                            this.py_0p5().rounded_sm().when(self.has_key_cap, |this| {
+                                this.bg(cx.theme().colors().element_background)
+                            })
+                        })
                         .text_color(color.unwrap_or(Color::Muted).color(cx))
                         .children(render_keybinding_keystroke_with_style(
                             keystroke,

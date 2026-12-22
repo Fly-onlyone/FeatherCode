@@ -84,15 +84,8 @@ impl RenderOnce for SplitButton {
             .when(self.style == SplitButtonStyle::Transparent, |this| {
                 this.gap_px()
             })
-            .child(div().flex_grow_1().child(match self.left {
-                SplitButtonKind::Button(button) => button.into_any_element(),
-                SplitButtonKind::ButtonLike(button) => button.into_any_element(),
-                SplitButtonKind::IconButton(icon) => icon.into_any_element(),
-            }))
-            .child(Divider::vertical().when(is_filled_or_outlined, |s| {
-                s.h_auto().self_stretch().color(crate::DividerColor::Border)
-            }))
-            .child(self.right)
+            // Feather: the outline of the group lies under the segments, so that the focus ring
+            // of a segment draws over it.
             .when(is_filled_or_outlined, |this| {
                 this.child(
                     div()
@@ -102,6 +95,15 @@ impl RenderOnce for SplitButton {
                         .shadow(vec![outline]),
                 )
             })
+            .child(div().flex_grow_1().child(match self.left {
+                SplitButtonKind::Button(button) => button.into_any_element(),
+                SplitButtonKind::ButtonLike(button) => button.into_any_element(),
+                SplitButtonKind::IconButton(icon) => icon.into_any_element(),
+            }))
+            .child(Divider::vertical().when(is_filled_or_outlined, |s| {
+                s.h_auto().self_stretch().color(crate::DividerColor::Border)
+            }))
+            .child(self.right)
             .when(self.style == SplitButtonStyle::Filled, |this| {
                 this.bg(ElevationIndex::Surface.on_elevation_bg(cx))
                     .shadow(vec![BoxShadow::new(

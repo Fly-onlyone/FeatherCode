@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use crate::{Disclosure, DockSide, IconButtonShape, prelude::*};
+use crate::{
+    Disclosure, DockSide, IconButtonShape, focus_ring_color, hover_state_layer, prelude::*,
+    pressed_state_layer,
+};
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 use gpui::{AnyElement, ClickEvent};
 use theme::UiDensity;
@@ -116,6 +119,13 @@ impl RenderOnce for ListHeader {
             .w_full()
             .relative()
             .group("list_header")
+            // Feather: Material state layers on a header that opens and closes its list.
+            .when(self.on_toggle.is_some() && !self.selected, |this| {
+                let hover_background = hover_state_layer(gpui::transparent_black(), cx);
+                let pressed_background = pressed_state_layer(gpui::transparent_black(), cx);
+                this.hover(|style| style.bg(hover_background))
+                    .active(|style| style.bg(pressed_background))
+            })
             .child(
                 div()
                     .map(|this| match self.height {
@@ -136,7 +146,8 @@ impl RenderOnce for ListHeader {
                                 DockSide::Right => this.border_r_2(),
                             })
                             .when(focused, |this| {
-                                this.border_color(cx.theme().colors().border_focused)
+                                // Feather: the same color as every other focus ring.
+                                this.border_color(focus_ring_color(cx))
                             })
                     })
                     .flex()

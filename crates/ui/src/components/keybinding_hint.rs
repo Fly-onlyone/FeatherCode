@@ -243,7 +243,12 @@ impl RenderOnce for KeybindingHint {
                     .border_color(border_color)
                     .bg(bg_color)
                     .shadow(vec![BoxShadow::new(px(0.), px(1.), shadow_color)])
-                    .child(self.keybinding.size(rems_from_px(kb_size))),
+                    // Feather: this box is the key cap, so the keys draw none of their own.
+                    .child(
+                        self.keybinding
+                            .without_key_cap()
+                            .size(rems_from_px(kb_size)),
+                    ),
             )
             .children(self.suffix)
     }

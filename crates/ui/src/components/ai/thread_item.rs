@@ -1,4 +1,7 @@
-use crate::{CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel, Tooltip, prelude::*};
+use crate::{
+    CommonAnimationExt, DiffStat, GradientFade, HighlightedLabel, Tooltip, hover_state_layer,
+    prelude::*, pressed_state_layer,
+};
 
 use gpui::{
     Animation, AnimationExt, ClickEvent, Hsla, MouseButton, SharedString,
@@ -260,8 +263,16 @@ impl RenderOnce for ThreadItem {
             apparent_bg
         };
 
-        let hover_bg = apparent_bg.blend(color.ghost_element_hover);
-        let active_bg = apparent_bg.blend(color.ghost_element_active);
+        // Feather: Material state layers, composited onto the row's surface so that the row and the
+        // gradient fade paint the same color. A selected row keeps its fill under the pointer.
+        let (hover_bg, active_bg) = if self.selected {
+            (base_bg, base_bg)
+        } else {
+            (
+                hover_state_layer(apparent_bg, cx),
+                pressed_state_layer(apparent_bg, cx),
+            )
+        };
 
         let gradient_overlay = GradientFade::new(base_bg, hover_bg, active_bg)
             .width(px(64.0))
@@ -436,8 +447,9 @@ impl RenderOnce for ThreadItem {
             .border_color(gpui::transparent_black())
             .when(self.focused, |s| s.border_color(color.panel_focused_border))
             .when(self.rounded, |s| s.rounded_sm())
-            .hover(|s| s.bg(color.ghost_element_hover))
-            .active(|s| s.bg(color.ghost_element_active))
+            .when(!self.selected, |s| {
+                s.hover(|s| s.bg(hover_bg)).active(|s| s.bg(active_bg))
+            })
             .on_hover(self.on_hover)
             .child(
                 h_flex()
@@ -1009,7 +1021,11 @@ mod tests {
         let position = point(px(25.), action_bounds.center().y);
         cx.simulate_mouse_move(position, None, Modifiers::default());
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-        let active = cx.update(|_, cx| Background::from(cx.theme().colors().ghost_element_active));
+        let active = cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            let surface = colors.background.blend(colors.surface_background);
+            Background::from(crate::pressed_state_layer(surface, cx))
+        });
         assert_eq!(painted_backgrounds(cx).first(), Some(&active));
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
         assert_eq!(view.read_with(cx, |view, _| view.clicks), 1);

@@ -1,4 +1,4 @@
-use crate::prelude::*;
+use crate::{prelude::*, tonal_fill};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled};
 
 /// Banners provide informative and brief messages without interrupting the user.
@@ -71,36 +71,34 @@ impl RenderOnce for Banner {
             .when(self.wrap_content, |this| this.flex_wrap())
             .justify_between()
             .rounded_sm()
+            // Feather: a Material alert has no outline. The clear border keeps the size.
             .border_1();
 
-        let (icon, icon_color, bg_color, border_color) = match self.severity {
+        // Feather: each severity is a tonal fill of the theme's status color.
+        let (icon, icon_color, bg_color) = match self.severity {
             Severity::Info => (
                 IconName::Info,
-                Color::Muted,
-                cx.theme().status().info_background.opacity(0.5),
-                cx.theme().colors().border.opacity(0.5),
+                Color::Info,
+                tonal_fill(cx.theme().status().info_background, cx),
             ),
             Severity::Success => (
                 IconName::Check,
                 Color::Success,
-                cx.theme().status().success.opacity(0.1),
-                cx.theme().status().success.opacity(0.2),
+                tonal_fill(cx.theme().status().success_background, cx),
             ),
             Severity::Warning => (
                 IconName::Warning,
                 Color::Warning,
-                cx.theme().status().warning_background.opacity(0.5),
-                cx.theme().status().warning_border.opacity(0.4),
+                tonal_fill(cx.theme().status().warning_background, cx),
             ),
             Severity::Error => (
                 IconName::XCircle,
                 Color::Error,
-                cx.theme().status().error.opacity(0.1),
-                cx.theme().status().error.opacity(0.2),
+                tonal_fill(cx.theme().status().error_background, cx),
             ),
         };
 
-        let mut banner = banner.bg(bg_color).border_color(border_color);
+        let mut banner = banner.bg(bg_color);
 
         let icon_and_child = h_flex()
             .items_start()

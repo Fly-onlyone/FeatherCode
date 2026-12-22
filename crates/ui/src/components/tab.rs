@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use gpui::{AnyElement, IntoElement, Stateful};
 use smallvec::SmallVec;
 
-use crate::prelude::*;
+use crate::{hover_state_layer, prelude::*};
 
 const START_TAB_SLOT_SIZE: Pixels = px(12.);
 const END_TAB_SLOT_SIZE: Pixels = px(14.);
@@ -33,6 +33,8 @@ pub enum TabCloseSide {
 pub struct Tab {
     div: Stateful<Div>,
     selected: bool,
+    // Feather: tabs have no side borders that depend on the position. The callers still set it.
+    #[allow(dead_code)]
     position: TabPosition,
     close_side: TabCloseSide,
     start_slot: Option<AnyElement>,
@@ -141,28 +143,15 @@ impl RenderOnce for Tab {
             }
         };
 
+        // Feather: a Material tab without hairlines between tabs. The side borders stay, transparent,
+        // so that the tab keeps its width and a drop target's border has one to replace.
         self.div
             .h(Tab::container_height(cx))
             .bg(tab_bg)
-            .border_color(cx.theme().colors().border)
-            .map(|this| match self.position {
-                TabPosition::First => {
-                    if self.selected {
-                        this.pl_px().border_r_1().pb_px()
-                    } else {
-                        this.pl_px().pr_px().border_b_1()
-                    }
-                }
-                TabPosition::Last => {
-                    if self.selected {
-                        this.border_l_1().border_r_1().pb_px()
-                    } else {
-                        this.pl_px().border_b_1().border_r_1()
-                    }
-                }
-                TabPosition::Middle(Ordering::Equal) => this.border_l_1().border_r_1().pb_px(),
-                TabPosition::Middle(Ordering::Less) => this.border_l_1().pr_px().border_b_1(),
-                TabPosition::Middle(Ordering::Greater) => this.border_r_1().pl_px().border_b_1(),
+            .border_x_1()
+            .border_color(gpui::transparent_black())
+            .when(!self.selected, |this| {
+                this.hover(|style| style.bg(hover_state_layer(tab_bg, cx)))
             })
             .cursor_pointer()
             .child(
@@ -176,6 +165,22 @@ impl RenderOnce for Tab {
                     .child(start_slot)
                     .children(self.children)
                     .child(end_slot),
+            )
+            // Feather: absolute, so that neither line moves the content. They reach over the
+            // transparent side borders, so that neighboring tabs leave no gap.
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(-1.))
+                    .right(px(-1.))
+                    .map(|this| {
+                        if self.selected {
+                            this.h(px(2.)).bg(cx.theme().colors().text_accent)
+                        } else {
+                            this.h(px(1.)).bg(cx.theme().colors().border)
+                        }
+                    }),
             )
     }
 }

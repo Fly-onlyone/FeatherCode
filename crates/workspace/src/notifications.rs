@@ -416,7 +416,8 @@ impl Render for ResourceApprovalNotification {
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.dismiss(cx)))
             .occlude()
             .p_3()
-            .elevation_3(cx)
+            // Feather: a toast, not a dialog.
+            .elevation_toast(cx)
             .max_h(vh(0.6, window))
             .overflow_y_scroll()
             .gap_2()
@@ -818,7 +819,8 @@ impl Render for LanguageServerPrompt {
             .occlude()
             .w_full()
             .max_h(vh(0.8, window))
-            .elevation_3(cx)
+            // Feather: a toast, not a dialog.
+            .elevation_toast(cx)
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
@@ -1703,7 +1705,8 @@ pub mod simple_message_notification {
                         })
                         .p_3()
                         .gap_2()
-                        .elevation_3(cx)
+                        // Feather: a toast, not a dialog.
+                        .elevation_toast(cx)
                         .child(
                             h_flex()
                                 .gap_4()

@@ -13,7 +13,7 @@ use std::{
 };
 use ui::{
     Checkbox, ContextMenu, Divider, DocumentationAside, KeyBinding, PopoverMenuHandle, Tooltip,
-    prelude::*,
+    hover_state_layer, prelude::*, pressed_state_layer,
 };
 use ui_input::ErasedEditorEvent;
 use util::ResultExt;
@@ -1390,7 +1390,11 @@ impl<D: PickerDelegate> Picker<D> {
             .id(("item", ix))
             .when(selectable, |this| this.cursor_pointer())
             .when(use_fallback_indicator, |this| {
-                this.hover(|s| s.bg(cx.theme().colors().ghost_element_hover))
+                // Feather: Material state layers, as on the rows that a delegate draws.
+                let hover_background = hover_state_layer(gpui::transparent_black(), cx);
+                let pressed_background = pressed_state_layer(gpui::transparent_black(), cx);
+                this.hover(|s| s.bg(hover_background))
+                    .active(|s| s.bg(pressed_background))
             })
             .when(multi_select_active && selectable, |this| {
                 this.tooltip(Tooltip::element(move |_window, cx| {

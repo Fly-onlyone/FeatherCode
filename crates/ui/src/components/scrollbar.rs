@@ -1593,13 +1593,16 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
                         }
                     }
 
+                    // Feather: the thumb of the editor style floats 2 px inside its track. Only
+                    // the drawing is inset: presses and drags still take all of `thumb_bounds`.
+                    let painted_thumb_bounds = match style {
+                        ScrollbarStyle::Regular => *thumb_bounds,
+                        ScrollbarStyle::Editor => thumb_bounds.dilate(-px(2.)),
+                    };
                     window.paint_quad(quad(
-                        *thumb_bounds,
-                        match style {
-                            ScrollbarStyle::Regular => Corners::all(Pixels::MAX)
-                                .clamp_radii_for_quad_size(thumb_bounds.size),
-                            ScrollbarStyle::Editor => Corners::default(),
-                        },
+                        painted_thumb_bounds,
+                        Corners::all(Pixels::MAX)
+                            .clamp_radii_for_quad_size(painted_thumb_bounds.size),
                         thumb_color,
                         Edges::default(),
                         Hsla::transparent_black(),

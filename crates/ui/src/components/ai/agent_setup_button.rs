@@ -1,4 +1,4 @@
-use crate::prelude::*;
+use crate::{hover_state_layer, prelude::*, pressed_state_layer};
 use gpui::{ClickEvent, SharedString};
 
 #[derive(IntoElement, RegisterComponent)]
@@ -109,11 +109,16 @@ impl RenderOnce for AgentSetupButton {
             .border_color(cx.theme().colors().border_variant)
             .rounded_sm()
             .when(is_clickable, |this| {
-                this.cursor_pointer().hover(|style| {
-                    style
-                        .bg(cx.theme().colors().element_hover)
-                        .border_color(cx.theme().colors().border)
-                })
+                // Feather: Material state layers.
+                let hover_background = hover_state_layer(gpui::transparent_black(), cx);
+                let pressed_background = pressed_state_layer(gpui::transparent_black(), cx);
+                this.cursor_pointer()
+                    .hover(|style| {
+                        style
+                            .bg(hover_background)
+                            .border_color(cx.theme().colors().border)
+                    })
+                    .active(|style| style.bg(pressed_background))
             })
             .when_some(top_section, |this, section| this.child(section))
             .when_some(bottom_section, |this, section| this.child(section))
