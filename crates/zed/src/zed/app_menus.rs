@@ -124,6 +124,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action("New", workspace::NewFile),
+                // Feather: the scratch files and file templates of `feather_templates`.
+                MenuItem::action("New Scratch File", feather_templates::NewScratchFile),
+                MenuItem::action("Scratch Files", feather_templates::ShowScratchFiles),
                 MenuItem::action("New Window", workspace::NewWindow),
                 MenuItem::separator(),
                 #[cfg(not(target_os = "macos"))]
@@ -144,6 +147,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Save", workspace::Save { save_intent: None }),
                 MenuItem::action("Save As…", workspace::SaveAs),
                 MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
+                MenuItem::action(
+                    "Save File as Template…",
+                    feather_templates::SaveFileAsTemplate,
+                ),
                 MenuItem::separator(),
                 MenuItem::action(
                     "Close Editor",

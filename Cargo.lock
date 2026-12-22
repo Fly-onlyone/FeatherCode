@@ -6504,6 +6504,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_templates"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "db",
+ "editor",
+ "feather_idea",
+ "fs",
+ "futures 0.3.34",
+ "fuzzy_nucleo",
+ "gpui",
+ "language",
+ "menu",
+ "paths",
+ "picker",
+ "project",
+ "serde_json",
+ "settings",
+ "task",
+ "ui",
+ "ui_input",
+ "util",
+ "workspace",
+ "worktree",
+]
+
+[[package]]
 name = "feather_todo"
 version = "0.1.0"
 dependencies = [
@@ -14957,6 +14985,7 @@ dependencies = [
  "collections",
  "criterion",
  "editor",
+ "feather_templates",
  "file_icons",
  "fs",
  "futures 0.3.34",
@@ -17382,6 +17411,7 @@ dependencies = [
  "extension_host",
  "feather_import",
  "feather_sync",
+ "feather_templates",
  "feature_flags",
  "fs",
  "futures 0.3.34",
@@ -23481,6 +23511,7 @@ dependencies = [
  "feather_search",
  "feather_shell",
  "feather_sync",
+ "feather_templates",
  "feather_todo",
  "feature_flags",
  "feedback",

@@ -746,6 +746,7 @@ fn main() {
         feather_local_history::init(app_state.fs.clone(), cx);
         feather_todo::init(cx);
         feather_bookmarks::init(cx);
+        feather_templates::init(app_state.fs.clone(), cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);

@@ -436,7 +436,13 @@ fn worktree_root(
         .and_then(|worktree| {
             let worktree = worktree.read(cx);
             if !worktree.is_visible() {
-                return None;
+                // Feather: a scratch file is in no project, so what starts in the project's
+                // folder, such as running a Python file, starts in the folder of the scratches.
+                let scratches = paths::scratches_dir();
+                return worktree
+                    .abs_path()
+                    .starts_with(scratches)
+                    .then(|| scratches.clone());
             }
             let root_entry = worktree.root_entry()?;
             if !root_entry.is_dir() {

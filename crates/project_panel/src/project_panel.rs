@@ -1,3 +1,5 @@
+// Feather: "New" with the file templates.
+mod feather_new;
 pub mod project_panel_settings;
 mod undo;
 mod utils;
@@ -396,6 +398,8 @@ actions!(
         NewDirectory,
         /// Creates a new file.
         NewFile,
+        /// Lists what can be created: a file, a folder or a file from a template.
+        NewMenu,
         /// Copies the selected file or directory.
         Copy,
         /// Duplicates the selected file or directory.
@@ -1195,6 +1199,8 @@ impl ProjectPanel {
             // Feather: the submenu of Local History.
             let has_local_history = project::feather_local_history::is_available(project, cx);
             let has_pasteable_content = self.has_pasteable_content(cx);
+            // Feather: "New" offers the file templates next to files and folders.
+            let new_submenu = feather_new::NewSubmenu::new(self, worktree_id, entry, cx);
             let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1208,8 +1214,8 @@ impl ProjectPanel {
                             menu.action("Search Inside", Box::new(NewSearchInDirectory))
                         })
                     } else {
-                        menu.action("New File", Box::new(NewFile))
-                            .action("New Folder", Box::new(NewDirectory))
+                        new_submenu
+                            .add_to(menu)
                             .separator()
                             .when(is_local, |menu| {
                                 menu.action(
@@ -7809,6 +7815,8 @@ impl Render for ProjectPanel {
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))
                         .on_action(cx.listener(Self::new_directory))
+                        // Feather: Alt+Insert.
+                        .on_action(cx.listener(Self::new_menu))
                         .on_action(cx.listener(Self::rename))
                         .on_action(cx.listener(Self::delete))
                         .on_action(cx.listener(Self::cut))

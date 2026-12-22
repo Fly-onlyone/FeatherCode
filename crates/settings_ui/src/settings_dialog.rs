@@ -43,7 +43,7 @@ const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Editor",
-        pages: &["Editor", "Search & Files"],
+        pages: &["Editor", "File Templates", "Search & Files"],
         is_page: false,
     },
     Category {

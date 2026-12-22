@@ -74,6 +74,8 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         appearance_page(),
         keymap_page(),
         editor_page(),
+        // Feather: the templates of "New" in the project panel.
+        file_templates_page(),
         languages_and_tools_page(cx),
         search_and_files_page(),
         window_and_layout_page(),
@@ -87,6 +89,27 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         developer_page(cx),
         crate::pages::backup_and_sync_page(),
     ]
+}
+
+fn file_templates_page() -> SettingsPage {
+    SettingsPage {
+        title: "File Templates",
+        items: Box::new([
+            SettingsPageItem::SectionHeader("File Templates"),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "File Templates".into(),
+                r#type: Default::default(),
+                description: Some(
+                    "Edit the templates that New offers, for you or for a project.".into(),
+                ),
+                search_aliases: &["new file", "snippet", "velocity"],
+                json_path: None,
+                in_json: false,
+                files: USER | PROJECT,
+                render: crate::pages::render_file_templates_page,
+            }),
+        ]),
+    }
 }
 
 fn developer_page(cx: &App) -> SettingsPage {

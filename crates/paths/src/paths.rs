@@ -350,6 +350,12 @@ pub fn snippets_dir() -> &'static PathBuf {
     SNIPPETS_DIR.get_or_init(|| config_dir().join("snippets"))
 }
 
+// Feather: scratch files, which belong to no project.
+pub fn scratches_dir() -> &'static PathBuf {
+    static SCRATCHES_DIR: OnceLock<PathBuf> = OnceLock::new();
+    SCRATCHES_DIR.get_or_init(|| data_dir().join("scratches"))
+}
+
 /// Returns the path to the contexts directory.
 ///
 /// This is where the prompts for use with the Assistant are stored.

@@ -1029,6 +1029,7 @@ impl ContextProvider for BasicContextProvider {
         _: Arc<dyn LanguageToolchainStore>,
         cx: &mut App,
     ) -> Task<Result<TaskVariables>> {
+        let scratch_root = location.worktree_root.clone();
         let location = location.file_location;
         let buffer = location.buffer.read(cx);
         let buffer_snapshot = buffer.snapshot();
@@ -1096,6 +1097,12 @@ impl ContextProvider for BasicContextProvider {
                     );
                 }
             }
+        } else if let Some(scratch_root) = scratch_root {
+            // Feather: the worktree of a scratch file is the file itself.
+            task_variables.insert(
+                VariableName::WorktreeRoot,
+                scratch_root.to_string_lossy().into_owned(),
+            );
         }
 
         if let Some(worktree_id) = location.buffer.read(cx).file().map(|f| f.worktree_id(cx)) {

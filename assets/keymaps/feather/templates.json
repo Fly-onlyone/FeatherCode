@@ -1,0 +1,12 @@
+// Feather: the keys inside the popups of `feather_templates`, loaded for every base keymap.
+[
+  {
+    "context": "FeatherScratchFiles > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f2": "feather_templates::RenameScratch",
+      "shift-f6": "feather_templates::RenameScratch",
+      "shift-delete": "feather_templates::DeleteScratch",
+    },
+  },
+]
