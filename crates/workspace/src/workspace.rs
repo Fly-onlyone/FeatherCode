@@ -2480,7 +2480,7 @@ impl Workspace {
                     (Some(bounds), Some(display))
                 } else {
                     // New window - let GPUI's default_bounds() handle cascading
-                    (None, None)
+                    (cx.update(first_window_bounds), None)
                 };
 
                 // Use the serialized workspace to construct the new window
@@ -9855,6 +9855,31 @@ fn leader_border_for_pane(
     )
 }
 
+/// Feather: GPUI fits its default size to the whole screen, so on a Full HD or a smaller one the
+/// first window would reach below the taskbar. It starts maximized there.
+fn first_window_bounds(cx: &mut App) -> Option<WindowBounds> {
+    if cx.active_window().is_some() {
+        return None;
+    }
+    let display = cx.primary_display()?;
+    maximized_when_too_large(display.default_bounds(), display.visible_bounds())
+}
+
+fn maximized_when_too_large(
+    default_bounds: Bounds<Pixels>,
+    available: Bounds<Pixels>,
+) -> Option<WindowBounds> {
+    let fits = default_bounds.size.width <= available.size.width
+        && default_bounds.size.height <= available.size.height;
+    (!fits).then(|| {
+        let restored_size = size(available.size.width * 0.9, available.size.height * 0.9);
+        WindowBounds::Maximized(Bounds::centered_at(
+            available.center(),
+            restored_size.min(&default_bounds.size),
+        ))
+    })
+}
+
 fn window_bounds_env_override() -> Option<Bounds<Pixels>> {
     ZED_WINDOW_POSITION
         .zip(*ZED_WINDOW_SIZE)
@@ -13873,6 +13898,22 @@ mod tests {
             weak.upgrade().is_none(),
             "settings subscriptions must not retain the store"
         );
+    }
+
+    #[test]
+    fn test_first_window_stays_above_the_taskbar() {
+        let available = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1032.)));
+        let too_tall = Bounds::new(point(px(192.), px(-7.)), size(px(1536.), px(1095.)));
+        let Some(WindowBounds::Maximized(restored)) = maximized_when_too_large(too_tall, available)
+        else {
+            panic!("a window that reaches below the taskbar has to start maximized");
+        };
+        assert!(restored.size.width <= available.size.width);
+        assert!(restored.size.height < available.size.height);
+        assert_eq!(restored.center(), available.center());
+
+        let fitting = Bounds::new(point(px(0.), px(0.)), size(px(1536.), px(1000.)));
+        assert!(maximized_when_too_large(fitting, available).is_none());
     }
 
     #[test]

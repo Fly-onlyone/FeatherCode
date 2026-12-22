@@ -376,7 +376,14 @@ impl Render for TitleBar {
                 .into_any_element(),
         );
 
-        children.push(self.render_collaborator_list(window, cx).into_any_element());
+        // Feather: the list asks for the full width, which would take it from the project name.
+        children.push(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(self.render_collaborator_list(window, cx))
+                .into_any_element(),
+        );
 
         if title_bar_settings.show_onboarding_banner {
             if let Some(banner) = &self.banner {

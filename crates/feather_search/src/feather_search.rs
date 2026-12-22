@@ -213,14 +213,14 @@ mod tests {
         cx.run_until_parked();
         active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
             let tool_windows = &recent_files.columns.tool_windows;
-            assert_eq!(tool_windows.visible_names(), ["Terminal Panel"]);
+            assert_eq!(tool_windows.visible_names(), ["Terminal"]);
         });
 
         cx.dispatch_action(ToggleSwitcher);
         cx.run_until_parked();
         active_modal::<Switcher>(&workspace, cx).read_with(cx, |switcher, _| {
             let tool_windows = &switcher.columns.tool_windows;
-            assert_eq!(tool_windows.visible_names(), ["Terminal Panel"]);
+            assert_eq!(tool_windows.visible_names(), ["Terminal"]);
         });
     }
 

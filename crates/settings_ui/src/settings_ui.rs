@@ -78,7 +78,8 @@ const HEADER_GROUP_TAB_INDEX: isize = 3;
 const CONTENT_CONTAINER_TAB_INDEX: isize = 4;
 const CONTENT_GROUP_TAB_INDEX: isize = 5;
 
-const SIDEBAR_WIDTH: Pixels = px(226.);
+// Feather: wide enough for the longest category name of the JetBrains tree.
+const SIDEBAR_WIDTH: Pixels = px(256.);
 const CONTENT_MIN_WIDTH: Pixels = px(400.);
 
 actions!(
@@ -4767,6 +4768,16 @@ impl SettingsWindow {
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
+
+        // Feather: the window has no other place that says what it is.
+        if let Some(title_bar) = &self.title_bar {
+            title_bar.update(cx, |title_bar, _| {
+                title_bar.set_children([h_flex()
+                    .pl_2()
+                    .child(Label::new("Settings").size(LabelSize::Small))
+                    .into_any_element()]);
+            });
+        }
 
         client_side_decorations(
             v_flex()

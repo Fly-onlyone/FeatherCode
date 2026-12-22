@@ -617,7 +617,8 @@
     // Feather: off, because the navigation bar in the status bar shows the same path.
     "breadcrumbs": false,
     // Whether to show quick action buttons.
-    "quick_actions": true,
+    // Feather: off, because their actions are in the menus, the toolbar and Search Everywhere.
+    "quick_actions": false,
     // Whether to show the Selections menu in the editor toolbar.
     "selections_menu": true,
     // Whether to show agent review buttons in the editor toolbar.
