@@ -226,6 +226,7 @@ impl VsCodeSettings {
             todo: None,
             bookmarks_panel: None,
             database: None,
+            http_client: None,
             preview_tabs: self.preview_tabs_settings_content(),
             project: self.project_settings_content(),
             project_panel: self.project_panel_settings_content(),

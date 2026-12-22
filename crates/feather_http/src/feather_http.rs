@@ -40,7 +40,9 @@ pub use client::{
     CertificateCheck, ClientSettings, Exchange, ProxyChoice, Response, RootCertificates, Timing,
 };
 pub use curl::{ConvertedCurl, curl_to_request};
-pub use environment::{Environment, PRIVATE_FILE, PUBLIC_FILE, environment_names};
+pub use environment::{
+    Environment, PRIVATE_FILE, PUBLIC_FILE, environment_key_range, environment_names,
+};
 pub use error::{HttpError, VariableProblem};
 pub use events::ServerEvent;
 pub use grpc::GrpcStatus;
@@ -59,8 +61,8 @@ pub use script::{
     ScriptText, TestResult,
 };
 pub use session::{
-    HttpSession, Interaction, NoInteraction, RequestResult, RunEvent, RunReport, RunRequest,
-    Selection,
+    DescribedVariable, HttpSession, Inspection, Interaction, KnownVariable, NoInteraction,
+    RequestResult, RunEvent, RunReport, RunRequest, Selection, VariableSource,
 };
 pub use source::{Place, SourceText};
 pub use stream::{

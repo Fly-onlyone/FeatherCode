@@ -6808,6 +6808,170 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn http_client_section() -> [SettingsPageItem; 9] {
+        [
+            SettingsPageItem::SectionHeader("HTTP Client"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "HTTP Client Button",
+                description: "Show the button of the HTTP Client tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.button"),
+                    pick: |settings_content| settings_content.http_client.as_ref()?.button.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.http_client.get_or_insert_default().button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "HTTP Client Dock",
+                description: "Where to dock the HTTP Client tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.dock"),
+                    pick: |settings_content| settings_content.http_client.as_ref()?.dock.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.http_client.get_or_insert_default().dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "HTTP Client Default Width",
+                description: "Default width in pixels when docked to the left or right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.default_width"),
+                    pick: |settings_content| {
+                        settings_content
+                            .http_client
+                            .as_ref()?
+                            .default_width
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "HTTP Client Default Height",
+                description: "Default height in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.default_height"),
+                    pick: |settings_content| {
+                        settings_content
+                            .http_client
+                            .as_ref()?
+                            .default_height
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .default_height = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Connection Timeout",
+                description: "How many seconds the connection of a request may take. 0 means no limit.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.connect_timeout"),
+                    pick: |settings_content| {
+                        settings_content
+                            .http_client
+                            .as_ref()?
+                            .connect_timeout
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .connect_timeout = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Response Timeout",
+                description: "How many seconds a server may stay silent. 0 means no limit.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.read_timeout"),
+                    pick: |settings_content| {
+                        settings_content.http_client.as_ref()?.read_timeout.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .read_timeout = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Response Memory Limit",
+                description: "A response with more megabytes is kept in a temporary file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.memory_limit"),
+                    pick: |settings_content| {
+                        settings_content.http_client.as_ref()?.memory_limit.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .memory_limit = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Response Formatting Limit",
+                description: "A response with more kilobytes is shown without formatting and highlighting.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("http_client.formatting_limit"),
+                    pick: |settings_content| {
+                        settings_content
+                            .http_client
+                            .as_ref()?
+                            .formatting_limit
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .http_client
+                            .get_or_insert_default()
+                            .formatting_limit = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn todo_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("TODO"),
@@ -7648,6 +7812,7 @@ fn panels_page() -> SettingsPage {
             todo_section(),
             bookmarks_panel_section(),
             database_section(),
+            http_client_section(),
             git_panel_section(),
             debugger_panel_section(),
             collaboration_panel_section(),

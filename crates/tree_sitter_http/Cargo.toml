@@ -1,0 +1,23 @@
+[package]
+name = "tree-sitter-http"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later AND MIT"
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/tree_sitter_http.rs"
+doctest = false
+
+[dependencies]
+tree-sitter-language.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+tree-sitter.workspace = true

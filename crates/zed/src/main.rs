@@ -749,6 +749,7 @@ fn main() {
         feather_todo::init(cx);
         feather_bookmarks::init(cx);
         feather_database_ui::init(cx);
+        feather_http_ui::init(cx);
         feather_templates::init(app_state.fs.clone(), cx);
         ui_prompt::init(cx);
 

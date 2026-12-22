@@ -663,6 +663,10 @@ impl Editor {
         row: DisplayRow,
         cx: &mut Context<Self>,
     ) -> IconButton {
+        // Feather: a mark of an addon runs no task.
+        if let Some(mark) = self.render_run_mark(row, cx) {
+            return mark;
+        }
         let (icon, color) = match task_status {
             Some(RunnableTaskStatus::Running) => (ui::IconName::PlayOutlined, Color::Accent),
             Some(RunnableTaskStatus::Passed) => (ui::IconName::Check, Color::Success),

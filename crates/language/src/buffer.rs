@@ -4796,7 +4796,15 @@ impl BufferSnapshot {
 
         let mut items = Vec::new();
         let mut annotation_row_ranges: Vec<Range<u32>> = Vec::new();
+        // Feather: the outline of an HTTP file has its requests, not the JSON and the scripts in them.
+        let is_flat = self
+            .language()
+            .is_some_and(|language| language.name() == "HTTP Request");
         while let Some(mat) = matches.peek() {
+            if is_flat && mat.depth > 0 {
+                matches.advance();
+                continue;
+            }
             let config = matches.grammars()[mat.grammar_index]
                 .outline_config
                 .as_ref()

@@ -38,6 +38,7 @@ use crate::{
 
 const LAST_LANGUAGE_KEY: &str = "feather-scratch-language";
 const PROJECT_TEMPLATES: &str = ".idea/fileTemplates";
+const ONLY_LOCAL: &str = "Scratch files are kept on this computer, not on a remote one";
 
 actions!(
     feather_templates,
@@ -264,7 +265,12 @@ fn place_cursor(item: &dyn ItemHandle, offset: usize, window: &mut Window, cx: &
     }
 }
 
-/// The "New" list: a file, a folder, or a file from a template.
+/// The action of the HTTP client, which is a crate above this one. `None` without it.
+pub fn new_http_request_action(cx: &App) -> Option<Box<dyn Action>> {
+    cx.build_action("feather_http::NewRequest", None).ok()
+}
+
+/// The "New" list: a file, a folder, an HTTP request, or a file from a template.
 pub fn toggle_new_menu(
     workspace: &mut Workspace,
     worktree_id: WorktreeId,
@@ -277,10 +283,15 @@ pub fn toggle_new_menu(
     let project = workspace.project().clone();
     refresh_user_templates(project.read(cx).fs().clone(), cx).detach();
     let keys = template_keys(&project, worktree_id, cx);
-    let choices = ["File", "Folder"]
-        .into_iter()
-        .map(|label| Choice {
-            label: label.into(),
+    let actions: Vec<(&'static str, Box<dyn Action>)> =
+        [("File", new_file), ("Folder", new_folder)]
+            .into_iter()
+            .chain(new_http_request_action(cx).map(|action| ("HTTP Request", action)))
+            .collect();
+    let choices = actions
+        .iter()
+        .map(|(label, _)| Choice {
+            label: (*label).into(),
             detail: SharedString::default(),
         })
         .chain(keys.iter().map(|key| Choice {
@@ -294,11 +305,10 @@ pub fn toggle_new_menu(
         "New",
         choices,
         false,
-        move |index, _, window, cx| match index {
-            0 => window.dispatch_action(new_file.boxed_clone(), cx),
-            1 => window.dispatch_action(new_folder.boxed_clone(), cx),
-            _ => {
-                if let Some(key) = keys.get(index - 2) {
+        move |index, _, window, cx| match actions.get(index) {
+            Some((_, action)) => window.dispatch_action(action.boxed_clone(), cx),
+            None => {
+                if let Some(key) = keys.get(index - actions.len()) {
                     workspace_handle
                         .update(cx, |workspace, cx| {
                             new_file_from_template(
@@ -434,11 +444,7 @@ fn selected_text(workspace: &Workspace, cx: &mut App) -> String {
 fn new_scratch_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project = workspace.project().clone();
     if !project.read(cx).is_local() {
-        notify(
-            workspace,
-            "Scratch files are kept on this computer, not on a remote one".to_string(),
-            cx,
-        );
+        notify(workspace, ONLY_LOCAL.to_string(), cx);
         return;
     }
     let content = selected_text(workspace, cx);
@@ -499,6 +505,34 @@ fn create_scratch_file(
             .write_kvp(LAST_LANGUAGE_KEY.to_string(), language.name.to_string())
             .await
             .log_err();
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                open_outside_project(workspace, path, window, cx)
+            })?
+            .await?;
+        anyhow::Ok(())
+    })
+    .detach_and_notify_err(workspace_handle, window, cx);
+}
+
+/// Creates a scratch file with the given extension and content, and opens it.
+pub fn open_new_scratch(
+    workspace: &mut Workspace,
+    extension: &'static str,
+    content: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !workspace.project().read(cx).is_local() {
+        notify(workspace, ONLY_LOCAL.to_string(), cx);
+        return;
+    }
+    let fs = workspace.project().read(cx).fs().clone();
+    let workspace_handle = cx.weak_entity();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let content = apply_text_rules(content, LineEndingSetting::Detect, false);
+        let path =
+            scratch::create_scratch(&fs, paths::scratches_dir(), extension, &content).await?;
         workspace
             .update_in(cx, |workspace, window, cx| {
                 open_outside_project(workspace, path, window, cx)

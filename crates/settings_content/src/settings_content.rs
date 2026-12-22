@@ -450,6 +450,9 @@ pub struct SettingsContent {
     /// The database tools: the Database and the Database Results tool windows.
     pub database: Option<DatabaseSettingsContent>,
 
+    /// The HTTP client: its tool window, and what applies to every request.
+    pub http_client: Option<HttpClientSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -598,7 +601,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, todo,
-        bookmarks_panel, database, project_panel,
+        bookmarks_panel, database, http_client, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
         which_key, vim, modeline_lines, feature_flags, instrumentation,
@@ -1689,6 +1692,45 @@ pub struct DatabaseSettingsContent {
     ///
     /// Default: 500
     pub row_limit: Option<usize>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct HttpClientSettingsContent {
+    /// Whether to show the button of the HTTP Client tool window.
+    ///
+    /// Default: true
+    pub button: Option<bool>,
+    /// Where to dock the HTTP Client tool window.
+    ///
+    /// Default: bottom
+    pub dock: Option<DockPosition>,
+    /// Default width in pixels when docked to the left or right.
+    ///
+    /// Default: 480
+    pub default_width: Option<PixelSetting>,
+    /// Default height in pixels when docked to the bottom.
+    ///
+    /// Default: 320
+    pub default_height: Option<PixelSetting>,
+    /// How many seconds a connection may take. 0 means no limit. The tag `@connection-timeout` of
+    /// a request comes first.
+    ///
+    /// Default: 60
+    pub connect_timeout: Option<u64>,
+    /// How many seconds a server may stay silent. 0 means no limit. The tag `@timeout` of a
+    /// request comes first.
+    ///
+    /// Default: 60
+    pub read_timeout: Option<u64>,
+    /// A response with more megabytes is kept in a temporary file and not in memory.
+    ///
+    /// Default: 8
+    pub memory_limit: Option<u64>,
+    /// A response with more kilobytes is shown without formatting and highlighting.
+    ///
+    /// Default: 1024
+    pub formatting_limit: Option<u64>,
 }
 
 #[with_fallible_options]

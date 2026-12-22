@@ -30,6 +30,7 @@ mod feather_bracket_scope;
 mod feather_component;
 mod feather_indent_backgrounds;
 mod feather_review;
+mod feather_run_marks;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -118,6 +119,7 @@ pub use element::{
 };
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
 pub use feather_review::{ReviewComment, ReviewLocation};
+pub use feather_run_marks::{RunMark, RunMarkState};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
@@ -813,6 +815,11 @@ pub trait Addon: 'static {
 
     fn override_status_for_buffer_id(&self, _: BufferId, _: &App) -> Option<FileStatus> {
         None
+    }
+
+    /// Feather: buttons in the gutter that run something which is not a task.
+    fn run_marks(&self, _: &App) -> Vec<RunMark> {
+        Vec::new()
     }
 
     fn to_any(&self) -> &dyn std::any::Any;
@@ -4325,6 +4332,8 @@ impl Editor {
                 let display_row = multibuffer_point.to_display_point(&snapshot).row();
                 Some(display_row)
             })
+            // Feather: the marks of addons.
+            .chain(self.run_mark_rows(&range, snapshot, cx))
             .collect()
     }
 

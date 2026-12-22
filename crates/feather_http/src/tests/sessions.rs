@@ -9,7 +9,7 @@ use super::server::{Reply, Server, ok, reply};
 use super::{Answers, Project, body_text, settings};
 use crate::{
     Globals, HttpError, NoInteraction, ScriptEngine, ScriptOutcome, ScriptPhase, ScriptRun,
-    Selection, TestResult, environment_names,
+    Selection, TestResult, VariableSource, environment_names,
 };
 
 /// Answers with the path, so that a test sees the values in it.
@@ -801,4 +801,67 @@ async fn copies_a_request_as_curl_and_back() {
         )
     );
     assert!(converted.notes.is_empty(), "{:?}", converted.notes);
+}
+
+#[tokio::test]
+async fn an_editor_learns_about_the_variables_without_sending() {
+    let mut project = Project::new();
+    project.write(
+        "http-client.env.json",
+        r#"{"$shared": {"all": 1}, "dev": {"host": "example.test", "auth": "Bearer {{token}}"}}"#,
+    );
+    project.private_environment(r#"{"dev": {"token": "top-secret"}}"#);
+    let text = "@local = {{host}}/x\nGET {{local}}/{{gone}}\nX: {{token}} {{gone}}\n\n{{fromScript}}\n\n\
+                > {% client.global.set('fromScript', 1) %}\n###\nrun #1 (@a={{missing}})\n";
+    let mut run = project.request("test.http");
+    run.text = Some(text.to_string());
+
+    let inspection = project.session.inspect(&run).unwrap();
+    let problems: Vec<_> = inspection
+        .problems
+        .iter()
+        .map(|problem| &text[problem.place.range.clone()])
+        .collect();
+    assert_eq!(problems, ["{{gone}}", "{{gone}}", "{{missing}}"]);
+    let variables: Vec<_> = inspection
+        .variables
+        .iter()
+        .map(|variable| (variable.name.as_str(), variable.value.as_deref()))
+        .collect();
+    assert_eq!(
+        variables,
+        [
+            ("all", Some("1")),
+            ("host", Some("example.test")),
+            ("auth", Some("Bearer {{token}}")),
+            ("token", None),
+            ("local", Some("{{host}}/x")),
+        ]
+    );
+
+    let describe = |expression: &str| {
+        project
+            .session
+            .describe_variable(&run, 25, expression)
+            .unwrap()
+    };
+    let local = describe("local");
+    assert_eq!(local.value.as_deref(), Some("example.test/x"));
+    assert_eq!(local.source, Some(VariableSource::File(0..19)));
+    for private in ["token", "auth"] {
+        let described = describe(private);
+        assert_eq!(described.value, None, "{described:?}");
+        assert_eq!(described.problem, None);
+        assert!(!format!("{described:?}").contains("top-secret"));
+    }
+    let gone = describe("gone.deeper");
+    assert_eq!(gone.name, "gone");
+    assert!(gone.problem.is_some());
+    assert_eq!(describe("$uuid").source, Some(VariableSource::Dynamic));
+
+    run.is_trusted = false;
+    assert!(matches!(
+        project.session.inspect(&run),
+        Err(HttpError::NotTrusted)
+    ));
 }

@@ -1,0 +1,53 @@
+// Feather: the keys of the HTTP client, loaded for every base keymap.
+[
+  {
+    // The chords that run and stop what is at the cursor in JetBrains IDEs.
+    "context": "Editor && HttpRequestFile",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-f10": "feather_http::RunRequest",
+      "ctrl-f2": "feather_http::CancelRequests",
+    },
+  },
+  {
+    "context": "HttpClientPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-f5": "feather_http::RunAgain",
+      "ctrl-f2": "feather_http::CancelRequests",
+      "ctrl-s": "feather_http::SaveResponse",
+      "f4": "feather_http::OpenResponse",
+      "alt-right": "feather_http::NextResponseTab",
+      "alt-left": "feather_http::PreviousResponseTab",
+    },
+  },
+  {
+    "context": "HttpClientPanel && not_editing",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "enter": "menu::Confirm",
+      "ctrl-c": "feather_http::CopyResponse",
+      "ctrl-f": "buffer_search::Deploy",
+    },
+  },
+  {
+    "context": "HttpMessage > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-enter": "feather_http::SendMessage",
+    },
+  },
+  {
+    // Tab goes through the fields. An editor would take it for itself.
+    "context": "HttpPassphrasePrompt || (HttpPassphrasePrompt > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious",
+    },
+  },
+]

@@ -70,7 +70,7 @@ impl NewSubmenu {
     }
 
     pub fn add_to(self, menu: ContextMenu) -> ContextMenu {
-        menu.submenu("New", move |menu, _, _| {
+        menu.submenu("New", move |menu, _, cx| {
             let file_panel = self.panel.clone();
             let folder_panel = self.panel.clone();
             let mut menu = menu
@@ -89,6 +89,13 @@ impl NewSubmenu {
                         });
                     },
                 );
+            // It is a scratch file, so it does not matter which folder is selected.
+            if let Some(action) = feather_templates::new_http_request_action(cx) {
+                let shown_action = action.boxed_clone();
+                menu = menu.entry("HTTP Request", Some(shown_action), move |window, cx| {
+                    window.dispatch_action(action.boxed_clone(), cx);
+                });
+            }
             if !self.templates.is_empty() {
                 menu = menu.separator();
             }

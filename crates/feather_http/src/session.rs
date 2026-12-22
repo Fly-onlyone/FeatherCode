@@ -1,3 +1,5 @@
+mod inspect;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +35,8 @@ use crate::stream::{StreamHandle, StreamMessage};
 use crate::tls::{TlsChoice, load_client_certificate};
 use crate::variables::{FileVariables, Globals, Rendered, ResolveContext, Resolver, Scopes};
 use crate::websocket;
+
+pub use inspect::{DescribedVariable, Inspection, KnownVariable, VariableSource};
 
 /// Files that run each other can multiply, and nobody means to send this many requests.
 const MAXIMUM_REQUESTS: usize = 10_000;

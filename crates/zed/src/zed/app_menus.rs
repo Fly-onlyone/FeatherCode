@@ -45,6 +45,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::action("Bookmarks", feather_bookmarks::ToggleFocus),
         MenuItem::action("TODO", feather_todo::ToggleFocus),
         MenuItem::action("Database", feather_database_ui::ToggleFocus),
+        MenuItem::action("HTTP Client", feather_http_ui::ToggleFocus),
         // Feather: no Collab Panel entry, collaboration is not initialised.
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
@@ -127,6 +128,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("New", workspace::NewFile),
                 // Feather: the scratch files and file templates of `feather_templates`.
                 MenuItem::action("New Scratch File", feather_templates::NewScratchFile),
+                MenuItem::action("New HTTP Request", feather_http_ui::NewRequest),
                 MenuItem::action("Scratch Files", feather_templates::ShowScratchFiles),
                 MenuItem::action("New Window", workspace::NewWindow),
                 MenuItem::separator(),

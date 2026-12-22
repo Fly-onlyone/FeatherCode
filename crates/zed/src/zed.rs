@@ -785,6 +785,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             feather_database_ui::DatabasePanel::load(workspace_handle.clone(), cx.clone());
         let database_results_panel =
             feather_database_ui::ResultsPanel::load(workspace_handle.clone(), cx.clone());
+        let http_client_panel =
+            feather_http_ui::HttpClientPanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the log is a tool window and not a tab of the editor area.
@@ -822,6 +824,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(bookmarks_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_results_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_window, workspace_handle.clone(), cx.clone()),
@@ -1559,6 +1562,9 @@ fn initialize_pane(
             // Feather: the data source, the run buttons and the transaction of a `.sql` file.
             let console_toolbar = cx.new(|_| feather_database_ui::ConsoleToolbar::new());
             toolbar.add_item(console_toolbar, window, cx);
+            // Feather: the environment and the run buttons of a request file.
+            let http_toolbar = cx.new(|_| feather_http_ui::HttpToolbar::new());
+            toolbar.add_item(http_toolbar, window, cx);
         })
     });
 }
@@ -2424,6 +2430,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/tool_windows.json",
         "keymaps/feather/templates.json",
         "keymaps/feather/database.json",
+        "keymaps/feather/http_client.json",
     ] {
         if let Some(key_bindings) =
             KeymapFile::load_asset(asset_path, Some(KeybindSource::Default), cx).log_err()
@@ -3933,6 +3940,7 @@ mod tests {
             "DatabaseResultsPanel",
             "DebugPanel",
             "GitPanel",
+            "HttpClientPanel",
             "OutlinePanel",
             "ProjectPanel",
             "TerminalPanel",
@@ -6498,6 +6506,7 @@ mod tests {
                 "feather_bookmarks",
                 "feather_database",
                 "feather_editor",
+                "feather_http",
                 "feather_run",
                 "feather_search",
                 "feather_sessions",

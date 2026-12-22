@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -285,5 +286,121 @@ fn add_secret(text: &str, minimum_length: usize, secrets: &mut Vec<String>) {
         && !secrets.iter().any(|secret| secret == text)
     {
         secrets.push(text.to_string());
+    }
+}
+
+/// A file with the variables that it has for one environment.
+pub(crate) struct VariableFile {
+    pub path: PathBuf,
+    pub environment: String,
+    pub names: Vec<String>,
+}
+
+/// The files behind an environment. The first one with a name has the value of the variable.
+pub(crate) fn variable_files(
+    http_file: &Path,
+    project_root: &Path,
+    environment: Option<&str>,
+) -> Result<Vec<VariableFile>, HttpError> {
+    let mut found = Vec::new();
+    for file_name in [PRIVATE_FILE, PUBLIC_FILE] {
+        let files = read_files(http_file, project_root, file_name)?;
+        for layer in [environment, Some(SHARED)].into_iter().flatten() {
+            if let Some((path, variables)) = nearest(&files, layer) {
+                found.push(VariableFile {
+                    path: path.to_path_buf(),
+                    environment: layer.to_string(),
+                    names: variables.keys().cloned().collect(),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Where the text of an environment file names a variable. The quotation marks are part of the
+/// range. Comments are fine, and a mistake behind the variable does not matter.
+pub fn environment_key_range(
+    text: &str,
+    environment: &str,
+    variable: &str,
+) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut path: Vec<Option<String>> = Vec::new();
+    let mut last_string: Option<(String, Range<usize>)> = None;
+    let mut index = 0;
+    while let Some(byte) = bytes.get(index) {
+        match byte {
+            b'"' => {
+                let start = index;
+                index += 1;
+                while let Some(byte) = bytes.get(index)
+                    && *byte != b'"'
+                {
+                    index += if *byte == b'\\' { 2 } else { 1 };
+                }
+                let range = start..(index + 1).min(bytes.len());
+                let value = serde_json::from_str(text.get(range.clone())?).ok()?;
+                last_string = Some((value, range));
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while bytes.get(index).is_some_and(|byte| *byte != b'\n') {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2 + text.get(index + 2..)?.find("*/")? + 1;
+            }
+            b':' => {
+                if let Some((name, range)) = last_string.take()
+                    && let Some(key) = path.last_mut()
+                {
+                    let is_wanted = name == variable;
+                    *key = Some(name);
+                    if is_wanted
+                        && let [Some(outer), Some(_)] = path.as_slice()
+                        && outer == environment
+                    {
+                        return Some(range);
+                    }
+                }
+            }
+            b'{' | b'[' => path.push(None),
+            b'}' | b']' => {
+                path.pop();
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_key_of_a_variable() {
+        let text = r#"{
+            // "dev": {"host": "comment"}
+            "prod": {"host": "a", "nested": {"key": 1}},
+            /* "dev" */ "dev": {
+                "list": ["host", {"host": 1}], "a\"b": "dev",
+                "host": "x"
+            }
+        }"#;
+        let range = environment_key_range(text, "dev", "host").unwrap();
+        assert_eq!(&text[range.clone()], "\"host\"");
+        assert!(text[range.end..].starts_with(": \"x\""));
+        let escaped = environment_key_range(text, "dev", "a\"b").unwrap();
+        assert_eq!(&text[escaped], r#""a\"b""#);
+        assert_eq!(environment_key_range(text, "dev", "key"), None);
+        assert_eq!(environment_key_range(text, "prod", "key"), None);
+        assert_eq!(environment_key_range(text, "prod", "dev"), None);
+        assert_eq!(
+            environment_key_range("{\"dev\": {\"a\": \"", "dev", "b"),
+            None
+        );
     }
 }

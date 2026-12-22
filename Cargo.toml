@@ -83,6 +83,7 @@ members = [
     "crates/feather_efficiency",
     "crates/feather_http",
     "crates/feather_http_script",
+    "crates/feather_http_ui",
     "crates/feather_idea",
     "crates/feather_extensions",
     "crates/feather_import",
@@ -234,6 +235,7 @@ members = [
     "crates/time_format",
     "crates/title_bar",
     "crates/toolchain_selector",
+    "crates/tree_sitter_http",
     "crates/ui",
     "crates/ui_input",
     "crates/ui_macros",
@@ -366,6 +368,7 @@ feather_editor = { path = "crates/feather_editor" }
 feather_efficiency = { path = "crates/feather_efficiency" }
 feather_http = { path = "crates/feather_http" }
 feather_http_script = { path = "crates/feather_http_script" }
+feather_http_ui = { path = "crates/feather_http_ui" }
 feather_idea = { path = "crates/feather_idea" }
 feather_extensions = { path = "crates/feather_extensions" }
 feather_import = { path = "crates/feather_import" }
@@ -617,6 +620,7 @@ brush-parser = "0.3"
 bytes = "1.0"
 cargo_metadata = "0.23"
 cargo_toml = "0.21"
+cc = "1.0"
 chardetng = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 ciborium = "0.2"
@@ -883,8 +887,11 @@ tree-sitter-go-mod = { git = "https://github.com/camdencheek/tree-sitter-go-mod"
 tree-sitter-gowork = { git = "https://github.com/zed-industries/tree-sitter-go-work", rev = "acb0617bf7f4fda02c6217676cc64acb89536dc7" }
 tree-sitter-heex = "0.8.1"
 tree-sitter-html = "0.23"
+# Feather: a grammar of its own for the HTTP client.
+tree-sitter-http = { path = "crates/tree_sitter_http" }
 tree-sitter-jsdoc = "0.23"
 tree-sitter-json = "0.24"
+tree-sitter-language = "0.1"
 tree-sitter-md = { git = "https://github.com/zed-industries/tree-sitter-markdown", rev = "b596e737286780d7bfa9fcddceaeeb754574b352" } # fork of 9a23c1a with serialize() buffer-overflow fix; https://github.com/tree-sitter-grammars/tree-sitter-markdown/issues/243
 tree-sitter-python = "0.25"
 tree-sitter-regex = "0.24"

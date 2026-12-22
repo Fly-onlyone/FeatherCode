@@ -125,6 +125,11 @@ pub fn init(
             context: Some(go_context_provider),
             ..Default::default()
         },
+        // Feather: the requests of the HTTP client.
+        LanguageInfo {
+            name: "http",
+            ..Default::default()
+        },
         LanguageInfo {
             name: "json",
             adapters: vec![json_lsp_adapter.clone(), node_version_lsp_adapter],

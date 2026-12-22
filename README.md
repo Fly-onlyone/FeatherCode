@@ -39,6 +39,7 @@ Available in the current test builds:
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Commit window are part of the window.
 - **Commits as in JetBrains IDEs.** Tick files or single changes in changelists, commit them with hooks, amend, sign-off and a message history, or put them on the shelf. Changelists and shelf are the ones of your JetBrains IDE, in both directions. What you staged elsewhere stays staged. `"git_panel": { "commit_window": false }` brings back the Git panel.
 - **Database tools.** The data sources of `.idea/dataSources.xml` for PostgreSQL, MySQL, MariaDB and SQLite, with their tables and columns in a tree. Consoles run the statement at the cursor (Ctrl+Enter), complete names from the schema and can hold a transaction open. Results appear in a grid that you filter, sort, edit and export; changes are shown as SQL and written only when you submit them. Passwords stay in Windows Credential Manager, and nothing connects by itself or in a project you do not trust.
+- **HTTP client.** Runs the `.http` and `.rest` files of JetBrains IDEs: requests with variables, environments, tests and scripts, GraphQL, WebSocket, gRPC and event streams. A mark beside each request sends it, and the HTTP Client window shows the formatted response with its headers, times, tests and redirects. Request files complete variables, headers and script functions, and a cURL command becomes a request. Scripts cannot start programs or read your files, and nothing is sent from a project you do not trust.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **Agent sessions with a way back.** "New Session" gives an agent a task, a branch and a worktree of its own. You review the changes as a diff, write comments on lines that go back to the agent, and merge, squash or apply the result. Conflicts and changes in the same files are found before anything happens.
 - **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.
@@ -48,9 +49,10 @@ Available in the current test builds:
 
 ## Roadmap
 
-Planned for version 1, not built yet:
+Every feature planned for version 1 is built. What is left:
 
-- An HTTP client.
+- Signed installers and a stable release channel.
+- A last pass over speed and looks.
 
 ## Performance
 
