@@ -69,11 +69,15 @@ Build the installer (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and
 script/bundle-windows.ps1
 ```
 
-The installer is written to `target/`. Releases are not code signed unless a signing certificate is configured.
+The installer is written to `target/`. Releases are not code signed unless a signing certificate is configured. Check that a downloaded installer was built by this repository's workflow with:
+
+```
+gh attestation verify FeatherCode-x86_64.exe --repo Fly-onlyone/FeatherCode
+```
 
 ## Contributing
 
-Issues and pull requests are welcome at <https://github.com/Fly-onlyone/FeatherCode>.
+Issues and pull requests are welcome at <https://github.com/Fly-onlyone/FeatherCode>. A pull request must pass `cargo fmt --all -- --check`, `script/clippy.ps1`, the tests named in [checks.yml](./.github/workflows/checks.yml) and a secret scan.
 
 ## Licensing
 
