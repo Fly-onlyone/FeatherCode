@@ -8,10 +8,11 @@ on:
   pull_request:
   # By hand for a branch, to compile and test it away from the developer's computer:
   #   gh workflow run checks.yml --ref <branch> -f crates="workspace editor"
+  #   gh workflow run checks.yml --ref <branch> -f crates='["workspace", "editor zed"]'
   workflow_dispatch:
     inputs:
       crates:
-        description: "More crates to test, separated by spaces"
+        description: "More crates to test, separated by spaces. A JSON list tests its groups at the same time"
         type: string
         default: ""
 
@@ -19,7 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A run by hand never waits for another one.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -102,8 +104,12 @@ jobs:
         run: cargo test --no-fail-fast -p crashes -p feather_editor -p feather_search -p feather_shell -p onboarding -p settings_ui -p agent_settings -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings
 
   more-tests:
-    name: More tests
+    name: More tests (${{ matrix.crates }})
     if: inputs.crates != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        crates: ${{ fromJSON(startsWith(inputs.crates, '[') && inputs.crates || format('["{0}"]', inputs.crates)) }}
     runs-on: windows-latest
     timeout-minutes: 240
     env:
@@ -123,12 +129,12 @@ jobs:
         with:
           save-if: "false"
 
-      # One command, so that the crates share their features. --no-fail-fast shows
+      # One command, so that the crates of a group share their features. --no-fail-fast shows
       # every failing test of a run that takes this long.
       - name: Test the named crates
         shell: pwsh
         env:
-          CRATES: ${{ inputs.crates }}
+          CRATES: ${{ matrix.crates }}
         run: |
           $names = @($env:CRATES -split '\s+' | Where-Object { $_ })
           foreach ($name in $names) {
