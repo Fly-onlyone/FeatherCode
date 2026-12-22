@@ -75,7 +75,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         debugger_page(),
         terminal_page(),
         version_control_page(),
-        collaboration_page(),
+        // Feather: no collaboration page, because calls and channels are switched off.
         ai_page(cx),
         network_page(),
         developer_page(cx),
@@ -9038,6 +9038,8 @@ fn version_control_page() -> SettingsPage {
     }
 }
 
+// Feather: kept for upstream merges, see `settings_data`.
+#[allow(dead_code)]
 fn collaboration_page() -> SettingsPage {
     fn calls_section() -> [SettingsPageItem; 3] {
         [

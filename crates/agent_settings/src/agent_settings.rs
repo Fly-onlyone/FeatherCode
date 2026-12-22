@@ -1214,10 +1214,12 @@ mod tests {
                 "{content}"
             );
             assert_eq!(settings.default_width, px(640.), "{content}");
-            assert!(settings.threads_sidebar.auto_open, "{content}");
+            // Feather: off by default.
+            assert!(!settings.threads_sidebar.auto_open, "{content}");
         }
 
-        for (value, expected) in [("false", false), ("true", true), ("null", true)] {
+        // Feather: `null` stands for the default, which is off.
+        for (value, expected) in [("false", false), ("true", true), ("null", false)] {
             SettingsStore::update_global(cx, |store, cx| {
                 store
                     .set_user_settings(

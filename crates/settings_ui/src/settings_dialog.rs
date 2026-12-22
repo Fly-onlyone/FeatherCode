@@ -63,7 +63,7 @@ const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Tools",
-        pages: &["Terminal", "AI", "Collaboration", "Developer"],
+        pages: &["Terminal", "AI", "Developer"],
         is_page: false,
     },
 ];

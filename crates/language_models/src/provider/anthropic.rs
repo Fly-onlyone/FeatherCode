@@ -136,6 +136,11 @@ impl State {
 
     fn restart_fetch_models_task(&mut self, cx: &mut Context<Self>) {
         let fetch_task = self.fetch_models(cx);
+        // Feather: without a key nobody uses this provider, so that is no error to log.
+        let has_api_key = self
+            .api_key_state
+            .key(&AnthropicLanguageModelProvider::api_url(cx))
+            .is_some();
         let task = cx.spawn(async move |this, cx| {
             let result = fetch_task.await;
             this.update(cx, |this, _cx| {
@@ -143,7 +148,9 @@ impl State {
                     result.as_ref().err().map(|error| format!("{error:#}"));
             })
             .ok();
-            result.log_err();
+            if has_api_key {
+                result.log_err();
+            }
         });
         self.fetch_models_task.replace(task);
     }
