@@ -167,7 +167,7 @@ jobs:
     name: Send the debug symbols to Sentry
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     # A job of its own, so that the build scripts of the dependencies never run
     # beside the Sentry token.
     defaults:
@@ -194,7 +194,9 @@ jobs:
           curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$UPLOADER_VERSION/sentry-cli-Linux-x86_64"
           echo "$UPLOADER_SHA256  sentry-cli" | sha256sum -c -
           chmod +x sentry-cli
-          ./sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" --wait-for 300 symbols
+          # Sentry took six and a half minutes for the 1.1 GB of one build. When the
+          # wait ends too early, sentry-cli reports "An unknown error occurred".
+          ./sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" --wait-for 1500 symbols
 
   publish:
     name: Publish the pre-release
