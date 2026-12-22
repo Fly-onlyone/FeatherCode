@@ -131,11 +131,12 @@ function GenerateLicenses {
 
 function BuildZedAndItsFriends {
     Write-Output "Building Feather and its friends"
-    # Build feathercode.exe, cli.exe and auto-update-helper.exe
-    cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
+    # Build feathercode.exe, cli.exe, auto-update-helper.exe and feathercode-tray.exe
+    cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --package feather_tray --target $target
     Copy-Item -Path ".\$CargoOutDir\feathercode.exe" -Destination "$innoDir\feathercode.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
     Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
+    Copy-Item -Path ".\$CargoOutDir\feathercode-tray.exe" -Destination "$innoDir\feathercode-tray.exe" -Force
     # Build explorer_command_injector.dll
     cargo --config .cargo/bundle-config.toml build --release --features stable --no-default-features --package explorer_command_injector --target $target
     Copy-Item -Path ".\$CargoOutDir\explorer_command_injector.dll" -Destination "$innoDir\feathercode_explorer_command_injector.dll" -Force
@@ -146,6 +147,7 @@ function ZipZedAndItsFriendsDebug {
         ".\$CargoOutDir\feathercode.pdb",
         ".\$CargoOutDir\cli.pdb",
         ".\$CargoOutDir\auto_update_helper.pdb",
+        ".\$CargoOutDir\feathercode_tray.pdb",
         ".\$CargoOutDir\explorer_command_injector.pdb"
     ) | Where-Object { Test-Path $_ }
 
@@ -170,7 +172,7 @@ function SignZedAndItsFriends {
         return
     }
 
-    $files = "$innoDir\feathercode.exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\feathercode_explorer_command_injector.dll,$innoDir\feathercode_explorer_command_injector.appx"
+    $files = "$innoDir\feathercode.exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\feathercode-tray.exe,$innoDir\feathercode_explorer_command_injector.dll,$innoDir\feathercode_explorer_command_injector.appx"
     & "$innoDir\sign.ps1" $files
 }
 
@@ -187,6 +189,7 @@ function CollectFiles {
     Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\feathercode.exe" -Force
     Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\feathercode" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
+    Move-Item -Path "$innoDir\feathercode-tray.exe" -Destination "$innoDir\tools\feathercode-tray.exe" -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force

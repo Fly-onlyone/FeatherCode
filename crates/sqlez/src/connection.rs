@@ -1,11 +1,12 @@
 use std::{
     cell::RefCell,
-    ffi::{CStr, CString},
+    ffi::{CStr, CString, c_int},
     marker::PhantomData,
+    path::Path,
     ptr,
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use libsqlite3_sys::*;
 
 pub struct Connection {
@@ -63,6 +64,43 @@ impl Connection {
     /// instead.
     pub fn open_file(uri: &str) -> Self {
         Self::open(uri, true).unwrap_or_else(|_| Self::open_memory(Some(uri)))
+    }
+
+    /// Opens an existing database file for reading only. It creates no database, runs no
+    /// migration, and leaves the files of a database that another process has open as they are.
+    // Feather: the tray application reads the IDE's database, and backups are made from it.
+    pub fn open_file_read_only(path: &Path) -> Result<Self> {
+        let path = path
+            .to_str()
+            .with_context(|| format!("the database path {path:?} is not valid Unicode"))?;
+        let has_log = Path::new(&format!("{path}-wal")).try_exists()?;
+        let connection = if has_log {
+            Self::open_with_flags(path, true, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX)?
+        } else {
+            // Even a read-only connection creates the `-wal` and `-shm` files of a database in WAL
+            // mode, and does not remove them. Nobody has the database open when they are missing.
+            Self::open_with_flags(
+                &immutable_uri(path),
+                true,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI,
+            )?
+        };
+
+        let disable_checkpoint: c_int = 1;
+        // The last connection to close moves the log into the database file, which is not for a
+        // reader to do.
+        // SAFETY: the handle is open, and this option takes an `int` and a pointer to an `int`
+        // that may be null.
+        unsafe {
+            sqlite3_db_config(
+                connection.sqlite3,
+                SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                disable_checkpoint,
+                ptr::null_mut::<c_int>(),
+            );
+        }
+        connection.last_error()?;
+        Ok(connection)
     }
 
     pub fn open_memory(uri: Option<&str>) -> Self {
@@ -229,6 +267,22 @@ impl Connection {
         *self.write.borrow_mut() = false;
         result
     }
+}
+
+/// The URI that makes SQLite read the file at `path` without locks and without a log.
+fn immutable_uri(path: &str) -> String {
+    let mut uri = String::from("file:");
+    for byte in path.bytes() {
+        // Separators are encoded too: a path that starts with two of them would otherwise name a
+        // server in the URI, which SQLite refuses.
+        if byte.is_ascii_alphanumeric() {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
 }
 
 fn parse_alter_table(remaining_sql_str: &str) -> Option<(String, String)> {

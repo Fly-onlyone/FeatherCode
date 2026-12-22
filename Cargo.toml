@@ -83,6 +83,7 @@ members = [
     "crates/feather_material",
     "crates/feather_search",
     "crates/feather_shell",
+    "crates/feather_tray",
     "crates/feather_update",
     "crates/feature_flags",
     "crates/feature_flags_macros",

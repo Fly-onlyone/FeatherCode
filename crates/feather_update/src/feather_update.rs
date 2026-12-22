@@ -1,10 +1,18 @@
+mod database_backup;
+mod download;
+
 use anyhow::{Context as _, Result, ensure};
 use futures::AsyncReadExt as _;
 use http_client::{
     AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request, http::HeaderValue,
 };
 use semver::{BuildMetadata, Version};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+pub use database_backup::DatabaseBackups;
+pub use download::{
+    MAX_INSTALLER_BYTES, Sha256Digest, download_installer, download_verified, verify_file,
+};
 
 pub const REPOSITORY_SLUG: &str = "Fly-onlyone/FeatherCode";
 
@@ -16,11 +24,21 @@ const MAX_ERROR_BODY_CHARACTERS: usize = 200;
 const X64_TOKENS: [&str; 2] = ["x64", "x86_64"];
 const ARM64_TOKENS: [&str; 2] = ["arm64", "aarch64"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AvailableRelease {
     pub version: Version,
     pub installer_name: String,
     pub installer_url: String,
+    pub checksum: InstallerChecksum,
+}
+
+/// Where the SHA-256 digest of an installer comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstallerChecksum {
+    Digest(Sha256Digest),
+    /// The address of the `<installer>.sha256` file of the release, used when GitHub gives no
+    /// digest.
+    File(String),
 }
 
 pub fn releases_api_url() -> String {
@@ -44,13 +62,25 @@ pub fn repository_url() -> String {
 /// `architecture` (a `std::env::consts::ARCH` value), or `None` when the
 /// installed version is already the newest.
 ///
-/// Makes one unauthenticated request, which counts against GitHub's limit of 60
-/// requests per hour per IP address.
+/// Makes the request of [`fetch_releases`].
 pub async fn fetch_newer_release(
     client: &dyn HttpClient,
     current_version: &Version,
     architecture: &str,
 ) -> Result<Option<AvailableRelease>> {
+    let releases = fetch_releases(client, architecture).await?;
+    Ok(newer_release(&releases, current_version).cloned())
+}
+
+/// Returns every published release (pre-releases included) that can be installed on
+/// `architecture`, the newest version first.
+///
+/// Makes one unauthenticated request, which counts against GitHub's limit of 60
+/// requests per hour per IP address.
+pub async fn fetch_releases(
+    client: &dyn HttpClient,
+    architecture: &str,
+) -> Result<Vec<AvailableRelease>> {
     let user_agent = client
         .user_agent()
         .cloned()
@@ -92,36 +122,54 @@ pub async fn fetch_newer_release(
             .collect::<String>(),
     );
 
-    select_newer_release(&body, current_version, architecture)
+    parse_releases(&body, architecture)
 }
 
-/// Picks the release to update to from the JSON body of the GitHub "list
-/// releases" endpoint. Drafts, releases whose tag is not a semantic version, and
-/// releases without a matching installer asset are skipped.
-pub fn select_newer_release(
-    releases_json: &[u8],
-    current_version: &Version,
-    architecture: &str,
-) -> Result<Option<AvailableRelease>> {
+/// Reads the JSON body of the GitHub "list releases" endpoint. Drafts, releases whose tag is not
+/// a semantic version, and releases without a matching installer asset are skipped. So is an
+/// installer without a checksum, because nothing could be checked after its download.
+pub fn parse_releases(releases_json: &[u8], architecture: &str) -> Result<Vec<AvailableRelease>> {
     let releases: Vec<GithubRelease> = serde_json::from_slice(releases_json)
         .context("failed to parse the GitHub releases response")?;
 
-    let current_version = without_build_metadata(current_version.clone());
-    let newest = releases
+    let mut releases = releases
         .into_iter()
         .filter(|release| !release.draft)
         .filter_map(|release| {
             let version = parse_release_tag(&release.tag_name)?;
-            let asset = installer_asset(release.assets, architecture)?;
+            let asset = installer_asset(&release.assets, architecture)?;
+            let Some(checksum) = installer_checksum(asset, &release.assets) else {
+                log::warn!("ignoring release {version}: its installer has no checksum");
+                return None;
+            };
             Some(AvailableRelease {
                 version,
-                installer_name: asset.name,
-                installer_url: asset.browser_download_url,
+                installer_name: asset.name.clone(),
+                installer_url: asset.browser_download_url.clone(),
+                checksum,
             })
         })
+        .collect::<Vec<_>>();
+    releases.sort_by(|left, right| right.version.cmp(&left.version));
+    Ok(releases)
+}
+
+/// Picks the release to update to from the list that [`fetch_releases`] returns.
+pub fn newer_release<'a>(
+    releases: &'a [AvailableRelease],
+    current_version: &Version,
+) -> Option<&'a AvailableRelease> {
+    let current_version = without_build_metadata(current_version.clone());
+    releases
+        .iter()
         .filter(|release| release.version > current_version)
-        .max_by(|left, right| left.version.cmp(&right.version));
-    Ok(newest)
+        .max_by(|left, right| left.version.cmp(&right.version))
+}
+
+/// Compares two versions the way releases are compared: without the build metadata, which an
+/// installed version has and a release tag does not.
+pub fn is_same_version(left: &Version, right: &Version) -> bool {
+    without_build_metadata(left.clone()) == without_build_metadata(right.clone())
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +185,9 @@ struct GithubRelease {
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+    /// `sha256:` and the digest in hexadecimal. `null` when GitHub never computed it.
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 fn without_build_metadata(mut version: Version) -> Version {
@@ -158,7 +209,7 @@ fn parse_release_tag(tag_name: &str) -> Option<Version> {
 /// Matches an `.exe` whose name starts with `feathercode` (the bundle script
 /// publishes `FeatherCode-<arch>.exe`), ignoring case, and skips installers
 /// named for the other CPU architecture.
-fn installer_asset(assets: Vec<GithubAsset>, architecture: &str) -> Option<GithubAsset> {
+fn installer_asset<'a>(assets: &'a [GithubAsset], architecture: &str) -> Option<&'a GithubAsset> {
     let (own_tokens, other_tokens) = match architecture {
         "aarch64" => (ARM64_TOKENS.as_slice(), X64_TOKENS.as_slice()),
         "x86_64" => (X64_TOKENS.as_slice(), ARM64_TOKENS.as_slice()),
@@ -166,7 +217,7 @@ fn installer_asset(assets: Vec<GithubAsset>, architecture: &str) -> Option<Githu
     };
 
     let mut candidates = assets
-        .into_iter()
+        .iter()
         .filter(|asset| {
             let name = asset.name.to_ascii_lowercase();
             name.ends_with(".exe")
@@ -181,6 +232,25 @@ fn installer_asset(assets: Vec<GithubAsset>, architecture: &str) -> Option<Githu
     candidates.into_iter().next()
 }
 
+fn installer_checksum(
+    installer: &GithubAsset,
+    assets: &[GithubAsset],
+) -> Option<InstallerChecksum> {
+    let digest = installer
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .and_then(|digest| digest.parse().ok());
+    if let Some(digest) = digest {
+        return Some(InstallerChecksum::Digest(digest));
+    }
+    let checksum_file_name = format!("{}.sha256", installer.name);
+    assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(&checksum_file_name))
+        .map(|asset| InstallerChecksum::File(asset.browser_download_url.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,7 +261,7 @@ mod tests {
         "draft": true,
         "prerelease": false,
         "assets": [
-          {"name": "FeatherCode-Setup-x64-0.3.0.exe", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.3.0/FeatherCode-Setup-x64-0.3.0.exe"}
+          {"name": "FeatherCode-Setup-x64-0.3.0.exe", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.3.0/FeatherCode-Setup-x64-0.3.0.exe"}
         ]
       },
       {
@@ -208,8 +278,8 @@ mod tests {
         "prerelease": true,
         "assets": [
           {"name": "FeatherCode-Setup-x64-0.2.0-test.2.exe.sha256", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.2.0-test.2/FeatherCode-Setup-x64-0.2.0-test.2.exe.sha256"},
-          {"name": "FeatherCode-Setup-arm64-0.2.0-test.2.exe", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.2.0-test.2/FeatherCode-Setup-arm64-0.2.0-test.2.exe"},
-          {"name": "FeatherCode-Setup-x64-0.2.0-test.2.exe", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.2.0-test.2/FeatherCode-Setup-x64-0.2.0-test.2.exe"}
+          {"name": "FeatherCode-Setup-arm64-0.2.0-test.2.exe", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.2.0-test.2/FeatherCode-Setup-arm64-0.2.0-test.2.exe"},
+          {"name": "FeatherCode-Setup-x64-0.2.0-test.2.exe", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.2.0-test.2/FeatherCode-Setup-x64-0.2.0-test.2.exe"}
         ]
       },
       {
@@ -217,7 +287,7 @@ mod tests {
         "draft": false,
         "prerelease": true,
         "assets": [
-          {"name": "FeatherCode-Setup-x64-99.0.0.exe", "browser_download_url": "https://example.invalid/nightly.exe"}
+          {"name": "FeatherCode-Setup-x64-99.0.0.exe", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://example.invalid/nightly.exe"}
         ]
       },
       {
@@ -225,10 +295,19 @@ mod tests {
         "draft": false,
         "prerelease": false,
         "assets": [
-          {"name": "feathercode-setup-x64-0.1.0.EXE", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.1.0/feathercode-setup-x64-0.1.0.EXE"}
+          {"name": "feathercode-setup-x64-0.1.0.EXE", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://github.com/Fly-onlyone/FeatherCode/releases/download/v0.1.0/feathercode-setup-x64-0.1.0.EXE"}
         ]
       }
     ]"##;
+
+    fn select_newer_release(
+        releases_json: &[u8],
+        current_version: &Version,
+        architecture: &str,
+    ) -> Result<Option<AvailableRelease>> {
+        let releases = parse_releases(releases_json, architecture)?;
+        Ok(newer_release(&releases, current_version).cloned())
+    }
 
     #[test]
     fn picks_newest_prerelease_and_skips_drafts_and_unusable_releases() -> Result<()> {
@@ -276,13 +355,101 @@ mod tests {
     fn a_stable_release_is_newer_than_its_prerelease() -> Result<()> {
         let releases_json = r##"[
           {"tag_name": "v0.2.0", "draft": false, "prerelease": false, "assets": [
-            {"name": "FeatherCode-Setup-x64-0.2.0.exe", "browser_download_url": "https://example.invalid/0.2.0.exe"}
+            {"name": "FeatherCode-Setup-x64-0.2.0.exe", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://example.invalid/0.2.0.exe"}
           ]}
         ]"##;
         let current_version = Version::parse("0.2.0-test.2")?;
         let release = select_newer_release(releases_json.as_bytes(), &current_version, "x86_64")?
             .context("the stable release should be newer")?;
         assert_eq!(release.version, Version::parse("0.2.0")?);
+        Ok(())
+    }
+
+    #[test]
+    fn lists_older_releases_newest_first() -> Result<()> {
+        let versions = parse_releases(RELEASES_FIXTURE.as_bytes(), "x86_64")?
+            .into_iter()
+            .map(|release| release.version.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(versions, ["0.2.0-test.2", "0.1.0"]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_builds_are_ordered_by_number() -> Result<()> {
+        let releases_json = ["0.1.0-pre.9", "0.1.0-pre.10", "0.1.0-pre.2"]
+            .map(|version| {
+                format!(
+                    r#"{{"tag_name": "v{version}", "assets": [
+                      {{"name": "FeatherCode-x86_64.exe", "browser_download_url": "https://example.invalid/{version}.exe",
+                       "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+                    ]}}"#
+                )
+            })
+            .join(",");
+        let releases = parse_releases(format!("[{releases_json}]").as_bytes(), "x86_64")?;
+
+        let versions = releases
+            .iter()
+            .map(|release| release.version.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(versions, ["0.1.0-pre.10", "0.1.0-pre.9", "0.1.0-pre.2"]);
+        assert_eq!(
+            newer_release(&releases, &Version::parse("0.1.0-pre.9+stable.abc")?),
+            releases.first()
+        );
+        assert_eq!(
+            newer_release(&releases, &Version::parse("0.1.0-pre.10+stable.abc")?),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_installer_needs_a_checksum() -> Result<()> {
+        let releases_json = r##"[
+          {"tag_name": "v0.4.0", "assets": [
+            {"name": "FeatherCode-x86_64.exe", "browser_download_url": "https://example.invalid/0.4.0.exe"}
+          ]},
+          {"tag_name": "v0.3.0", "assets": [
+            {"name": "FeatherCode-x86_64.exe", "digest": null, "browser_download_url": "https://example.invalid/0.3.0.exe"},
+            {"name": "FeatherCode-x86_64.exe.sha256", "browser_download_url": "https://example.invalid/0.3.0.exe.sha256"}
+          ]},
+          {"tag_name": "v0.2.0", "assets": [
+            {"name": "FeatherCode-x86_64.exe", "digest": "md5:abc", "browser_download_url": "https://example.invalid/0.2.0.exe"}
+          ]},
+          {"tag_name": "v0.1.0", "assets": [
+            {"name": "FeatherCode-x86_64.exe", "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "browser_download_url": "https://example.invalid/0.1.0.exe"}
+          ]}
+        ]"##;
+        let checksums = parse_releases(releases_json.as_bytes(), "x86_64")?
+            .into_iter()
+            .map(|release| (release.version, release.checksum))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            checksums,
+            [
+                (
+                    Version::new(0, 3, 0),
+                    InstallerChecksum::File("https://example.invalid/0.3.0.exe.sha256".to_string())
+                ),
+                (
+                    Version::new(0, 1, 0),
+                    InstallerChecksum::Digest(Sha256Digest::of(b""))
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn build_metadata_does_not_make_another_version() -> Result<()> {
+        let installed = Version::parse("0.1.0-pre.2+stable.abc")?;
+        assert!(is_same_version(&installed, &Version::parse("0.1.0-pre.2")?));
+        assert!(!is_same_version(
+            &installed,
+            &Version::parse("0.1.0-pre.3")?
+        ));
         Ok(())
     }
 

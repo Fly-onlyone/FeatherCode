@@ -31,6 +31,7 @@ Available in the current test builds:
 - **Material themes.** Dark and light Material themes and a few other free palettes, each with a normal and a contrast variant where they differ. The `accent_color` setting recolors the accent of any theme. File and folder icons stay legible in one color; languages and tools get a letter badge instead of a logo.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
+- **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.
 - **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.
 
 ## Roadmap
@@ -41,7 +42,7 @@ Planned for version 1, not built yet:
 - `.idea` as the native project format, readable and writable alongside JetBrains IDEs.
 - Run configurations, the commit tool window with log and shelf, local history.
 - Database tools and an HTTP client.
-- A tray application for updates and recent projects, and settings backup to a local file.
+- Settings backup to a local file.
 
 ## Performance
 

@@ -72,6 +72,8 @@ Name: "addcontextmenufiles"; Description: "{cm:AddContextMenuFiles,{#AppDisplayN
 Name: "addcontextmenufolders"; Description: "{cm:AddContextMenuFolders,{#AppDisplayName}}"; GroupDescription: "{cm:Other}"; Flags: unchecked; Check: not IsWindows11OrLater
 Name: "associatewithfiles"; Description: "{cm:AssociateWithFiles,{#AppDisplayName}}"; GroupDescription: "{cm:Other}"
 Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:Other}"
+; Feather: applied by ApplyTrayLoginStart, which leaves the user's choice alone on a silent update.
+Name: "starttrayatlogin"; Description: "{cm:StartTrayAtLogin,{#AppName}}"; GroupDescription: "{cm:Other}"
 
 [Dirs]
 Name: "{app}"; AfterInstall: DisableAppDirInheritance
@@ -97,11 +99,17 @@ Source: "{#ResourcesDir}\extensions\*"; DestDir: "{app}\extensions"; Flags: igno
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID: "{#AppUserId}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserId}"
+; Feather: the way back to the tray application after "Exit".
+Name: "{group}\{#AppName} Tray"; Filename: "{app}\tools\feathercode-tray.exe"
 
 [Run]
 Filename: "{app}\{#AppExeName}.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
 
 [UninstallRun]
+; Feather: the tray application runs from the folder that is about to be deleted. It returns when
+; every other process of it has ended. An entry here, unlike [Code], also stays in the uninstall
+; log when an older version that has no tray application is installed over this one.
+Filename: "{app}\tools\feathercode-tray.exe"; Parameters: "--quit"; RunOnceId: "QuitTray"; Flags: runhidden skipifdoesntexist
 Filename: "powershell.exe"; Parameters: "Invoke-Command -ScriptBlock {{Remove-AppxPackage -Package ""{#AppxFullName}""}"; Check: IsWindows11OrLater; Flags: shellexec waituntilterminated runhidden
 
 [Registry]
@@ -1269,6 +1277,9 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#RegValueName}\command"; Valu
 ; Environment
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin'))
 
+; Feather: only deletes the value when the program is uninstalled. ApplyTrayLoginStart writes it.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "FeatherCodeTray"; Flags: dontcreatekey uninsdeletevalue
+
 ; URI Scheme
 Root: HKCU; Subkey: "Software\Classes\feathercode"; ValueType: "string"; ValueData: "URL:feathercode Protocol"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\feathercode"; ValueType: "string"; ValueName: "URL Protocol"; ValueData: ""
@@ -1276,6 +1287,17 @@ Root: HKCU; Subkey: "Software\Classes\feathercode\DefaultIcon"; ValueType: "stri
 Root: HKCU; Subkey: "Software\Classes\feathercode\shell\open\command"; ValueType: "string"; ValueData: """{app}\{#AppExeName}.exe"" ""%1"""
 
 [Code]
+// Feather: keep these names equal to the ones in crates/feather_tray.
+const
+  TrayMutex = 'FeatherCode-Tray-Instance-Mutex';
+  TrayRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  TrayRunValue = 'FeatherCodeTray';
+
+var
+  IsReinstall: Boolean;
+  TrayWasRunning: Boolean;
+  TrayTaskIsPreset: Boolean;
+
 function WizardNotSilent(): Boolean;
 begin
   Result := not WizardSilent();
@@ -1407,6 +1429,75 @@ begin
   Result := SwitchHasValue('update', 'true') and WizardSilent();
 end;
 
+// Feather: the tray application. Its program is copied to {app}\tools in every mode, because the
+// update helper of the versions before it does not know the file and would leave it out.
+function TrayProgram(): String;
+begin
+  Result := ExpandConstant('{app}\tools\feathercode-tray.exe');
+end;
+
+function HasPreviousInstall(): Boolean;
+begin
+  Result := RegKeyExists(HKCU, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}_is1'));
+end;
+
+// Setup looks for files in use only after this function.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  IsReinstall := HasPreviousInstall();
+  TrayWasRunning := CheckForMutexes(TrayMutex);
+  if FileExists(TrayProgram()) then
+  begin
+    if not Exec(TrayProgram(), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('The tray application could not be asked to end: ' + SysErrorMessage(ResultCode));
+  end;
+end;
+
+// Shows what is set now, which the user may have changed in the tray application.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID <> wpSelectTasks) or TrayTaskIsPreset or WizardSilent() then
+    exit;
+  TrayTaskIsPreset := True;
+  if HasPreviousInstall() and FileExists(TrayProgram()) then
+  begin
+    if RegValueExists(HKCU, TrayRunKey, TrayRunValue) then
+      WizardSelectTasks('starttrayatlogin')
+    else
+      WizardSelectTasks('!starttrayatlogin');
+  end;
+end;
+
+procedure ApplyTrayLoginStart();
+begin
+  // A silent update asks nothing, so it changes nothing.
+  if IsReinstall and WizardSilent() then
+    exit;
+  if WizardIsTaskSelected('starttrayatlogin') then
+    RegWriteStringValue(HKCU, TrayRunKey, TrayRunValue, AddQuotes(TrayProgram()))
+  else
+    RegDeleteValue(HKCU, TrayRunKey, TrayRunValue);
+end;
+
+procedure StartTray();
+var
+  ResultCode: Integer;
+begin
+  TrayWasRunning := False;
+  if not ExecAsOriginalUser(TrayProgram(), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    Log('The tray application could not be started: ' + SysErrorMessage(ResultCode));
+end;
+
+// PrepareToInstall has ended the tray application, and the installation can fail after that.
+procedure DeinitializeSetup();
+begin
+  if TrayWasRunning and FileExists(TrayProgram()) then
+    StartTray();
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -1414,7 +1505,10 @@ begin
     if IsUpdating() then
     begin
       SaveStringToFile(ExpandConstant('{app}\updates\versions.txt'), '{#Version}' + #13#10, True);
-    end
+    end;
+    ApplyTrayLoginStart();
+    if TrayWasRunning or (WizardIsTaskSelected('starttrayatlogin') and not WizardSilent()) then
+      StartTray();
   end;
 end;
 

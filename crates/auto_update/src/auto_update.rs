@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result};
 use client::Client;
 use db::kvp::KeyValueStore;
+use feather_update::{AvailableRelease, DatabaseBackups};
 use futures_lite::StreamExt;
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Global,
@@ -12,11 +13,8 @@ use release_channel::{AppCommitSha, ReleaseChannel};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use settings::{RegisterSetting, Settings, SettingsStore};
+use smol::fs;
 use smol::fs::File;
-use smol::{
-    fs,
-    io::{AsyncReadExt, AsyncWriteExt},
-};
 use std::mem;
 use std::{
     env::{
@@ -192,6 +190,8 @@ pub struct AutoUpdater {
 pub struct ReleaseAsset {
     pub version: String,
     pub url: String,
+    // Feather: names the checksum that the download must have.
+    pub release: Option<AvailableRelease>,
 }
 
 struct MacOsUnmounter<'a> {
@@ -696,12 +696,14 @@ impl AutoUpdater {
         Ok(match release {
             Some(release) => ReleaseAsset {
                 version: release.version.to_string(),
-                url: release.installer_url,
+                url: release.installer_url.clone(),
+                release: Some(release),
             },
             // Reporting the installed version makes the caller see "no newer version".
             None => ReleaseAsset {
                 version: installed_version.to_string(),
                 url: String::new(),
+                release: None,
             },
         })
     }
@@ -805,6 +807,9 @@ impl AutoUpdater {
 
         #[cfg(not(test))]
         let install_result = {
+            let current_version = this.read_with(cx, |this, _| this.current_version.clone());
+            cx.background_spawn(async move { back_up_database(&current_version) })
+                .await;
             let running_app_path = cx.update(|cx| cx.app_path())?;
             let background_executor = cx.background_executor().clone();
             let channel = cx.update(|cx| ReleaseChannel::global(cx).dev_name());
@@ -1049,53 +1054,33 @@ async fn download_release(
     target_path: &Path,
     release: ReleaseAsset,
     client: Arc<HttpClientWithUrl>,
-    mut on_progress: impl FnMut(Option<f32>),
+    on_progress: impl FnMut(Option<f32>),
 ) -> Result<()> {
-    let mut target_file = File::create(&target_path).await?;
-
-    let mut response = client.get(&release.url, Default::default(), true).await?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "failed to download update: {:?}",
-        response.status()
-    );
-
-    let total_bytes = response
-        .headers()
-        .get(http_client::http::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|total_bytes| *total_bytes > 0);
-
-    let mut downloaded_bytes: u64 = 0;
-    let mut last_reported_percent: Option<u8> = None;
-    let mut buffer = [0u8; 8192];
-    let body = response.body_mut();
-    loop {
-        let bytes_read = body.read(&mut buffer).await?;
-        if bytes_read == 0 {
-            break;
-        }
-        target_file.write_all(&buffer[..bytes_read]).await?;
-        downloaded_bytes += bytes_read as u64;
-
-        if let Some(total_bytes) = total_bytes {
-            let fraction = (downloaded_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);
-            // Only report when the whole-number percentage changes to avoid notifying the UI on every chunk.
-            let percent = (fraction * 100.0) as u8;
-            if last_reported_percent != Some(percent) {
-                last_reported_percent = Some(percent);
-                on_progress(Some(fraction));
-            }
-        }
-    }
-    target_file.flush().await?;
-    if total_bytes.is_some() && last_reported_percent != Some(100) {
-        on_progress(Some(1.0));
-    }
+    // Feather: checks the SHA-256 digest of the release while it downloads. A file that does not
+    // match is deleted and never started.
+    let release = release
+        .release
+        .context("the release has no checksum, so its download cannot be checked")?;
+    feather_update::download_installer(&*client, &release, target_path, on_progress).await?;
     log::info!("downloaded update. path:{:?}", target_path);
 
     Ok(())
+}
+
+/// Copies the database before the version changes, because an older version cannot open it after
+/// a newer one changed its tables. The tray application puts the copy back when it returns to
+/// this version. An update does not fail for want of the copy.
+// Feather: the tray application makes the same copy for the updates that it installs.
+#[cfg_attr(test, allow(dead_code))]
+fn back_up_database(current_version: &Version) {
+    let database_path = db::db_path(db::database_dir(), *db::RELEASE_CHANNEL);
+    let backups = DatabaseBackups::new(db::database_dir(), database_path);
+    let result = backups
+        .create(current_version)
+        .and_then(|_| backups.delete_old());
+    if let Err(error) = result {
+        log::error!("failed to copy the database before the update: {error:#}");
+    }
 }
 
 async fn install_release_linux(
@@ -1394,11 +1379,11 @@ mod tests {
                 if req.uri().path() == "/repos/Fly-onlyone/FeatherCode/releases" {
                     if release_available {
                         return Ok(Response::builder().status(200).body(
-                            r#"[{"tag_name":"v0.100.1","draft":false,"prerelease":false,"assets":[{"name":"FeatherCode-Setup-0.100.1.exe","browser_download_url":"https://test.example/new-download"}]}]"#.into()
+                            r#"[{"tag_name":"v0.100.1","draft":false,"prerelease":false,"assets":[{"name":"FeatherCode-Setup-0.100.1.exe","digest":"sha256:8db332cc94a1b4c638f6a6a30296ed6481ad6f0f187158e23127a27e7807e96c","browser_download_url":"https://test.example/new-download"}]}]"#.into()
                         ).unwrap());
                     } else {
                         return Ok(Response::builder().status(200).body(
-                            r#"[{"tag_name":"v0.100.0","draft":false,"prerelease":false,"assets":[{"name":"FeatherCode-Setup-0.100.0.exe","browser_download_url":"https://test.example/old-download"}]}]"#.into()
+                            r#"[{"tag_name":"v0.100.0","draft":false,"prerelease":false,"assets":[{"name":"FeatherCode-Setup-0.100.0.exe","digest":"sha256:8db332cc94a1b4c638f6a6a30296ed6481ad6f0f187158e23127a27e7807e96c","browser_download_url":"https://test.example/old-download"}]}]"#.into()
                         ).unwrap());
                     }
                 } else if req.uri().path() == "/new-download" {
@@ -1482,6 +1467,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), "<fake-zed-update>");
     }
 
+    /// The release whose installer is the 20,000 zero bytes that the tests below serve.
+    fn zeroed_release() -> AvailableRelease {
+        AvailableRelease {
+            version: Version::new(1, 0, 0),
+            installer_name: "download".to_string(),
+            installer_url: "https://test.example/download".to_string(),
+            checksum: feather_update::InstallerChecksum::Digest(feather_update::Sha256Digest::of(
+                &[0u8; 20_000],
+            )),
+        }
+    }
+
     #[gpui::test]
     async fn test_download_release_reports_progress(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
@@ -1508,6 +1505,7 @@ mod tests {
         let release = ReleaseAsset {
             version: "1.0.0".to_string(),
             url: "https://test.example/download".to_string(),
+            release: Some(zeroed_release()),
         };
 
         let reported = Rc::new(std::cell::RefCell::new(Vec::<f32>::new()));
@@ -1568,6 +1566,7 @@ mod tests {
         let release = ReleaseAsset {
             version: "1.0.0".to_string(),
             url: "https://test.example/download".to_string(),
+            release: Some(zeroed_release()),
         };
 
         let reported = Rc::new(std::cell::RefCell::new(Vec::<Option<f32>>::new()));

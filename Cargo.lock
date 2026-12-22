@@ -6396,6 +6396,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_tray"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "db",
+ "feather_material",
+ "feather_update",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_http_client",
+ "gpui_platform",
+ "log",
+ "paths",
+ "release_channel",
+ "reqwest_client",
+ "semver",
+ "serde",
+ "serde_json",
+ "settings",
+ "simplelog",
+ "sqlez",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "windows 0.62.2",
+ "windows-registry 0.6.1",
+ "windows_resources",
+]
+
+[[package]]
 name = "feather_update"
 version = "0.1.0"
 dependencies = [
@@ -6406,6 +6439,10 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "smol",
+ "sqlez",
+ "tempfile",
 ]
 
 [[package]]
