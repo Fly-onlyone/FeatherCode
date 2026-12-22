@@ -731,6 +731,14 @@ fn is_connection_header(name: &HeaderName, value: &HeaderValue) -> bool {
         || (*name == TE && value.as_bytes() != b"trailers")
 }
 
+/// hyper reports a body that ends too early as an error of reading, not as an incomplete message.
+fn is_cut_off(error: &hyper::Error) -> bool {
+    error.is_incomplete_message()
+        || std::error::Error::source(error)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .is_some_and(|source| source.kind() == io::ErrorKind::UnexpectedEof)
+}
+
 fn connection_error(host: &str, error: &hyper::Error) -> HttpError {
     let message = if error.is_incomplete_message() {
         "the server closed it without a complete answer".to_string()
@@ -1051,7 +1059,7 @@ async fn read_response(
                     }
                 }
                 Some(Err(error)) => {
-                    return Err(io::Error::other(if error.is_incomplete_message() {
+                    return Err(io::Error::other(if is_cut_off(&error) {
                         "The server closed the connection before the body was complete.".to_string()
                     } else {
                         format!("The connection broke: {}.", describe_chain(&error))
