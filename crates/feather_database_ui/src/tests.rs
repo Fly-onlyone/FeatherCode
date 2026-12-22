@@ -137,7 +137,8 @@ fn wait_until(
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("this never happened: {what}");
+    let prompt = cx.pending_prompt();
+    panic!("this never happened: {what}; the open question is {prompt:?}");
 }
 
 impl Fixture {
@@ -876,8 +877,15 @@ async fn test_closing_a_console_with_an_open_transaction_asks(cx: &mut TestAppCo
     drop(console);
     fixture.close_tab(cx);
     cx.simulate_prompt_answer("Commit");
+    wait_until(cx, "the change is committed", |_| {
+        fixture.name_of(1).as_deref() == Some("Zoe")
+    });
+    wait_until(cx, "the tab is closed", |cx| {
+        fixture
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
+    });
     wait_until(cx, "the console is closed", |cx| !fixture.has_console(cx));
-    assert_eq!(fixture.name_of(1).as_deref(), Some("Zoe"));
 }
 
 #[gpui::test]

@@ -158,13 +158,13 @@ impl CellText {
 /// One line, with marks where the line breaks are, and not longer than anybody can see.
 fn shown(text: &str) -> SharedString {
     let mut line = String::new();
-    for (index, character) in text.chars().enumerate() {
+    let characters = text.chars().filter(|character| *character != '\r');
+    for (index, character) in characters.enumerate() {
         if index == SHOWN_CHARACTERS {
             line.push('…');
             break;
         }
         match character {
-            '\r' => {}
             '\n' => line.push('⏎'),
             character if character.is_control() => line.push(' '),
             character => line.push(character),

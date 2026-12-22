@@ -46,7 +46,11 @@ pub(crate) fn render_hints(
         let looked_again = window.use_state(cx, |_, _| false);
         if !*looked_again.read(cx) {
             looked_again.update(cx, |looked_again, _| *looked_again = true);
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            // A pane that closes before the next frame must not be kept until then.
+            let pane = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                pane.update(cx, |_, cx| cx.notify()).ok();
+            });
         }
         return None;
     }
@@ -93,11 +97,7 @@ mod tests {
         assert!(cx.debug_bounds("empty-pane-hints").is_none());
 
         cx.update(|window, cx| {
-            cx.bind_keys([gpui::KeyBinding::new(
-                "f6",
-                crate::NewFile,
-                Some("Workspace"),
-            )]);
+            cx.bind_keys([gpui::KeyBinding::new("f6", crate::NewFile, Some("Pane"))]);
             window.refresh();
         });
         cx.run_until_parked();

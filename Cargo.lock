@@ -6709,6 +6709,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
+ "title_bar",
  "tokio-tungstenite 0.28.0",
  "tree-sitter-http",
  "tree-sitter-json",

@@ -550,11 +550,10 @@ async fn test_a_form_from_the_menu_has_the_focus_and_gives_it_back(cx: &mut Test
 
     cx.dispatch_action(git_graph::OpenContextMenu);
     settle(cx);
-    // View Changes, Copy Hash, Check Out Commit, New Branch from Here.
-    for _ in 0..4 {
-        cx.dispatch_action(menu::SelectNext);
-    }
-    cx.dispatch_action(menu::Confirm);
+    let entry = cx
+        .debug_bounds("MENU_ITEM-New Branch from Here…")
+        .expect("the menu is open");
+    cx.simulate_click(entry.center(), gpui::Modifiers::none());
     settle(cx);
     let form = test
         .workspace
