@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+# Throwaway keys of a test authority that nothing trusts.
+[[allowlists]]
+targetRules = ["private-key"]
+description = "test keys of the HTTP client"
+paths = ['''^crates/feather_http/test_data/[a-z-]+\.key$''']

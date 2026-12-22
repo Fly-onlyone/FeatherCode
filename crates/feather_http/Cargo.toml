@@ -1,0 +1,55 @@
+[package]
+name = "feather_http"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/feather_http.rs"
+doctest = false
+
+[dependencies]
+async-compression = { workspace = true, features = ["brotli", "deflate", "gzip", "tokio", "zlib", "zstd"] }
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+encoding_rs.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body.workspace = true
+http_client_tls.workspace = true
+httparse.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["client-proxy", "tokio"] }
+log.workspace = true
+md-5.workspace = true
+oauth_callback_server.workspace = true
+p12-keystore.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+pkcs8 = { workspace = true, features = ["3des", "encryption", "pem", "sha1-insecure", "std"] }
+rand = { workspace = true, features = ["thread_rng"] }
+rustls.workspace = true
+serde_json.workspace = true
+serde_json_lenient.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
+tokio-socks.workspace = true
+tokio-util = { workspace = true, features = ["io"] }
+url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["server"] }
+pretty_assertions.workspace = true
