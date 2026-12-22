@@ -465,6 +465,7 @@ impl DatabasePanel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn select(&mut self, key: NodeKey, cx: &mut Context<Self>) {
         if let Some(index) = self.index_of(&key) {
             self.select_index(index, cx);
