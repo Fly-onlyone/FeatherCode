@@ -61,7 +61,8 @@ use ui::{
     AgentThreadStatus, CommonAnimationExt, ContextMenu, ContextMenuEntry, Divider, GradientFade,
     HighlightedLabel, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState, ScrollAxes,
     Scrollbars, Tab, ThreadItem, ThreadItemWorktreeInfo, TintColor, Tooltip, WithScrollbar,
-    prelude::*, render_modifiers, right_click_menu,
+    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer, render_modifiers,
+    right_click_menu,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 use util::ResultExt as _;
@@ -2573,8 +2574,12 @@ impl Sidebar {
 
         let base_bg = color.background.blend(sidebar_base_bg);
 
-        let hover_solid = base_bg.blend(color.ghost_element_hover);
-        let active_solid = base_bg.blend(color.ghost_element_active);
+        // Feather: the Material state layers of a row. The gradient takes them composited onto the
+        // sidebar, so that it paints the color of the row under it.
+        let hover_solid = hover_state_layer(base_bg, cx);
+        let active_solid = pressed_state_layer(base_bg, cx);
+        let hover_layer = hover_state_layer(gpui::transparent_black(), cx);
+        let pressed_layer = pressed_state_layer(gpui::transparent_black(), cx);
 
         let group_name_for_gradient = group_name.clone();
         let gradient_overlay = move || {
@@ -2601,14 +2606,15 @@ impl Sidebar {
             .border_r_2()
             .map(|this| {
                 if is_focused {
-                    this.border_color(color.panel_focused_border)
+                    // Feather: the same color as every other focus ring.
+                    this.border_color(focus_ring_color(cx))
                 } else {
                     this.border_color(gpui::transparent_black())
                 }
             })
             .when(!has_filter, |this| {
-                this.hover(|s| s.bg(color.ghost_element_hover))
-                    .group_active(&group_name, |s| s.bg(color.ghost_element_active))
+                this.hover(|s| s.bg(hover_layer))
+                    .group_active(&group_name, |s| s.bg(pressed_layer))
             })
             .child(
                 h_flex()

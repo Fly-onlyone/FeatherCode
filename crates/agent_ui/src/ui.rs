@@ -16,8 +16,33 @@ pub use terminal_tool_header::*;
 pub use undo_reject_toast::*;
 
 use acp_thread::AgentDescriptionFormat;
-use gpui::{App, ElementId, SharedString};
-use ui::{ButtonLike, IconButton, TintColor, Tooltip, prelude::*};
+use gpui::{App, ElementId, Hsla, SharedString};
+use ui::{
+    ButtonLike, IconButton, TintColor, Tooltip, hover_state_layer, prelude::*, pressed_state_layer,
+};
+
+// Feather: a card shows by its tonal fill. Its border keeps one width in every state, so that
+// nothing moves, and draws only where it says something or where the theme gives cards and the
+// agent panel one color.
+pub(crate) fn card_outline(is_waiting_for_user: bool, is_outlined: bool, cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    if is_waiting_for_user {
+        cx.theme().status().warning
+    } else if is_outlined || colors.editor_background == colors.panel_background {
+        colors.border.opacity(0.8)
+    } else {
+        gpui::transparent_black()
+    }
+}
+
+// Feather: the state layers of `ListItem`, for the rows that are drawn by hand. `base` is the
+// row's own fill, which a hover style replaces.
+pub(crate) fn row_states<E: StatefulInteractiveElement>(row: E, base: Hsla, cx: &App) -> E {
+    let hover = hover_state_layer(base, cx);
+    let pressed = pressed_state_layer(base, cx);
+    row.hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(pressed))
+}
 
 pub(crate) fn description(
     text: impl Into<SharedString>,

@@ -10,8 +10,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use ui::{
     Button, Checkbox, ChoiceCard, Color, Icon, IconName, IconSize, Label, LabelSize, ToggleState,
-    prelude::*,
+    field_shape, focus_ring, focus_ring_color, prelude::*,
 };
+
+use crate::ui::{card_outline, row_states};
 
 #[derive(Clone)]
 struct ElicitationOption {
@@ -2035,12 +2037,8 @@ impl<'a> ElicitationCard<'a> {
     }
 
     pub(crate) fn render(self, cx: &App) -> Div {
-        let border_color = cx.theme().colors().border.opacity(0.8);
-        let header_background = cx
-            .theme()
-            .colors()
-            .element_background
-            .blend(cx.theme().colors().editor_foreground.opacity(0.025));
+        // Feather: the tonal fill of a tool card's header.
+        let header_background = cx.theme().colors().editor_background;
         let tool_name_font_size = rems_from_px(13_f32);
         let is_pending = matches!(&self.elicitation.status, ElicitationStatus::Pending { .. });
         let is_accepted_url = matches!(
@@ -2081,7 +2079,9 @@ impl<'a> ElicitationCard<'a> {
             .my_1p5()
             .rounded_md()
             .border_1()
-            .border_color(border_color)
+            // Feather: the body stays on the panel, so the card keeps its outline, in the warning
+            // color while it waits for the user.
+            .border_color(card_outline(is_pending || is_accepted_url, true, cx))
             .overflow_hidden()
             .child(
                 h_flex()
@@ -2163,14 +2163,6 @@ impl<'a> ElicitationCard<'a> {
     ) -> AnyElement {
         let label = property_title(field_name, property);
         let description = property_description(property);
-        let border_color = cx.theme().colors().border.opacity(0.8);
-        let focused_border_color = cx.theme().colors().border_focused;
-        let field_border_color = if error.is_some() {
-            Color::Error.color(cx)
-        } else {
-            border_color
-        };
-        let editor_background = cx.theme().colors().editor_background;
         let label_color = if error.is_some() {
             Color::Error
         } else {
@@ -2200,7 +2192,10 @@ impl<'a> ElicitationCard<'a> {
                         .items_start()
                         .gap_1()
                         .cursor_pointer()
-                        .focus_visible(|this| this.bg(cx.theme().colors().element_hover))
+                        // Feather: a Material row, with the focus ring of every other control.
+                        .rounded_sm()
+                        .map(|this| row_states(this, gpui::transparent_black(), cx))
+                        .focus_visible(|this| this.shadow(vec![focus_ring(cx)]))
                         .on_click(move |_, _window, cx| {
                             on_boolean_change(
                                 elicitation_id.clone(),
@@ -2252,18 +2247,21 @@ impl<'a> ElicitationCard<'a> {
                     let elicitation_id = self.elicitation.id.clone();
                     let is_submitting = self.form_state.is_some_and(|state| state.is_submitting);
 
-                    div()
+                    let input = div()
                         .track_focus(&editor.focus_handle(cx).tab_stop(true))
                         .on_action(move |_: &menu::Confirm, window, cx| {
                             if !is_submitting {
                                 on_submit(elicitation_id.clone(), window, cx);
                             }
+                        });
+
+                    // Feather: a Material outlined text field. The focus style also follows a
+                    // click into the editor, which a keyboard-only one would not.
+                    field_shape(input, false, cx)
+                        .when(error.is_some(), |this| {
+                            this.border_color(Color::Error.color(cx))
                         })
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(field_border_color)
-                        .focus_visible(|this| this.border_color(focused_border_color))
-                        .bg(editor_background)
+                        .focus(|this| this.border_color(focus_ring_color(cx)))
                         .px_1()
                         .py_0p5()
                         .text_xs()

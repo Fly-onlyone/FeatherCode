@@ -147,11 +147,8 @@ impl RenderOnce for TerminalToolHeader {
 
         let child_id = |name: &str| format!("terminal-tool-{name}-{id}");
 
-        let header_bg = cx
-            .theme()
-            .colors()
-            .element_background
-            .blend(cx.theme().colors().editor_foreground.opacity(0.025));
+        // Feather: the header has the fill of the output below it, so that a card is one surface.
+        let header_bg = cx.theme().colors().editor_background;
 
         let header_row = h_flex()
             .id(child_id("header"))

@@ -23,7 +23,7 @@ use project::search::SearchQuery;
 use search::{SearchOption, SearchOptions, SearchSource};
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
-use ui::{IconButtonShape, Tooltip, prelude::*};
+use ui::{IconButtonShape, Tooltip, field_shape, prelude::*};
 use util::paths::PathMatcher;
 
 use super::subagent_card::acp_subagent_card;
@@ -805,7 +805,7 @@ impl ThreadSearchBar {
 }
 
 impl Render for ThreadSearchBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus_handle = self.query_editor.focus_handle(cx);
         let theme = cx.theme().colors();
 
@@ -831,40 +831,37 @@ impl Render for ThreadSearchBar {
             .w_full()
             .gap_2()
             .child(
-                h_flex()
-                    .min_h_8()
-                    .min_w_32()
-                    .flex_1()
-                    .px_1p5()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.editor_background)
-                    .rounded_md()
-                    .child(div().px_1().flex_1().child(render_query_input(
-                        &self.query_editor,
-                        in_error_state,
-                        cx,
-                    )))
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1()
-                            .child(SearchOption::CaseSensitive.as_button(
-                                self.options,
-                                SearchSource::Buffer,
-                                focus_handle.clone(),
-                            ))
-                            .child(SearchOption::WholeWord.as_button(
-                                self.options,
-                                SearchSource::Buffer,
-                                focus_handle.clone(),
-                            ))
-                            .child(SearchOption::Regex.as_button(
-                                self.options,
-                                SearchSource::Buffer,
-                                focus_handle.clone(),
-                            )),
-                    ),
+                // Feather: a Material outlined text field.
+                field_shape(
+                    h_flex().min_h_8().min_w_32().flex_1().px_1p5(),
+                    focus_handle.is_focused(window),
+                    cx,
+                )
+                .child(div().px_1().flex_1().child(render_query_input(
+                    &self.query_editor,
+                    in_error_state,
+                    cx,
+                )))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(SearchOption::CaseSensitive.as_button(
+                            self.options,
+                            SearchSource::Buffer,
+                            focus_handle.clone(),
+                        ))
+                        .child(SearchOption::WholeWord.as_button(
+                            self.options,
+                            SearchSource::Buffer,
+                            focus_handle.clone(),
+                        ))
+                        .child(SearchOption::Regex.as_button(
+                            self.options,
+                            SearchSource::Buffer,
+                            focus_handle.clone(),
+                        )),
+                ),
             )
             .child(
                 h_flex()

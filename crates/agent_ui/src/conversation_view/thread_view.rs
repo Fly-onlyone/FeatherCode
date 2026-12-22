@@ -28,7 +28,7 @@ use crate::completion_provider::{AvailableSkill, PromptLocalCommand, pluralize};
 use crate::message_editor::SharedSessionCapabilities;
 use crate::ui::{
     SandboxGroup, SandboxRow, SandboxSection, SandboxStatusTooltip, TerminalSandboxWarning,
-    TerminalToolHeader, fast_mode_button, thinking_effort_trigger,
+    TerminalToolHeader, card_outline, fast_mode_button, row_states, thinking_effort_trigger,
 };
 use crate::unicode_confusables;
 
@@ -47,7 +47,7 @@ use project::ResolvedPath;
 use settings::update_settings_file_with_completion;
 use ui::{
     ButtonLike, CalloutBorderPosition, Checkbox, Indicator, SpinnerLabel, SpinnerVariant,
-    SplitButton, SplitButtonStyle, Tab, ToggleState,
+    SplitButton, SplitButtonStyle, Tab, ToggleState, field_shape, focus_ring_color,
 };
 use url::Url;
 use util::markdown::source_position_from_fragment;
@@ -4293,10 +4293,15 @@ impl ThreadView {
                     .flex_shrink_1()
                     .flex_grow_0()
                     .max_w_full()
+                    // Feather: one Material surface, outlined only while it waits for the user.
                     .bg(self.activity_bar_bg(cx))
                     .border_1()
                     .border_b_0()
-                    .border_color(cx.theme().colors().border)
+                    .border_color(if has_awaiting_permission {
+                        cx.theme().status().warning
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .rounded_t_md()
                     .when(opaque_window, |this| {
                         this.shadow(vec![
@@ -4461,7 +4466,8 @@ impl ThreadView {
                                     .cursor_pointer()
                                     .pr_0p5()
                                     .gap_0p5()
-                                    .rounded_xs()
+                                    // Feather: a Material row, see `row_states`.
+                                    .rounded_sm()
                                     .child(file_icon)
                                     .children(file_name)
                                     .children(file_path)
@@ -4473,7 +4479,7 @@ impl ThreadView {
                                         )
                                         .label_size(LabelSize::XSmall),
                                     )
-                                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                                    .map(|this| row_states(this, gpui::transparent_black(), cx))
                                     .tooltip({
                                         move |_, cx| {
                                             Tooltip::with_meta(
@@ -4900,7 +4906,10 @@ impl ThreadView {
                                 .gap_1()
                                 .justify_between()
                                 .bg(cx.theme().colors().editor_background)
-                                .hover(|s| s.bg(cx.theme().colors().element_hover))
+                                // Feather: a Material row, see `row_states`.
+                                .map(|this| {
+                                    row_states(this, cx.theme().colors().editor_background, cx)
+                                })
                                 .when(!is_last, |this| {
                                     this.border_b_1().border_color(cx.theme().colors().border)
                                 })
@@ -5807,6 +5816,7 @@ impl ThreadView {
         }
 
         let focus_handle = self.message_editor.focus_handle(cx);
+        let editor_is_focused = focus_handle.contains_focused(window, cx);
         let editor_bg_color = cx.theme().colors().editor_background;
 
         let editor_expanded = self.editor_expanded;
@@ -5863,6 +5873,19 @@ impl ThreadView {
                     .flex_grow_0()
                     .justify_between()
                     .gap_2()
+                    .relative()
+                    // Feather: the message box. It lies behind the content and reaches into the
+                    // padding, so that it moves nothing.
+                    .child(field_shape(
+                        div()
+                            .absolute()
+                            .top_neg_1()
+                            .bottom_neg_1()
+                            .left_0p5()
+                            .right_0p5(),
+                        editor_is_focused,
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .relative()
@@ -7853,7 +7876,6 @@ impl ThreadView {
 
                 let editing = self.editing_message == Some(entry_ix);
                 let editor_focus = editor.focus_handle(cx).is_focused(window);
-                let focus_border = cx.theme().colors().border_focused;
                 // Drop shadows render as a dark halo on transparent windows.
                 let opaque_window = cx.theme().window_background_appearance()
                     == gpui::WindowBackgroundAppearance::Opaque;
@@ -7892,18 +7914,16 @@ impl ThreadView {
                         div()
                             .relative()
                             .child(
-                                div()
+                                // Feather: a Material outlined text field, which also sets the
+                                // user's messages apart from the agent's output.
+                                field_shape(div(), editing && editor_focus, cx)
                                     .py_3()
                                     .px_2()
-                                    .rounded_md()
-                                    .bg(cx.theme().colors().editor_background)
-                                    .border_1()
                                     .when(is_indented, |this| {
                                         this.py_2().px_2().when(opaque_window, |this| {
                                             this.shadow_sm()
                                         })
                                     })
-                                    .border_color(cx.theme().colors().border)
                                     .map(|this| {
                                         if !is_editable {
                                             if is_subagent {
@@ -7912,14 +7932,14 @@ impl ThreadView {
                                             return this;
                                         }
                                         if editing && editor_focus {
-                                            return this.border_color(focus_border);
+                                            return this;
                                         }
                                         if editing && !editor_focus {
                                             return this.border_dashed()
                                         }
                                         this.when(opaque_window, |this| this.shadow_md())
                                             .hover(|s| {
-                                                s.border_color(focus_border.opacity(0.8))
+                                                s.border_color(focus_ring_color(cx).opacity(0.8))
                                             })
                                     })
                                     .text_xs()
@@ -9931,7 +9951,12 @@ impl ThreadView {
                     .mx_5()
                     .border_1()
                     .when(tool_failed || command_failed, |card| card.border_dashed())
-                    .border_color(border_color)
+                    // Feather: see `card_outline`.
+                    .border_color(card_outline(
+                        needs_confirmation,
+                        tool_failed || command_failed,
+                        cx,
+                    ))
                     .rounded_md()
             })
             .overflow_hidden()
@@ -10259,8 +10284,11 @@ impl ThreadView {
                                             .pl_0p5()
                                             .gap_1()
                                             .justify_between()
-                                            .rounded_xs()
-                                            .hover(|s| s.bg(cx.theme().colors().element_hover))
+                                            // Feather: a Material row, see `row_states`.
+                                            .rounded_sm()
+                                            .map(|this| {
+                                                row_states(this, gpui::transparent_black(), cx)
+                                            })
                                             .child(input_output_header(input_header.into()))
                                             .child(
                                                 Disclosure::new(
@@ -10636,7 +10664,8 @@ impl ThreadView {
                         .rounded_md()
                         .border_1()
                         .when(failed_or_canceled, |this| this.border_dashed())
-                        .border_color(self.tool_card_border_color(cx))
+                        // Feather: see `card_outline`.
+                        .border_color(card_outline(needs_confirmation, failed_or_canceled, cx))
                         .bg(cx.theme().colors().editor_background)
                         .overflow_hidden()
                 } else {
@@ -10749,8 +10778,8 @@ impl ThreadView {
                         .py_1()
                         .justify_between()
                         .when(has_host_list, |this| {
-                            this.cursor_pointer()
-                                .hover(|style| style.bg(cx.theme().colors().element_hover))
+                            // Feather: a Material row, see `row_states`.
+                            row_states(this.cursor_pointer(), gpui::transparent_black(), cx)
                                 .on_click(cx.listener({
                                     let tool_call_id = tool_call_id.clone();
                                     move |this, _event, _window, cx| {
@@ -10847,8 +10876,8 @@ impl ThreadView {
                         .py_1()
                         .justify_between()
                         .when(has_path_list, |this| {
-                            this.cursor_pointer()
-                                .hover(|style| style.bg(cx.theme().colors().element_hover))
+                            // Feather: a Material row, see `row_states`.
+                            row_states(this.cursor_pointer(), gpui::transparent_black(), cx)
                                 .on_click(cx.listener({
                                     let tool_call_id = tool_call_id.clone();
                                     move |this, _event, _window, cx| {
@@ -12760,7 +12789,13 @@ impl ThreadView {
             .rounded_md()
             .border_1()
             .when(has_no_title_or_canceled, |this| this.border_dashed())
-            .border_color(self.tool_card_border_color(cx))
+            // Feather: a filled card. The preview and the untitled header lie on the panel, so
+            // those two keep the outline.
+            .border_color(card_outline(
+                is_running && is_pending_tool_call,
+                is_expanded || has_no_title_or_canceled,
+                cx,
+            ))
             .overflow_hidden()
             .child(
                 h_flex()
@@ -12857,8 +12892,8 @@ impl ThreadView {
                                 })
                             })
                             .when(has_expandable_content && !is_pending_tool_call, |this| {
-                                this.cursor_pointer()
-                                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                                // Feather: a Material row, see `row_states`.
+                                row_states(this.cursor_pointer(), gpui::transparent_black(), cx)
                                     .child(
                                         div().visible_on_hover(card_header_id).child(
                                             Icon::new(if is_expanded {
@@ -12945,7 +12980,8 @@ impl ThreadView {
                     .when(is_failed_or_canceled, |this| this.border_dashed())
                     .border_color(self.tool_card_border_color(cx))
                     .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                    // Feather: a Material row, see `row_states`.
+                    .map(|this| row_states(this, gpui::transparent_black(), cx))
                     .child(
                         Icon::new(IconName::Maximize)
                             .color(Color::Muted)
@@ -13105,11 +13141,9 @@ impl ThreadView {
             .into_any_element()
     }
 
+    // Feather: the header has the fill of the card's body, so that a card is one surface.
     fn tool_card_header_bg(&self, cx: &Context<Self>) -> Hsla {
-        cx.theme()
-            .colors()
-            .element_background
-            .blend(cx.theme().colors().editor_foreground.opacity(0.025))
+        cx.theme().colors().editor_background
     }
 
     fn tool_card_border_color(&self, cx: &Context<Self>) -> Hsla {

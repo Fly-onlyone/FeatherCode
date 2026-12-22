@@ -1637,8 +1637,10 @@ async fn test_sidebar_action_hover_contrasts_with_row(cx: &mut TestAppContext) {
         });
         if query.is_empty() {
             cx.simulate_mouse_move(row_bounds.center(), None, Modifiers::default());
-            let hover =
-                cx.update(|_, cx| u32::from(Rgba::from(cx.theme().colors().ghost_element_hover)));
+            // Feather: a project header takes the Material hover layer.
+            let hover = cx.update(|_, cx| {
+                u32::from(Rgba::from(hover_state_layer(gpui::transparent_black(), cx)))
+            });
             assert_eq!(
                 sidebar_painted_background_at(row_bounds.center(), cx),
                 hover
