@@ -7,6 +7,7 @@ use std::{
 
 use agent_ui::{Agent, AgentPanel, SessionConversation};
 use anyhow::{Context as _, Result, anyhow, ensure};
+use fs::Fs;
 use git_ui_core::{
     feather_session_records::{SessionRecord, SessionRepository, save_session, session_at},
     feather_session_worktree::open_session_worktrees,
@@ -226,6 +227,14 @@ pub fn start_session(
             Err(error) => return Err(discard(&sources, created, error, cx).await),
         };
 
+        // The project was opened at the real folder, without links and short names on the way, and
+        // the session is looked up there.
+        let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
+        let mut worktree_paths = Vec::new();
+        for created in &created {
+            let path = fs.canonicalize(&created.path).await;
+            worktree_paths.push(path.unwrap_or_else(|_| created.path.clone()));
+        }
         let mut record = SessionRecord {
             title: title.clone(),
             task: request.task.clone(),
@@ -234,8 +243,9 @@ pub fn start_session(
             repositories: sources
                 .iter()
                 .zip(&created)
-                .map(|(source, created)| SessionRepository {
-                    worktree_path: created.path.clone(),
+                .zip(worktree_paths)
+                .map(|((source, created), worktree_path)| SessionRepository {
+                    worktree_path,
                     source_path: source.folder.clone(),
                     branch: created.branch.clone(),
                     base_sha: created.base_sha.clone(),
