@@ -447,6 +447,9 @@ pub struct SettingsContent {
     /// The Bookmarks tool window.
     pub bookmarks_panel: Option<BookmarksPanelSettingsContent>,
 
+    /// The database tools: the Database and the Database Results tool windows.
+    pub database: Option<DatabaseSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -595,7 +598,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, todo,
-        bookmarks_panel, project_panel,
+        bookmarks_panel, database, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
         which_key, vim, modeline_lines, feature_flags, instrumentation,
@@ -1652,6 +1655,39 @@ pub struct TodoPatternContent {
     ///
     /// Default: false
     pub case_sensitive: Option<bool>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DatabaseSettingsContent {
+    /// Whether to show the button of the Database tool window.
+    ///
+    /// Default: true
+    pub button: Option<bool>,
+    /// Where to dock the Database tool window.
+    ///
+    /// Default: right
+    pub dock: Option<DockPosition>,
+    /// Whether to show the button of the Database Results tool window.
+    ///
+    /// Default: true
+    pub results_button: Option<bool>,
+    /// Where to dock the Database Results tool window.
+    ///
+    /// Default: bottom
+    pub results_dock: Option<DockPosition>,
+    /// Default width of both tool windows in pixels when docked to the left or right.
+    ///
+    /// Default: 320
+    pub default_width: Option<PixelSetting>,
+    /// Default height of both tool windows in pixels when docked to the bottom.
+    ///
+    /// Default: 320
+    pub default_height: Option<PixelSetting>,
+    /// How many rows of a result are read at first. "Load More" reads the others.
+    ///
+    /// Default: 500
+    pub row_limit: Option<usize>,
 }
 
 #[with_fallible_options]

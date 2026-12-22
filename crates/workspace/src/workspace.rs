@@ -1,5 +1,6 @@
 pub mod active_file_name;
 pub mod dock;
+pub mod feather_close_questions;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -4007,6 +4008,12 @@ impl Workspace {
                         Ok::<_, anyhow::Error>(())
                     });
                 }
+            }
+
+            // Feather: a database console can have a transaction that is still open.
+            let project = this.read_with(cx, |this, _| this.project.clone())?;
+            if !feather_close_questions::may_close_project(&project, cx).await {
+                return anyhow::Ok(false);
             }
 
             // Hot-exit silently writes dirty buffers to the DB; only allow it

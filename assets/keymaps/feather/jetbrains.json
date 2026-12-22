@@ -54,6 +54,14 @@
     },
   },
   {
+    // Splitting a line has this chord above. In a file with SQL it runs the statement.
+    "context": "Editor && DatabaseConsole",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-enter": "feather_database::Execute",
+    },
+  },
+  {
     "context": "Workspace",
     "use_key_equivalents": true,
     "unbind": {

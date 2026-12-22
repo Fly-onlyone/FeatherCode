@@ -38,6 +38,7 @@ Available in the current test builds:
 - **The Git log as a tool window.** Alt+9 opens the graph with its branches, filters for text, author, date and path that Git itself applies, and the actions of the log: check out, cherry-pick, revert, reset, merge, rebase, compare and push up to a commit. Whatever can lose work asks first and names the files, and an operation that stops at a conflict can be continued, skipped or aborted.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Commit window are part of the window.
 - **Commits as in JetBrains IDEs.** Tick files or single changes in changelists, commit them with hooks, amend, sign-off and a message history, or put them on the shelf. Changelists and shelf are the ones of your JetBrains IDE, in both directions. What you staged elsewhere stays staged. `"git_panel": { "commit_window": false }` brings back the Git panel.
+- **Database tools.** The data sources of `.idea/dataSources.xml` for PostgreSQL, MySQL, MariaDB and SQLite, with their tables and columns in a tree. Consoles run the statement at the cursor (Ctrl+Enter), complete names from the schema and can hold a transaction open. Results appear in a grid that you filter, sort, edit and export; changes are shown as SQL and written only when you submit them. Passwords stay in Windows Credential Manager, and nothing connects by itself or in a project you do not trust.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **Agent sessions with a way back.** "New Session" gives an agent a task, a branch and a worktree of its own. You review the changes as a diff, write comments on lines that go back to the agent, and merge, squash or apply the result. Conflicts and changes in the same files are found before anything happens.
 - **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.
@@ -49,7 +50,7 @@ Available in the current test builds:
 
 Planned for version 1, not built yet:
 
-- Database tools and an HTTP client.
+- An HTTP client.
 
 ## Performance
 

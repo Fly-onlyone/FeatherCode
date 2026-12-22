@@ -112,6 +112,7 @@ extension.workspace = true
 extension_host.workspace = true
 extensions_ui.workspace = true
 feather_bookmarks.workspace = true
+feather_database_ui.workspace = true
 feather_editor.workspace = true
 feather_efficiency.workspace = true
 feather_local_history.workspace = true

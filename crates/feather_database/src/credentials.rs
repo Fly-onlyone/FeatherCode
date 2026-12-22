@@ -26,6 +26,11 @@ fn location(data_source_id: &str, settings: &ConnectionSettings) -> String {
     location
 }
 
+/// Whether a password that is stored for one of them is also found for the other.
+pub fn is_same_server(one: &ConnectionSettings, other: &ConnectionSettings) -> bool {
+    location("", one) == location("", other)
+}
+
 pub async fn read_password(
     provider: &dyn CredentialsProvider,
     data_source_id: &str,

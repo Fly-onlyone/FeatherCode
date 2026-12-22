@@ -6684,6 +6684,130 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn database_section() -> [SettingsPageItem; 8] {
+        [
+            SettingsPageItem::SectionHeader("Database"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Button",
+                description: "Show the button of the Database tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.button"),
+                    pick: |settings_content| settings_content.database.as_ref()?.button.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.database.get_or_insert_default().button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Dock",
+                description: "Where to dock the Database tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.dock"),
+                    pick: |settings_content| settings_content.database.as_ref()?.dock.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.database.get_or_insert_default().dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Results Button",
+                description: "Show the button of the Database Results tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.results_button"),
+                    pick: |settings_content| {
+                        settings_content.database.as_ref()?.results_button.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .database
+                            .get_or_insert_default()
+                            .results_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Results Dock",
+                description: "Where to dock the Database Results tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.results_dock"),
+                    pick: |settings_content| {
+                        settings_content.database.as_ref()?.results_dock.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .database
+                            .get_or_insert_default()
+                            .results_dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Default Width",
+                description: "Default width of both database windows in pixels when docked to the left or right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.default_width"),
+                    pick: |settings_content| {
+                        settings_content.database.as_ref()?.default_width.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .database
+                            .get_or_insert_default()
+                            .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Default Height",
+                description: "Default height of both database windows in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.default_height"),
+                    pick: |settings_content| {
+                        settings_content.database.as_ref()?.default_height.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .database
+                            .get_or_insert_default()
+                            .default_height = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Database Row Limit",
+                description: "How many rows of a result are read at first.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("database.row_limit"),
+                    pick: |settings_content| settings_content.database.as_ref()?.row_limit.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.database.get_or_insert_default().row_limit = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn todo_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("TODO"),
@@ -7523,6 +7647,7 @@ fn panels_page() -> SettingsPage {
             outline_panel_section(),
             todo_section(),
             bookmarks_panel_section(),
+            database_section(),
             git_panel_section(),
             debugger_panel_section(),
             collaboration_panel_section(),

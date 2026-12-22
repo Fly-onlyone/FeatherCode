@@ -1068,6 +1068,23 @@
       { "pattern": "\\bFIXME\\b", "case_sensitive": false },
     ],
   },
+  // Feather: the database tools.
+  "database": {
+    // Whether to show the button of the Database tool window.
+    "button": true,
+    // Where to dock it. Can be 'left', 'right' or 'bottom'.
+    "dock": "right",
+    // Whether to show the button of the Database Results tool window.
+    "results_button": true,
+    // Where to dock it. Can be 'left', 'right' or 'bottom'.
+    "results_dock": "bottom",
+    // Default width of both when docked to the left or right.
+    "default_width": 320,
+    // Default height of both when docked to the bottom.
+    "default_height": 320,
+    // How many rows of a result are read at first. "Load More" reads the others.
+    "row_limit": 500,
+  },
   // Feather: the Bookmarks tool window.
   "bookmarks_panel": {
     // Whether to show the button of the Bookmarks tool window.

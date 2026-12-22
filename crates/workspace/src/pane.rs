@@ -1987,6 +1987,10 @@ impl Pane {
             return Task::ready(Ok(()));
         };
         cx.spawn_in(window, async move |pane, cx| {
+            // Feather: a database console can have a transaction that is still open.
+            if !crate::feather_close_questions::may_close_items(&items_to_close, cx).await {
+                return Ok(());
+            }
             let dirty_items = workspace.update(cx, |workspace, cx| {
                 items_to_close
                     .iter()

@@ -126,6 +126,7 @@ const UI: &[&str] = &[
     "outline_panel",
     "todo",
     "bookmarks_panel",
+    "database",
     "project_panel",
     "reduce_motion",
     "title_bar",

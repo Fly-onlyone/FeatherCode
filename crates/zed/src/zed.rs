@@ -780,6 +780,11 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let todo_panel = feather_todo::TodoPanel::load(workspace_handle.clone(), cx.clone());
         let bookmarks_panel =
             feather_bookmarks::BookmarksPanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: the database tools.
+        let database_panel =
+            feather_database_ui::DatabasePanel::load(workspace_handle.clone(), cx.clone());
+        let database_results_panel =
+            feather_database_ui::ResultsPanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the log is a tool window and not a tab of the editor area.
@@ -815,6 +820,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(bookmarks_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(database_results_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_window, workspace_handle.clone(), cx.clone()),
@@ -1549,6 +1556,9 @@ fn initialize_pane(
             toolbar.add_item(basedpyright_banner, window, cx);
             let image_view_toolbar = cx.new(|_| image_viewer::ImageViewToolbarControls::new());
             toolbar.add_item(image_view_toolbar, window, cx);
+            // Feather: the data source, the run buttons and the transaction of a `.sql` file.
+            let console_toolbar = cx.new(|_| feather_database_ui::ConsoleToolbar::new());
+            toolbar.add_item(console_toolbar, window, cx);
         })
     });
 }
@@ -2413,6 +2423,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/commit_window.json",
         "keymaps/feather/tool_windows.json",
         "keymaps/feather/templates.json",
+        "keymaps/feather/database.json",
     ] {
         if let Some(key_bindings) =
             KeymapFile::load_asset(asset_path, Some(KeybindSource::Default), cx).log_err()
@@ -3918,6 +3929,8 @@ mod tests {
 
         for key in [
             "BookmarksPanel",
+            "DatabasePanel",
+            "DatabaseResultsPanel",
             "DebugPanel",
             "GitPanel",
             "OutlinePanel",
@@ -6483,6 +6496,7 @@ mod tests {
                 "editor",
                 "encoding_selector",
                 "feather_bookmarks",
+                "feather_database",
                 "feather_editor",
                 "feather_run",
                 "feather_search",

@@ -44,6 +44,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::action("Structure", outline_panel::ToggleFocus),
         MenuItem::action("Bookmarks", feather_bookmarks::ToggleFocus),
         MenuItem::action("TODO", feather_todo::ToggleFocus),
+        MenuItem::action("Database", feather_database_ui::ToggleFocus),
         // Feather: no Collab Panel entry, collaboration is not initialised.
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
