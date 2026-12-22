@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::v_flex;
+use crate::{popup_shape, v_flex};
 use gpui::{
     AnyElement, App, Element, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div,
 };
@@ -49,6 +49,8 @@ impl RenderOnce for Popover {
             .child(
                 v_flex()
                     .elevation_2(cx)
+                    // Feather: the Material corners and shadow.
+                    .map(popup_shape)
                     .py(POPOVER_Y_PADDING / 2.)
                     .child(div().children(self.children)),
             )
@@ -56,6 +58,8 @@ impl RenderOnce for Popover {
                 this.child(
                     v_flex()
                         .elevation_2(cx)
+                        // Feather: the Material corners and shadow.
+                        .map(popup_shape)
                         .bg(cx.theme().colors().surface_background)
                         .px_1()
                         .child(aside),

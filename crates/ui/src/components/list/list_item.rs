@@ -4,7 +4,7 @@ use component::{Component, ComponentScope, example_group_with_title, single_exam
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, Role, px};
 use smallvec::SmallVec;
 
-use crate::{Disclosure, prelude::*};
+use crate::{Disclosure, hover_state_layer, prelude::*, pressed_state_layer};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
@@ -64,6 +64,8 @@ pub struct ListItem {
     aria_keyshortcuts: Option<SharedString>,
     aria_checked: Option<bool>,
     aria_active_descendant: bool,
+    // Feather: set by menus, whose rows take Material state layers.
+    state_layers: bool,
 }
 
 impl ListItem {
@@ -100,6 +102,7 @@ impl ListItem {
             aria_keyshortcuts: None,
             aria_checked: None,
             aria_active_descendant: false,
+            state_layers: false,
         }
     }
 
@@ -156,6 +159,12 @@ impl ListItem {
 
     pub fn spacing(mut self, spacing: ListItemSpacing) -> Self {
         self.spacing = spacing;
+        self
+    }
+
+    // Feather: see the field.
+    pub(crate) fn state_layers(mut self) -> Self {
+        self.state_layers = true;
         self
     }
 
@@ -377,8 +386,21 @@ impl RenderOnce for ListItem {
                             }
                         })
                         .when(self.selectable && !self.disabled, |this| {
-                            this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-                                .active(|style| style.bg(cx.theme().colors().ghost_element_active))
+                            // Feather: a menu row's state layer also shows on an elevated
+                            // surface, where a theme's ghost hover can equal the surface.
+                            let (hover, active) = if self.state_layers {
+                                (
+                                    hover_state_layer(gpui::transparent_black(), cx),
+                                    pressed_state_layer(gpui::transparent_black(), cx),
+                                )
+                            } else {
+                                (
+                                    cx.theme().colors().ghost_element_hover,
+                                    cx.theme().colors().ghost_element_active,
+                                )
+                            };
+                            this.hover(|style| style.bg(hover))
+                                .active(|style| style.bg(active))
                                 .when(self.selected, |this| {
                                     this.bg(cx.theme().colors().ghost_element_selected)
                                 })

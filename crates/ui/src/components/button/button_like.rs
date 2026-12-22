@@ -6,7 +6,10 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{DynamicSpacing, ElevationIndex, prelude::*};
+use crate::{
+    DynamicSpacing, ElevationIndex, focus_ring, focus_ring_color, hover_state_layer, prelude::*,
+    pressed_state_layer,
+};
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
 pub trait SelectableButton: Toggleable {
@@ -259,17 +262,13 @@ impl ButtonStyle {
         cx: &mut App,
     ) -> ButtonLikeStyles {
         match self {
-            ButtonStyle::Filled => {
-                let mut filled_background = element_bg_from_elevation(elevation, cx);
-                filled_background.fade_out(0.5);
-
-                ButtonLikeStyles {
-                    background: filled_background,
-                    border_color: transparent_black(),
-                    label_color: Color::Default.color(cx),
-                    icon_color: Color::Default.color(cx),
-                }
-            }
+            // Feather: every fill below is a Material state layer over the resting color.
+            ButtonStyle::Filled => ButtonLikeStyles {
+                background: hover_state_layer(element_bg_from_elevation(elevation, cx), cx),
+                border_color: transparent_black(),
+                label_color: Color::Default.color(cx),
+                icon_color: Color::Default.color(cx),
+            },
             ButtonStyle::Tinted(tint) => {
                 let mut styles = tint.button_like_style(cx);
                 let theme = cx.theme();
@@ -277,25 +276,25 @@ impl ButtonStyle {
                 styles
             }
             ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
+                background: hover_state_layer(element_bg_from_elevation(elevation, cx), cx),
                 border_color: cx.theme().colors().border,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
+                background: hover_state_layer(transparent_black(), cx),
                 border_color: cx.theme().colors().border,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::OutlinedCustom(border_color) => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
+                background: hover_state_layer(transparent_black(), cx),
                 border_color,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_hover,
+                background: hover_state_layer(cx.theme().colors().ghost_element_background, cx),
                 border_color: transparent_black(),
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
@@ -311,35 +310,39 @@ impl ButtonStyle {
         }
     }
 
-    pub(crate) fn active(self, cx: &mut App) -> ButtonLikeStyles {
+    pub(crate) fn active(
+        self,
+        elevation: Option<ElevationIndex>,
+        cx: &mut App,
+    ) -> ButtonLikeStyles {
         match self {
             ButtonStyle::Filled => ButtonLikeStyles {
-                background: cx.theme().colors().element_active,
+                background: pressed_state_layer(element_bg_from_elevation(elevation, cx), cx),
                 border_color: transparent_black(),
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::Tinted(tint) => tint.button_like_style(cx),
             ButtonStyle::Subtle => ButtonLikeStyles {
-                background: cx.theme().colors().ghost_element_active,
+                background: pressed_state_layer(cx.theme().colors().ghost_element_background, cx),
                 border_color: transparent_black(),
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::Outlined => ButtonLikeStyles {
-                background: cx.theme().colors().element_active,
+                background: pressed_state_layer(element_bg_from_elevation(elevation, cx), cx),
                 border_color: cx.theme().colors().border_variant,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::OutlinedGhost => ButtonLikeStyles {
-                background: transparent_black(),
+                background: pressed_state_layer(transparent_black(), cx),
                 border_color: cx.theme().colors().border_variant,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
             },
             ButtonStyle::OutlinedCustom(border_color) => ButtonLikeStyles {
-                background: cx.theme().colors().element_active,
+                background: pressed_state_layer(transparent_black(), cx),
                 border_color,
                 label_color: Color::Default.color(cx),
                 icon_color: Color::Default.color(cx),
@@ -769,7 +772,7 @@ impl RenderOnce for ButtonLike {
         let enabled_style = style.enabled(self.layer, cx);
         let active_background = self
             .active_background
-            .unwrap_or_else(|| style.active(cx).background);
+            .unwrap_or_else(|| style.active(self.layer, cx).background);
 
         self.base
             .h_flex()
@@ -841,11 +844,15 @@ impl RenderOnce for ButtonLike {
                     .hover(focus_color)
                     .map(|this| {
                         if is_outlined {
-                            this.focus_visible(|s| {
-                                s.border_color(cx.theme().colors().border_focused)
-                            })
+                            // Feather: the same color as the ring of the other styles.
+                            this.focus_visible(|s| s.border_color(focus_ring_color(cx)))
                         } else {
-                            this.focus_visible(focus_color)
+                            // Feather: a ring as well, because the state layer alone is too
+                            // faint to show where the focus is.
+                            let ring = focus_ring(cx);
+                            this.focus_visible(move |refinement| {
+                                refinement.bg(hover_background).shadow(vec![ring])
+                            })
                         }
                     })
                     .active(|active| active.bg(active_background))

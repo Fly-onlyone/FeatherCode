@@ -17,6 +17,8 @@ chrono.workspace = true
 component.workspace = true
 documented.workspace = true
 gpui.workspace = true
+# Feather: the Material numbers the components are drawn with. It depends on no IDE crate.
+gpui-mui.workspace = true
 gpui_macros.workspace = true
 icons.workspace = true
 itertools.workspace = true

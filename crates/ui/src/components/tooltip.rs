@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::rc::Rc;
 
 use crate::prelude::*;
-use crate::{Color, KeyBinding, Label, LabelSize, StyledExt, h_flex, v_flex};
+use crate::{Color, KeyBinding, Label, LabelSize, h_flex, v_flex};
 use gpui::{Action, AnyElement, AnyView, AppContext, FocusHandle, IntoElement, Render};
 
 #[derive(RegisterComponent)]
@@ -215,7 +215,10 @@ where
     // padding to avoid tooltip appearing right below the mouse cursor
     div().pl_2().pt_2p5().child(
         v_flex()
-            .elevation_2(app)
+            // Feather: a Material plain tooltip has a small radius, a shadow and no border.
+            .bg(app.theme().colors().elevated_surface_background)
+            .rounded_sm()
+            .shadow(gpui_mui::tokens::elevation(4))
             .font(ui_font)
             .text_ui(app)
             .text_color(app.theme().colors().text)

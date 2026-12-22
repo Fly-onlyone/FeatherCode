@@ -1,6 +1,6 @@
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, List, ListItem, ListItemSpacing,
-    ListSeparator, ListSubHeader, Tooltip,
+    ListSeparator, ListSubHeader, Tooltip, popup_shape,
     prelude::*,
     utils::{RetainedFocusExt as _, WithRemSize},
 };
@@ -1623,6 +1623,8 @@ impl ContextMenu {
                         ListItem::new(ix)
                             .inset(true)
                             .spacing(self.spacing)
+                            // Feather: Material state layers on menu rows only.
+                            .state_layers()
                             .when(selectable, |item| item.aria_role(Role::MenuItem))
                             .when(is_active_descendant(selectable), |item| {
                                 item.aria_active_descendant()
@@ -1773,6 +1775,8 @@ impl ContextMenu {
                 ListItem::new(ix)
                     .inset(true)
                     .spacing(self.spacing)
+                    // Feather: Material state layers on menu rows only.
+                    .state_layers()
                     .disabled(disabled)
                     .aria_role(Role::MenuItem)
                     .when(is_active_descendant, |item| item.aria_active_descendant())
@@ -2063,6 +2067,8 @@ impl ContextMenu {
                     .group_name("label_container")
                     .inset(true)
                     .spacing(self.spacing)
+                    // Feather: Material state layers on menu rows only.
+                    .state_layers()
                     .disabled(*disabled)
                     .aria_role(if toggle.is_some() {
                         Role::MenuItemCheckBox
@@ -2382,6 +2388,8 @@ impl Render for ContextMenu {
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
                 .elevation_2(cx)
+                // Feather: the Material corners and shadow.
+                .map(popup_shape)
                 .w_full()
                 .p_2()
                 .overflow_hidden()
@@ -2410,6 +2418,8 @@ impl Render for ContextMenu {
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
                 .elevation_2(cx)
+                // Feather: the Material corners and shadow.
+                .map(popup_shape)
                 .flex()
                 .flex_row()
                 .flex_shrink_0()

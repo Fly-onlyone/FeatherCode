@@ -19914,6 +19914,7 @@ dependencies = [
  "documented",
  "gpui",
  "gpui-macros",
+ "gpui-mui",
  "gpui_util",
  "icons",
  "itertools 0.14.0",

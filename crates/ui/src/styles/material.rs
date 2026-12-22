@@ -1,0 +1,103 @@
+//! Feather: the Material drawing that the shared components take, with the numbers of gpui-mui.
+
+use gpui::{App, BoxShadow, Hsla, Rgba, Styled, px};
+use gpui_mui::{contrast, tokens};
+use theme::ActiveTheme;
+
+pub(crate) fn hover_state_layer(base: Hsla, cx: &App) -> Hsla {
+    state_layer(base, state_opacities(cx).hover, cx)
+}
+
+// gpui-mui has no pressed token. Its focus step is Material 3's pressed opacity.
+pub(crate) fn pressed_state_layer(base: Hsla, cx: &App) -> Hsla {
+    state_layer(base, state_opacities(cx).focus, cx)
+}
+
+fn state_opacities(cx: &App) -> tokens::StateOpacity {
+    tokens::states(!cx.theme().appearance().is_light())
+}
+
+fn state_layer(base: Hsla, opacity: f32, cx: &App) -> Hsla {
+    composite(cx.theme().colors().text.opacity(opacity), base)
+}
+
+// `Hsla::blend` keeps the alpha of the color underneath, so a layer over a transparent or
+// tinted background would be lost.
+fn composite(top: Hsla, bottom: Hsla) -> Hsla {
+    let top = Rgba::from(top);
+    let bottom = Rgba::from(bottom);
+    let bottom_weight = bottom.a * (1.0 - top.a);
+    let alpha = top.a + bottom_weight;
+    if alpha <= 0.0 {
+        return gpui::transparent_black();
+    }
+    let channel = |top_channel: f32, bottom_channel: f32| {
+        (top_channel * top.a + bottom_channel * bottom_weight) / alpha
+    };
+    Rgba {
+        r: channel(top.r, bottom.r),
+        g: channel(top.g, bottom.g),
+        b: channel(top.b, bottom.b),
+        a: alpha,
+    }
+    .into()
+}
+
+/// The theme background that reads best on `fill`.
+pub(crate) fn color_on_fill(fill: Hsla, cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    // A translucent theme's backgrounds would let the fill show through.
+    let opaque = |color: Hsla| Hsla { a: 1.0, ..color };
+    let rgb = |color: Hsla| {
+        let color = Rgba::from(color);
+        [color.r, color.g, color.b]
+    };
+    let contrast_with_fill = |color: Hsla| contrast::ratio(rgb(color), rgb(fill));
+    let editor_background = opaque(colors.editor_background);
+    let background = opaque(colors.background);
+    if contrast_with_fill(editor_background) >= contrast_with_fill(background) {
+        editor_background
+    } else {
+        background
+    }
+}
+
+// Not `border_focused`: the default theme's is under 3:1 on its elevated surface.
+pub(crate) fn focus_ring_color(cx: &App) -> Hsla {
+    cx.theme().colors().text_accent
+}
+
+/// Drawn inside the element, so that no parent clips it and nothing moves.
+pub(crate) fn focus_ring(cx: &App) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), focus_ring_color(cx))
+        .spread_radius(px(1.))
+        .inset()
+}
+
+/// The corners and the shadow of a menu or a popover.
+pub(crate) fn popup_shape<E: Styled>(element: E) -> E {
+    element.rounded_md().shadow(tokens::elevation(8))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::hsla;
+
+    use super::*;
+
+    #[test]
+    fn a_layer_shows_over_a_transparent_background() {
+        let layer = hsla(0.0, 0.0, 1.0, 0.08);
+        let result = composite(layer, gpui::transparent_black());
+        assert!((result.a - 0.08).abs() < 1e-3);
+        assert!((result.l - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_layer_keeps_an_opaque_background_opaque() {
+        let layer = hsla(0.0, 0.0, 1.0, 0.5);
+        let result = composite(layer, hsla(0.0, 0.0, 0.0, 1.0));
+        assert!((result.a - 1.0).abs() < 1e-3);
+        assert!((result.l - 0.5).abs() < 1e-3);
+    }
+}

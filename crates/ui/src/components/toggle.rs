@@ -1,12 +1,15 @@
 use gpui::{
     AnyElement, AnyView, ClickEvent, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke,
-    Role, Styled, Toggled, Window, div, hsla, prelude::*,
+    Role, Styled, Toggled, Window, div, hsla, prelude::*, relative,
 };
 use std::{rc::Rc, sync::Arc};
 
 use crate::utils::is_light;
 use crate::{Color, Icon, IconName, ToggleState, Tooltip};
 use crate::{ElevationIndex, KeyBinding, prelude::*};
+// Feather: the Material restyle.
+use crate::{color_on_fill, focus_ring_color, hover_state_layer};
+use gpui_mui::{switch, tokens};
 
 // TODO: Checkbox, CheckboxWithLabel, and Switch could all be
 // restructured to use a ToggleLike, similar to Button/Buttonlike, Label/Labellike
@@ -172,8 +175,9 @@ impl Checkbox {
         }
 
         match self.style.clone() {
-            ToggleStyle::Ghost => cx.theme().colors().border,
-            ToggleStyle::ElevationBased(_) => cx.theme().colors().border,
+            // Feather: the muted text color is under 3:1 on the default theme's surfaces.
+            ToggleStyle::Ghost => cx.theme().colors().text,
+            ToggleStyle::ElevationBased(_) => cx.theme().colors().text,
             ToggleStyle::Custom(color) => color.opacity(0.3),
         }
     }
@@ -210,9 +214,22 @@ impl RenderOnce for Checkbox {
             ToggleState::Unselected => None,
         };
 
-        let bg_color = self.bg_color(cx);
-        let border_color = self.border_color(cx);
-        let hover_border_color = border_color.alpha(0.7);
+        let mut bg_color = self.bg_color(cx);
+        let mut border_color = self.border_color(cx);
+        let mut icon = icon;
+
+        // Feather: a checked Material box is filled with the accent, its mark cut out of it.
+        if !self.disabled && icon.is_some() {
+            let accent = match self.style {
+                ToggleStyle::Custom(color) => color,
+                _ => cx.theme().colors().text_accent,
+            };
+            bg_color = accent;
+            border_color = accent;
+            let mark_color = Color::Custom(color_on_fill(accent, cx));
+            icon = icon.map(|icon| icon.color(mark_color));
+        }
+        let hover_background = hover_state_layer(bg_color, cx);
 
         let size = Self::container_size();
 
@@ -231,14 +248,15 @@ impl RenderOnce for Checkbox {
                     .size_4()
                     .rounded_xs()
                     .bg(bg_color)
-                    .border_1()
+                    // Feather: Material's two pixel outline, inside the box's fixed size.
+                    .border_2()
                     .border_color(border_color)
                     .when(self.disabled, |this| this.cursor_not_allowed())
                     .when(self.disabled, |this| {
                         this.bg(cx.theme().colors().element_disabled.opacity(0.6))
                     })
                     .when(!self.disabled && !self.visualization, |this| {
-                        this.group_hover(group_id.clone(), |el| el.border_color(hover_border_color))
+                        this.group_hover(group_id.clone(), |el| el.bg(hover_background))
                     })
                     .when(self.placeholder, |this| {
                         this.child(
@@ -295,21 +313,10 @@ pub enum SwitchColor {
 }
 
 impl SwitchColor {
-    fn get_colors(&self, is_on: bool, cx: &App) -> (Hsla, Hsla) {
-        if !is_on {
-            return (
-                cx.theme().colors().element_disabled,
-                cx.theme().colors().border,
-            );
-        }
-
+    fn accent(&self, cx: &App) -> Hsla {
         match self {
-            SwitchColor::Accent => {
-                let status = cx.theme().status();
-                let colors = cx.theme().colors();
-                (status.info.opacity(0.4), colors.text_accent.opacity(0.2))
-            }
-            SwitchColor::Custom(color) => (*color, color.opacity(0.6)),
+            SwitchColor::Accent => cx.theme().colors().text_accent,
+            SwitchColor::Custom(color) => *color,
         }
     }
 }
@@ -452,23 +459,30 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_on = self.toggle_state == ToggleState::Selected;
-        let adjust_ratio = if is_light(cx) { 1.5 } else { 1.0 };
-
-        let base_color = cx.theme().colors().text;
-        let thumb_color = base_color;
-        let (bg_color, border_color) = self.color.get_colors(is_on, cx);
-
-        let bg_hover_color = if is_on {
-            bg_color.blend(base_color.opacity(0.16 * adjust_ratio))
-        } else {
-            bg_color.blend(base_color.opacity(0.05 * adjust_ratio))
+        // Feather: Material UI's switch, a thumb larger than its track, in the room the
+        // switch had before.
+        let light = is_light(cx);
+        let colors = cx.theme().colors();
+        let look = switch::Look::of(
+            is_on,
+            self.disabled,
+            !light,
+            colors.text,
+            self.color.accent(cx),
+        );
+        // The library's greys for an off thumb are fixed; these follow the theme.
+        let thumb_color = match (is_on, self.disabled) {
+            (true, _) => look.thumb,
+            (false, false) if light => colors.editor_background,
+            (false, false) => colors.text,
+            (false, true) => colors
+                .editor_background
+                .blend(colors.text.opacity(tokens::states(!light).disabled)),
         };
-
-        let thumb_opacity = match (is_on, self.disabled) {
-            (_, true) => 0.2,
-            (true, false) => 1.0,
-            (false, false) => 0.5,
-        };
+        let track_color = look.track;
+        let track_hover_color = hover_state_layer(track_color, cx);
+        // An off track alone is under 3:1 against the surface.
+        let outline_color = colors.text;
 
         let group_id = format!("switch_group_{:?}", self.id);
         let label = self.label;
@@ -503,7 +517,8 @@ impl RenderOnce for Switch {
                 |this, tab_index| {
                     this.tab_index(tab_index)
                         .focus_visible(|mut style| {
-                            style.border_color = Some(cx.theme().colors().border_focused);
+                            // Feather: the focus color of the other controls.
+                            style.border_color = Some(focus_ring_color(cx));
                             style
                         })
                         .when_some(self.on_click.clone(), |this, on_click| {
@@ -520,23 +535,34 @@ impl RenderOnce for Switch {
                     .group(group_id.clone())
                     .child(
                         h_flex()
+                            .relative()
                             .when(is_on, |on| on.justify_end())
                             .when(!is_on, |off| off.justify_start())
                             .size_full()
-                            .rounded_full()
-                            .px(DynamicSpacing::Base02.px(cx))
-                            .bg(bg_color)
-                            .when(!self.disabled, |this| {
-                                this.group_hover(group_id.clone(), |el| el.bg(bg_hover_color))
-                            })
-                            .border_1()
-                            .border_color(border_color)
                             .child(
                                 div()
-                                    .size(DynamicSpacing::Base12.rems(cx))
+                                    .absolute()
+                                    .left_px()
+                                    .right_px()
+                                    .top(relative(0.15))
+                                    .h(relative(0.7))
+                                    .rounded_full()
+                                    .bg(track_color)
+                                    .when(!is_on && !self.disabled, |this| {
+                                        this.border_2().border_color(outline_color)
+                                    })
+                                    .when(!self.disabled, |this| {
+                                        this.group_hover(group_id.clone(), |el| {
+                                            el.bg(track_hover_color)
+                                        })
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .size(DynamicSpacing::Base20.rems(cx))
                                     .rounded_full()
                                     .bg(thumb_color)
-                                    .opacity(thumb_opacity),
+                                    .shadow(tokens::elevation(1)),
                             ),
                     ),
             );
