@@ -12321,6 +12321,23 @@ impl LspStore {
             .map(|(key, value)| (*key, value))
     }
 
+    /// Whether a language server with this name is between its creation and its first answer.
+    // Feather: an extension is not updated under a language server that is still starting.
+    pub fn is_language_server_starting(&self, server_name: &LanguageServerName) -> bool {
+        self.as_local().is_some_and(|local| {
+            local
+                .language_server_ids
+                .iter()
+                .filter(|(seed, _)| &seed.name == server_name)
+                .any(|(_, server)| {
+                    matches!(
+                        local.language_servers.get(&server.id),
+                        Some(LanguageServerState::Starting { startup, .. }) if !startup.is_ready()
+                    )
+                })
+        })
+    }
+
     fn should_forward_untagged_binary_status(&self, server_name: &LanguageServerName) -> bool {
         self.as_local().is_some_and(|local| {
             local

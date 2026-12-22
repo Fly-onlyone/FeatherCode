@@ -1,3 +1,4 @@
+pub(crate) mod feather_confinement;
 pub mod wit;
 
 use crate::capability_granter::CapabilityGranter;
@@ -10,6 +11,7 @@ use extension::{
     DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
     ProjectDelegate, Symbol, WorktreeDelegate,
 };
+use feather_confinement::{EntryGrant, RelativeProgram};
 use fs::Fs;
 use futures::future::LocalBoxFuture;
 use futures::{
@@ -92,6 +94,7 @@ impl extension::Extension for WasmExtension {
     ) -> Result<Command> {
         self.call_with_language_server_status_source(status_source, move |extension, store| {
             async move {
+                let project_root = worktree.root_path();
                 let resource = store.data_mut().table.push(worktree)?;
                 let command = extension
                     .call_language_server_command(
@@ -102,6 +105,17 @@ impl extension::Extension for WasmExtension {
                     )
                     .await?
                     .map_err(|err| store.data().extension_error(err))?;
+
+                // Feather: the host starts this program, so the entry has to allow it.
+                store
+                    .data_mut()
+                    .grant_started_program(
+                        &command.command,
+                        &command.args,
+                        RelativeProgram::InOwnFolder,
+                        Some(&project_root),
+                    )
+                    .await?;
 
                 Ok(command.into())
             }
@@ -322,6 +336,16 @@ impl extension::Extension for WasmExtension {
                     .call_context_server_command(store, context_server_id.clone(), project_resource)
                     .await?
                     .map_err(|err| store.data().extension_error(err))?;
+                // Feather: the host starts this program, so the entry has to allow it.
+                store
+                    .data_mut()
+                    .grant_started_program(
+                        &command.command,
+                        &command.args,
+                        RelativeProgram::InOwnFolder,
+                        None,
+                    )
+                    .await?;
                 anyhow::Ok(command.into())
             }
             .boxed()
@@ -406,11 +430,28 @@ impl extension::Extension for WasmExtension {
     ) -> Result<DebugAdapterBinary> {
         self.call(|extension, store| {
             async move {
+                let project_root = worktree.root_path();
+                let path_from_settings = user_installed_path.clone();
                 let resource = store.data_mut().table.push(worktree)?;
                 let dap_binary = extension
                     .call_get_dap_binary(store, dap_name, config, user_installed_path, resource)
                     .await?
                     .map_err(|err| store.data().extension_error(err))?;
+                // Feather: the host starts this program, so the entry has to allow it, unless
+                // the user chose it.
+                if let Some(command) = &dap_binary.command
+                    && path_from_settings.as_deref() != Some(Path::new(command))
+                {
+                    store
+                        .data_mut()
+                        .grant_started_program(
+                            command,
+                            &dap_binary.arguments,
+                            RelativeProgram::OnSearchPath,
+                            Some(&project_root),
+                        )
+                        .await?;
+                }
                 let dap_binary = dap_binary.try_into()?;
                 Ok(dap_binary)
             }
@@ -597,6 +638,8 @@ impl WasmHost {
         self: &Arc<Self>,
         wasm_bytes: Vec<u8>,
         manifest: &Arc<ExtensionManifest>,
+        // Feather: what the index entry allows, for an extension that is confined to it.
+        entry_grant: Option<EntryGrant>,
         cx: &AsyncApp,
     ) -> Task<Result<WasmExtension>> {
         let this = self.clone();
@@ -628,10 +671,13 @@ impl WasmHost {
                     manifest: manifest.clone(),
                     table: ResourceTable::new(),
                     host: this.clone(),
-                    capability_granter: CapabilityGranter::new(
-                        this.granted_capabilities.clone(),
-                        manifest.clone(),
-                    ),
+                    capability_granter: match entry_grant {
+                        Some(grant) => CapabilityGranter::confined(grant, manifest.clone()),
+                        None => CapabilityGranter::new(
+                            this.granted_capabilities.clone(),
+                            manifest.clone(),
+                        ),
+                    },
                     language_server_status_source: None,
                 },
             );
@@ -828,8 +874,11 @@ impl WasmExtension {
             .read_to_end(&mut wasm_bytes)
             .context(format!("reading wasm file, path: {path:?}"))?;
 
+        let entry_grant =
+            crate::feather_install::entry_grant(wasm_host.fs.as_ref(), extension_dir).await;
+
         wasm_host
-            .load_extension(wasm_bytes, manifest, cx)
+            .load_extension(wasm_bytes, manifest, entry_grant, cx)
             .await
             .with_context(|| format!("loading wasm extension: {}", manifest.id))
     }

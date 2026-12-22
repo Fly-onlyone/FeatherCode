@@ -132,12 +132,15 @@ impl RenderOnce for SectionButton {
 
 enum SectionVisibility {
     Always,
+    // Feather: the extension window is turned off.
+    ExtensionWindow,
 }
 
 impl SectionVisibility {
     fn is_visible(&self) -> bool {
         match self {
             SectionVisibility::Always => true,
+            SectionVisibility::ExtensionWindow => zed_actions::EXTENSION_WINDOW_ENABLED,
         }
     }
 }
@@ -215,7 +218,7 @@ const CONTENT: (Section<4>, Section<3>) = (
                     category_filter: None,
                     id: None,
                 },
-                visibility_guard: SectionVisibility::Always,
+                visibility_guard: SectionVisibility::ExtensionWindow,
             },
         ],
     },

@@ -5840,15 +5840,18 @@ impl AgentPanel {
                                         target: None,
                                     }),
                                 )
-                                .action(
-                                    "Install New Servers…",
-                                    Box::new(zed_actions::Extensions {
-                                        category_filter: Some(
-                                            zed_actions::ExtensionCategoryFilter::ContextServers,
-                                        ),
-                                        id: None,
-                                    }),
-                                )
+                                // Feather: the extension window is turned off.
+                                .when(zed_actions::EXTENSION_WINDOW_ENABLED, |menu| {
+                                    menu.action(
+                                        "Install New Servers…",
+                                        Box::new(zed_actions::Extensions {
+                                            category_filter: Some(
+                                                zed_actions::ExtensionCategoryFilter::ContextServers,
+                                            ),
+                                            id: None,
+                                        }),
+                                    )
+                                })
                                 .separator()
                                 .header("Context")
                                 .action("Skills", Box::new(ManageSkills));

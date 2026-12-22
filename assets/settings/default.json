@@ -2447,14 +2447,18 @@
     "path": null,
     "npm_path": null,
   },
-  // The extensions that Feather should automatically install on startup.
+  // Feather installs the extension of a language when you open its first file in
+  // a trusted project.
   //
-  // If you don't want any of these extensions, add this field to your settings
-  // and change the value to `false`.
+  // Set an extension to `false` to keep Feather from installing it, or to `true`
+  // to install it on startup.
   "auto_install_extensions": {},
-  // Whether to suggest installing extensions based on the files you open.
+  // Not used. Feather installs extensions without asking.
   "suggest_extensions": false,
-  // The capabilities granted to extensions.
+  // The capabilities granted to extensions that you install yourself.
+  //
+  // The extensions that Feather installs may only do what the reviewed list of
+  // extensions allows them, whatever is written here.
   //
   // This list can be customized to restrict what extensions are able to do.
   "granted_extension_capabilities": [

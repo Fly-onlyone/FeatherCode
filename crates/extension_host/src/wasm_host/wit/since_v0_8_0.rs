@@ -579,7 +579,12 @@ impl HostWorktree for WasmState {
         binary_name: String,
     ) -> wasmtime::Result<Option<String>> {
         let delegate = self.table.get(&delegate)?;
-        Ok(delegate.which(binary_name).await)
+        // Feather: a confined extension may start what its entry names, found this way.
+        let path = delegate.which(binary_name.clone()).await;
+        if let Some(path) = &path {
+            self.capability_granter.remember_program(&binary_name, path);
+        }
+        Ok(path)
     }
 
     async fn drop(&mut self, _worktree: Resource<Worktree>) -> wasmtime::Result<()> {
@@ -598,6 +603,8 @@ impl http_client::Host for WasmState {
         maybe!(async {
             let url = &request.url;
             let request = convert_request(&request)?;
+            // Feather: a request can carry data out, so it needs a capability like a download.
+            self.capability_granter.grant_request(&request)?;
             let mut response = self.host.http_client.send(request).await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
@@ -614,6 +621,10 @@ impl http_client::Host for WasmState {
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
         let request = convert_request(&request).into_wasmtime_result()?;
+        // Feather: see `fetch`.
+        if let Err(error) = self.capability_granter.grant_request(&request) {
+            return Err(error).to_wasmtime_result();
+        }
         let response = self.host.http_client.send(request);
         maybe!(async {
             let response = response.await?;
@@ -717,16 +728,26 @@ async fn convert_response(
 
 impl nodejs::Host for WasmState {
     async fn node_binary_path(&mut self) -> wasmtime::Result<Result<String, String>> {
-        self.execute_node_command(node_runtime::NodeBinaryPath, "Locate Node.js".into())
+        let path = self
+            .execute_node_command(node_runtime::NodeBinaryPath, "Locate Node.js".into())
             .await
-            .map(|path| path.to_string_lossy().into_owned())
-            .to_wasmtime_result()
+            .map(|path| path.to_string_lossy().into_owned());
+        // Feather: a confined extension may start the Node.js that the host gave it.
+        if let Ok(path) = &path {
+            self.capability_granter.remember_node(path);
+        }
+        path.to_wasmtime_result()
     }
 
     async fn npm_package_latest_version(
         &mut self,
         package_name: String,
     ) -> wasmtime::Result<Result<String, String>> {
+        // Feather: the lookup is a request to the package registry.
+        if let Err(error) = self.capability_granter.grant_package_lookup(&package_name) {
+            return Err(error).to_wasmtime_result();
+        }
+
         let reason = format!("Find the latest version of {package_name}");
         self.execute_node_command(
             node_runtime::LatestNpmPackageVersion {
@@ -1112,6 +1133,8 @@ impl github::Host for WasmState {
         options: github::GithubReleaseOptions,
     ) -> wasmtime::Result<Result<github::GithubRelease, String>> {
         maybe!(async {
+            // Feather: the lookup is a request to GitHub.
+            self.capability_granter.grant_release_lookup(&repo)?;
             let release = ::github_releases::latest_github_release(
                 &repo,
                 options.require_assets,
@@ -1131,6 +1154,8 @@ impl github::Host for WasmState {
         tag: String,
     ) -> wasmtime::Result<Result<github::GithubRelease, String>> {
         maybe!(async {
+            // Feather: the lookup is a request to GitHub.
+            self.capability_granter.grant_release_lookup(&repo)?;
             let release = ::github_releases::get_release_by_tag_name(
                 &repo,
                 &tag,

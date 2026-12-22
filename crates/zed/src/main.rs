@@ -1520,6 +1520,11 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 .detach_and_log_err(cx);
             }
             OpenRequestKind::Extension { extension_id } => {
+                // Feather: the extension window is turned off, and a web page installs nothing.
+                if !zed_actions::EXTENSION_WINDOW_ENABLED {
+                    log::warn!("ignoring a link to the extension {extension_id:?}");
+                    return;
+                }
                 cx.spawn(async move |cx| {
                     let workspace =
                         workspace::get_any_active_multi_workspace(app_state, cx.clone()).await?;

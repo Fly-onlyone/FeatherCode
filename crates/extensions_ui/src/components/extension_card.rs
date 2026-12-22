@@ -299,7 +299,8 @@ impl ExtensionCard {
             move |_, _, cx| {
                 telemetry::event!("Extension Installed");
                 ExtensionStore::global(cx).update(cx, |store, cx| {
-                    store.install_latest_extension(extension_id.clone(), cx)
+                    // Feather: a click is a choice, unlike the installs that nobody asked for.
+                    store.install_latest_extension_by_hand(extension_id.clone(), cx)
                 });
             }
         })

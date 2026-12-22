@@ -6105,6 +6105,7 @@ dependencies = [
  "ctor",
  "dap",
  "extension",
+ "feather_extensions",
  "fs",
  "futures 0.3.34",
  "github_releases",
@@ -6166,7 +6167,7 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
- "extension_suggest",
+ "feather_extensions",
  "fs",
  "fuzzy",
  "git",
@@ -6174,7 +6175,6 @@ dependencies = [
  "gpui_http_client",
  "language",
  "log",
- "markdown",
  "paths",
  "picker",
  "project",
@@ -6190,6 +6190,7 @@ dependencies = [
  "ui",
  "util",
  "vim_mode_setting",
+ "which",
  "workspace",
  "zed_actions",
 ]
@@ -6302,6 +6303,23 @@ dependencies = [
  "sysinfo 0.39.6",
  "util",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "feather_extensions"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-compression",
+ "async-tar",
+ "extension",
+ "futures 0.3.34",
+ "log",
+ "regex",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -79,6 +79,7 @@ members = [
     "crates/feather_editor",
     "crates/feather_efficiency",
     "crates/feather_idea",
+    "crates/feather_extensions",
     "crates/feather_material",
     "crates/feather_search",
     "crates/feather_shell",
@@ -343,11 +344,11 @@ etw_tracing = { path = "crates/etw_tracing" }
 eval_utils = { path = "crates/eval_utils" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
-extension_suggest = { path = "crates/extension_suggest" }
 extensions_ui = { path = "crates/extensions_ui" }
 feather_editor = { path = "crates/feather_editor" }
 feather_efficiency = { path = "crates/feather_efficiency" }
 feather_idea = { path = "crates/feather_idea" }
+feather_extensions = { path = "crates/feather_extensions" }
 feather_material = { path = "crates/feather_material" }
 feather_search = { path = "crates/feather_search" }
 feather_shell = { path = "crates/feather_shell" }

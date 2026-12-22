@@ -12,7 +12,7 @@ use theme_settings::{IconThemeName, IconThemeSelection, ThemeSettings};
 use ui::{ListItem, ListItemSpacing, prelude::*, v_flex};
 use util::ResultExt;
 use workspace::{ModalView, ui::HighlightedLabel};
-use zed_actions::{ExtensionCategoryFilter, Extensions};
+use zed_actions::{EXTENSION_WINDOW_ENABLED, ExtensionCategoryFilter, Extensions};
 
 use crate::render_compare_button;
 
@@ -452,18 +452,26 @@ impl PickerDelegate for IconThemeSelectorDelegate {
                             cx.open_url("https://zed.dev/docs/icon-themes");
                         }),
                 )
-                .child(h_flex().gap_2().children(compare_button).child(
-                    Button::new("more-icon-themes", "Install Icon Themes").on_click(
-                        move |_event, window, cx| {
-                            window.dispatch_action(
-                                Box::new(Extensions {
-                                    category_filter: Some(ExtensionCategoryFilter::IconThemes),
-                                    id: None,
-                                }),
-                                cx,
-                            );
-                        },
-                    ),
+                .child(h_flex().gap_2().children(compare_button).when(
+                    // Feather: the extension window is turned off.
+                    EXTENSION_WINDOW_ENABLED,
+                    |this| {
+                        this.child(
+                            Button::new("more-icon-themes", "Install Icon Themes").on_click(
+                                move |_event, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(Extensions {
+                                            category_filter: Some(
+                                                ExtensionCategoryFilter::IconThemes,
+                                            ),
+                                            id: None,
+                                        }),
+                                        cx,
+                                    );
+                                },
+                            ),
+                        )
+                    },
                 ))
                 .into_any_element(),
         )

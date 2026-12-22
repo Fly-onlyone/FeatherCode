@@ -1,6 +1,6 @@
 mod components;
-mod extension_suggestions;
 mod extension_version_selector;
+mod feather_language_support;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -40,7 +40,7 @@ use workspace::{
     item::{Item, ItemEvent},
     workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
-use zed_actions::ExtensionCategoryFilter;
+use zed_actions::{EXTENSION_WINDOW_ENABLED, ExtensionCategoryFilter};
 
 use crate::components::{ExtensionCard, extension_provides_label};
 use crate::extension_version_selector::{
@@ -109,7 +109,13 @@ pub fn init(cx: &mut App) {
         update_rebuild_dev_extension_visibility(&store, cx);
     })
     .detach();
-    extension_suggestions::init(cx);
+    // Feather: installs the extension of a file instead of asking for it.
+    feather_language_support::init(cx);
+    if !EXTENSION_WINDOW_ENABLED {
+        CommandPaletteFilter::update_global(cx, |filter, _cx| {
+            filter.hide_action_types(&[TypeId::of::<zed_actions::Extensions>()]);
+        });
+    }
 
     cx.observe_new(move |workspace: &mut Workspace, window, _cx| {
         if window.is_none() {
@@ -118,6 +124,10 @@ pub fn init(cx: &mut App) {
         workspace
             .register_action(
                 move |workspace, action: &zed_actions::Extensions, window, cx| {
+                    // Feather: a key binding of the user can still send the action.
+                    if !EXTENSION_WINDOW_ENABLED {
+                        return;
+                    }
                     let provides_filter = action.category_filter.map(|category| match category {
                         ExtensionCategoryFilter::Themes => ExtensionProvides::Themes,
                         ExtensionCategoryFilter::IconThemes => ExtensionProvides::IconThemes,

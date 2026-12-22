@@ -4,9 +4,13 @@ use anyhow::{Result, bail};
 use extension::{ExtensionCapability, ExtensionManifest};
 use url::Url;
 
+use crate::wasm_host::feather_confinement::Confinement;
+
 pub struct CapabilityGranter {
-    granted_capabilities: Vec<ExtensionCapability>,
+    pub(crate) granted_capabilities: Vec<ExtensionCapability>,
     manifest: Arc<ExtensionManifest>,
+    // Feather: set when the granted capabilities are those of an index entry, not the settings.
+    pub(crate) confinement: Option<Confinement>,
 }
 
 impl CapabilityGranter {
@@ -17,6 +21,7 @@ impl CapabilityGranter {
         Self {
             granted_capabilities,
             manifest,
+            confinement: None,
         }
     }
 
@@ -27,6 +32,8 @@ impl CapabilityGranter {
     ) -> Result<()> {
         self.manifest.allow_exec(desired_command, desired_args)?;
 
+        // Feather: an entry lists names, while `which` hands out full paths.
+        let desired_command = self.name_in_entry(desired_command);
         let is_allowed = self
             .granted_capabilities
             .iter()
@@ -47,6 +54,11 @@ impl CapabilityGranter {
     }
 
     pub fn grant_download_file(&self, desired_url: &Url) -> Result<()> {
+        // Feather: nobody is asked before an entry applies, so the way there must be encrypted.
+        if self.is_confined() && desired_url.scheme() != "https" {
+            bail!("this extension may only download over https, not from {desired_url}");
+        }
+
         let is_allowed = self
             .granted_capabilities
             .iter()

@@ -1852,29 +1852,32 @@ impl Render for DebugPanel {
                                 )
                                 .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/debugger")),
                         )
-                        .child(
-                            Button::new(
-                                "spawn-new-session-install-extensions",
-                                "Debugger Extensions",
+                        // Feather: the extension window is turned off.
+                        .when(zed_actions::EXTENSION_WINDOW_ENABLED, |this| {
+                            this.child(
+                                Button::new(
+                                    "spawn-new-session-install-extensions",
+                                    "Debugger Extensions",
+                                )
+                                .start_icon(
+                                    Icon::new(IconName::Blocks)
+                                        .size(IconSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        zed_actions::Extensions {
+                                            category_filter: Some(
+                                                zed_actions::ExtensionCategoryFilter::DebugAdapters,
+                                            ),
+                                            id: None,
+                                        }
+                                        .boxed_clone(),
+                                        cx,
+                                    );
+                                }),
                             )
-                            .start_icon(
-                                Icon::new(IconName::Blocks)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::Extensions {
-                                        category_filter: Some(
-                                            zed_actions::ExtensionCategoryFilter::DebugAdapters,
-                                        ),
-                                        id: None,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            }),
-                        );
+                        });
 
                     let has_breakpoints = self
                         .project

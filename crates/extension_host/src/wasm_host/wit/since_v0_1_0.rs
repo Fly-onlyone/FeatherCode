@@ -314,6 +314,8 @@ impl http_client::Host for WasmState {
         maybe!(async {
             let url = &request.url;
             let request = convert_request(&request)?;
+            // Feather: a request can carry data out, so it needs a capability like a download.
+            self.capability_granter.grant_request(&request)?;
             let mut response = self.host.http_client.send(request).await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
@@ -330,6 +332,10 @@ impl http_client::Host for WasmState {
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
         let request = convert_request(&request).into_wasmtime_result()?;
+        // Feather: see `fetch`.
+        if let Err(error) = self.capability_granter.grant_request(&request) {
+            return Err(error).to_wasmtime_result();
+        }
         let response = self.host.http_client.send(request);
         maybe!(async {
             let response = response.await?;
@@ -516,6 +522,10 @@ impl ExtensionImports for WasmState {
         file_type: DownloadedFileType,
     ) -> wasmtime::Result<Result<(), String>> {
         maybe!(async {
+            // Feather: upstream forgot the check that every other version of this call makes.
+            self.capability_granter
+                .grant_download_file(&::url::Url::parse(&url)?)?;
+
             let path = PathBuf::from(path);
             let extension_work_dir = self.host.work_dir.join(self.manifest.id.as_ref());
 

@@ -22,14 +22,12 @@ db.workspace = true
 editor.workspace = true
 extension.workspace = true
 extension_host.workspace = true
-extension_suggest.workspace = true
 fs.workspace = true
 fuzzy.workspace = true
 git.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
-markdown.workspace = true
 picker.workspace = true
 project.workspace = true
 release_channel.workspace = true
@@ -43,12 +41,14 @@ theme_settings.workspace = true
 ui.workspace = true
 util.workspace = true
 vim_mode_setting.workspace = true
+which.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
+feather_extensions = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }

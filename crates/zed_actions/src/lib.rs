@@ -99,6 +99,9 @@ pub enum ExtensionCategoryFilter {
     DebugAdapters,
 }
 
+// Feather: extensions install themselves, so nothing leads to the extension window any more.
+pub const EXTENSION_WINDOW_ENABLED: bool = false;
+
 /// Opens the extensions management interface.
 #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
 #[action(namespace = zed)]

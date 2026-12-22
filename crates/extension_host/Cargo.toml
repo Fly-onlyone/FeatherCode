@@ -25,6 +25,7 @@ cloud_api_types.workspace = true
 collections.workspace = true
 dap.workspace = true
 extension.workspace = true
+feather_extensions.workspace = true
 fs.workspace = true
 futures.workspace = true
 github_releases.workspace = true
@@ -61,6 +62,7 @@ ztracing.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 ctor.workspace = true
+feather_extensions = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }

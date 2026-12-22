@@ -52,6 +52,10 @@ Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn
 Type: files; Name: "{autoprograms}\Feather IDE\Feather IDE.lnk"
 Type: dirifempty; Name: "{autoprograms}\Feather IDE"
 Type: files; Name: "{autodesktop}\Feather IDE.lnk"
+; Feather: an archive's name changes with its content, so the old ones go first.
+#ifexist ResourcesDir + "\extensions\index.json"
+Type: filesandordirs; Name: "{app}\extensions"
+#endif
 
 [UninstallDelete]
 ; Delete logs
@@ -84,6 +88,11 @@ Source: "{#ResourcesDir}\x64\OpenConsole.exe"; DestDir: "{code:GetInstallDir}\x6
 Source: "{#ResourcesDir}\arm64\OpenConsole.exe"; DestDir: "{code:GetInstallDir}\arm64"; Flags: ignoreversion
 #endif
 Source: "{#ResourcesDir}\conpty.dll"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
+; Feather: the preinstalled language support. Written straight into {app}, also by an update, as tools\
+; is: the update helper moves only the files that it names.
+#ifexist ResourcesDir + "\extensions\index.json"
+Source: "{#ResourcesDir}\extensions\*"; DestDir: "{app}\extensions"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID: "{#AppUserId}"
