@@ -11,6 +11,9 @@ use git::repository::GitCommitTemplate;
 use git::{
     Oid, RunHook,
     blame::Blame,
+    feather_operations::{
+        BranchDeletionPreview, GitRequest, GitResponse, OperationOutcome, PushPreview, ResetPreview,
+    },
     repository::{
         AskPassDelegate, Branch, CommitData, CommitDataReader, CommitDetails, CommitOptions,
         CreateWorktreeTarget, FetchOptions, FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE,
@@ -90,12 +93,21 @@ pub struct FakeGitRepositoryState {
     pub fetches: Arc<Mutex<Vec<FetchOptions>>>,
     pub commit_template: Option<GitCommitTemplate>,
     pub blob_read_gate: Option<FakeBlobReadGate>,
+    /// Feather: every request of the log window, oldest first.
+    pub feather_requests: Vec<GitRequest>,
+    /// Feather: what to answer to a request, where the default answer of the fake does not do.
+    pub feather_answers: Vec<(GitRequest, GitResponse)>,
+    /// Feather: the logs that were loaded, oldest first.
+    pub loaded_log_sources: Vec<LogSource>,
 }
 
 impl FakeGitRepositoryState {
     pub fn new() -> Self {
         FakeGitRepositoryState {
             blob_read_gate: None,
+            feather_requests: Vec::new(),
+            feather_answers: Vec::new(),
+            loaded_log_sources: Vec::new(),
             head_contents: Default::default(),
             index_contents: Default::default(),
             unmerged_paths: Default::default(),
@@ -1620,7 +1632,7 @@ impl GitRepository for FakeGitRepository {
 
     fn initial_graph_data(
         &self,
-        _log_source: LogSource,
+        log_source: LogSource,
         _log_order: LogOrder,
         request_tx: Sender<Vec<Arc<InitialGraphCommitData>>>,
     ) -> BoxFuture<'_, Result<()>> {
@@ -1629,6 +1641,7 @@ impl GitRepository for FakeGitRepository {
         async move {
             let (graph_commits, simulated_error) =
                 fs.with_git_state(&dot_git_path, false, |state| {
+                    state.loaded_log_sources.push(log_source);
                     (
                         state.graph_commits.clone(),
                         state.simulated_graph_error.clone(),
@@ -1741,6 +1754,49 @@ impl GitRepository for FakeGitRepository {
 
     fn repair_worktrees(&self) -> BoxFuture<'_, Result<()>> {
         async { Ok(()) }.boxed()
+    }
+
+    fn answer_feather_request(
+        &self,
+        request: GitRequest,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<GitResponse>> {
+        self.with_state_async(false, move |state| {
+            state.feather_requests.push(request.clone());
+            if let Some((_, answer)) = state
+                .feather_answers
+                .iter()
+                .find(|(answered_request, _)| *answered_request == request)
+            {
+                return Ok(answer.clone());
+            }
+            Ok(match request {
+                GitRequest::Run(_) => GitResponse::Finished(OperationOutcome::Done {
+                    message: String::new(),
+                }),
+                GitRequest::StoppedOperation => GitResponse::StoppedOperation(None),
+                GitRequest::ResetPreview { .. } => {
+                    GitResponse::ResetPreview(ResetPreview::default())
+                }
+                GitRequest::BranchDeletionPreview { .. } => {
+                    GitResponse::BranchDeletionPreview(BranchDeletionPreview {
+                        is_merged: true,
+                        lost_commits: 0,
+                    })
+                }
+                GitRequest::PushPreview { .. } => GitResponse::PushPreview(PushPreview::NoBranch),
+                GitRequest::Tags => GitResponse::Tags(
+                    state
+                        .refs
+                        .keys()
+                        .filter_map(|reference| reference.strip_prefix("refs/tags/"))
+                        .map(String::from)
+                        .collect(),
+                ),
+                GitRequest::ChangedFiles { .. } => GitResponse::ChangedFiles(Vec::new()),
+                GitRequest::Compare { .. } => GitResponse::Comparison(Vec::new()),
+            })
+        })
     }
 
     fn set_trusted(&self, trusted: bool) {

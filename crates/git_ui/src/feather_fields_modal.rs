@@ -1,0 +1,180 @@
+use anyhow::Result;
+use editor::Editor;
+use gpui::{App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Window};
+use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
+use ui::{field_shape, prelude::*};
+use workspace::ModalView;
+
+pub(crate) struct ModalField {
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub initial_text: String,
+}
+
+/// Gets the texts of the fields and the index of the button. An error is shown and keeps the
+/// modal open.
+type Submit = Box<dyn Fn(&[String], usize, &mut Window, &mut App) -> Result<()>>;
+
+/// A small form: a few lines of text and the buttons that use them. Enter is the first button.
+pub(crate) struct FieldsModal {
+    title: SharedString,
+    fields: Vec<(&'static str, Entity<Editor>)>,
+    buttons: Vec<&'static str>,
+    error: Option<SharedString>,
+    submit: Submit,
+}
+
+impl FieldsModal {
+    pub(crate) fn new(
+        title: impl Into<SharedString>,
+        fields: Vec<ModalField>,
+        buttons: Vec<&'static str>,
+        submit: impl Fn(&[String], usize, &mut Window, &mut App) -> Result<()> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let fields = fields
+            .into_iter()
+            .map(|field| {
+                let editor = cx.new(|cx| {
+                    let mut editor = Editor::single_line(window, cx);
+                    editor.set_placeholder_text(field.placeholder, window, cx);
+                    if !field.initial_text.is_empty() {
+                        editor.set_text(field.initial_text, window, cx);
+                        editor.select_all(&Default::default(), window, cx);
+                    }
+                    editor
+                });
+                (field.label, editor)
+            })
+            .collect();
+        Self {
+            title: title.into(),
+            fields,
+            buttons,
+            error: None,
+            submit: Box::new(submit),
+        }
+    }
+
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.press(0, window, cx);
+    }
+
+    fn press(&mut self, button: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let texts = self
+            .fields
+            .iter()
+            .map(|(_, editor)| editor.read(cx).text(cx).trim().to_string())
+            .collect::<Vec<_>>();
+        match (self.submit)(&texts, button, window, cx) {
+            Ok(()) => cx.emit(DismissEvent),
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn focus_field(&self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.fields.len() as isize;
+        let focused = self
+            .fields
+            .iter()
+            .position(|(_, editor)| editor.focus_handle(cx).is_focused(window))
+            .unwrap_or_default() as isize;
+        if count > 0
+            && let Some((_, editor)) = self.fields.get((focused + step).rem_euclid(count) as usize)
+        {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn field(&self, index: usize) -> &Entity<Editor> {
+        &self.fields[index].1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+impl EventEmitter<DismissEvent> for FieldsModal {}
+impl ModalView for FieldsModal {}
+
+impl Focusable for FieldsModal {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.fields.first() {
+            Some((_, editor)) => editor.focus_handle(cx),
+            None => cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for FieldsModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("GitFieldsModal")
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                this.focus_field(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                this.focus_field(-1, window, cx);
+            }))
+            .elevation_2(cx)
+            .w(rems(34.))
+            .p_3()
+            .gap_2()
+            .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall))
+            .children(self.fields.iter().map(|(label, editor)| {
+                let is_focused = editor.focus_handle(cx).is_focused(window);
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(*label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        h_flex()
+                            .h_8()
+                            .px_2()
+                            .map(|this| field_shape(this, is_focused, cx))
+                            .child(editor.clone()),
+                    )
+            }))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    )
+                    .children(self.buttons.iter().enumerate().rev().map(|(index, label)| {
+                        Button::new(("submit", index), *label)
+                            .style(if index == 0 {
+                                ButtonStyle::Filled
+                            } else {
+                                ButtonStyle::Subtle
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.press(index, window, cx);
+                            }))
+                    })),
+            )
+    }
+}

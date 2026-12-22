@@ -782,6 +782,11 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             feather_bookmarks::BookmarksPanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: the log is a tool window and not a tab of the editor area.
+        let git_window = git_ui::feather_git_window::GitWindow::load(
+            workspace_handle.clone(),
+            cx.clone(),
+        );
         // Feather: the collaboration panel is only loaded and docked when collaboration is enabled.
         let channels_panel = crate::COLLABORATION_ENABLED.then(|| {
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone())
@@ -810,6 +815,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(bookmarks_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(git_window, workspace_handle.clone(), cx.clone()),
             futures::future::OptionFuture::from(channels_panel.map(|panel_task| {
                 add_panel_when_ready(panel_task, workspace_handle.clone(), cx.clone())
             })),
@@ -6501,6 +6507,7 @@ mod tests {
                 "feedback",
                 "file_finder",
                 "git",
+                "git_branch_tree",
                 "git_graph",
                 "git_panel",
                 "git_picker",

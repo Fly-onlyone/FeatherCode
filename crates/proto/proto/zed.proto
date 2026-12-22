@@ -529,6 +529,10 @@ message Envelope {
     ApplyGlobalSkillFileOperation apply_global_skill_file_operation = 504;
     ResourceApprovalRequest resource_approval_request = 505;
     ResourceApprovalResponse resource_approval_response = 506; // current max
+
+    // Feather: far from the numbers of upstream, so that new ones there do not collide.
+    FeatherGitRequest feather_git_request = 10010;
+    FeatherGitResponse feather_git_response = 10011;
   }
 
   reserved 87 to 88;

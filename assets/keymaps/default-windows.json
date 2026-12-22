@@ -1686,6 +1686,34 @@
     "bindings": {
       "tab": "git_graph::FocusNextTabStop",
       "shift-tab": "git_graph::FocusPreviousTabStop",
+      "shift-up": "git_graph::ExtendSelectionUp",
+      "shift-down": "git_graph::ExtendSelectionDown",
+      "ctrl-c": "git_graph::CopyCommitSha",
+      "menu": "git_graph::OpenContextMenu",
+      "shift-f10": "git_graph::OpenContextMenu",
+    },
+  },
+  {
+    // Feather: the tool window with the log and the histories.
+    "context": "GitWindow",
+    "bindings": {
+      "tab": "git_graph::FocusNextTabStop",
+      "shift-tab": "git_graph::FocusPreviousTabStop",
+      "alt-right": "git_graph::ActivateNextTab",
+      "alt-left": "git_graph::ActivatePreviousTab",
+      "ctrl-f4": "git_graph::CloseHistory",
+      "ctrl-f": "git_graph::FocusSearch",
+    },
+  },
+  {
+    "context": "GitBranchTree",
+    "bindings": {
+      "left": "git_branch_tree::CollapseSelected",
+      "right": "git_branch_tree::ExpandSelected",
+      "f2": "git_branch_tree::RenameSelected",
+      "delete": "git_branch_tree::DeleteSelected",
+      "menu": "git_branch_tree::OpenContextMenu",
+      "shift-f10": "git_branch_tree::OpenContextMenu",
     },
   },
   {

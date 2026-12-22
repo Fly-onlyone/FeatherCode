@@ -46,6 +46,11 @@ pub mod commit_tooltip;
 pub mod commit_view;
 mod conflict_view;
 mod diff_multibuffer;
+mod feather_branch_tree;
+mod feather_fields_modal;
+mod feather_git_actions;
+pub mod feather_git_window;
+mod feather_log_filters;
 pub mod git_graph;
 pub mod git_panel;
 mod git_panel_settings;
@@ -70,6 +75,7 @@ pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);
     git_graph::init(cx);
+    feather_git_window::init(cx);
 
     git_ui_core::set_branch_picker_builder(
         |workspace, repository, window, cx| {

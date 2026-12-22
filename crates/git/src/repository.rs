@@ -1,4 +1,6 @@
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+use crate::feather_log::{LogFilter, load_filtered_log};
+use crate::feather_operations::{GitOperations, GitRequest, GitResponse};
 use crate::stash::GitStash;
 use crate::status::{
     DiffTreeType, FileStatus, GitStatus, StatusCode, TrackedStatus, TreeDiff, TreeDiffStatus,
@@ -721,6 +723,8 @@ pub enum LogSource {
     Branch(SharedString),
     Sha(Oid),
     Path(RepoPath),
+    /// Feather: the log window, whose filters are combined in one `git log`.
+    Filtered(Arc<LogFilter>),
 }
 
 impl LogSource {
@@ -740,11 +744,16 @@ impl LogSource {
                 Cow::Borrowed("--"),
                 Cow::Borrowed(path.as_unix_str()),
             ],
+            LogSource::Filtered(filter) => filter
+                .scope_arguments()
+                .into_iter()
+                .map(Cow::Owned)
+                .collect(),
         };
         // Without a terminator git cannot tell a branch named `docs/rewrite` from a
         // `docs/rewrite` directory in the working tree, and refuses the argument as
         // ambiguous. `Path` states its own separator before the path it passes.
-        if !matches!(self, LogSource::Path(_)) {
+        if !matches!(self, LogSource::Path(_) | LogSource::Filtered(_)) {
             args.push(Cow::Borrowed("--"));
         }
         args
@@ -1134,6 +1143,15 @@ pub trait GitRepository: Send + Sync {
 
     fn git_binary_path(&self) -> Option<PathBuf> {
         None
+    }
+
+    /// Feather: the actions of the log window and what they need to know beforehand.
+    fn answer_feather_request(
+        &self,
+        _request: GitRequest,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<GitResponse>> {
+        async { bail!("this repository does not support the actions of the log") }.boxed()
     }
 }
 
@@ -3338,6 +3356,12 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<()>> {
         let git = self.git_binary();
 
+        // Feather: a filtered log is read differently, see `feather_log`.
+        if let LogSource::Filtered(filter) = log_source {
+            return load_filtered_log(git, filter, log_order, request_tx, self.executor.clone())
+                .boxed();
+        }
+
         async move {
             let log_source_args = log_source.get_args();
             let mut git_log_command = vec!["log", GRAPH_COMMIT_FORMAT, log_order.as_arg()];
@@ -3554,6 +3578,24 @@ impl GitRepository for RealGitRepository {
     fn git_binary_path(&self) -> Option<PathBuf> {
         Some(self.any_git_binary_path.clone())
     }
+
+    fn answer_feather_request(
+        &self,
+        request: GitRequest,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<GitResponse>> {
+        let git = self.git_binary_in_worktree();
+        let git_directory = self.path();
+        let working_directory = self.working_directory();
+        // Like `commit`, this stays off the background threads, because hooks and the program that
+        // signs commits may open a window.
+        async move {
+            GitOperations::new(git?, git_directory, working_directory?, env)
+                .answer(request)
+                .await
+        }
+        .boxed()
+    }
 }
 
 async fn run_commit_data_reader(
@@ -3676,7 +3718,7 @@ fn parse_file_history_changed_files_output(
     histories
 }
 
-fn parse_initial_graph_output<'a>(
+pub(crate) fn parse_initial_graph_output<'a>(
     lines: impl Iterator<Item = &'a str>,
 ) -> Vec<Arc<InitialGraphCommitData>> {
     lines

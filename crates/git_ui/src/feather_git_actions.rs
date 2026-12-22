@@ -1,0 +1,1364 @@
+//! What the log window can do to a repository: it asks where work can be lost, runs one operation
+//! at a time, and says plainly how it ended.
+
+use crate::{
+    commit_view::CommitView,
+    feather_fields_modal::{FieldsModal, ModalField},
+    picker_prompt,
+};
+use anyhow::{Context as _, Result, anyhow, bail};
+use askpass::AskPassDelegate;
+use git::{
+    Oid,
+    feather_operations::{
+        GitOperation, GitRequest, GitResetMode, GitResponse, OperationOutcome, PushPreview,
+        StoppedOperation, StoppedOperationKind, files_git_would_overwrite, short_reference,
+    },
+    normalize_branch_name,
+    repository::{
+        Branch, FetchOptions, PushOptions, Remote, RemoteCommandOutput, RepoPath, UpstreamTracking,
+    },
+};
+use git_ui_core::{askpass_modal::AskPassModal, notifications::show_error_toast};
+use gpui::{
+    App, AsyncWindowContext, Context, Entity, PromptLevel, ScrollHandle, SharedString,
+    Subscription, Task, WeakEntity, Window,
+};
+use notifications::status_toast::StatusToast;
+use project::{
+    Project,
+    git_store::{GitStoreEvent, Repository, RepositoryEvent},
+};
+use std::time::Duration;
+use ui::{Banner, CommonAnimationExt as _, Tooltip, WithScrollbar as _, prelude::*};
+use util::ResultExt as _;
+use workspace::Workspace;
+
+const MOST_NAMED_FILES: usize = 12;
+
+pub struct GitActions {
+    project: Entity<Project>,
+    workspace: WeakEntity<Workspace>,
+    /// Set from the first question to the last message, so that a second click does nothing.
+    running: Option<&'static str>,
+    stopped: Option<StoppedOperation>,
+    conflicts_scroll_handle: ScrollHandle,
+    reload_stopped_operation: Task<()>,
+    _subscription: Subscription,
+}
+
+enum Finished {
+    Operation {
+        outcome: OperationOutcome,
+        done: SharedString,
+    },
+    /// The user gave up, or there was nothing to do and they know it.
+    Nothing,
+}
+
+impl Finished {
+    fn operation(outcome: OperationOutcome, done: impl Into<SharedString>) -> Result<Self> {
+        Ok(Self::Operation {
+            outcome,
+            done: done.into(),
+        })
+    }
+
+    fn message(done: impl Into<SharedString>) -> Result<Self> {
+        Self::operation(
+            OperationOutcome::Done {
+                message: String::new(),
+            },
+            done,
+        )
+    }
+}
+
+impl GitActions {
+    pub(crate) fn new(
+        project: Entity<Project>,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let git_store = project.read(cx).git_store().clone();
+        let subscription = cx.subscribe(&git_store, |this, _, event, cx| match event {
+            GitStoreEvent::ActiveRepositoryChanged(_) => {
+                this.stopped = None;
+                this.reload_stopped_operation(cx);
+                cx.notify();
+            }
+            GitStoreEvent::RepositoryUpdated(
+                _,
+                RepositoryEvent::StatusesChanged
+                | RepositoryEvent::HeadChanged
+                | RepositoryEvent::BranchListChanged,
+                true,
+            ) => this.reload_stopped_operation(cx),
+            _ => {}
+        });
+        let mut this = Self {
+            project,
+            workspace,
+            running: None,
+            stopped: None,
+            conflicts_scroll_handle: ScrollHandle::new(),
+            reload_stopped_operation: Task::ready(()),
+            _subscription: subscription,
+        };
+        this.reload_stopped_operation(cx);
+        this
+    }
+
+    /// The server of a shared project does not know these requests, so nothing is offered there.
+    pub(crate) fn are_available(&self, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        !project.is_via_collab() && !project.is_read_only(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> Option<&'static str> {
+        self.running
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stopped_operation(&self) -> Option<&StoppedOperation> {
+        self.stopped.as_ref()
+    }
+
+    fn active_repository(&self, cx: &App) -> Option<Entity<Repository>> {
+        self.project.read(cx).active_repository(cx)
+    }
+
+    fn reload_stopped_operation(&mut self, cx: &mut Context<Self>) {
+        const DELAY: Duration = Duration::from_millis(100);
+
+        if !self.are_available(cx) {
+            return;
+        }
+        let Some(repository) = self.active_repository(cx) else {
+            return;
+        };
+        // One change of the repository comes as several events.
+        self.reload_stopped_operation = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DELAY).await;
+            let stopped = stopped_operation(&repository, cx).await.log_err().flatten();
+            this.update(cx, |this, cx| {
+                if this.stopped != stopped {
+                    this.stopped = stopped;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn perform<Flow>(
+        &mut self,
+        name: &'static str,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        flow: Flow,
+    ) where
+        Flow:
+            AsyncFnOnce(Entity<Repository>, &mut AsyncWindowContext) -> Result<Finished> + 'static,
+    {
+        if self.running.is_some() || !self.are_available(cx) {
+            return;
+        }
+        self.running = Some(name);
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = flow(repository, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.running = None;
+                this.report(name, result, window, cx);
+                this.reload_stopped_operation(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn report(
+        &mut self,
+        name: &'static str,
+        result: Result<Finished>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (outcome, done) = match result {
+            Ok(Finished::Operation { outcome, done }) => (outcome, done),
+            Ok(Finished::Nothing) => return,
+            Err(error) => {
+                self.report_error(name, error, window, cx);
+                return;
+            }
+        };
+        match outcome {
+            OperationOutcome::Done { .. } => {
+                self.stopped = None;
+                if !done.is_empty() {
+                    self.show_toast(done, cx);
+                }
+            }
+            OperationOutcome::Stopped { operation, message } => {
+                if operation.conflicted_files.is_empty() {
+                    let is_empty = message.contains("is now empty");
+                    let explanation = if is_empty {
+                        "The commit brings no changes here, because they are there already. Skip it, or abort."
+                    } else {
+                        message.as_str()
+                    };
+                    self.explain(
+                        PromptLevel::Warning,
+                        &format!("Git stopped the {name}"),
+                        explanation,
+                        window,
+                        cx,
+                    );
+                }
+                self.stopped = Some(operation);
+            }
+            OperationOutcome::WouldOverwrite { files, .. } => {
+                self.explain_refusal(name, &files, window, cx);
+            }
+            OperationOutcome::StillInConflict { files } => self.explain(
+                PromptLevel::Warning,
+                "Some files still have conflicts",
+                &format!(
+                    "{}\n\nResolve them in the editor, or mark them as resolved in the list of the Git window.",
+                    name_files(&files)
+                ),
+                window,
+                cx,
+            ),
+        }
+    }
+
+    fn report_error(
+        &mut self,
+        name: &'static str,
+        error: anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(files) = files_git_would_overwrite(&format!("{error:#}")) {
+            self.explain_refusal(name, &files, window, cx);
+        } else if let Some(workspace) = self.workspace.upgrade() {
+            show_error_toast(workspace, name, error, cx);
+        }
+    }
+
+    fn explain_refusal(
+        &self,
+        name: &str,
+        files: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.explain(
+            PromptLevel::Warning,
+            "Your uncommitted changes are in the way",
+            &format!(
+                "Git did not start the {name}, because it would overwrite your changes in:\n{}\n\nCommit, stash or undo these changes first. Nothing was changed.",
+                name_files(files)
+            ),
+            window,
+            cx,
+        );
+    }
+
+    fn explain(
+        &self,
+        level: PromptLevel,
+        title: &str,
+        detail: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = window.prompt(level, title, Some(detail), &["OK"], cx);
+        cx.background_spawn(async move {
+            answer.await.ok();
+        })
+        .detach();
+    }
+
+    fn show_toast(&self, message: SharedString, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| {
+                let toast = StatusToast::new(message, cx, |this, _| {
+                    this.icon(
+                        Icon::new(IconName::GitBranch)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                });
+                workspace.toggle_status_toast(toast, cx);
+            })
+            .log_err();
+    }
+
+    fn run(
+        &mut self,
+        name: &'static str,
+        done: impl Into<SharedString>,
+        operation: GitOperation,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let done = done.into();
+        self.perform(name, repository, window, cx, async move |repository, cx| {
+            Finished::operation(run_operation(&repository, operation, cx).await?, done)
+        });
+    }
+
+    pub(crate) fn check_out_branch(
+        &mut self,
+        reference: SharedString,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            "checkout",
+            format!("Checked out {}", short_reference(&reference)),
+            GitOperation::CheckOutBranch {
+                reference: reference.to_string(),
+            },
+            repository,
+            window,
+            cx,
+        );
+    }
+
+    /// `commit` is a hash or a tag, and `label` is what the user sees of it.
+    pub(crate) fn check_out_commit(
+        &mut self,
+        commit: String,
+        label: SharedString,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.perform("checkout", repository, window, cx, async move |repository, cx| {
+            let is_confirmed = ask(
+                &format!("Check out {label} without a branch?"),
+                "You are then on no branch (a \"detached HEAD\"). New commits belong to no branch and are easily lost when you check out something else. To work from here, create a branch instead.",
+                "Check Out",
+                cx,
+            )
+            .await?;
+            if !is_confirmed {
+                return Ok(Finished::Nothing);
+            }
+            let operation = GitOperation::CheckOutCommit { commit };
+            Finished::operation(
+                run_operation(&repository, operation, cx).await?,
+                format!("Checked out {label}"),
+            )
+        });
+    }
+
+    pub(crate) fn create_branch(
+        &mut self,
+        start: String,
+        label: &str,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.are_available(cx) {
+            return;
+        }
+        let actions = cx.weak_entity();
+        self.show_name_form(
+            format!("New Branch from {label}"),
+            "Name of the branch",
+            String::new(),
+            vec!["Create and Check Out", "Create"],
+            move |name, button, window, cx| {
+                actions.update(cx, |this, cx| {
+                    let check_out = button == 0;
+                    this.run(
+                        "branch",
+                        format!("Created {name}"),
+                        GitOperation::CreateBranch {
+                            name,
+                            start: start.clone(),
+                            check_out,
+                        },
+                        repository.clone(),
+                        window,
+                        cx,
+                    );
+                })
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn rename_branch(
+        &mut self,
+        name: String,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.are_available(cx) {
+            return;
+        }
+        let actions = cx.weak_entity();
+        self.show_name_form(
+            format!("Rename {name}"),
+            "New name",
+            name.clone(),
+            vec!["Rename"],
+            move |new_name, _, window, cx| {
+                if new_name == name {
+                    return Ok(());
+                }
+                actions.update(cx, |this, cx| {
+                    this.run(
+                        "rename",
+                        format!("Renamed {name} to {new_name}"),
+                        GitOperation::RenameBranch {
+                            name: name.clone(),
+                            new_name,
+                        },
+                        repository.clone(),
+                        window,
+                        cx,
+                    );
+                })
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn show_name_form(
+        &self,
+        title: String,
+        label: &'static str,
+        initial_text: String,
+        buttons: Vec<&'static str>,
+        submit: impl Fn(String, usize, &mut Window, &mut App) -> Result<()> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        // The action may come from a view that the workspace is just updating.
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        FieldsModal::new(
+                            title,
+                            vec![ModalField {
+                                label,
+                                placeholder: "feature/name",
+                                initial_text,
+                            }],
+                            buttons,
+                            move |texts, button, window, cx| {
+                                let name =
+                                    normalize_branch_name(texts.first().map_or("", String::as_str));
+                                anyhow::ensure!(!name.is_empty(), "Enter a name");
+                                submit(name, button, window, cx)
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                })
+                .log_err();
+        });
+    }
+
+    pub(crate) fn delete_branch(
+        &mut self,
+        name: String,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.perform("delete", repository, window, cx, async move |repository, cx| {
+            let request = GitRequest::BranchDeletionPreview { name: name.clone() };
+            let GitResponse::BranchDeletionPreview(preview) =
+                ask_git(&repository, request, cx).await?
+            else {
+                bail!("Git answered another question");
+            };
+            if !preview.is_merged {
+                let detail = match preview.lost_commits {
+                    0 => "It is not merged into the current branch, but other branches or tags have all of its commits.".to_string(),
+                    count => format!(
+                        "It is not merged. {} on no other branch and will be lost.",
+                        commits_are(count)
+                    ),
+                };
+                if !ask(&format!("Delete {name}?"), &detail, "Delete", cx).await? {
+                    return Ok(Finished::Nothing);
+                }
+            }
+            let done = format!("Deleted {name}");
+            let operation = GitOperation::DeleteBranch {
+                name,
+                // Git has its own idea of "merged", which looks at the upstream first.
+                even_if_unmerged: true,
+            };
+            Finished::operation(run_operation(&repository, operation, cx).await?, done)
+        });
+    }
+
+    pub(crate) fn delete_remote_branch(
+        &mut self,
+        reference: SharedString,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = cx.weak_entity();
+        self.perform(
+            "push",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let short_name = short_reference(&reference).to_string();
+                let remotes = repository
+                    .update(cx, |repository, _| repository.get_remotes(None, true))
+                    .await??;
+                let (remote, branch) = remotes
+                    .iter()
+                    .filter_map(|remote| {
+                        let branch = short_name
+                            .strip_prefix(remote.name.as_str())?
+                            .strip_prefix('/')?;
+                        Some((remote.name.clone(), branch.to_string()))
+                    })
+                    .min_by_key(|(_, branch)| branch.len())
+                    .with_context(|| format!("{short_name} belongs to no remote"))?;
+                let is_confirmed = ask(
+                    &format!("Delete {branch} on {remote}?"),
+                    "It is deleted for everybody who uses this remote.",
+                    "Delete",
+                    cx,
+                )
+                .await?;
+                if !is_confirmed {
+                    return Ok(Finished::Nothing);
+                }
+                // Pushing nothing to a branch deletes it.
+                push(
+                    &actions,
+                    &repository,
+                    SharedString::default(),
+                    format!("refs/heads/{branch}").into(),
+                    remote.clone(),
+                    None,
+                    cx,
+                )
+                .await?;
+                Finished::message(format!("Deleted {branch} on {remote}"))
+            },
+        );
+    }
+
+    pub(crate) fn merge(
+        &mut self,
+        reference: SharedString,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            "merge",
+            format!("Merged {}", short_reference(&reference)),
+            GitOperation::Merge {
+                reference: reference.to_string(),
+            },
+            repository,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn rebase_onto(
+        &mut self,
+        reference: SharedString,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            "rebase",
+            format!("Rebased onto {}", short_reference(&reference)),
+            GitOperation::Rebase {
+                onto: reference.to_string(),
+            },
+            repository,
+            window,
+            cx,
+        );
+    }
+
+    /// The oldest commit comes first.
+    pub(crate) fn cherry_pick(
+        &mut self,
+        commits: Vec<Oid>,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            "cherry-pick",
+            format!("Cherry-picked {}", count_commits(commits.len())),
+            GitOperation::CherryPick {
+                commits: commits.iter().map(Oid::to_string).collect(),
+            },
+            repository,
+            window,
+            cx,
+        );
+    }
+
+    /// The newest commit comes first.
+    pub(crate) fn revert(
+        &mut self,
+        commits: Vec<Oid>,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(
+            "revert",
+            format!("Reverted {}", count_commits(commits.len())),
+            GitOperation::Revert {
+                commits: commits.iter().map(Oid::to_string).collect(),
+            },
+            repository,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn reset(
+        &mut self,
+        commit: Oid,
+        mode: GitResetMode,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let branch = current_branch_name(&repository, cx);
+        self.perform("reset", repository, window, cx, async move |repository, cx| {
+            let label = commit.display_short();
+            if mode == GitResetMode::Hard {
+                let mut confirmed_files = None;
+                loop {
+                    let request = GitRequest::ResetPreview {
+                        commit: commit.to_string(),
+                    };
+                    let GitResponse::ResetPreview(preview) =
+                        ask_git(&repository, request, cx).await?
+                    else {
+                        bail!("Git answered another question");
+                    };
+                    // Files may have changed while the question was open.
+                    if confirmed_files.as_ref() == Some(&preview.lost_files) {
+                        break;
+                    }
+                    let mut detail = if preview.lost_files.is_empty() {
+                        "There are no uncommitted changes that would be lost.".to_string()
+                    } else {
+                        format!(
+                            "Uncommitted changes in these files are lost and cannot be restored with Git:\n{}",
+                            name_files(&preview.lost_files)
+                        )
+                    };
+                    if preview.removed_commits > 0 {
+                        detail.push_str(&format!(
+                            "\n\n{} removed from {branch}.",
+                            commits_are(preview.removed_commits)
+                        ));
+                    }
+                    let title = format!("Reset {branch} to {label} and discard all changes?");
+                    if !ask(&title, &detail, "Reset", cx).await? {
+                        return Ok(Finished::Nothing);
+                    }
+                    confirmed_files = Some(preview.lost_files);
+                }
+            }
+            let operation = GitOperation::Reset {
+                commit: commit.to_string(),
+                mode,
+            };
+            Finished::operation(
+                run_operation(&repository, operation, cx).await?,
+                format!("Reset {branch} to {label}"),
+            )
+        });
+    }
+
+    pub(crate) fn push_up_to(
+        &mut self,
+        commit: Oid,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = cx.weak_entity();
+        self.perform(
+            "push",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let label = commit.display_short();
+                let request = GitRequest::PushPreview {
+                    commit: commit.to_string(),
+                };
+                let GitResponse::PushPreview(preview) = ask_git(&repository, request, cx).await?
+                else {
+                    bail!("Git answered another question");
+                };
+                let (remote, remote_branch, commits) = match preview {
+                    PushPreview::Ready {
+                        remote,
+                        remote_branch,
+                        commits,
+                        ..
+                    } => (remote, remote_branch, commits),
+                    PushPreview::NoBranch => {
+                        bail!("No branch is checked out, so there is nothing to push")
+                    }
+                    PushPreview::NoUpstream { branch } => {
+                        bail!("{branch} has no remote branch yet. Push the whole branch first.")
+                    }
+                    PushPreview::NotInBranch { branch } => bail!("{label} is not in {branch}"),
+                    PushPreview::AlreadyPushed { upstream } => {
+                        return Finished::message(format!("{upstream} has {label} already"));
+                    }
+                    PushPreview::NotFastForward { upstream } => {
+                        bail!("{upstream} has commits that {label} does not have. Pull first.")
+                    }
+                };
+                let is_confirmed = ask(
+                    &format!(
+                        "Push {} to {remote}/{remote_branch}?",
+                        count_commits(commits)
+                    ),
+                    &format!("The commits up to {label} are pushed. Newer commits stay here."),
+                    "Push",
+                    cx,
+                )
+                .await?;
+                if !is_confirmed {
+                    return Ok(Finished::Nothing);
+                }
+                push(
+                    &actions,
+                    &repository,
+                    commit.to_string().into(),
+                    format!("refs/heads/{remote_branch}").into(),
+                    remote.clone().into(),
+                    None,
+                    cx,
+                )
+                .await?;
+                Finished::message(format!(
+                    "Pushed {} to {remote}/{remote_branch}",
+                    count_commits(commits)
+                ))
+            },
+        );
+    }
+
+    pub(crate) fn push_branch(
+        &mut self,
+        branch: Branch,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = cx.weak_entity();
+        self.perform(
+            "push",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let name = branch.name().to_string();
+                let Some(remote) = choose_remote(&actions, &repository, &name, true, cx).await?
+                else {
+                    return Ok(Finished::Nothing);
+                };
+                let upstream_name = branch
+                    .upstream
+                    .as_ref()
+                    .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
+                    .and_then(|upstream| upstream.branch_name());
+                let options = upstream_name.is_none().then_some(PushOptions::SetUpstream);
+                let remote_branch = upstream_name.unwrap_or(&name).to_string();
+                let output = push(
+                    &actions,
+                    &repository,
+                    name.clone().into(),
+                    remote_branch.clone().into(),
+                    remote.name.clone(),
+                    options,
+                    cx,
+                )
+                .await?;
+                Finished::message(if output.stderr.contains("Everything up-to-date") {
+                    format!("{}/{remote_branch} is up to date", remote.name)
+                } else {
+                    format!("Pushed {name} to {}/{remote_branch}", remote.name)
+                })
+            },
+        );
+    }
+
+    /// Pulls the current branch. Another branch only moves forward, without being checked out.
+    pub(crate) fn update_branch(
+        &mut self,
+        branch: Branch,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = cx.weak_entity();
+        self.perform(
+            "pull",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let name = branch.name().to_string();
+                let upstream = branch
+                    .upstream
+                    .clone()
+                    .with_context(|| format!("{name} has no remote branch to pull from"))?;
+                let Some(remote) = choose_remote(&actions, &repository, &name, false, cx).await?
+                else {
+                    return Ok(Finished::Nothing);
+                };
+                let operation_name = SharedString::from(format!("git pull {}", remote.name));
+                let askpass = actions.update_in(cx, |this, window, cx| {
+                    this.askpass_delegate(operation_name, window, cx)
+                })?;
+
+                if branch.is_head {
+                    let pull = repository.update(cx, |repository, cx| {
+                        repository.pull(None, remote.name.clone(), false, askpass, cx)
+                    });
+                    return match pull.await? {
+                        Ok(_) => Finished::message(format!("Pulled {name}")),
+                        Err(error) => match stopped_operation(&repository, cx).await? {
+                            Some(operation) => Finished::operation(
+                                OperationOutcome::Stopped {
+                                    operation,
+                                    message: error.to_string(),
+                                },
+                                "",
+                            ),
+                            None => Err(error),
+                        },
+                    };
+                }
+
+                repository
+                    .update(cx, |repository, cx| {
+                        repository.fetch(FetchOptions::Remote(remote), Some(askpass), cx)
+                    })
+                    .await??;
+                let operation = GitOperation::FastForwardBranch {
+                    name: name.clone(),
+                    reference: upstream.ref_name.to_string(),
+                };
+                Finished::operation(
+                    run_operation(&repository, operation, cx).await?,
+                    format!("Updated {name}"),
+                )
+            },
+        );
+    }
+
+    fn askpass_delegate(
+        &self,
+        operation: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AskPassDelegate {
+        let workspace = self.workspace.clone();
+        let window = window.window_handle();
+        AskPassDelegate::new_with_cancellation(
+            &mut cx.to_async(),
+            move |prompt, sender, cancellation, cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.toggle_modal(window, cx, |window, cx| {
+                                AskPassModal::new(
+                                    operation.clone(),
+                                    prompt.into(),
+                                    sender,
+                                    cancellation,
+                                    window,
+                                    cx,
+                                )
+                            });
+                        })
+                    })
+                    .log_err();
+            },
+        )
+    }
+
+    fn continue_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_operation(GitOperation::Continue, window, cx);
+    }
+
+    fn finish_operation(
+        &mut self,
+        operation: GitOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(stopped), Some(repository)) = (&self.stopped, self.active_repository(cx)) else {
+            return;
+        };
+        let name = operation_name(stopped.kind);
+        let done = match operation {
+            GitOperation::Abort => format!("Aborted the {name}. Everything is as it was before."),
+            _ => format!("Finished the {name}"),
+        };
+        self.perform(name, repository, window, cx, async move |repository, cx| {
+            if operation == GitOperation::Abort
+                && !ask(
+                    &format!("Abort the {name}?"),
+                    "Everything goes back to the state before it. Conflicts that you have resolved since then are lost.",
+                    "Abort",
+                    cx,
+                )
+                .await?
+            {
+                return Ok(Finished::Nothing);
+            }
+            Finished::operation(run_operation(&repository, operation, cx).await?, done)
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn abort_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_operation(GitOperation::Abort, window, cx);
+    }
+
+    fn mark_resolved(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.active_repository(cx) else {
+            return;
+        };
+        self.perform(
+            "resolve",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let outcome =
+                    run_operation(&repository, GitOperation::MarkResolved { path }, cx).await?;
+                // The operation itself still waits, so this is not its end.
+                match outcome {
+                    OperationOutcome::Done { .. } => Ok(Finished::Nothing),
+                    outcome => Finished::operation(outcome, ""),
+                }
+            },
+        );
+    }
+
+    fn open_conflicted_file(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let project_path = self.active_repository(cx).and_then(|repository| {
+            let path = RepoPath::new(path).log_err()?;
+            repository.read(cx).repo_path_to_project_path(&path, cx)
+        });
+        let Some(project_path) = project_path else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace
+                        .open_path(project_path, None, true, window, cx)
+                        .detach_and_log_err(cx);
+                })
+                .log_err();
+        });
+    }
+
+    pub(crate) fn compare(
+        &mut self,
+        from: Oid,
+        to: Option<Oid>,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        self.perform(
+            "comparison",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                cx.update(|window, cx| {
+                    CommitView::open_comparison(from, to, repository, workspace, window, cx)
+                })?
+                .await?;
+                Ok(Finished::Nothing)
+            },
+        );
+    }
+
+    fn render_conflicts(
+        &self,
+        files: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_running = self.running.is_some();
+        div()
+            .child(
+                v_flex()
+                    .id("conflicted-files")
+                    .max_h(rems(8.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.conflicts_scroll_handle)
+                    .children(files.iter().enumerate().map(|(index, path)| {
+                        h_flex()
+                            .w_full()
+                            .px_2()
+                            .gap_1()
+                            .justify_between()
+                            .child(
+                                Button::new(("conflicted-file", index), path.clone())
+                                    .label_size(LabelSize::Small)
+                                    .truncate(true)
+                                    .start_icon(
+                                        Icon::new(IconName::GitMergeConflict)
+                                            .size(IconSize::Small)
+                                            .color(Color::Conflict),
+                                    )
+                                    .tab_index(0isize)
+                                    .tooltip(Tooltip::text("Open and Resolve"))
+                                    .on_click(cx.listener({
+                                        let path = path.clone();
+                                        move |this, _, window, cx| {
+                                            this.open_conflicted_file(&path, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new(("mark-resolved", index), "Mark as Resolved")
+                                    .label_size(LabelSize::Small)
+                                    .tab_index(0isize)
+                                    .disabled(is_running)
+                                    .tooltip(Tooltip::text(
+                                        "Take the file as it is now, or its deletion when it is gone",
+                                    ))
+                                    .on_click(cx.listener({
+                                        let path = path.clone();
+                                        move |this, _, window, cx| {
+                                            this.mark_resolved(path.clone(), window, cx);
+                                        }
+                                    })),
+                            )
+                    })),
+            )
+            .vertical_scrollbar_for(&self.conflicts_scroll_handle, window, cx)
+    }
+}
+
+impl Render for GitActions {
+    /// The bar about an operation that waits in the middle. Empty when there is none.
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.running.map(|name| {
+            h_flex()
+                .px_2()
+                .py_0p5()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::LoadCircle)
+                        .size(IconSize::Small)
+                        .color(Color::Accent)
+                        .with_rotate_animation(3),
+                )
+                .child(
+                    Label::new(format!("Running the {name}"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+        });
+        let is_running = self.running.is_some();
+        let stopped = self.stopped.clone().map(|stopped| {
+            let mut buttons = h_flex().gap_1().child(
+                Button::new("continue-operation", "Continue")
+                    .style(ButtonStyle::Filled)
+                    .label_size(LabelSize::Small)
+                    .tab_index(0isize)
+                    .disabled(is_running)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.continue_operation(window, cx);
+                    })),
+            );
+            if stopped.can_skip {
+                buttons = buttons.child(
+                    Button::new("skip-commit", "Skip")
+                        .label_size(LabelSize::Small)
+                        .tab_index(0isize)
+                        .disabled(is_running)
+                        .tooltip(Tooltip::text("Leave this commit out and go on"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.finish_operation(GitOperation::Skip, window, cx);
+                        })),
+                );
+            }
+            buttons = buttons.child(
+                Button::new("abort-operation", "Abort")
+                    .label_size(LabelSize::Small)
+                    .tab_index(0isize)
+                    .disabled(is_running)
+                    .tooltip(Tooltip::text("Go back to the state before"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.finish_operation(GitOperation::Abort, window, cx);
+                    })),
+            );
+            v_flex()
+                .gap_1()
+                .p_1()
+                .child(
+                    Banner::new()
+                        .severity(Severity::Warning)
+                        .child(Label::new(describe_stopped(&stopped)).size(LabelSize::Small))
+                        .action_slot(buttons),
+                )
+                .when(!stopped.conflicted_files.is_empty(), |this| {
+                    this.child(self.render_conflicts(&stopped.conflicted_files, window, cx))
+                })
+        });
+        v_flex().w_full().children(running).children(stopped)
+    }
+}
+
+async fn ask_git(
+    repository: &Entity<Repository>,
+    request: GitRequest,
+    cx: &mut AsyncWindowContext,
+) -> Result<GitResponse> {
+    repository
+        .update(cx, |repository, cx| repository.ask_git(request, cx))
+        .await
+}
+
+async fn stopped_operation(
+    repository: &Entity<Repository>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Option<StoppedOperation>> {
+    let response = repository
+        .update(cx, |repository, cx| {
+            repository.ask_git(GitRequest::StoppedOperation, cx)
+        })
+        .await?;
+    match response {
+        GitResponse::StoppedOperation(stopped) => Ok(stopped),
+        _ => bail!("Git answered another question"),
+    }
+}
+
+async fn run_operation(
+    repository: &Entity<Repository>,
+    operation: GitOperation,
+    cx: &mut AsyncWindowContext,
+) -> Result<OperationOutcome> {
+    repository
+        .update(cx, |repository, cx| {
+            repository.run_git_operation(operation, cx)
+        })
+        .await
+}
+
+/// Whether the user presses `confirm`.
+async fn ask(
+    title: &str,
+    detail: &str,
+    confirm: &'static str,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool> {
+    let answer = cx.update(|window, cx| {
+        window.prompt(
+            PromptLevel::Warning,
+            title,
+            Some(detail),
+            &[confirm, "Cancel"],
+            cx,
+        )
+    })?;
+    // The prompt can also be closed without an answer.
+    Ok(answer.await == Ok(0))
+}
+
+async fn choose_remote(
+    actions: &WeakEntity<GitActions>,
+    repository: &Entity<Repository>,
+    branch: &str,
+    is_push: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<Remote>> {
+    let remotes = repository
+        .update(cx, |repository, _| {
+            repository.get_remotes(Some(branch.to_string()), is_push)
+        })
+        .await??;
+    anyhow::ensure!(!remotes.is_empty(), "The repository has no remote");
+    let names = remotes
+        .iter()
+        .map(|remote| remote.name.clone())
+        .collect::<Vec<_>>();
+    let workspace = actions.read_with(cx, |this, _| this.workspace.clone())?;
+    let choice = cx
+        .update(|window, cx| {
+            picker_prompt::prompt("Choose the remote", names, workspace, window, cx)
+        })?
+        .await;
+    Ok(choice.and_then(|index| remotes.get(index).cloned()))
+}
+
+async fn push(
+    actions: &WeakEntity<GitActions>,
+    repository: &Entity<Repository>,
+    source: SharedString,
+    remote_branch: SharedString,
+    remote: SharedString,
+    options: Option<PushOptions>,
+    cx: &mut AsyncWindowContext,
+) -> Result<RemoteCommandOutput> {
+    let operation = SharedString::from(format!("git push {remote}"));
+    let askpass = actions.update_in(cx, |this, window, cx| {
+        this.askpass_delegate(operation, window, cx)
+    })?;
+    repository
+        .update(cx, |repository, cx| {
+            repository.push(source, remote_branch, remote, options, askpass, cx)
+        })
+        .await
+        .map_err(|_| anyhow!("the push was dropped"))?
+}
+
+pub(crate) fn current_branch_name(repository: &Entity<Repository>, cx: &App) -> SharedString {
+    repository
+        .read(cx)
+        .branch
+        .as_ref()
+        .map_or("HEAD".into(), |branch| branch.name().to_string().into())
+}
+
+fn operation_name(kind: StoppedOperationKind) -> &'static str {
+    match kind {
+        StoppedOperationKind::CherryPick => "cherry-pick",
+        StoppedOperationKind::Revert => "revert",
+        StoppedOperationKind::Merge => "merge",
+        StoppedOperationKind::Rebase => "rebase",
+    }
+}
+
+fn describe_stopped(stopped: &StoppedOperation) -> String {
+    let mut text = format!("The {} waits", operation_name(stopped.kind));
+    if let Some(commit) = &stopped.commit {
+        text.push_str(&format!(" at \"{commit}\""));
+    }
+    text.push_str(&match stopped.conflicted_files.len() {
+        0 => ". No file has conflicts".to_string(),
+        1 => ". 1 file has conflicts".to_string(),
+        count => format!(". {count} files have conflicts"),
+    });
+    match stopped.remaining {
+        0 => {}
+        1 => text.push_str(", 1 more commit follows"),
+        count => text.push_str(&format!(", {count} more commits follow")),
+    }
+    text.push('.');
+    text
+}
+
+fn count_commits(count: usize) -> String {
+    match count {
+        1 => "1 commit".into(),
+        count => format!("{count} commits"),
+    }
+}
+
+fn commits_are(count: usize) -> String {
+    match count {
+        1 => "1 commit is".into(),
+        count => format!("{count} commits are"),
+    }
+}
+
+fn name_files(files: &[String]) -> String {
+    if files.is_empty() {
+        return "• files with uncommitted changes".into();
+    }
+    let mut text = files
+        .iter()
+        .take(MOST_NAMED_FILES)
+        .map(|file| format!("• {file}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if files.len() > MOST_NAMED_FILES {
+        text.push_str(&format!("\n… and {} more", files.len() - MOST_NAMED_FILES));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_long_list_of_files_says_how_many_are_left_out() {
+        let files = (0..MOST_NAMED_FILES + 3)
+            .map(|index| format!("{index}.txt"))
+            .collect::<Vec<_>>();
+        let text = name_files(&files);
+        assert!(text.starts_with("• 0.txt\n"));
+        assert!(text.ends_with("… and 3 more"), "{text}");
+        assert_eq!(name_files(&files[..2]), "• 0.txt\n• 1.txt");
+    }
+
+    #[test]
+    fn test_the_bar_tells_where_an_operation_waits() {
+        let mut stopped = StoppedOperation {
+            kind: StoppedOperationKind::CherryPick,
+            commit: Some("Add ünï".into()),
+            remaining: 2,
+            conflicted_files: vec!["a.txt".into()],
+            can_skip: true,
+        };
+        assert_eq!(
+            describe_stopped(&stopped),
+            "The cherry-pick waits at \"Add ünï\". 1 file has conflicts, 2 more commits follow."
+        );
+        stopped.commit = None;
+        stopped.remaining = 0;
+        stopped.conflicted_files.clear();
+        assert_eq!(
+            describe_stopped(&stopped),
+            "The cherry-pick waits. No file has conflicts."
+        );
+    }
+}

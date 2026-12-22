@@ -1,5 +1,9 @@
 pub mod blame;
 pub mod commit;
+pub mod feather_log;
+pub mod feather_operations;
+#[cfg(test)]
+mod feather_tests;
 mod hosting_provider;
 mod remote;
 pub mod repository;

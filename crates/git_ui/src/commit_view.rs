@@ -50,6 +50,8 @@ use workspace::{
 use crate::commit_tooltip::CommitAvatar;
 use crate::git_panel::GitPanel;
 
+mod feather_compare;
+
 actions!(
     git,
     [
@@ -90,6 +92,8 @@ pub struct CommitView {
     is_shallow_boundary: bool,
     file_filter: Option<RepoPath>,
     reveal_file: Option<RepoPath>,
+    /// Feather: set when the view shows two versions and not one commit.
+    comparison: Option<SharedString>,
     _load_diff_task: Task<Result<()>>,
 }
 
@@ -464,6 +468,7 @@ impl CommitView {
             is_shallow_boundary,
             file_filter,
             reveal_file,
+            comparison: None,
             _load_diff_task: load_diff_task,
         }
     }
@@ -1336,6 +1341,9 @@ impl Item for CommitView {
     }
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
+        if let Some(comparison) = &self.comparison {
+            return comparison.clone();
+        }
         let short_sha = self.commit.sha.get(0..7).unwrap_or(&*self.commit.sha);
         let subject = truncate_and_trailoff(self.commit.message.split('\n').next().unwrap(), 20);
         format!("{short_sha} — {subject}").into()
@@ -1522,6 +1530,7 @@ impl Item for CommitView {
                 is_shallow_boundary: self.is_shallow_boundary,
                 file_filter: self.file_filter.clone(),
                 reveal_file: self.reveal_file.clone(),
+                comparison: self.comparison.clone(),
                 _load_diff_task: Task::ready(Ok(())),
             }
         })))
@@ -1537,7 +1546,10 @@ impl Render for CommitView {
             .on_action(cx.listener(Self::open_file_at_head_action))
             .size_full()
             .bg(cx.theme().colors().editor_background)
-            .child(self.render_header(window, cx))
+            .child(match self.render_comparison_header(cx) {
+                Some(header) => header,
+                None => self.render_header(window, cx).into_any_element(),
+            })
             .when(
                 !self.editor.read(cx).rhs_editor().read(cx).is_empty(cx),
                 |this| this.child(div().flex_grow(1.).child(self.editor.clone())),
@@ -1567,7 +1579,8 @@ impl Render for CommitViewToolbar {
         };
 
         let commit_view_ref = commit_view.read(cx);
-        let is_stash = commit_view_ref.stash.is_some();
+        // Feather: like a stash, a comparison is no commit that could be shown elsewhere.
+        let is_stash = commit_view_ref.stash.is_some() || commit_view_ref.comparison.is_some();
 
         let (additions, deletions) = commit_view_ref.calculate_changed_lines(cx);
 

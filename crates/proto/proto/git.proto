@@ -761,6 +761,8 @@ message GitLogSource {
     string branch = 2;
     string sha = 3;
     string path = 4;
+    // Feather: `git::feather_log::LogFilter` as JSON.
+    string filter = 5;
   }
 }
 
@@ -798,4 +800,16 @@ message SearchCommits {
 
 message SearchCommitsResponse {
   repeated string shas = 1;
+}
+
+// Feather: an action of the log window. Feather and its remote server always have the same
+// version, so the types of `git::feather_operations` are sent as JSON.
+message FeatherGitRequest {
+  uint64 project_id = 1;
+  uint64 repository_id = 2;
+  string request = 3;
+}
+
+message FeatherGitResponse {
+  string response = 1;
 }

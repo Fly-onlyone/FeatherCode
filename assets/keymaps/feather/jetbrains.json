@@ -65,7 +65,7 @@
       "alt-2": "feather_bookmarks::ToggleFocus",
       "alt-3": "pane::DeploySearch",
       "alt-4": "task::Spawn",
-      "alt-9": "git_graph::Open",
+      "alt-9": "git_graph::ToggleFocus",
       "shift shift": "feather_search::ToggleSearchEverywhere",
       "ctrl-shift-e": "feather_editor::ToggleRecentLocations",
       "ctrl-e": "feather_search::ToggleRecentFiles",
@@ -90,11 +90,12 @@
       "alt-2": "feather_bookmarks::ToggleFocus",
       "alt-3": "pane::DeploySearch",
       "alt-4": "task::Spawn",
-      "alt-9": "git_graph::Open",
+      "alt-9": "git_graph::ToggleFocus",
       // The default keymap opens the project search tab from a pane.
       "ctrl-shift-f": "text_finder::Toggle",
     },
   },
+  { "context": "GitWindow", "bindings": { "alt-9": "workspace::CloseActiveDock" } },
   {
     "context": "ProjectSearchBar",
     "use_key_equivalents": true,

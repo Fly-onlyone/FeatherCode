@@ -70,6 +70,16 @@ use workspace::{
     item::{Item, ItemEvent, TabTooltipContent},
 };
 
+mod feather_selection;
+
+use feather_selection::FeatherGraph;
+pub(crate) use feather_selection::handler;
+#[cfg(test)]
+pub(crate) use feather_selection::{
+    CheckOutCommit, CherryPickCommits, CreateBranchHere, ExtendSelectionDown, ExtendSelectionUp,
+    ResetHard, RevertCommits,
+};
+
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
 const COMMIT_CIRCLE_HALO_WIDTH: Pixels = px(2.0);
@@ -1268,6 +1278,30 @@ pub fn open_or_reuse_graph(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    // Feather: the log and the histories have a tool window. An editor tab is only the fallback.
+    if crate::feather_git_window::show_log(
+        workspace,
+        repo_id,
+        &log_source,
+        sha.as_deref(),
+        window,
+        cx,
+    ) {
+        return;
+    }
+
+    open_or_reuse_graph_in_editor(workspace, repo_id, git_store, log_source, sha, window, cx);
+}
+
+pub(crate) fn open_or_reuse_graph_in_editor(
+    workspace: &mut Workspace,
+    repo_id: RepositoryId,
+    git_store: Entity<GitStore>,
+    log_source: LogSource,
+    sha: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let existing = workspace.items_of_type::<GitGraph>(cx).find(|graph| {
         let graph = graph.read(cx);
         graph.repo_id == repo_id && graph.log_source == log_source
@@ -1532,6 +1566,7 @@ pub struct GitGraph {
     changed_files_expanded_dirs: HashMap<RepoPath, bool>,
     pending_select_sha: Option<Oid>,
     nav_history: Option<ItemNavHistory>,
+    feather: FeatherGraph,
 }
 
 impl GitGraph {
@@ -1546,11 +1581,13 @@ impl GitGraph {
         self.search_state.selected_index = None;
         self.search_state.state.next_state();
         self.context_menu = None;
+        self.feather.clear_selection();
         cx.emit(ItemEvent::Edit);
         cx.notify();
     }
 
     fn clear_selection(&mut self) {
+        self.feather.clear_selection();
         self.pending_select_sha = None;
         self.selected_entry_idx = None;
         self.selected_commit_sha = None;
@@ -1829,6 +1866,7 @@ impl GitGraph {
             changed_files_expanded_dirs: HashMap::default(),
             pending_select_sha: None,
             nav_history: None,
+            feather: FeatherGraph::default(),
         };
 
         this.fetch_initial_graph_data(cx);
@@ -2268,7 +2306,8 @@ impl GitGraph {
                     author_email = None;
                 }
 
-                let is_selected = self.selected_entry_idx == Some(idx);
+                let is_selected =
+                    self.selected_entry_idx == Some(idx) || self.feather.is_selected(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
                 let column_label = |label: SharedString| {
                     Label::new(label)
@@ -2545,6 +2584,9 @@ impl GitGraph {
         }
 
         self.pending_select_sha = None;
+        if self.feather.clear_selection() {
+            cx.notify();
+        }
         if self.selected_entry_idx == Some(idx) {
             return;
         }
@@ -2952,6 +2994,10 @@ impl GitGraph {
         let Some(commit) = self.graph_data.commits.get(index) else {
             return;
         };
+        if let Some(context_menu) = self.build_feather_context_menu(index, window, cx) {
+            self.set_context_menu(context_menu, position, Some(index), window, cx);
+            return;
+        }
         let repository = self
             .get_repository(cx)
             .map(|repository| repository.downgrade());
@@ -3225,6 +3271,9 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if let Some(panel) = self.render_selection_panel(window, cx) {
+            return panel;
+        }
         let Some(selected_idx) = self.selected_entry_idx else {
             return Empty.into_any_element();
         };
@@ -3799,6 +3848,7 @@ impl GitGraph {
 
         let hovered_entry_idx = self.hovered_entry_idx;
         let selected_entry_idx = self.selected_entry_idx;
+        let feather_selection = self.feather.selected_rows();
         let context_menu_target_index = self
             .context_menu
             .as_ref()
@@ -3829,7 +3879,8 @@ impl GitGraph {
                     for visible_row_idx in 0..rows.len() {
                         let absolute_row_idx = first_visible_row + visible_row_idx;
                         let is_hovered = hovered_entry_idx == Some(absolute_row_idx);
-                        let is_selected = selected_entry_idx == Some(absolute_row_idx);
+                        let is_selected = selected_entry_idx == Some(absolute_row_idx)
+                            || feather_selection.contains(&absolute_row_idx);
                         let is_context_menu_target =
                             context_menu_target_index == Some(absolute_row_idx);
 
@@ -4128,6 +4179,7 @@ impl GitGraph {
         let mut elements = Vec::with_capacity(viewport_range.len());
         for absolute_idx in viewport_range.clone() {
             let is_selected = selected_entry_idx == Some(absolute_idx)
+                || self.feather.is_selected(absolute_idx)
                 || context_menu_entry_idx == Some(absolute_idx);
             let is_hovered = hovered_entry_idx == Some(absolute_idx);
             if !is_selected && !is_hovered {
@@ -4275,6 +4327,9 @@ impl GitGraph {
             focus_handle.focus(window, cx);
         }
 
+        if self.extend_selection_by_click(entry_idx, event.modifiers(), cx) {
+            return;
+        }
         self.select_entry(entry_idx, scroll_strategy, cx);
 
         if event.click_count() >= 2 {
@@ -4679,6 +4734,7 @@ impl Render for GitGraph {
                         .child({
                             let row_height = Self::row_height(window, cx);
                             let selected_entry_idx = self.selected_entry_idx;
+                            let feather_selection = self.feather.selected_rows();
                             let hovered_entry_idx = self.hovered_entry_idx;
                             let context_menu_target_index = self
                                 .context_menu
@@ -4706,7 +4762,8 @@ impl Render for GitGraph {
                                 .width_config(table_width_config)
                                 .column_filter(table_filter)
                                 .map_row(move |(index, row), window, cx| {
-                                    let is_selected = selected_entry_idx == Some(index);
+                                    let is_selected = selected_entry_idx == Some(index)
+                                        || feather_selection.contains(&index);
                                     let is_hovered = hovered_entry_idx == Some(index);
                                     let is_context_menu_target =
                                         context_menu_target_index == Some(index);
@@ -4884,7 +4941,13 @@ impl Render for GitGraph {
             .on_action(cx.listener(Self::copy_selected_commit_sha))
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
+            .map(|this| self.register_feather_actions(this, cx))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                // Feather: the tool window has the text field.
+                if this.feather.is_in_tool_window() {
+                    cx.propagate();
+                    return;
+                }
                 this.search_state
                     .editor
                     .update(cx, |editor, cx| editor.focus_handle(cx).focus(window, cx));
@@ -4915,7 +4978,9 @@ impl Render for GitGraph {
             .child(
                 v_flex()
                     .size_full()
-                    .child(self.render_search_bar(cx))
+                    .when(!self.feather.is_in_tool_window(), |this| {
+                        this.child(self.render_search_bar(cx))
+                    })
                     .child(div().flex_1().child(content)),
             )
             .children(self.context_menu.as_ref().map(|context_menu| {
@@ -4938,6 +5003,9 @@ impl EventEmitter<ItemEvent> for GitGraph {}
 
 impl Focusable for GitGraph {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.feather.is_in_tool_window() {
+            return self.focus_handle.clone();
+        }
         self.search_state.editor.read(cx).focus_handle(cx)
     }
 }
@@ -5277,12 +5345,14 @@ mod persistence {
             LogSource::Branch(_) => LOG_SOURCE_BRANCH,
             LogSource::Sha(_) => LOG_SOURCE_SHA,
             LogSource::Path(_) => LOG_SOURCE_PATH,
+            // Feather: only the tool window filters, and it remembers its filters itself.
+            LogSource::Filtered(_) => LOG_SOURCE_ALL,
         }
     }
 
     pub fn serialize_log_source_value(log_source: &LogSource) -> Option<String> {
         match log_source {
-            LogSource::All => None,
+            LogSource::All | LogSource::Filtered(_) => None,
             LogSource::Branch(branch) => Some(branch.to_string()),
             LogSource::Sha(oid) => Some(oid.to_string()),
             LogSource::Path(path) => Some(path.as_unix_str().to_string()),

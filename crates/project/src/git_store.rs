@@ -1,5 +1,6 @@
 mod conflict_set;
 pub mod diff_buffer_list;
+mod feather_log;
 pub mod git_traversal;
 pub mod job_debug_queue;
 pub mod pending_op;
@@ -1274,6 +1275,7 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_get_commit_data);
         client.add_entity_stream_request_handler(Self::handle_get_initial_graph_data);
         client.add_entity_stream_request_handler(Self::handle_search_commits);
+        client.add_entity_request_handler(Self::handle_feather_git_request);
     }
 
     pub fn is_local(&self) -> bool {
@@ -4267,6 +4269,11 @@ impl GitStore {
                 .log_source
                 .context("missing initial graph data log source")?,
         )?;
+        // Feather: each new filter is another log, and they would all stay in memory here.
+        if let LogSource::Filtered(_) = log_source {
+            return Self::stream_filtered_log(repository_handle, log_source, log_order, &mut cx)
+                .await;
+        }
 
         let (subscriber_sender, subscriber_receiver) = async_channel::unbounded();
         let (cached_commits, error, is_loading) =
@@ -11662,6 +11669,9 @@ fn log_source_to_proto(log_source: &LogSource) -> proto::GitLogSource {
             LogSource::Path(path) => {
                 proto::git_log_source::Source::Path(path.as_unix_str().to_owned())
             }
+            LogSource::Filtered(filter) => proto::git_log_source::Source::Filter(
+                serde_json::to_string(filter.as_ref()).unwrap_or_default(),
+            ),
         }),
     }
 }
@@ -11677,6 +11687,9 @@ fn log_source_from_proto(log_source: proto::GitLogSource) -> Result<LogSource> {
         proto::git_log_source::Source::Path(path) => {
             Ok(LogSource::Path(RepoPath::from_proto(&path)?))
         }
+        proto::git_log_source::Source::Filter(filter) => Ok(LogSource::Filtered(Arc::new(
+            serde_json::from_str(&filter).context("reading the filter of the log")?,
+        ))),
     }
 }
 

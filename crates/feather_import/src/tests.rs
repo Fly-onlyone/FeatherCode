@@ -85,6 +85,7 @@ fn test_every_action_of_the_table_exists() {
             "git::Init",
             "git::StashAll",
             "git::StashPop",
+            "git_graph::Open",
             "workspace::ActivateNextPane",
         ]
         .map(str::to_string),

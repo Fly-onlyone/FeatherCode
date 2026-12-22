@@ -35,6 +35,7 @@ Available in the current test builds:
 - **Material themes.** Dark and light Material themes and a few other free palettes, each with a normal and a contrast variant where they differ. The `accent_color` setting recolors the accent of any theme. File and folder icons stay legible in one color; languages and tools get a letter badge instead of a logo.
 - **Structure, TODO and Bookmarks tool windows.** Structure (Alt+7) shows the symbols of the current file. TODO lists the comments that contain TODO or FIXME, or the patterns you set, for the project or the current file. Bookmarks (Alt+2) lists your bookmarks by file, with descriptions you can edit.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
+- **The Git log as a tool window.** Alt+9 opens the graph with its branches, filters for text, author, date and path that Git itself applies, and the actions of the log: check out, cherry-pick, revert, reset, merge, rebase, compare and push up to a commit. Whatever can lose work asks first and names the files, and an operation that stops at a conflict can be continued, skipped or aborted.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.
 - **Local History, also without Git.** Feather keeps the versions of your project files for five days: at each save, at each change from outside, and before a Git operation, an agent or a deletion can take work away. Compare and bring back a file, a folder, a selection or a single change. Secrets and ignored files are never kept, and it can be switched off.
@@ -45,7 +46,7 @@ Available in the current test builds:
 
 Planned for version 1, not built yet:
 
-- Run configurations shared with JetBrains IDEs, the commit tool window with log and shelf.
+- Run configurations shared with JetBrains IDEs, the commit tool window with the shelf.
 - Database tools and an HTTP client.
 
 ## Performance

@@ -1,0 +1,986 @@
+//! Several selected commits and the actions of the log window, on top of the upstream graph.
+
+use super::{ChangedFileEntry, GitGraph, ScrollStrategy};
+use crate::{
+    commit_context_menu::{git_context_menu_tasks, git_task_context},
+    create_tag_at_commit,
+    feather_git_actions::{GitActions, current_branch_name},
+};
+use anyhow::Result;
+use git::{
+    BuildCommitPermalinkParams, GitHostingProviderRegistry, Oid, ParsedGitRemote,
+    feather_operations::{ChangeKind, ChangedFile, GitRequest, GitResetMode, GitResponse},
+    parse_git_remote_url,
+    repository::{Branch, LogSource, RepoPath},
+    status::{FileStatus, StatusCode, TrackedStatus},
+};
+use gpui::{
+    Action as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, Modifiers,
+    SharedString, Task, UniformListScrollHandle, Window, actions, point, px, uniform_list,
+};
+use project::git_store::{Repository, RepositoryId};
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use ui::{ContextMenu, WithScrollbar as _, prelude::*};
+use util::ResultExt as _;
+
+actions!(
+    git_graph,
+    [
+        /// Checks out the selected commit without a branch.
+        CheckOutCommit,
+        /// Creates a branch at the selected commit.
+        CreateBranchHere,
+        /// Creates a tag at the selected commit.
+        CreateTagHere,
+        /// Applies the changes of the selected commits to the current branch, the oldest first.
+        CherryPickCommits,
+        /// Undoes the selected commits with new commits, the newest first.
+        RevertCommits,
+        /// Moves the current branch to the selected commit and keeps all changes staged.
+        ResetSoft,
+        /// Moves the current branch to the selected commit and keeps all changes in the files.
+        ResetMixed,
+        /// Moves the current branch to the selected commit and keeps only uncommitted changes.
+        ResetKeep,
+        /// Moves the current branch to the selected commit and discards all changes.
+        ResetHard,
+        /// Pushes the current branch up to the selected commit.
+        PushUpToHere,
+        /// Compares the two selected commits.
+        CompareVersions,
+        /// Compares the selected commit with the files on disk.
+        CompareWithLocal,
+        /// Opens the selected commit on the website of the remote.
+        OpenCommitOnHost,
+        /// Opens the menu of the selected commits.
+        OpenContextMenu,
+        /// Adds the commit above to the selection.
+        ExtendSelectionUp,
+        /// Adds the commit below to the selection.
+        ExtendSelectionDown,
+    ]
+);
+
+const MOST_COMMITS_WITH_FILES: usize = 200;
+
+/// What Feather adds to the state of the graph.
+#[derive(Default)]
+pub(super) struct FeatherGraph {
+    actions: Option<Entity<GitActions>>,
+    is_in_tool_window: bool,
+    /// Empty unless several rows are selected. The row whose details the graph knows is in it too.
+    rows: Rc<BTreeSet<usize>>,
+    /// The end of the range that Shift moves. The other end is the row of the graph.
+    range_end: Option<usize>,
+    files: SelectionFiles,
+    files_scroll_handle: UniformListScrollHandle,
+    load_files: Option<Task<()>>,
+}
+
+#[derive(Default)]
+enum SelectionFiles {
+    #[default]
+    Loading,
+    Loaded(Rc<Vec<SelectionFile>>),
+    Failed(SharedString),
+}
+
+struct SelectionFile {
+    entry: ChangedFileEntry,
+    commits: Vec<String>,
+}
+
+impl SelectionFile {
+    fn new(file: ChangedFile) -> Result<Self> {
+        let path = RepoPath::new(&file.path)?;
+        let status = match file.kind {
+            ChangeKind::Added => StatusCode::Added,
+            ChangeKind::Modified => StatusCode::Modified,
+            ChangeKind::Deleted => StatusCode::Deleted,
+        };
+        Ok(Self {
+            entry: ChangedFileEntry {
+                status: FileStatus::Tracked(TrackedStatus {
+                    index_status: status,
+                    worktree_status: StatusCode::Unmodified,
+                }),
+                file_name: path.file_name().unwrap_or_default().to_string().into(),
+                dir_path: path
+                    .parent()
+                    .map(|parent| parent.as_unix_str().to_string())
+                    .unwrap_or_default()
+                    .into(),
+                repo_path: path,
+            },
+            commits: file.commits,
+        })
+    }
+}
+
+impl FeatherGraph {
+    pub(super) fn is_in_tool_window(&self) -> bool {
+        self.is_in_tool_window
+    }
+
+    pub(super) fn is_selected(&self, row: usize) -> bool {
+        self.rows.contains(&row)
+    }
+
+    pub(super) fn selected_rows(&self) -> Rc<BTreeSet<usize>> {
+        self.rows.clone()
+    }
+
+    /// Whether there was a selection of several rows.
+    pub(super) fn clear_selection(&mut self) -> bool {
+        self.range_end = None;
+        self.load_files = None;
+        self.files = SelectionFiles::Loading;
+        !std::mem::take(&mut self.rows).is_empty()
+    }
+}
+
+impl GitGraph {
+    pub(crate) fn set_git_actions(&mut self, actions: Entity<GitActions>, is_in_tool_window: bool) {
+        self.feather.actions = Some(actions);
+        self.feather.is_in_tool_window = is_in_tool_window;
+    }
+
+    pub(crate) fn shows(&self, repository_id: RepositoryId, log_source: &LogSource) -> bool {
+        self.repo_id == repository_id && self.log_source == *log_source
+    }
+
+    pub(crate) fn repository_id(&self) -> RepositoryId {
+        self.repo_id
+    }
+
+    pub(crate) fn log_source(&self) -> &LogSource {
+        &self.log_source
+    }
+
+    /// Shows another log in the same view. The old one stops loading.
+    pub(crate) fn set_log_source(&mut self, log_source: LogSource, cx: &mut Context<Self>) {
+        if self.log_source == log_source {
+            return;
+        }
+        let old_log_source = std::mem::replace(&mut self.log_source, log_source);
+        if let Some(repository) = self.get_repository(cx) {
+            let log_order = self.log_order;
+            repository.update(cx, |repository, _| {
+                repository.release_filtered_log(&old_log_source, log_order);
+            });
+        }
+        self.invalidate_state(cx);
+    }
+
+    /// The rows an action works on, the newest commit first.
+    fn rows_to_act_on(&self) -> Vec<usize> {
+        if self.feather.rows.is_empty() {
+            self.selected_entry_idx.into_iter().collect()
+        } else {
+            self.feather.rows.iter().copied().collect()
+        }
+    }
+
+    fn commits_of(&self, rows: &[usize]) -> Vec<Oid> {
+        rows.iter()
+            .filter_map(|row| Some(self.graph_data.commits.get(*row)?.data.sha))
+            .collect()
+    }
+
+    fn set_selected_rows(&mut self, rows: BTreeSet<usize>, cx: &mut Context<Self>) {
+        const DELAY: Duration = Duration::from_millis(150);
+
+        let range_end = self.feather.range_end;
+        self.feather.clear_selection();
+        self.feather.range_end = range_end;
+        if rows.len() < 2 {
+            if let Some(row) = rows.first() {
+                self.select_entry(*row, ScrollStrategy::Nearest, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let commits = self.commits_of(&rows.iter().copied().collect::<Vec<_>>());
+        self.feather.rows = Rc::new(rows);
+        cx.notify();
+
+        if commits.len() > MOST_COMMITS_WITH_FILES {
+            self.feather.files = SelectionFiles::Failed(
+                format!("Select at most {MOST_COMMITS_WITH_FILES} commits to see their files")
+                    .into(),
+            );
+            return;
+        }
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let request = GitRequest::ChangedFiles {
+            commits: commits.iter().map(Oid::to_string).collect(),
+        };
+        self.feather.load_files = Some(cx.spawn(async move |this, cx| {
+            // The selection grows step by step while a key is held down.
+            cx.background_executor().timer(DELAY).await;
+            let response = repository
+                .update(cx, |repository, cx| repository.ask_git(request, cx))
+                .await;
+            let files = response.and_then(|response| match response {
+                GitResponse::ChangedFiles(files) => files
+                    .into_iter()
+                    .map(SelectionFile::new)
+                    .collect::<Result<Vec<_>>>(),
+                _ => anyhow::bail!("Git answered another question"),
+            });
+            this.update(cx, |this, cx| {
+                this.feather.files = match files {
+                    Ok(files) => SelectionFiles::Loaded(Rc::new(files)),
+                    Err(error) => SelectionFiles::Failed(error.to_string().into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether the click changed a selection of several rows, so that it is no plain selection.
+    pub(super) fn extend_selection_by_click(
+        &mut self,
+        row: usize,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let toggles = modifiers.secondary(cx);
+        if self.feather.actions.is_none() || !(toggles || modifiers.shift) {
+            return false;
+        }
+        let Some(first_row) = self.selected_entry_idx else {
+            return false;
+        };
+        if modifiers.shift {
+            self.select_range_to(row, cx);
+            return true;
+        }
+
+        let mut rows = self.feather.rows.as_ref().clone();
+        rows.insert(first_row);
+        if !rows.remove(&row) {
+            rows.insert(row);
+        }
+        self.feather.range_end = None;
+        if !rows.contains(&first_row)
+            && let Some(new_first_row) = rows.first().copied()
+        {
+            self.select_entry(new_first_row, ScrollStrategy::Nearest, cx);
+        }
+        if rows.is_empty() {
+            // The last row stays selected, like in other lists.
+            rows.insert(first_row);
+        }
+        self.set_selected_rows(rows, cx);
+        true
+    }
+
+    fn select_range_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        let (Some(first_row), Some(last_row)) = (
+            self.selected_entry_idx,
+            self.graph_data.commits.len().checked_sub(1),
+        ) else {
+            return;
+        };
+        let row = row.min(last_row);
+        self.feather.range_end = Some(row);
+        self.table_interaction_state.update(cx, |state, _| {
+            state
+                .scroll_handle
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        });
+        self.set_selected_rows((first_row.min(row)..=first_row.max(row)).collect(), cx);
+    }
+
+    fn extend_selection_by_key(&mut self, moves_down: bool, cx: &mut Context<Self>) {
+        if self.feather.actions.is_none() {
+            return;
+        }
+        let Some(end) = self.feather.range_end.or(self.selected_entry_idx) else {
+            return;
+        };
+        let row = if moves_down {
+            end.saturating_add(1)
+        } else {
+            end.saturating_sub(1)
+        };
+        self.select_range_to(row, cx);
+    }
+
+    fn act(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(
+            &mut GitActions,
+            Vec<Oid>,
+            Entity<Repository>,
+            &mut Window,
+            &mut Context<GitActions>,
+        ),
+    ) {
+        let commits = self.commits_of(&self.rows_to_act_on());
+        let (Some(actions), Some(repository)) =
+            (self.feather.actions.clone(), self.get_repository(cx))
+        else {
+            cx.propagate();
+            return;
+        };
+        if commits.is_empty() {
+            return;
+        }
+        actions.update(cx, |actions, cx| {
+            run(actions, commits, repository, window, cx);
+        });
+    }
+
+    pub(super) fn register_feather_actions(&self, element: Div, cx: &mut Context<Self>) -> Div {
+        if self.feather.actions.is_none() {
+            return element;
+        }
+        element
+            .on_action(cx.listener(|this, _: &CheckOutCommit, window, cx| {
+                this.act(window, cx, |actions, commits, repository, window, cx| {
+                    if let [commit] = commits.as_slice() {
+                        check_out_commit(actions, *commit, repository, window, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &CreateBranchHere, window, cx| {
+                this.act(window, cx, |actions, commits, repository, window, cx| {
+                    if let [commit] = commits.as_slice() {
+                        create_branch(actions, *commit, repository, window, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &CreateTagHere, window, cx| {
+                if let [commit] = this.commits_of(&this.rows_to_act_on()).as_slice() {
+                    this.create_tag(*commit, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CherryPickCommits, window, cx| {
+                this.act(
+                    window,
+                    cx,
+                    |actions, mut commits, repository, window, cx| {
+                        commits.reverse();
+                        actions.cherry_pick(commits, repository, window, cx);
+                    },
+                );
+            }))
+            .on_action(cx.listener(|this, _: &RevertCommits, window, cx| {
+                this.act(window, cx, |actions, commits, repository, window, cx| {
+                    actions.revert(commits, repository, window, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ResetSoft, window, cx| {
+                this.reset_to_selected(GitResetMode::Soft, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetMixed, window, cx| {
+                this.reset_to_selected(GitResetMode::Mixed, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetKeep, window, cx| {
+                this.reset_to_selected(GitResetMode::Keep, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetHard, window, cx| {
+                this.reset_to_selected(GitResetMode::Hard, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PushUpToHere, window, cx| {
+                this.act(window, cx, |actions, commits, repository, window, cx| {
+                    if let [commit] = commits.as_slice() {
+                        actions.push_up_to(*commit, repository, window, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &CompareVersions, window, cx| {
+                this.act(window, cx, |actions, commits, repository, window, cx| {
+                    if let [newer, older] = commits.as_slice() {
+                        actions.compare(*older, Some(*newer), repository, window, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &CompareWithLocal, window, cx| {
+                this.act(window, cx, |actions, commits, repository, window, cx| {
+                    if let [commit] = commits.as_slice() {
+                        actions.compare(*commit, None, repository, window, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommitOnHost, _, cx| {
+                if let [commit] = this.commits_of(&this.rows_to_act_on()).as_slice()
+                    && let Some((_, url)) = this.commit_on_host(*commit, cx)
+                {
+                    cx.open_url(&url);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenContextMenu, window, cx| {
+                this.open_context_menu_of_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectionUp, _, cx| {
+                this.extend_selection_by_key(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectionDown, _, cx| {
+                this.extend_selection_by_key(true, cx);
+            }))
+    }
+
+    fn reset_to_selected(&self, mode: GitResetMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(window, cx, |actions, commits, repository, window, cx| {
+            if let [commit] = commits.as_slice() {
+                actions.reset(*commit, mode, repository, window, cx);
+            }
+        });
+    }
+
+    fn create_tag(&self, commit: Oid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    create_tag_at_commit(commit, false, repository, workspace, window, cx);
+                })
+                .log_err();
+        });
+    }
+
+    fn commit_on_host(&self, commit: Oid, cx: &App) -> Option<(String, String)> {
+        let remote_url = self.get_repository(cx)?.read(cx).default_remote_url()?;
+        let registry = GitHostingProviderRegistry::try_global(cx)?;
+        let (provider, remote) = parse_git_remote_url(registry, &remote_url)?;
+        let sha = commit.to_string();
+        let url = provider.build_commit_permalink(
+            &ParsedGitRemote {
+                owner: remote.owner,
+                repo: remote.repo,
+            },
+            BuildCommitPermalinkParams { sha: &sha },
+        );
+        Some((provider.name(), url.to_string()))
+    }
+
+    fn open_context_menu_of_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self
+            .feather
+            .range_end
+            .filter(|row| self.feather.is_selected(*row))
+            .or(self.selected_entry_idx)
+        else {
+            return;
+        };
+        let row_height = Self::row_height(window, cx);
+        let scroll_offset = self.table_interaction_state.read(cx).scroll_offset();
+        let position = self
+            .graph_canvas_bounds
+            .get()
+            .or_else(|| self.ref_labels_bounds.get())
+            .map(|bounds| {
+                let below_row = row_height * (row + 1) as f32 + scroll_offset.y;
+                point(
+                    bounds.origin.x + px(24.),
+                    bounds.origin.y + below_row.clamp(px(0.), bounds.size.height),
+                )
+            })
+            .unwrap_or_else(|| {
+                let size = window.viewport_size();
+                point(size.width / 2., size.height / 2.)
+            });
+        self.deploy_entry_context_menu(position, row, None, window, cx);
+    }
+
+    /// `None` where the actions are not available, which leaves the menu of upstream.
+    pub(super) fn build_feather_context_menu(
+        &self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ContextMenu>> {
+        let actions = self.feather.actions.clone()?;
+        if !actions.read(cx).are_available(cx) {
+            return None;
+        }
+        let repository = self.get_repository(cx)?;
+        if self.feather.is_selected(row) {
+            let commits = self.commits_of(&self.rows_to_act_on());
+            return Some(self.build_menu_of_commits(commits, actions, repository, window, cx));
+        }
+
+        let graph_commit = self.graph_data.commits.get(row)?;
+        let commit = graph_commit.data.sha;
+        let label = SharedString::from(commit.display_short());
+        let tags = graph_commit
+            .data
+            .tag_names()
+            .into_iter()
+            .map(|tag| SharedString::from(tag.to_string()))
+            .collect::<Vec<_>>();
+        let branches = self.branches_at(row, &repository, cx);
+        let current_branch = current_branch_name(&repository, cx);
+        let host = self.commit_on_host(commit, cx);
+        let git_tasks = git_context_menu_tasks(
+            git_task_context(&Some(repository.downgrade()), commit, None, cx),
+            &self.workspace,
+            cx,
+        );
+        let graph = cx.entity();
+        let graph_for_tasks = graph.clone();
+        let focus_handle = self.focus_handle(cx);
+
+        Some(ContextMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu
+                .context(focus_handle)
+                .header(format!("Commit {label}"))
+                .entry("View Changes", Some(super::OpenCommitView.boxed_clone()), {
+                    let graph = graph.clone();
+                    move |window, cx| {
+                        graph.update(cx, |graph, cx| graph.open_commit_view(row, window, cx));
+                    }
+                })
+                .entry(
+                    "Copy Hash",
+                    Some(super::CopyCommitSha.boxed_clone()),
+                    move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(commit.to_string()));
+                    },
+                );
+            for tag in tags {
+                menu = menu.entry(format!("Copy Tag {tag}"), None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(tag.to_string()));
+                });
+            }
+            if let Some((name, url)) = host {
+                menu = menu.entry(
+                    format!("Open on {name}"),
+                    Some(OpenCommitOnHost.boxed_clone()),
+                    move |_, cx| cx.open_url(&url),
+                );
+            }
+
+            menu = menu.separator();
+            for branch in branches {
+                let reference = branch.ref_name.clone();
+                menu = menu.entry(
+                    format!("Check Out {}", branch.name()),
+                    None,
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.check_out_branch(reference.clone(), repository, window, cx);
+                        },
+                    ),
+                );
+            }
+            menu = menu
+                .entry(
+                    "Check Out Commit…",
+                    Some(CheckOutCommit.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            check_out_commit(actions, commit, repository, window, cx);
+                        },
+                    ),
+                )
+                .entry(
+                    "New Branch from Here…",
+                    Some(CreateBranchHere.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            create_branch(actions, commit, repository, window, cx);
+                        },
+                    ),
+                )
+                .entry(
+                    "New Tag…",
+                    Some(CreateTagHere.boxed_clone()),
+                    move |window, cx| {
+                        graph.update(cx, |graph, cx| graph.create_tag(commit, window, cx));
+                    },
+                )
+                .separator()
+                .entry(
+                    "Cherry-Pick",
+                    Some(CherryPickCommits.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.cherry_pick(vec![commit], repository, window, cx);
+                        },
+                    ),
+                )
+                .entry(
+                    "Revert",
+                    Some(RevertCommits.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.revert(vec![commit], repository, window, cx);
+                        },
+                    ),
+                )
+                .submenu(format!("Reset {current_branch} to Here"), {
+                    let actions = actions.clone();
+                    let repository = repository.clone();
+                    move |mut menu, _, _| {
+                        for (label, action, mode) in [
+                            (
+                                "Soft: Keep Changes Staged",
+                                ResetSoft.boxed_clone(),
+                                GitResetMode::Soft,
+                            ),
+                            (
+                                "Mixed: Keep Changes in the Files",
+                                ResetMixed.boxed_clone(),
+                                GitResetMode::Mixed,
+                            ),
+                            (
+                                "Keep: Keep Only Uncommitted Changes",
+                                ResetKeep.boxed_clone(),
+                                GitResetMode::Keep,
+                            ),
+                            (
+                                "Hard: Discard All Changes…",
+                                ResetHard.boxed_clone(),
+                                GitResetMode::Hard,
+                            ),
+                        ] {
+                            menu = menu.entry(
+                                label,
+                                Some(action),
+                                handler(
+                                    &actions,
+                                    &repository,
+                                    move |actions, repository, window, cx| {
+                                        actions.reset(commit, mode, repository, window, cx);
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    }
+                })
+                .entry(
+                    "Push up to Here…",
+                    Some(PushUpToHere.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.push_up_to(commit, repository, window, cx);
+                        },
+                    ),
+                )
+                .separator()
+                .entry(
+                    "Compare with Local",
+                    Some(CompareWithLocal.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.compare(commit, None, repository, window, cx);
+                        },
+                    ),
+                );
+
+            if !git_tasks.is_empty() {
+                menu = menu.separator().header("Custom Commands");
+            }
+            for (source, task) in git_tasks {
+                let graph = graph_for_tasks.clone();
+                menu = menu.entry(task.display_label().to_string(), None, move |window, cx| {
+                    graph.update(cx, |graph, cx| {
+                        graph.schedule_git_task(source.clone(), task.clone(), window, cx);
+                    });
+                });
+            }
+            menu
+        }))
+    }
+
+    fn build_menu_of_commits(
+        &self,
+        commits: Vec<Oid>,
+        actions: Entity<GitActions>,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let focus_handle = self.focus_handle(cx);
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let hashes = commits
+                .iter()
+                .map(Oid::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let oldest_first = commits.iter().rev().copied().collect::<Vec<_>>();
+            let menu = menu
+                .context(focus_handle)
+                .header(format!("{} Commits", commits.len()))
+                .entry("Copy Hashes", None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(hashes.clone()));
+                });
+            let menu = match *commits.as_slice() {
+                [newer, older] => menu.entry(
+                    "Compare Versions",
+                    Some(CompareVersions.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.compare(older, Some(newer), repository, window, cx);
+                        },
+                    ),
+                ),
+                _ => menu,
+            };
+            menu.separator()
+                .entry(
+                    "Cherry-Pick",
+                    Some(CherryPickCommits.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.cherry_pick(oldest_first.clone(), repository, window, cx);
+                        },
+                    ),
+                )
+                .entry(
+                    "Revert",
+                    Some(RevertCommits.boxed_clone()),
+                    handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            actions.revert(commits.clone(), repository, window, cx);
+                        },
+                    ),
+                )
+        })
+    }
+
+    /// The branches that point to the commit of `row` and are not checked out.
+    fn branches_at(&self, row: usize, repository: &Entity<Repository>, cx: &App) -> Vec<Branch> {
+        let Some(commit) = self.graph_data.commits.get(row) else {
+            return Vec::new();
+        };
+        repository
+            .read(cx)
+            .branch_list
+            .iter()
+            .filter(|branch| {
+                !branch.is_head
+                    && commit
+                        .data
+                        .ref_names
+                        .iter()
+                        .any(|name| name.as_str() == branch.name())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The details of several selected commits. `None` when at most one is selected.
+    pub(super) fn render_selection_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.feather.rows.len() < 2 {
+            return None;
+        }
+        let commit_count = self.feather.rows.len();
+        let content = match &self.feather.files {
+            SelectionFiles::Loading => v_flex()
+                .p_2()
+                .child(
+                    Label::new("Reading the changed files…")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            SelectionFiles::Failed(error) => v_flex()
+                .p_2()
+                .child(
+                    Label::new(error.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Error),
+                )
+                .into_any_element(),
+            SelectionFiles::Loaded(files) => {
+                let count = files.len();
+                let files = files.clone();
+                let repository = self.get_repository(cx)?.downgrade();
+                let workspace = self.workspace.clone();
+                let list = uniform_list("selection-files", count, move |range, _, cx| {
+                    range
+                        .filter_map(|index| {
+                            let file = files.get(index)?;
+                            // The newest commit that changed the file is the one to look at first.
+                            let newest = SharedString::from(file.commits.first()?.clone());
+                            let details = match file.commits.len() {
+                                1 => file.entry.dir_path.clone(),
+                                commits => {
+                                    format!("{} ({commits} commits)", file.entry.dir_path).into()
+                                }
+                            };
+                            Some(file.entry.render(
+                                index,
+                                0,
+                                Some(details),
+                                newest,
+                                repository.clone(),
+                                workspace.clone(),
+                                cx,
+                            ))
+                        })
+                        .collect()
+                })
+                .size_full()
+                .track_scroll(&self.feather.files_scroll_handle);
+                v_flex()
+                    .size_full()
+                    .child(
+                        div().p_2().child(
+                            Label::new(match count {
+                                1 => "1 changed file".to_string(),
+                                count => format!("{count} changed files"),
+                            })
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                        ),
+                    )
+                    .child(div().flex_1().min_h_0().child(list).vertical_scrollbar_for(
+                        &self.feather.files_scroll_handle,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+        };
+
+        Some(
+            v_flex()
+                .min_w(px(300.))
+                .h_full()
+                .bg(cx.theme().colors().editor_background)
+                .flex_basis(gpui::DefiniteLength::Fraction(
+                    self.commit_details_split_state.read(cx).right_ratio(),
+                ))
+                .child(
+                    h_flex()
+                        .p_2()
+                        .gap_2()
+                        .justify_between()
+                        .child(Label::new(format!("{commit_count} commits selected")))
+                        .when(commit_count == 2, |this| {
+                            this.child(
+                                Button::new("compare-versions", "Compare Versions")
+                                    .label_size(LabelSize::Small)
+                                    .tab_index(0isize)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.act(
+                                            window,
+                                            cx,
+                                            |actions, commits, repository, window, cx| {
+                                                if let [newer, older] = commits.as_slice() {
+                                                    actions.compare(
+                                                        *older,
+                                                        Some(*newer),
+                                                        repository,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    })),
+                            )
+                        }),
+                )
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_commits_for_test(&self) -> Vec<Oid> {
+        self.commits_of(&self.rows_to_act_on())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selection_files_for_test(&self) -> Option<Vec<(SharedString, usize)>> {
+        match &self.feather.files {
+            SelectionFiles::Loaded(files) => Some(
+                files
+                    .iter()
+                    .map(|file| (file.entry.file_name.clone(), file.commits.len()))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+fn check_out_commit(
+    actions: &mut GitActions,
+    commit: Oid,
+    repository: Entity<Repository>,
+    window: &mut Window,
+    cx: &mut Context<GitActions>,
+) {
+    actions.check_out_commit(
+        commit.to_string(),
+        commit.display_short().into(),
+        repository,
+        window,
+        cx,
+    );
+}
+
+fn create_branch(
+    actions: &mut GitActions,
+    commit: Oid,
+    repository: Entity<Repository>,
+    window: &mut Window,
+    cx: &mut Context<GitActions>,
+) {
+    actions.create_branch(
+        commit.to_string(),
+        &commit.display_short(),
+        repository,
+        window,
+        cx,
+    );
+}
+
+/// The handler of a menu entry that runs one of the actions.
+pub(crate) fn handler<Run>(
+    actions: &Entity<GitActions>,
+    repository: &Entity<Repository>,
+    run: Run,
+) -> impl Fn(&mut Window, &mut App) + 'static + use<Run>
+where
+    Run: Fn(&mut GitActions, Entity<Repository>, &mut Window, &mut Context<GitActions>) + 'static,
+{
+    let actions = actions.clone();
+    let repository = repository.clone();
+    move |window, cx| {
+        actions.update(cx, |actions, cx| {
+            run(actions, repository.clone(), window, cx);
+        });
+    }
+}

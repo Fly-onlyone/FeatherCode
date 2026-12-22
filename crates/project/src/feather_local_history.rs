@@ -119,6 +119,10 @@ fn label_of_git_job(description: &str) -> Option<&'static str> {
         "stash_pop" | "stash_apply" => "Before Applying a Git Stash",
         "stash_entries" | "stash_staged" => "Before Git Stash",
         "pull" => "Before Git Pull",
+        "feather_merge" => "Before Git Merge",
+        "feather_continue" => "Before Continuing a Git Operation",
+        "feather_skip" => "Before Skipping a Commit",
+        "feather_abort" => "Before Aborting a Git Operation",
         "restore_archive_checkpoint" => "Before Restoring a Checkpoint",
         // It works in another folder.
         "checkout_branch_in_worktree" => return None,
@@ -143,6 +147,15 @@ mod tests {
             "stash_pop",
             "cherry_pick",
             "revert_commit",
+            "feather_checkout",
+            "feather_cherry_pick",
+            "feather_revert",
+            "feather_reset",
+            "feather_merge",
+            "feather_rebase",
+            "feather_continue",
+            "feather_skip",
+            "feather_abort",
         ] {
             assert!(label_of_git_job(job).is_some(), "{job}");
         }
@@ -153,6 +166,7 @@ mod tests {
             "diff",
             "show",
             "stage_or_unstage_entries",
+            "feather_operation",
         ] {
             assert!(label_of_git_job(job).is_none(), "{job}");
         }

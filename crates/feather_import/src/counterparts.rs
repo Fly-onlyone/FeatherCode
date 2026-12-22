@@ -57,6 +57,7 @@ const WORKSPACE: &str = "Workspace";
 const PANE: &str = "Pane";
 const PROJECT_PANEL: &str = "ProjectPanel";
 const GIT_PANEL: &str = "GitPanel";
+const GIT_WINDOW: &str = "GitWindow";
 const DEBUG_PANEL: &str = "DebugPanel";
 const OUTLINE_PANEL: &str = "OutlinePanel";
 const TERMINAL: &str = "Terminal";
@@ -76,6 +77,7 @@ pub(crate) const CONTEXT_ORDER: &[&str] = &[
     PANE,
     PROJECT_PANEL,
     GIT_PANEL,
+    GIT_WINDOW,
     DEBUG_PANEL,
     OUTLINE_PANEL,
     TERMINAL,
@@ -803,7 +805,10 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ActivateVersionControlToolWindow",
         &["alt 9"],
-        &[target(TOOL_WINDOW, "git_graph::Open")],
+        &[
+            target(TOOL_WINDOW, "git_graph::ToggleFocus"),
+            target(&[GIT_WINDOW], "workspace::CloseActiveDock"),
+        ],
     ),
     entry(
         "ActivateCommitToolWindow",
