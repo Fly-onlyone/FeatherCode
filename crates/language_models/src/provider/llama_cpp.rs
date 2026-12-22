@@ -363,9 +363,14 @@ impl State {
     }
 
     fn restart_fetch_models_task(&mut self, cx: &mut Context<Self>) {
+        let api_url = LlamaCppLanguageModelProvider::api_url(cx);
         let result = self.start_fetch_models(cx);
-        cx.spawn(async move |_this, _cx| result.await.log_err())
-            .detach();
+        cx.spawn(async move |_this, _cx| {
+            if let Err(error) = result.await {
+                crate::provider::log_fetch_models_error(error, &api_url, LLAMA_CPP_API_URL);
+            }
+        })
+        .detach();
     }
 }
 

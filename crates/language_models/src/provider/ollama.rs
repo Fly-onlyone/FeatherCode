@@ -31,7 +31,6 @@ use ui::{
     ButtonLike, ButtonLink, ConfiguredApiCard, Divider, List, ListBulletItem, Tooltip, prelude::*,
 };
 use ui_input::InputField;
-use util::ResultExt;
 
 use crate::AllLanguageModelSettings;
 
@@ -192,6 +191,7 @@ impl State {
     }
 
     fn restart_fetch_models_task(&mut self, cx: &mut Context<Self>) {
+        let api_url = OllamaLanguageModelProvider::api_url(cx);
         let fetch_task = self.fetch_models(cx);
         let task = cx.spawn(async move |this, cx| {
             let result = fetch_task.await;
@@ -200,7 +200,9 @@ impl State {
                     result.as_ref().err().map(|error| format!("{error:#}"));
             })
             .ok();
-            result.log_err();
+            if let Err(error) = result {
+                crate::provider::log_fetch_models_error(error, &api_url, OLLAMA_API_URL);
+            }
         });
         self.fetch_model_task.replace(task);
     }

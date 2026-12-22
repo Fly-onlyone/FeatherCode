@@ -1,6 +1,7 @@
 use collections::HashMap;
 use http_client::CustomHeaders;
 use http_client::http::{HeaderName, HeaderValue};
+use util::ResultExt as _;
 
 pub mod anthropic;
 pub mod anthropic_compatible;
@@ -26,6 +27,26 @@ pub mod x_ai;
 pub mod x_ai_subscribed;
 
 const COMMON_RESERVED_HEADER_NAMES: &[&str] = &["Authorization", "Content-Type", "Accept"];
+
+// Feather: the local providers are asked at every start, also by people who never
+// set one up, so nobody listening at the default address is not an error.
+fn is_absent_default_server(error: &anyhow::Error, api_url: &str, default_api_url: &str) -> bool {
+    api_url == default_api_url
+        && error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+        })
+}
+
+#[track_caller]
+pub(crate) fn log_fetch_models_error(error: anyhow::Error, api_url: &str, default_api_url: &str) {
+    if is_absent_default_server(&error, api_url, default_api_url) {
+        log::debug!("no local model server: {error:#}");
+    } else {
+        Err::<(), _>(error).log_err();
+    }
+}
 
 /// Validate the user-supplied custom-headers map once at settings load time,
 /// dropping reserved or malformed entries (each with a `log::warn!`) and
@@ -86,6 +107,30 @@ mod tests {
             .await;
 
         assert_eq!(mapped_events, [1, 10, 2, 20, 3, 30]);
+    }
+
+    #[test]
+    fn only_a_refused_default_address_is_an_absent_server() {
+        let failure =
+            |kind| anyhow::Error::new(std::io::Error::from(kind)).context("error sending request");
+        let default = "http://localhost:1234";
+        let refused = failure(std::io::ErrorKind::ConnectionRefused);
+        assert!(is_absent_default_server(&refused, default, default));
+        assert!(!is_absent_default_server(
+            &refused,
+            "http://localhost:9999",
+            default
+        ));
+        assert!(!is_absent_default_server(
+            &failure(std::io::ErrorKind::TimedOut),
+            default,
+            default
+        ));
+        assert!(!is_absent_default_server(
+            &anyhow::anyhow!("500 Internal Server Error"),
+            default,
+            default
+        ));
     }
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
