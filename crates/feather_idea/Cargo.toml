@@ -1,0 +1,17 @@
+[package]
+name = "feather_idea"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/feather_idea.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+roxmltree.workspace = true

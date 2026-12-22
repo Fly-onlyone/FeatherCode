@@ -6305,6 +6305,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_idea"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree 0.21.2",
+]
+
+[[package]]
 name = "feather_material"
 version = "0.1.0"
 dependencies = [
