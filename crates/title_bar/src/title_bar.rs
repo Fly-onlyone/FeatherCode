@@ -228,6 +228,8 @@ pub struct TitleBar {
     update_version: Entity<UpdateVersion>,
     screen_share_popover_handle: PopoverMenuHandle<ContextMenu>,
     _diagnostics_subscription: Option<gpui::Subscription>,
+    // Feather: the run widget and the other buttons of `feather_shell`, set from there.
+    main_toolbar: Option<AnyView>,
 }
 
 impl Render for TitleBar {
@@ -329,6 +331,10 @@ impl Render for TitleBar {
             h_flex()
                 .h_full()
                 .gap_0p5()
+                // Feather: in a narrow window the project and branch names are cut off
+                // first, so that the main toolbar at the right stays reachable.
+                .min_w_0()
+                .overflow_x_hidden()
                 .map(|title_bar| {
                     let mut render_project_items = title_bar_settings.show_branch_name
                         || title_bar_settings.show_project_items;
@@ -399,6 +405,8 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Feather: the main toolbar comes before Zed's own items of this group.
+                .children(self.main_toolbar.clone())
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
@@ -553,11 +561,26 @@ impl TitleBar {
             update_version,
             screen_share_popover_handle: PopoverMenuHandle::default(),
             _diagnostics_subscription: None,
+            main_toolbar: None,
         };
 
         this.observe_diagnostics(cx);
 
         this
+    }
+
+    // Feather: `feather_shell` builds the main toolbar for each new title bar from these.
+    pub fn workspace(&self) -> WeakEntity<Workspace> {
+        self.workspace.clone()
+    }
+
+    pub fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
+    pub fn set_main_toolbar(&mut self, main_toolbar: AnyView, cx: &mut Context<Self>) {
+        self.main_toolbar = Some(main_toolbar);
+        cx.notify();
     }
 
     fn worktree_count(&self, cx: &App) -> usize {

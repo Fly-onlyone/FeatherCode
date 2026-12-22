@@ -640,6 +640,8 @@
     "show_worktree_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
+    // Feather: whether to show the run, search and settings buttons in the titlebar.
+    "show_main_toolbar": true,
     // Whether to show onboarding banners in the titlebar.
     "show_onboarding_banner": false,
     // Whether to show user picture in the titlebar.

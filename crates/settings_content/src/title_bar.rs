@@ -134,6 +134,11 @@ pub struct TitleBarSettingsContent {
     ///
     /// Default: true
     pub show_project_items: Option<bool>,
+    // Feather: the run widget, Search Everywhere and Settings buttons.
+    /// Whether to show the run, search and settings buttons in the title bar.
+    ///
+    /// Default: true
+    pub show_main_toolbar: Option<bool>,
     /// Whether to show the sign in button in the title bar.
     ///
     /// Default: true

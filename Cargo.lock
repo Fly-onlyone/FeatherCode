@@ -6314,11 +6314,15 @@ dependencies = [
  "log",
  "project",
  "settings",
+ "terminal",
+ "terminal_view",
  "theme",
  "theme_settings",
+ "title_bar",
  "ui",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
