@@ -27,6 +27,9 @@ pub struct TelemetrySubscription {
     pub live_events: mpsc::UnboundedReceiver<EventWrapper>,
 }
 
+// Feather: no server receives events or crash reports, so sending stays off even when the telemetry settings are enabled by hand.
+const TELEMETRY_ENABLED: bool = false;
+
 pub struct HistoricalEvents {
     pub events: Vec<EventWrapper>,
     pub parse_error_count: usize,
@@ -402,7 +405,7 @@ impl Telemetry {
     }
 
     pub fn diagnostics_enabled(self: &Arc<Self>) -> bool {
-        self.state.lock().settings.diagnostics
+        TELEMETRY_ENABLED && self.state.lock().settings.diagnostics
     }
 
     pub fn set_authenticated_user_info(
@@ -706,6 +709,10 @@ impl Telemetry {
                 },
             )
         };
+
+        if !TELEMETRY_ENABLED {
+            return Ok(());
+        }
 
         let request = self.build_request(json_bytes, &request_body)?;
         let response = self.http_client.send(request).await?;
