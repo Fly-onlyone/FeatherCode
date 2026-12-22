@@ -181,8 +181,8 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_ORG: ${{ vars.SENTRY_ORG }}
       SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
-      SENTRY_CLI_VERSION: 3.8.4
-      SENTRY_CLI_SHA256: a5adb21837465fad4ac0b12648d2f8b82456cd55f2a80c293f6a342ee8b51374
+      UPLOADER_VERSION: 3.8.4
+      UPLOADER_SHA256: a5adb21837465fad4ac0b12648d2f8b82456cd55f2a80c293f6a342ee8b51374
     steps:
       - name: Upload the symbols
         run: |
@@ -191,8 +191,8 @@ jobs:
             exit 0
           fi
           gh run download "$GITHUB_RUN_ID" --name FeatherCode-symbols --dir symbols
-          curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"
-          echo "$SENTRY_CLI_SHA256  sentry-cli" | sha256sum -c -
+          curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$UPLOADER_VERSION/sentry-cli-Linux-x86_64"
+          echo "$UPLOADER_SHA256  sentry-cli" | sha256sum -c -
           chmod +x sentry-cli
           ./sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" --wait-for 300 symbols
 
