@@ -51,16 +51,16 @@ trait InstalledApp {
 #[command(
     name = "feathercode",
     disable_version_flag = true,
-    before_help = "The Feather IDE CLI binary.
-This CLI is a separate binary that invokes Feather IDE.
+    before_help = "The Feather CLI binary.
+This CLI is a separate binary that invokes Feather.
 
 Examples:
     `feathercode`
-          Simply opens Feather IDE
+          Simply opens Feather
     `feathercode --foreground`
           Runs in foreground (shows all logs)
     `feathercode path-to-your-project`
-          Open your project in Feather IDE
+          Open your project in Feather
     `feathercode -n path-to-file `
           Open file/folder in a new window",
     after_help = "To read from stdin, append '-', e.g. 'ps axf | feathercode -'"
@@ -891,7 +891,7 @@ mod linux {
     impl InstalledApp for App {
         fn zed_version_string(&self) -> String {
             format!(
-                "Feather IDE {}{}{} – {}",
+                "Feather {}{}{} – {}",
                 if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
                     "".to_string()
                 } else {
@@ -1154,7 +1154,7 @@ mod windows {
     impl InstalledApp for App {
         fn zed_version_string(&self) -> String {
             format!(
-                "Feather IDE {}{}{} – {}",
+                "Feather {}{}{} – {}",
                 if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
                     "".to_string()
                 } else {
@@ -1331,7 +1331,7 @@ mod mac_os {
 
     impl InstalledApp for Bundle {
         fn zed_version_string(&self) -> String {
-            format!("Feather IDE {} – {}", self.version(), self.path().display(),)
+            format!("Feather {} – {}", self.version(), self.path().display(),)
         }
 
         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {

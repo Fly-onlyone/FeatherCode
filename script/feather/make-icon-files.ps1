@@ -4,7 +4,7 @@ Writes the application icon files from one square master PNG with transparency.
 
 .DESCRIPTION
 Produces the multi-size Windows .ico files and the PNG files under crates/zed/resources.
-Feather IDE has one release channel, so every channel variant gets the same artwork.
+Feather has one release channel, so every channel variant gets the same artwork.
 
 .EXAMPLE
 pwsh script/feather/make-icon-files.ps1 -Master script/feather/icon/feather-1024.png

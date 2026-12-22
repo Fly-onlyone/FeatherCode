@@ -208,10 +208,10 @@ impl ReleaseChannel {
     pub fn display_name(&self) -> &'static str {
         // Feather: no channel suffix in the display name.
         match self {
-            ReleaseChannel::Dev => "Feather IDE",
-            ReleaseChannel::Nightly => "Feather IDE",
-            ReleaseChannel::Preview => "Feather IDE",
-            ReleaseChannel::Stable => "Feather IDE",
+            ReleaseChannel::Dev => "Feather",
+            ReleaseChannel::Nightly => "Feather",
+            ReleaseChannel::Preview => "Feather",
+            ReleaseChannel::Stable => "Feather",
         }
     }
 

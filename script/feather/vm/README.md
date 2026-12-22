@@ -1,6 +1,6 @@
 ## Testing in a virtual machine
 
-Unfinished builds of Feather IDE are installed and tested only in the Hyper-V guest, never on the host. A run restores the guest's checkpoint, so the guest must be off before it starts.
+Unfinished builds of Feather are installed and tested only in the Hyper-V guest, never on the host. A run restores the guest's checkpoint, so the guest must be off before it starts.
 
 ```
 $env:FEATHER_VM_USER = '<guest account>'   # and FEATHER_VM_PASSWORD, unless the account has none

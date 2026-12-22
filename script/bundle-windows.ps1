@@ -130,7 +130,7 @@ function GenerateLicenses {
 }
 
 function BuildZedAndItsFriends {
-    Write-Output "Building Feather IDE and its friends"
+    Write-Output "Building Feather and its friends"
     # Build feathercode.exe, cli.exe and auto-update-helper.exe
     cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
     Copy-Item -Path ".\$CargoOutDir\feathercode.exe" -Destination "$innoDir\feathercode.exe" -Force
@@ -239,20 +239,20 @@ function Get-InnoSetupPath {
 function BuildInstaller {
     $issFilePath = "$innoDir\zed.iss"
 
-    # One release channel: every channel builds the same Feather IDE identity.
+    # One release channel: every channel builds the same Feather identity.
     $appId = "{{18B253E5-5973-497D-84B3-2B0987E8C157}"
     $appIconName = "app-icon"
-    $appName = "Feather IDE"
-    $appDisplayName = "Feather IDE"
+    $appName = "Feather"
+    $appDisplayName = "Feather"
     $appSetupName = "FeatherCode-$Architecture"
     $appMutex = "$(Get-AppIdentifier)-Instance-Mutex"
     $appExeName = "feathercode"
     $regValueName = "FeatherCode"
     $appUserId = "FeatherCode.Editor"
-    $appShellNameShort = "&Feather IDE"
+    $appShellNameShort = "&Feather"
     # Package full name = <Identity Name>_<Version>_<Architecture>__<publisher id>. The publisher id is
-    # derived from the Publisher in AppxManifest.xml (CN=Feather IDE contributors).
-    $appAppxFullName = "FeatherCode.Editor_1.0.0.0_neutral__5brz4na7zv4ht"
+    # derived from the Publisher in AppxManifest.xml (CN=Fly).
+    $appAppxFullName = "FeatherCode.Editor_1.0.0.0_neutral__dnyactqfm1ym4"
 
     $innoSetupPath = Get-InnoSetupPath
 
@@ -332,7 +332,7 @@ BuildInstaller
 if ($buildSuccess) {
     Write-Output "Build successful"
     if ($Install) {
-        Write-Output "Installing Feather IDE..."
+        Write-Output "Installing Feather..."
         Start-Process -FilePath "$env:ZED_WORKSPACE/$script:setupPath"
     }
     exit 0

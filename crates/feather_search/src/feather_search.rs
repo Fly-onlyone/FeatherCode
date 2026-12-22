@@ -1,4 +1,4 @@
-//! The search surfaces Feather IDE adds to the editor it is built from.
+//! The search surfaces Feather adds to the editor it is built from.
 
 use gpui::App;
 

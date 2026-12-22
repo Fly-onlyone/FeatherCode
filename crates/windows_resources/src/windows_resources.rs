@@ -45,10 +45,10 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
     let channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
     // Feather: one icon and one product name for every channel.
     let (icon_filename, product_name) = match channel {
-        "stable" => ("app-icon.ico", "Feather IDE"),
-        "preview" => ("app-icon.ico", "Feather IDE"),
-        "nightly" => ("app-icon.ico", "Feather IDE"),
-        _ => ("app-icon.ico", "Feather IDE"),
+        "stable" => ("app-icon.ico", "Feather"),
+        "preview" => ("app-icon.ico", "Feather"),
+        "nightly" => ("app-icon.ico", "Feather"),
+        _ => ("app-icon.ico", "Feather"),
     };
     let icon = std::path::PathBuf::from(ICON_DIR).join(icon_filename);
     let icon_escaped = icon.to_string_lossy().replace('\\', "\\\\");
@@ -103,8 +103,8 @@ BEGIN
             VALUE "FileVersion", "{pkg_version}\0"
             VALUE "ProductName", "{product_name}\0"
             VALUE "ProductVersion", "{product_version}\0"
-            VALUE "CompanyName", "Feather IDE contributors\0"
-            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc. Copyright 2026 Feather IDE contributors\0"
+            VALUE "CompanyName", "Fly\0"
+            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc. Copyright 2026 Fly\0"
         END
     END
     BLOCK "VarFileInfo"

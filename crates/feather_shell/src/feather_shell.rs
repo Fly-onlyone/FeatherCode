@@ -1,4 +1,4 @@
-//! The parts Feather IDE adds to the window around the workspace's panes and docks.
+//! The parts Feather adds to the window around the workspace's panes and docks.
 
 use gpui::App;
 

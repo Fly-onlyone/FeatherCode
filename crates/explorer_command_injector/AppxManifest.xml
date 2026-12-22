@@ -12,15 +12,15 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   IgnorableNamespaces="uap uap2 uap3 rescap desktop desktop4 desktop5 desktop6 uap10 com">
-  <!-- TODO: Use Feather IDE's signature here. -->
+  <!-- TODO: Use Feather's signature here. -->
   <Identity
     Name="FeatherCode.Editor"
-    Publisher="CN=Feather IDE contributors"
+    Publisher="CN=Fly"
     Version="1.0.0.0" />
   <Properties>
-    <DisplayName>Feather IDE</DisplayName>
+    <DisplayName>Feather</DisplayName>
 
-    <PublisherDisplayName>Feather IDE contributors</PublisherDisplayName>
+    <PublisherDisplayName>Fly</PublisherDisplayName>
     <!-- TODO: Use actual icon here. -->
     <Logo>resources\logo_150x150.png</Logo>
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
@@ -46,8 +46,8 @@
     <!-- TODO: Use actual icon here. -->
       <uap:VisualElements
         AppListEntry="none"
-        DisplayName="Feather IDE"
-        Description="Feather IDE explorer command injector"
+        DisplayName="Feather"
+        Description="Feather explorer command injector"
         BackgroundColor="transparent"
         Square150x150Logo="resources\logo_150x150.png"
         Square44x44Logo="resources\logo_70x70.png">
@@ -68,7 +68,7 @@
         </desktop4:Extension>
         <com:Extension Category="windows.comServer">
           <com:ComServer>
-            <com:SurrogateServer DisplayName="Feather IDE">
+            <com:SurrogateServer DisplayName="Feather">
               <com:Class Id="b93f57c2-503a-4995-8365-1473e27a1120" Path="feathercode_explorer_command_injector.dll" ThreadingModel="STA"/>
             </com:SurrogateServer>
           </com:ComServer>

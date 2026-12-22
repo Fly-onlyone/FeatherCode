@@ -1,4 +1,4 @@
-# Install the Feather IDE installer into the Hyper-V test guest, use it the way a
+# Install the Feather installer into the Hyper-V test guest, use it the way a
 # user would, uninstall it, and keep the evidence. The unfinished IDE is never
 # installed or started on the host: this script only reads the installer there.
 #   $env:FEATHER_VM_USER = '<guest account>'
@@ -63,9 +63,9 @@ if ((Get-VmState) -ne "Off") {
 function New-AppSettings {
     param([string]$ProfileFolder)
     @{
-        Name           = "Feather IDE"
+        Name           = "Feather"
         Process        = "feathercode"
-        Target         = "$ProfileFolder\AppData\Local\Programs\Feather IDE"
+        Target         = "$ProfileFolder\AppData\Local\Programs\Feather"
         Log            = "$ProfileFolder\AppData\Local\FeatherCode\logs\FeatherCode.log"
         # A line is "<time> ERROR [module] message".
         ErrorPattern   = '^\S+ ERROR |panicked at|\bPANIC\b|Unhandled exception'
@@ -191,7 +191,7 @@ $system32 = Join-Path $env:WINDIR 'System32'
 $userPath = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue |
-        Where-Object { $_.BaseName -eq 'Feather IDE' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
+        Where-Object { $_.BaseName -eq 'Feather' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
 $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'feathercode.exe' -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($target + '\', [System.StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object {
         $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
         [ordered]@{ name = $_.Name; id = $_.ProcessId; path = $_.ExecutablePath
@@ -215,7 +215,7 @@ $data = @("$env:LOCALAPPDATA\FeatherCode", "$env:APPDATA\FeatherCode" | Where-Ob
     onUserPath   = @($userPath | Where-Object { $_.TrimEnd('\') -eq "$target\bin" }).Count
     shortcuts    = $shortcuts
     uninstall    = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Get-ItemProperty |
-            Where-Object { $_.DisplayName -like 'Feather IDE*' } | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" })
+            Where-Object { $_.DisplayName -like 'Feather*' } | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" })
     urlCommand   = "$((Get-ItemProperty 'HKCU:\Software\Classes\feathercode\shell\open\command' -ErrorAction SilentlyContinue).'(default)')"
     classes      = @(Get-ChildItem 'HKCU:\Software\Classes' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'FeatherCode*' } | ForEach-Object { $_.PSChildName })
     appx         = @(Get-AppxPackage -Name 'FeatherCode*' -ErrorAction SilentlyContinue | ForEach-Object { $_.PackageFullName })
@@ -347,7 +347,7 @@ function Stop-App {
 }
 
 # ---------------------------------------------------------------- A, host
-Test-Case "A1" "The installer file" "a Feather IDE setup program; README: unsigned unless a certificate is configured" {
+Test-Case "A1" "The installer file" "a Feather setup program; README: unsigned unless a certificate is configured" {
     $file = Get-Item $Installer
     $version = $file.VersionInfo
     $signature = (Get-AuthenticodeSignature $Installer).Status
@@ -358,8 +358,8 @@ Test-Case "A1" "The installer file" "a Feather IDE setup program; README: unsign
         $attestation = "exit $LASTEXITCODE`n$attestation"
         $global:LASTEXITCODE = 0
     }
-    $ok = "$($version.ProductName)".Trim() -eq "Feather IDE" -and $file.Length -gt 10MB
-    Add-Result -Id "A1" -Title "The installer file" -Expect "a Feather IDE setup program; README: unsigned unless a certificate is configured" `
+    $ok = "$($version.ProductName)".Trim() -eq "Feather" -and $file.Length -gt 10MB
+    Add-Result -Id "A1" -Title "The installer file" -Expect "a Feather setup program; README: unsigned unless a certificate is configured" `
         -Status $(if ($ok) { "pass" } else { "fail" }) -Output "gh attestation verify: $attestation" `
         -Observed "$($file.Name), $([math]::Round($file.Length / 1MB, 1)) MB, product '$("$($version.ProductName)".Trim())' $("$($version.ProductVersion)".Trim()), signature $signature, SHA256 $((Get-FileHash $Installer).Hash)"
 }
@@ -459,7 +459,7 @@ New-Item -ItemType Directory -Force "$project\src" | Out-Null
             $finished = @'
 $setup = @(Get-Process -Name '__SETUP__*' -ErrorAction SilentlyContinue)
 $busy = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $setup.Id -contains $_.ParentProcessId })
-$shortcut = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Feather IDE.lnk'
+$shortcut = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Feather.lnk'
 if ((Test-Path '__TARGET__\unins000.dat') -and $shortcut -and -not $busy) { 'setup=finished' }
 '@.Replace('__SETUP__', $setupName).Replace('__TARGET__', $app.Target)
             [void](Wait-Until -What "the files, the shortcut and the uninstaller are written" -TimeoutSec 300 -IntervalMs 2000 {
@@ -518,7 +518,7 @@ $command = Get-Command feathercode -ErrorAction SilentlyContinue
 if ($command) { $printed = & feathercode --version 2>&1; "exit=$LASTEXITCODE"; "printed=$printed" }
 $global:LASTEXITCODE = 0
 '@
-        $ok = $run.Output -match [regex]::Escape("path=$($app.Target)\bin\feathercode.exe") -and $run.Output -match '(?m)^exit=0' -and $run.Output -match '(?m)^printed=Feather IDE '
+        $ok = $run.Output -match [regex]::Escape("path=$($app.Target)\bin\feathercode.exe") -and $run.Output -match '(?m)^exit=0' -and $run.Output -match '(?m)^printed=Feather '
         Add-Result -Id "CL1" -Title "Command line from a new process" -Expect "feathercode --version runs from PATH" `
             -Status $(if ($ok) { "pass" } else { "fail" }) -Output $run.Output -Observed (($run.Output -split "`r?`n") -join '; ')
     }

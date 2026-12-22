@@ -170,7 +170,7 @@ jobs:
             echo "Unannounced test build, not code signed."
             echo
             if [ "$previous" = "$TAG_NAME" ]; then
-              echo "First test build of Feather IDE for Windows 11. The README lists what it can do."
+              echo "First test build of Feather for Windows 11. The README lists what it can do."
             else
               gh api --paginate "repos/$GH_REPO/compare/$previous...$TAG_NAME?per_page=100" \
                 --jq '.commits[].commit.message | split("\n")[0]' > commits.txt
@@ -189,5 +189,5 @@ jobs:
         run: |
           gh release create "$TAG_NAME" "$INSTALLER" "$INSTALLER.sha256" \
             --verify-tag --prerelease \
-            --title "Feather IDE ${TAG_NAME#v} (test build)" \
+            --title "Feather ${TAG_NAME#v} (test build)" \
             --notes-file notes.md

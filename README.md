@@ -2,14 +2,14 @@
 > Remove this line to confirm you've reviewed this PR before submitting.
 
 <p align="center">
-  <img src="crates/zed/resources/app-icon.png" alt="Feather IDE icon" width="128" height="128">
+  <img src="crates/zed/resources/app-icon.png" alt="Feather icon" width="128" height="128">
 </p>
 
-<h1 align="center">Feather IDE</h1>
+<h1 align="center">Feather</h1>
 
 <p align="center">A fast, lightweight IDE for every language, with the layout and workflows of JetBrains IDEs.</p>
 
-Feather IDE is in early development and runs on Windows 11 only for now. It is not affiliated with or endorsed by JetBrains.
+Feather is in early development and runs on Windows 11 only for now. It is not affiliated with or endorsed by JetBrains.
 
 ## Contents
 
@@ -43,7 +43,7 @@ Planned for version 1, not built yet:
 
 ## Performance
 
-Feather IDE is built to start quickly and stay light. While it sits in the background it lowers its own CPU priority and power use, and returns to full speed the moment its window is focused.
+Feather is built to start quickly and stay light. While it sits in the background it lowers its own CPU priority and power use, and returns to full speed the moment its window is focused.
 
 ## Building on Windows
 
@@ -81,4 +81,4 @@ Issues and pull requests are welcome at <https://github.com/Fly-onlyone/FeatherC
 
 ## Licensing
 
-Feather IDE is licensed under GPL-3.0-or-later, see [LICENSE-GPL](./LICENSE-GPL). The GPUI framework it is built on is licensed under Apache-2.0, see [LICENSE-APACHE](./LICENSE-APACHE). Third-party and origin notices are in [NOTICE-FEATHER.md](./NOTICE-FEATHER.md).
+Feather is licensed under GPL-3.0-or-later, see [LICENSE-GPL](./LICENSE-GPL). The GPUI framework it is built on is licensed under Apache-2.0, see [LICENSE-APACHE](./LICENSE-APACHE). Third-party and origin notices are in [NOTICE-FEATHER.md](./NOTICE-FEATHER.md).

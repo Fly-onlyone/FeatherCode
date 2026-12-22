@@ -463,11 +463,11 @@ mod test {
             OsString::from("--user-data-dir"),
             OsString::from(r"C:\Feather Data"),
         ];
-        let command = zed_launch_command(Path::new(r"C:\Program Files\Feather IDE"), &arguments);
+        let command = zed_launch_command(Path::new(r"C:\Program Files\Feather"), &arguments);
 
         assert_eq!(
             command.get_program(),
-            Path::new(r"C:\Program Files\Feather IDE\feathercode.exe").as_os_str()
+            Path::new(r"C:\Program Files\Feather\feathercode.exe").as_os_str()
         );
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),

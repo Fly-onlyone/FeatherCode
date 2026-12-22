@@ -2,12 +2,14 @@
 AppId={#AppId}
 AppName={#AppName}
 AppVerName={#AppDisplayName}
-AppPublisher=Feather IDE contributors
+AppPublisher=Fly
 AppPublisherURL=https://github.com/Fly-onlyone/FeatherCode
 AppSupportURL=https://github.com/Fly-onlyone/FeatherCode/issues
 AppUpdatesURL=https://github.com/Fly-onlyone/FeatherCode/releases
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+; Feather: an update must not reuse the group name of the earlier "Feather IDE" builds.
+UsePreviousGroup=no
 DisableReadyPage=yes
 AllowNoIcons=yes
 OutputDir={#OutputDir}
@@ -44,6 +46,12 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"; LicenseFile: "{#ResourcesDir}\LICENSE-GPL.txt"
 Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "{#ResourcesDir}\LICENSE-GPL.txt"
+
+[InstallDelete]
+; Feather: test builds up to 0.1.0-pre.1 named their shortcuts "Feather IDE".
+Type: files; Name: "{autoprograms}\Feather IDE\Feather IDE.lnk"
+Type: dirifempty; Name: "{autoprograms}\Feather IDE"
+Type: files; Name: "{autodesktop}\Feather IDE.lnk"
 
 [UninstallDelete]
 ; Delete logs
