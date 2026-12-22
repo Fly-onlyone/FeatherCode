@@ -865,13 +865,13 @@ mod tests {
 
     /// Opens the dialog and lets it create `.zed/settings.json` in `/project`.
     /// The project is returned because the files can be restored only while it is open.
-    async fn create_project_file<'a>(
-        cx: &'a mut TestAppContext,
+    async fn create_project_file(
+        cx: &mut TestAppContext,
     ) -> (
         Arc<FakeFs>,
         Entity<Project>,
         Entity<SettingsWindow>,
-        &'a mut VisualTestContext,
+        &mut VisualTestContext,
     ) {
         let (fs, settings_window, cx) = open_dialog(Some(INITIAL), cx).await;
         fs.insert_tree("/project", json!({ "src": { "main.rs": "" } }))
