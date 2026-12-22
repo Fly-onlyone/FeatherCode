@@ -19,10 +19,7 @@ use feather_database::{
     CellValue, CsvOptions, Editability, Engine, ExportFormat, NewValue, Password, TransactionMode,
     TransactionState,
 };
-use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
-    VisualTestContext,
-};
+use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use project::{Project, trusted_worktrees};
 use serde_json::json;
 use settings::{KeymapFile, SettingsStore};
