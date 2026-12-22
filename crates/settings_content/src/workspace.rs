@@ -331,7 +331,10 @@ pub enum ShowDiagnostics {
 pub enum ActivateOnClose {
     #[default]
     History,
+    // Feather: the settings window shows the American spelling.
+    #[strum(serialize = "Neighbor")]
     Neighbour,
+    #[strum(serialize = "LeftNeighbor")]
     LeftNeighbour,
 }
 

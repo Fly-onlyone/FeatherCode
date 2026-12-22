@@ -284,7 +284,7 @@ fn build_tree(tokens: Vec<(usize, Token)>) -> Result<Vec<Node>, TemplateError> {
             Token::Set { name, value } => Node::Set { name, value },
             Token::If(condition) => {
                 if open.len() >= MAX_DEPTH {
-                    return Err(error("`#if` blocks are nested too deeply"));
+                    return Err(error("“#if” blocks are nested too deeply"));
                 }
                 open.push(Block {
                     line,
@@ -297,11 +297,11 @@ fn build_tree(tokens: Vec<(usize, Token)>) -> Result<Vec<Node>, TemplateError> {
             Token::ElseIf(condition) => {
                 let block = open
                     .last_mut()
-                    .ok_or_else(|| error("`#elseif` without `#if`"))?;
+                    .ok_or_else(|| error("“#elseif” without “#if”"))?;
                 let previous = block
                     .condition
                     .replace(condition)
-                    .ok_or_else(|| error("`#elseif` after `#else`"))?;
+                    .ok_or_else(|| error("“#elseif” after “#else”"))?;
                 let body = std::mem::take(&mut block.body);
                 block.branches.push((previous, body));
                 continue;
@@ -309,17 +309,17 @@ fn build_tree(tokens: Vec<(usize, Token)>) -> Result<Vec<Node>, TemplateError> {
             Token::Else => {
                 let block = open
                     .last_mut()
-                    .ok_or_else(|| error("`#else` without `#if`"))?;
+                    .ok_or_else(|| error("“#else” without “#if”"))?;
                 let previous = block
                     .condition
                     .take()
-                    .ok_or_else(|| error("a second `#else` for one `#if`"))?;
+                    .ok_or_else(|| error("a second “#else” for one “#if”"))?;
                 let body = std::mem::take(&mut block.body);
                 block.branches.push((previous, body));
                 continue;
             }
             Token::End => {
-                let mut block = open.pop().ok_or_else(|| error("`#end` without `#if`"))?;
+                let mut block = open.pop().ok_or_else(|| error("“#end” without “#if”"))?;
                 let otherwise = match block.condition.take() {
                     Some(condition) => {
                         block.branches.push((condition, block.body));
@@ -341,7 +341,7 @@ fn build_tree(tokens: Vec<(usize, Token)>) -> Result<Vec<Node>, TemplateError> {
     match open.first() {
         Some(block) => Err(TemplateError {
             line: block.line,
-            message: "`#if` without `#end`".to_string(),
+            message: "“#if” without “#end”".to_string(),
         }),
         None => Ok(root),
     }
@@ -501,7 +501,7 @@ impl<'a> Lexer<'a> {
             .strip_prefix("$!")
             .is_some_and(|after| identifier_at(after.strip_prefix('{').unwrap_or(after)).is_some())
         {
-            return Err(self.error(start, "silent references (`$!NAME`) are not supported"));
+            return Err(self.error(start, "silent references (“$!NAME”) are not supported"));
         }
         let Some((name, braced)) = reference_start(rest) else {
             self.text.push('$');
@@ -514,7 +514,7 @@ impl<'a> Lexer<'a> {
             if !self.eat("}") {
                 return Err(self.error(
                     start,
-                    format!("only `${{{name}}}` is supported, without anything else in the braces"),
+                    format!("only “${{{name}}}” is supported, without anything else in the braces"),
                 ));
             }
         } else {
@@ -526,8 +526,8 @@ impl<'a> Lexer<'a> {
                 return Err(self.error(
                     start,
                     format!(
-                        "properties, methods and indexes of `${name}` are not supported; write \
-                         `${{{name}}}` when text follows the variable"
+                        "properties, methods and indexes of “${name}” are not supported; write \
+                         “${{{name}}}” when text follows the variable"
                     ),
                 ));
             }
@@ -543,7 +543,7 @@ impl<'a> Lexer<'a> {
         if let Some(literal) = rest.strip_prefix(LITERAL_START) {
             let end = literal
                 .find(LITERAL_END)
-                .ok_or_else(|| self.error(start, "`#[[` without `]]#`"))?;
+                .ok_or_else(|| self.error(start, "“#[[” without “]]#”"))?;
             let literal = literal.get(..end).unwrap_or("").to_string();
             self.advance(LITERAL_START.len() + literal.len() + LITERAL_END.len());
             self.push(start, Token::Literal(literal));
@@ -552,20 +552,20 @@ impl<'a> Lexer<'a> {
         if rest.starts_with("##") {
             return Err(self.error(
                 start,
-                "`##` starts a comment, which is not supported; write `#[[##]]#` for the text",
+                "“##” starts a comment, which is not supported; write “#[[##]]#” for the text",
             ));
         }
         if rest.starts_with("#*") {
             return Err(self.error(
                 start,
-                "`#*` starts a comment, which is not supported; write `#[[#*]]#` for the text",
+                "“#*” starts a comment, which is not supported; write “#[[#*]]#” for the text",
             ));
         }
         if rest
             .strip_prefix("#@")
             .is_some_and(|after| identifier_at(after).is_some())
         {
-            return Err(self.error(start, "macro calls (`#@`) are not supported"));
+            return Err(self.error(start, "macro calls (“#@”) are not supported"));
         }
 
         let word = directive_word(rest);
@@ -577,7 +577,7 @@ impl<'a> Lexer<'a> {
                 self.advance(length);
                 self.skip_whitespace();
                 if !self.eat("(") {
-                    return Err(self.error(start, format!("`#{word}` needs `(...)`")));
+                    return Err(self.error(start, format!("“#{word}” needs “(...)”")));
                 }
                 let token = if word == "set" {
                     self.assignment()?
@@ -606,14 +606,14 @@ impl<'a> Lexer<'a> {
             Some(word @ ("foreach" | "macro" | "define" | "parse" | "include" | "evaluate"))
                 if takes_parentheses =>
             {
-                return Err(self.error(start, format!("`#{word}` is not supported")));
+                return Err(self.error(start, format!("“#{word}” is not supported")));
             }
             Some(word @ ("break" | "stop"))
                 if takes_parentheses
                     || after.trim_start_matches([' ', '\t']).starts_with('\n')
                     || after.trim().is_empty() =>
             {
-                return Err(self.error(start, format!("`#{word}` is not supported")));
+                return Err(self.error(start, format!("“#{word}” is not supported")));
             }
             _ => {
                 self.text.push('#');
@@ -649,10 +649,10 @@ impl<'a> Lexer<'a> {
         let start = self.position;
         let name = self
             .variable()?
-            .ok_or_else(|| self.error(start, "`#set` needs `($NAME = value)`"))?;
+            .ok_or_else(|| self.error(start, "“#set” needs “($NAME = value)”"))?;
         self.skip_whitespace();
         if !self.eat("=") {
-            return Err(self.error(start, "`#set` needs `($NAME = value)`"));
+            return Err(self.error(start, "“#set” needs “($NAME = value)”"));
         }
         let value = self.expression(0)?;
         self.assigned.push(name.clone());
@@ -673,7 +673,7 @@ impl<'a> Lexer<'a> {
         {
             return Err(self.error(
                 start,
-                format!("properties, methods and indexes of `${name}` are not supported"),
+                format!("properties, methods and indexes of “${name}” are not supported"),
             ));
         }
         Ok(Some(name))
@@ -689,7 +689,7 @@ impl<'a> Lexer<'a> {
         let message = if found.is_empty() {
             "a closing parenthesis is missing".to_string()
         } else {
-            format!("`{found}` is not supported in a condition or a value")
+            format!("“{found}” is not supported in a condition or a value")
         };
         self.error(self.position, message)
     }
@@ -806,7 +806,7 @@ impl<'a> Lexer<'a> {
                 if (braced && !self.eat("}")) || is_property || after.starts_with('[') {
                     return Err(self.error(
                         before,
-                        format!("properties, methods and indexes of `${name}` are not supported"),
+                        format!("properties, methods and indexes of “${name}” are not supported"),
                     ));
                 }
                 if !text.is_empty() {
@@ -1027,12 +1027,12 @@ mod tests {
             ("#if ($a", 1, "parenthesis"),
             ("#if ($a == \"b)", 1, "not closed"),
             ("x\n#[[never closed", 2, "]]#"),
-            ("a\n#if ($x)\nb", 2, "without `#end`"),
-            ("#end", 1, "without `#if`"),
-            ("\n#else", 2, "without `#if`"),
-            ("#elseif ($a)", 1, "without `#if`"),
+            ("a\n#if ($x)\nb", 2, "without “#end”"),
+            ("#end", 1, "without “#if”"),
+            ("\n#else", 2, "without “#if”"),
+            ("#elseif ($a)", 1, "without “#if”"),
             ("#if($a)\n#else\n#else\n#end", 3, "second"),
-            ("#if($a)\n#else\n#elseif($a)\n#end", 3, "after `#else`"),
+            ("#if($a)\n#else\n#elseif($a)\n#end", 3, "after “#else”"),
         ] {
             let (found_line, message) = refusal(source);
             assert_eq!(found_line, line, "{source:?}: {message}");

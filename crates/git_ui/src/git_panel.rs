@@ -15933,6 +15933,18 @@ mod tests {
         })
     }
 
+    // Feather: only macOS joins the keys with a hyphen.
+    const SHIFT_F12: &str = if cfg!(target_os = "macos") {
+        "Shift-F12"
+    } else {
+        "Shift+F12"
+    };
+    const SHIFT_X: &str = if cfg!(target_os = "macos") {
+        "Shift-X"
+    } else {
+        "Shift+X"
+    };
+
     fn assert_menu_shortcut(snapshot: &str, label: &str, expected: Option<&str>) {
         let tree: serde_json::Value =
             serde_json::from_str(snapshot).expect("accessibility tree should be valid JSON");
@@ -16083,7 +16095,7 @@ mod tests {
             assert_eq!(
                 ui::KeyBinding::for_action_in(&StageAll, &panel.list_focus_handle, cx)
                     .keyboard_shortcut_text(window, cx),
-                Some("Shift-X".into()),
+                Some(SHIFT_X.into()),
                 "expanded commit editor must keep list_focus_handle in rendered dispatch tree"
             );
             panel.toggle_fill_commit_editor(&ToggleFillCommitEditor, window, cx);
@@ -16103,7 +16115,7 @@ mod tests {
             assert_eq!(
                 ui::KeyBinding::for_action_in(&StageAll, &panel.list_focus_handle, cx)
                     .keyboard_shortcut_text(window, cx),
-                Some("Shift-X".into()),
+                Some(SHIFT_X.into()),
                 "empty Changes must keep list_focus_handle in rendered dispatch tree"
             );
             panel.toggle_commit_editor(&ToggleCommitEditor, window, cx);
@@ -16115,7 +16127,7 @@ mod tests {
             assert_eq!(
                 ui::KeyBinding::for_action_in(&StageAll, &panel.list_focus_handle, cx)
                     .keyboard_shortcut_text(window, cx),
-                Some("Shift-X".into()),
+                Some(SHIFT_X.into()),
                 "collapsed empty Changes must keep list_focus_handle in rendered dispatch tree"
             );
 
@@ -16266,7 +16278,7 @@ mod tests {
         let fetch_from_shortcut = if cfg!(target_os = "macos") {
             "Control-G Control-G"
         } else {
-            "Ctrl-G Ctrl-G"
+            "Ctrl+G Ctrl+G"
         };
         let first_frame = click_remote_dropdown(cx);
         assert_menu_shortcut(&first_frame, "Fetch", None);
@@ -16298,7 +16310,7 @@ mod tests {
         *captured_menu.borrow_mut() = None;
         let outside_first_frame = click_remote_dropdown(cx);
         assert_menu_shortcut(&outside_first_frame, "Fetch From", None);
-        assert_menu_shortcut(&outside_first_frame, "Pull", Some("Shift-F12"));
+        assert_menu_shortcut(&outside_first_frame, "Pull", Some(SHIFT_F12));
         draw_panel_frames(cx);
         let outside_menu = captured_menu
             .borrow()
@@ -16318,7 +16330,7 @@ mod tests {
                 ui::KeyBinding::for_action_in(&git::Pull, &menu.focus_handle(cx), cx)
                     .keyboard_shortcut_text(window, cx)
                     .as_deref(),
-                Some("Shift-F12")
+                Some(SHIFT_F12)
             );
         });
         cx.dispatch_action(menu::Cancel);
@@ -16383,7 +16395,7 @@ mod tests {
         let skip_hooks_shortcut = if cfg!(target_os = "macos") {
             "Control-Option-Shift-F12"
         } else {
-            "Ctrl-Alt-Shift-F12"
+            "Ctrl+Alt+Shift+F12"
         };
         panel.read_with(cx, |panel, _| {
             assert!(!panel.signoff_enabled());
@@ -16747,7 +16759,7 @@ mod tests {
                 assert!(!menu.focus_handle(cx).is_focused(window));
             });
         });
-        assert_menu_shortcut(&first_frame, "Stage All", Some("Shift-F12"));
+        assert_menu_shortcut(&first_frame, "Stage All", Some(SHIFT_F12));
 
         draw_panel_frames(cx);
         let menu = panel.update_in(cx, |panel, window, cx| {
@@ -16761,7 +16773,7 @@ mod tests {
             assert_eq!(
                 ui::KeyBinding::for_action_in(&StageAll, &menu.focus_handle(cx), cx)
                     .keyboard_shortcut_text(window, cx),
-                Some("Shift-F12".into())
+                Some(SHIFT_F12.into())
             );
             menu
         });
@@ -16813,7 +16825,7 @@ mod tests {
                 panel.changes_actions_menu_handle.show(window, cx);
             });
         });
-        assert_menu_shortcut(&first_frame, "Stage All", Some("Shift-F12"));
+        assert_menu_shortcut(&first_frame, "Stage All", Some(SHIFT_F12));
         draw_panel_frames(cx);
 
         panel.update_in(cx, |panel, window, cx| {

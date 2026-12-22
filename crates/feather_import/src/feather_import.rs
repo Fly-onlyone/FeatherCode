@@ -32,7 +32,7 @@ use crate::{
 actions!(
     zed,
     [
-        /// Takes over the keymap and the editor colours of an installed JetBrains IDE.
+        /// Takes over the keymap and the editor colors of an installed JetBrains IDE.
         ImportJetbrainsSettings
     ]
 );
@@ -134,12 +134,12 @@ async fn preview_colors(fs: &dyn Fs, ide: &Ide) -> Result<ThemeImport> {
         .as_ref()
         .map_err(|error| anyhow!(error.clone()))?
         .as_ref()
-        .context("The IDE uses its own default colour scheme, which is built into it.")?;
+        .context("The IDE uses its own default color scheme, which is built into it.")?;
     let scheme = color_scheme::load_scheme(fs, &ide.directory, active)
         .await?
         .with_context(|| {
             format!(
-                "The colour scheme “{active}” is built into the IDE or a plugin, \
+                "The color scheme “{active}” is built into the IDE or a plugin, \
                 so there is no file to read."
             )
         })?;

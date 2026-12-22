@@ -20,7 +20,7 @@ use gpui::{
     AnyElement, AnyEntity, App, AppContext as _, AsyncWindowContext, Context, Div, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, PromptLevel, Render,
     ScrollStrategy, SharedString, Stateful, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, uniform_list,
+    WeakEntity, Window, container_query, uniform_list,
 };
 use language::{Buffer, BufferEvent, Capability, OffsetRangeExt as _, Point, Rope};
 use project::{Project, ProjectEntryId, ProjectPath, feather_local_history::is_available};
@@ -45,6 +45,10 @@ use crate::{
 
 const REVISIONS_WIDTH_REMS: f32 = 22.;
 const FILES_WIDTH_REMS: f32 = 18.;
+/// Below this width the versions are above the difference, not beside it.
+const WIDE_VIEW_REMS: f32 = 44.;
+/// The button "Revert" of a change with the space around it.
+const REVERT_BUTTON_WIDTH_REMS: f32 = 4.5;
 const RELOAD_DELAY: Duration = Duration::from_millis(300);
 const DIFF_DELAY: Duration = Duration::from_millis(250);
 /// How many of the newest moments are looked at for one that differs from now.
@@ -1138,16 +1142,19 @@ impl LocalHistoryView {
             )
     }
 
-    fn render_revisions(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_revisions(&self, is_wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.history.revisions.len();
         let border = cx.theme().colors().border_variant;
         v_flex()
             .id("local-history-revisions")
             .key_context("LocalHistoryList")
             .track_focus(&self.revisions_focus)
-            .w(rems(REVISIONS_WIDTH_REMS))
+            .debug_selector(|| "local-history-revisions".into())
             .h_full()
-            .flex_none()
+            .map(|list| match is_wide {
+                true => list.w(rems(REVISIONS_WIDTH_REMS)).flex_none(),
+                false => list.flex_1().min_w_0(),
+            })
             .p_1()
             .border_r_1()
             .border_color(border)
@@ -1173,15 +1180,17 @@ impl LocalHistoryView {
             )
     }
 
-    fn render_files(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_files(&self, is_wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let border = cx.theme().colors().border_variant;
         v_flex()
             .id("local-history-files")
             .key_context("LocalHistoryList")
             .track_focus(&self.files_focus)
-            .w(rems(FILES_WIDTH_REMS))
             .h_full()
-            .flex_none()
+            .map(|list| match is_wide {
+                true => list.w(rems(FILES_WIDTH_REMS)).flex_none(),
+                false => list.flex_1().min_w_0(),
+            })
             .p_1()
             .border_r_1()
             .border_color(border)
@@ -1198,6 +1207,46 @@ impl LocalHistoryView {
                 .size_full()
                 .track_scroll(&self.files_scroll),
             )
+    }
+
+    fn render_content(&self, is_wide: bool, cx: &mut Context<Self>) -> Div {
+        let diff = match &self.diff {
+            DiffPane::Message(message) => div()
+                .p_4()
+                .child(Label::new(message.clone()).color(Color::Muted))
+                .into_any_element(),
+            DiffPane::Diff(shown) => shown.editor.clone().into_any_element(),
+        };
+        let diff = div()
+            .debug_selector(|| "local-history-diff".into())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(diff);
+        let revisions = self.render_revisions(is_wide, cx);
+        let files = (!self.target.is_file()).then(|| self.render_files(is_wide, cx));
+        if is_wide {
+            return h_flex()
+                .size_full()
+                .items_start()
+                .child(revisions)
+                .children(files)
+                .child(diff.h_full());
+        }
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(relative(0.4))
+                    .flex_none()
+                    .items_start()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(revisions)
+                    .children(files),
+            )
+            .child(diff.w_full())
     }
 
     #[cfg(test)]
@@ -1366,6 +1415,10 @@ impl DiffHunkRenderer for RevertHunkRenderer {
     fn render_hunk_as_staged(&self, _status: &buffer_diff::DiffHunkStatus, _cx: &App) -> bool {
         false
     }
+
+    fn controls_width(&self, window: &Window, _cx: &App) -> Pixels {
+        window.rem_size() * REVERT_BUTTON_WIDTH_REMS
+    }
 }
 
 fn revert_hunk(
@@ -1501,13 +1554,7 @@ impl Item for LocalHistoryView {
 
 impl Render for LocalHistoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let diff = match &self.diff {
-            DiffPane::Message(message) => div()
-                .p_4()
-                .child(Label::new(message.clone()).color(Color::Muted))
-                .into_any_element(),
-            DiffPane::Diff(shown) => shown.editor.clone().into_any_element(),
-        };
+        let view = cx.entity();
         v_flex()
             .key_context("LocalHistory")
             .size_full()
@@ -1543,16 +1590,13 @@ impl Render for LocalHistoryView {
             .child(self.render_toolbar(cx))
             .child(Divider::horizontal())
             .child(
-                h_flex()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .child(self.render_revisions(cx))
-                    .when(!self.target.is_file(), |content| {
-                        content.child(self.render_files(cx))
-                    })
-                    .child(div().flex_1().min_w_0().h_full().child(diff)),
+                container_query(move |size, window, cx| {
+                    let is_wide = size.width >= window.rem_size() * WIDE_VIEW_REMS;
+                    view.update(cx, |this, cx| this.render_content(is_wide, cx))
+                })
+                .w_full()
+                .flex_1()
+                .min_h_0(),
             )
     }
 }

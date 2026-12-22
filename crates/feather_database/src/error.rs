@@ -62,7 +62,7 @@ impl DatabaseError {
     }
 
     pub(crate) fn cancelled() -> Self {
-        Self::new(ErrorKind::Cancelled, "The statement was cancelled.")
+        Self::new(ErrorKind::Cancelled, "The statement was canceled.")
     }
 
     pub(crate) fn connection_lost() -> Self {

@@ -2037,7 +2037,9 @@
       // Delay is restarted with every cursor movement.
       "delay_ms": 0,
       // Where to render the blame information when it is enabled.
-      "location": "inline",
+      // Feather: "inline" reserves room behind the longest line, so that each file would have a
+      // horizontal scrollbar.
+      "location": "status_bar",
       // The amount of padding between the end of the source line and the start
       // of the inline blame in units of em widths.
       "padding": 7,

@@ -95,9 +95,7 @@ pub enum KeptBackReason {
 impl KeptBackReason {
     pub fn description(self) -> &'static str {
         match self {
-            Self::SetsEnvironment => {
-                "it sets environment variables (`env`), which can hold passwords"
-            }
+            Self::SetsEnvironment => "it sets environment variables, which can hold passwords",
             Self::HoldsCredentials => "it seems to hold a password, a token or a key",
             Self::HoldsLocalPath => "it holds a path of this computer",
             Self::SyntaxError => "it cannot be read; look for a syntax error",

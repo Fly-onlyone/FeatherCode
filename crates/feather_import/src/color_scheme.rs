@@ -181,7 +181,7 @@ fn parse_scheme(text: String) -> Result<Scheme> {
     } else {
         element_children(root)
             .find(|child| child.has_tag_name("scheme"))
-            .context("this is not a colour scheme file")?
+            .context("this is not a color scheme file")?
     };
 
     let colors = options(scheme, "colors")
@@ -220,7 +220,7 @@ fn parse_scheme(text: String) -> Result<Scheme> {
     Ok(Scheme {
         name: scheme
             .attribute("name")
-            .context("the colour scheme has no name")?
+            .context("the color scheme has no name")?
             .to_string(),
         parent: scheme.attribute("parent_scheme").map(str::to_string),
         colors,
@@ -682,7 +682,7 @@ pub(crate) fn theme_from_scheme(scheme: &Scheme) -> Result<ThemeImport> {
 
     let family = json!({
         "name": name,
-        "author": "Imported from a JetBrains colour scheme",
+        "author": "Imported from a JetBrains color scheme",
         "themes": [theme],
     });
     let mut json = serde_json::to_string_pretty(&family)?;

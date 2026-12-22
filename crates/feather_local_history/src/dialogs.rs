@@ -137,7 +137,7 @@ impl PutLabelDialog {
     fn new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Name of the label", window, cx);
+            editor.set_placeholder_text("Label name", window, cx);
             editor
         });
         Self { project, editor }

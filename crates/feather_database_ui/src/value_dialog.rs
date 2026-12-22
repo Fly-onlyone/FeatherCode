@@ -240,7 +240,7 @@ impl Render for ValueDialog {
             .elevation_3(cx)
             .w(rems(48.))
             .h(rems(32.))
-            .max_h(vh(0.85, window))
+            .max_h(modal_max_height(window))
             .p_3()
             .gap_2()
             .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall))

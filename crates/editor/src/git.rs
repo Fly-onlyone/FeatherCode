@@ -39,6 +39,12 @@ pub trait DiffHunkRenderer {
     fn render_hunk_as_staged(&self, status: &DiffHunkStatus, _cx: &App) -> bool {
         !status.has_secondary_hunk()
     }
+
+    /// Feather: the width that the text leaves free at the right, so that the controls do not
+    /// cover it.
+    fn controls_width(&self, _window: &Window, _cx: &App) -> Pixels {
+        px(0.)
+    }
 }
 
 pub struct DefaultDiffHunkRenderer;

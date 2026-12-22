@@ -9,13 +9,11 @@ use agent_ui::{
 use anyhow::{Context as _, Result};
 use git_ui_core::feather_session_records::{SessionRecord, SessionRepository, forget_worktree};
 use gpui::{
-    AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task,
-    TaskExt as _, WeakEntity, Window,
+    AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    ScrollHandle, Task, TaskExt as _, WeakEntity, Window,
 };
 use project::git_store::Repository;
-use ui::{
-    KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField, ToggleState, prelude::*,
-};
+use ui::{KeyBinding, Modal, ModalFooter, ModalHeader, SwitchField, ToggleState, prelude::*};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace};
 use zed_actions::feather_sessions::RemoveSession;
@@ -71,6 +69,7 @@ pub(crate) struct RemoveModal {
     parts: Option<Result<Vec<Part>, SharedString>>,
     with_branch: bool,
     is_busy: bool,
+    scroll_handle: ScrollHandle,
     _loading: Task<()>,
 }
 
@@ -138,6 +137,7 @@ impl RemoveModal {
             parts: None,
             with_branch: false,
             is_busy: false,
+            scroll_handle: ScrollHandle::new(),
             _loading: loading,
         }
     }
@@ -367,40 +367,39 @@ impl Focusable for RemoveModal {
 impl ModalView for RemoveModal {}
 
 impl Render for RemoveModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_remove = !self.is_busy && matches!(self.parts, Some(Ok(_)));
-        let form =
-            v_flex()
-                .w_full()
-                .gap_3()
-                .child(
-                    v_flex()
-                        .id("remove-session-sentences")
-                        .w_full()
-                        .gap_1()
-                        .max_h(rems_from_px(320_f32))
-                        .overflow_y_scroll()
-                        .children(self.sentences().into_iter().map(|(text, color)| {
-                            Label::new(text).size(LabelSize::Small).color(color)
-                        })),
+        let form = v_flex()
+            .w_full()
+            .flex_none()
+            .px_3()
+            .pb_2()
+            .gap_3()
+            .child(
+                v_flex().w_full().gap_1().children(
+                    self.sentences()
+                        .into_iter()
+                        .map(|(text, color)| Label::new(text).size(LabelSize::Small).color(color)),
+                ),
+            )
+            .child(
+                SwitchField::new(
+                    "remove-session-branch",
+                    Some("Delete the branch as well"),
+                    None,
+                    ToggleState::from(self.with_branch),
+                    cx.listener(|this, state: &ToggleState, _, cx| {
+                        this.with_branch = *state == ToggleState::Selected;
+                        cx.notify();
+                    }),
                 )
-                .child(
-                    SwitchField::new(
-                        "remove-session-branch",
-                        Some("Delete the branch as well"),
-                        None,
-                        ToggleState::from(self.with_branch),
-                        cx.listener(|this, state: &ToggleState, _, cx| {
-                            this.with_branch = *state == ToggleState::Selected;
-                            cx.notify();
-                        }),
-                    )
-                    .tab_index(0),
-                );
+                .tab_index(0),
+            );
         v_flex()
             .id("remove-session")
             .key_context("FeatherSession")
             .w(rems(WIDTH_REMS))
+            .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
             .track_focus(&self.focus_handle)
@@ -409,14 +408,14 @@ impl Render for RemoveModal {
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .child(
-                Modal::new("remove-session-modal", None)
+                Modal::new("remove-session-modal", Some(self.scroll_handle.clone()))
                     .header(
                         ModalHeader::new()
                             .headline("Remove Worktree")
                             .description(self.record.title.clone())
                             .show_dismiss_button(true),
                     )
-                    .section(Section::new().child(form))
+                    .child(form)
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()

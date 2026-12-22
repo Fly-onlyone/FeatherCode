@@ -93,7 +93,7 @@ impl TemplateKey {
             return Err("Enter a name for the template".to_string());
         }
         if name.starts_with('.') || name.contains(CHILD_MARKER) {
-            return Err(format!("`{name}` cannot be the name of a template"));
+            return Err(format!("“{name}” cannot be the name of a template"));
         }
         if extension.is_empty() && name.contains('.') {
             return Err("A name with a dot needs an extension".to_string());
@@ -469,7 +469,7 @@ impl TemplateFolder {
         fs.create_dir(&self.templates_directory()).await?;
         fs.atomic_write(path, text)
             .await
-            .with_context(|| format!("Failed to save the template `{}`", key.file_name()))
+            .with_context(|| format!("Failed to save the template “{}”", key.file_name()))
     }
 
     /// Saves a new template. Refuses a name that is taken in this place.
@@ -480,7 +480,7 @@ impl TemplateFolder {
                 && bundled_template(key).is_some()
                 && !contents.disabled.contains(&key.id()));
         if taken {
-            bail!("A template named `{}` already exists", key.file_name());
+            bail!("A template named “{}” already exists", key.file_name());
         }
         if self.is_user() && bundled_template(key).is_some() {
             self.set_disabled(fs, key, false).await?;
@@ -502,7 +502,7 @@ impl TemplateFolder {
             && (contents.template(to).is_some()
                 || (self.is_user() && bundled_template(to).is_some()))
         {
-            bail!("A template named `{}` already exists", to.file_name());
+            bail!("A template named “{}” already exists", to.file_name());
         }
         if self.is_user() && bundled_template(from).is_some() {
             bail!("A bundled template cannot be renamed; copy it instead");
@@ -518,7 +518,7 @@ impl TemplateFolder {
         }
         fs.rename(&source, &self.template_path(to), options)
             .await
-            .with_context(|| format!("Failed to rename the template `{}`", from.file_name()))?;
+            .with_context(|| format!("Failed to rename the template “{}”", from.file_name()))?;
         // Left alone, it would come back under the old name.
         if fs.is_file(&old_path).await {
             fs.trash(&old_path, RemoveOptions::default()).await?;
@@ -553,7 +553,7 @@ impl TemplateFolder {
     /// Brings a bundled template back as it was delivered.
     pub async fn reset(&self, fs: &Arc<dyn Fs>, key: &TemplateKey) -> Result<()> {
         if !self.is_user() || bundled_template(key).is_none() {
-            return Err(anyhow!("`{}` is not a bundled template", key.file_name()));
+            return Err(anyhow!("“{}” is not a bundled template", key.file_name()));
         }
         self.trash_file(fs, key).await?;
         self.set_disabled(fs, key, false).await
@@ -565,7 +565,7 @@ impl TemplateFolder {
                 fs.trash(&path, RemoveOptions::default())
                     .await
                     .with_context(|| {
-                        format!("Failed to remove the template `{}`", key.file_name())
+                        format!("Failed to remove the template “{}”", key.file_name())
                     })?;
             }
         }

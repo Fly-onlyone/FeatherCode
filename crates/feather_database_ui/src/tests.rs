@@ -575,7 +575,7 @@ async fn test_a_running_statement_can_be_cancelled(cx: &mut TestAppContext) {
         !session.read_with(cx, |session, _| session.is_busy())
     });
     assert!(
-        fixture.output(cx).contains("cancelled"),
+        fixture.output(cx).contains("canceled"),
         "{}",
         fixture.output(cx)
     );

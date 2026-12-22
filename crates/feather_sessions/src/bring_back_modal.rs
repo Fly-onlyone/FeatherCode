@@ -6,10 +6,11 @@ use anyhow::ensure;
 use editor::Editor;
 use git_ui_core::feather_session_records::save_session;
 use gpui::{
-    Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task, TaskExt as _, Window,
+    Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Task,
+    TaskExt as _, Window,
 };
 use ui::{
-    KeyBinding, Modal, ModalFooter, ModalHeader, Section, ToggleButtonGroup, ToggleButtonSimple,
+    KeyBinding, Modal, ModalFooter, ModalHeader, ToggleButtonGroup, ToggleButtonSimple,
     field_shape, prelude::*,
 };
 use util::ResultExt as _;
@@ -49,6 +50,7 @@ pub(crate) struct BringBackModal {
     error: Option<SharedString>,
     /// The place the changes went to.
     done: Option<SharedString>,
+    scroll_handle: ScrollHandle,
     _check: Task<()>,
 }
 
@@ -78,6 +80,7 @@ impl BringBackModal {
             is_busy: false,
             error: None,
             done: None,
+            scroll_handle: ScrollHandle::new(),
             _check: Task::ready(()),
         }
     }
@@ -422,12 +425,12 @@ impl ModalView for BringBackModal {}
 impl Render for BringBackModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_done = self.done.is_some();
-        let mut form = v_flex().w_full().gap_3();
+        let mut form = v_flex().w_full().flex_none().px_3().pb_2().gap_3();
         if !is_done {
             form = form.child(self.render_methods(cx));
             if self.method != Method::Apply {
                 form = form.child(self.render_message(
-                    "Message of the Commit",
+                    "Commit Message",
                     &self.message_editor,
                     window,
                     cx,
@@ -436,11 +439,8 @@ impl Render for BringBackModal {
         }
         form = form.child(
             v_flex()
-                .id("bring-back-sentences")
                 .w_full()
                 .gap_1()
-                .max_h(rems_from_px(240_f32))
-                .overflow_y_scroll()
                 .children(
                     self.sentences()
                         .into_iter()
@@ -455,7 +455,7 @@ impl Render for BringBackModal {
         if !is_done && self.has_uncommitted_work() {
             form = form
                 .child(self.render_message(
-                    "Message for the Work of the Session",
+                    "Commit Message for the Session's Work",
                     &self.work_message_editor,
                     window,
                     cx,
@@ -486,6 +486,7 @@ impl Render for BringBackModal {
             .id("bring-session-back")
             .key_context("FeatherSession")
             .w(rems(WIDTH_REMS))
+            .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
             .on_action(cx.listener(Self::confirm))
@@ -493,14 +494,14 @@ impl Render for BringBackModal {
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .child(
-                Modal::new("bring-session-back-modal", None)
+                Modal::new("bring-session-back-modal", Some(self.scroll_handle.clone()))
                     .header(
                         ModalHeader::new()
                             .headline("Bring Changes Back")
                             .description(self.session.record.title.clone())
                             .show_dismiss_button(true),
                     )
-                    .section(Section::new().child(form))
+                    .child(form)
                     .footer(
                         ModalFooter::new()
                             .start_slot(

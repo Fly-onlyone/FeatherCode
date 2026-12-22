@@ -392,7 +392,7 @@ pub async fn submit(
             // Dropping the submission cancels it.
             _ = stopped => Err(failed(DatabaseError::new(
                 ErrorKind::Cancelled,
-                "The changes were cancelled. Refresh to see what the table holds.",
+                "The changes were canceled. Refresh to see what the table holds.",
             ))),
         };
         if let Ok(transaction) = connection.transaction_state().await {

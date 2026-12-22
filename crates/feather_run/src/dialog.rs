@@ -180,6 +180,7 @@ pub struct RunConfigurationsDialog {
     was_warned: bool,
     list_scroll_handle: ScrollHandle,
     form_scroll_handle: ScrollHandle,
+    body_scroll_handle: ScrollHandle,
     _store_observation: Subscription,
 }
 
@@ -221,6 +222,7 @@ impl RunConfigurationsDialog {
             was_warned: false,
             list_scroll_handle: ScrollHandle::new(),
             form_scroll_handle: ScrollHandle::new(),
+            body_scroll_handle: ScrollHandle::new(),
             _store_observation: observation,
         };
         let selected = {
@@ -765,6 +767,8 @@ impl RunConfigurationsDialog {
             .is_some_and(|form| form.draft.edited.kind.is_some())
             && !self.is_saving;
         h_flex()
+            .debug_selector(|| "run-configuration-list-buttons".into())
+            .flex_none()
             .p_1()
             .gap_1()
             .child(
@@ -1211,7 +1215,8 @@ impl Render for RunConfigurationsDialog {
             .key_context("FeatherRunConfigurationsDialog")
             .w(rems(WIDTH_REMS))
             .h(rems(HEIGHT_REMS))
-            .max_h(vh(0.85, window))
+            .max_w(vw(0.96, window))
+            .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
             .track_focus(&self.focus_handle)
@@ -1222,89 +1227,95 @@ impl Render for RunConfigurationsDialog {
             .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .child(
-                Modal::new("run-configurations-modal", None)
-                    .header(
-                        ModalHeader::new()
-                            .headline("Run Configurations")
-                            .show_dismiss_button(true),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .items_start()
-                            .border_t_1()
-                            .border_color(border)
-                            .child(
-                                v_flex()
-                                    .h_full()
-                                    .w(rems(LIST_WIDTH_REMS))
-                                    .flex_none()
-                                    .border_r_1()
-                                    .border_color(border)
-                                    .child(self.render_list(window, cx))
-                                    .child(self.render_list_buttons(window, cx)),
-                            )
-                            .child(
-                                div()
-                                    .h_full()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .vertical_scrollbar_for(&self.form_scroll_handle, window, cx)
-                                    .child(self.render_form(window, cx)),
-                            ),
-                    )
-                    .children(
-                        self.error
-                            .iter()
-                            .cloned()
-                            .map(|error| (error, Color::Error))
-                            .chain(
-                                problems
-                                    .into_iter()
-                                    .map(|problem| (problem, Color::Warning)),
-                            )
-                            .map(|(text, color)| {
-                                div()
-                                    .px_3()
-                                    .child(Label::new(text).size(LabelSize::Small).color(color))
-                            }),
-                    )
-                    .footer(
-                        ModalFooter::new().end_slot(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("run-configurations-cancel", "Cancel")
-                                        .tab_index(0isize)
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(DismissEvent);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("run-configurations-apply", "Apply")
-                                        .tab_index(0isize)
-                                        .disabled(self.is_saving)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save(false, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("run-configurations-save", "OK")
-                                        .style(ButtonStyle::Filled)
-                                        .tab_index(0isize)
-                                        .loading(self.is_saving)
-                                        .disabled(self.is_saving)
-                                        .key_binding(KeyBinding::for_action(
-                                            &menu::SecondaryConfirm,
-                                            cx,
-                                        ))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save(true, window, cx);
-                                        })),
-                                ),
+                // Only a body with a scroll handle gets smaller than its content, and the footer
+                // stays visible only then. The form and the list scroll on their own.
+                Modal::new(
+                    "run-configurations-modal",
+                    Some(self.body_scroll_handle.clone()),
+                )
+                .header(
+                    ModalHeader::new()
+                        .headline("Run Configurations")
+                        .show_dismiss_button(true),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_start()
+                        .border_t_1()
+                        .border_color(border)
+                        .child(
+                            v_flex()
+                                .h_full()
+                                .w(rems(LIST_WIDTH_REMS))
+                                .flex_none()
+                                .border_r_1()
+                                .border_color(border)
+                                .child(self.render_list(window, cx))
+                                .child(self.render_list_buttons(window, cx)),
+                        )
+                        .child(
+                            div()
+                                .h_full()
+                                .flex_1()
+                                .min_w_0()
+                                .vertical_scrollbar_for(&self.form_scroll_handle, window, cx)
+                                .child(self.render_form(window, cx)),
                         ),
+                )
+                .children(
+                    self.error
+                        .iter()
+                        .cloned()
+                        .map(|error| (error, Color::Error))
+                        .chain(
+                            problems
+                                .into_iter()
+                                .map(|problem| (problem, Color::Warning)),
+                        )
+                        .map(|(text, color)| {
+                            div()
+                                .px_3()
+                                .child(Label::new(text).size(LabelSize::Small).color(color))
+                        }),
+                )
+                .footer(
+                    ModalFooter::new().end_slot(
+                        h_flex()
+                            .debug_selector(|| "run-configurations-buttons".into())
+                            .gap_1()
+                            .child(
+                                Button::new("run-configurations-cancel", "Cancel")
+                                    .tab_index(0isize)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(DismissEvent);
+                                    })),
+                            )
+                            .child(
+                                Button::new("run-configurations-apply", "Apply")
+                                    .tab_index(0isize)
+                                    .disabled(self.is_saving)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save(false, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("run-configurations-save", "OK")
+                                    .style(ButtonStyle::Filled)
+                                    .tab_index(0isize)
+                                    .loading(self.is_saving)
+                                    .disabled(self.is_saving)
+                                    .key_binding(KeyBinding::for_action(
+                                        &menu::SecondaryConfirm,
+                                        cx,
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save(true, window, cx);
+                                    })),
+                            ),
                     ),
+                ),
             )
     }
 }

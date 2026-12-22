@@ -436,12 +436,12 @@
       "appearance": "dark",
       "style": {
         "accents": [
-          "#ffcb6bff",
-          "#c792eaff",
           "#82aaffff",
-          "#c3e88dff",
           "#f78c6cff",
           "#89ddffff",
+          "#ffcb6bff",
+          "#c792eaff",
+          "#c3e88dff",
           "#f07178ff"
         ],
         "border": "#2a373eff",
@@ -497,9 +497,9 @@
         "editor.subheader.background": "#2e3c43ff",
         "editor.active_line.background": "#1b2529ff",
         "editor.highlighted_line.background": "#2e3c43ff",
-        "editor.line_number": "#475f63ff",
-        "editor.active_line_number": "#607d86ff",
-        "editor.hover_line_number": "#607d86ff",
+        "editor.line_number": "#6c7f82ff",
+        "editor.active_line_number": "#869ca3ff",
+        "editor.hover_line_number": "#869ca3ff",
         "editor.invisible": "#65737eff",
         "editor.wrap_guide": "#37474fff",
         "editor.active_wrap_guide": "#546e7aff",
@@ -1292,12 +1292,12 @@
       "appearance": "dark",
       "style": {
         "accents": [
-          "#ffcb6bff",
-          "#c792eaff",
           "#82aaffff",
-          "#c3e88dff",
           "#f78c6cff",
           "#89ddffff",
+          "#ffcb6bff",
+          "#c792eaff",
+          "#c3e88dff",
           "#f07178ff"
         ],
         "border": "#292929ff",
@@ -1353,9 +1353,9 @@
         "editor.subheader.background": "#2a2a2aff",
         "editor.active_line.background": "#181818ff",
         "editor.highlighted_line.background": "#323232ff",
-        "editor.line_number": "#515151ff",
-        "editor.active_line_number": "#6e6e6eff",
-        "editor.hover_line_number": "#6e6e6eff",
+        "editor.line_number": "#6d6d6dff",
+        "editor.active_line_number": "#888888ff",
+        "editor.hover_line_number": "#888888ff",
         "editor.invisible": "#616161ff",
         "editor.wrap_guide": "#424242ff",
         "editor.active_wrap_guide": "#616161ff",
@@ -2148,13 +2148,13 @@
       "appearance": "light",
       "style": {
         "accents": [
-          "#e2931dff",
           "#945eb8ff",
-          "#6182b8ff",
           "#91b859ff",
+          "#e53935ff",
+          "#6182b8ff",
           "#f76d47ff",
           "#39adb5ff",
-          "#e53935ff"
+          "#e2931dff"
         ],
         "border": "#d3e1e8ff",
         "border.variant": "#d3e1e8ff",
@@ -2209,9 +2209,9 @@
         "editor.subheader.background": "#f3f4f5ff",
         "editor.active_line.background": "#ecf0f1ff",
         "editor.highlighted_line.background": "#d3e1e8ff",
-        "editor.line_number": "#aab1b4ff",
-        "editor.active_line_number": "#8c9194ff",
-        "editor.hover_line_number": "#8c9194ff",
+        "editor.line_number": "#8b9194ff",
+        "editor.active_line_number": "#707476ff",
+        "editor.hover_line_number": "#707476ff",
         "editor.invisible": "#e7eaecff",
         "editor.wrap_guide": "#b0bec5ff",
         "editor.active_wrap_guide": "#aabfc9ff",
@@ -3006,8 +3006,8 @@
         "accents": [
           "#ffcb6bff",
           "#c792eaff",
-          "#82aaffff",
           "#c3e88dff",
+          "#82aaffff",
           "#f78c6cff",
           "#89ddffff",
           "#f07178ff"
@@ -3065,9 +3065,9 @@
         "editor.subheader.background": "#303348ff",
         "editor.active_line.background": "#232235ff",
         "editor.highlighted_line.background": "#2f2e43ff",
-        "editor.line_number": "#535a7aff",
-        "editor.active_line_number": "#70779bff",
-        "editor.hover_line_number": "#70779bff",
+        "editor.line_number": "#727892ff",
+        "editor.active_line_number": "#8f95b1ff",
+        "editor.hover_line_number": "#8f95b1ff",
         "editor.invisible": "#4e5579ff",
         "editor.wrap_guide": "#4e5579ff",
         "editor.active_wrap_guide": "#676e95ff",
@@ -3860,12 +3860,12 @@
       "appearance": "dark",
       "style": {
         "accents": [
-          "#ffcb6bff",
-          "#c792eaff",
           "#82aaffff",
-          "#c3e88dff",
           "#f78c6cff",
           "#89ddffff",
+          "#ffcb6bff",
+          "#c792eaff",
+          "#c3e88dff",
           "#f07178ff"
         ],
         "border": "#0f111aff",
@@ -3921,9 +3921,9 @@
         "editor.subheader.background": "#191a21ff",
         "editor.active_line.background": "#1b2529ff",
         "editor.highlighted_line.background": "#292d3eff",
-        "editor.line_number": "#475f63ff",
-        "editor.active_line_number": "#59607bff",
-        "editor.hover_line_number": "#59607bff",
+        "editor.line_number": "#4e6569ff",
+        "editor.active_line_number": "#777d93ff",
+        "editor.hover_line_number": "#777d93ff",
         "editor.invisible": "#3b3f51ff",
         "editor.wrap_guide": "#3b3f51ff",
         "editor.active_wrap_guide": "#717cb4ff",
@@ -4718,9 +4718,9 @@
         "accents": [
           "#ffcb6bff",
           "#c792eaff",
+          "#f78c6cff",
           "#82aaffff",
           "#c3e88dff",
-          "#f78c6cff",
           "#89ddffff",
           "#f07178ff"
         ],
@@ -4777,9 +4777,9 @@
         "editor.subheader.background": "#003535ff",
         "editor.active_line.background": "#002020ff",
         "editor.highlighted_line.background": "#113711ff",
-        "editor.line_number": "#1e621eff",
-        "editor.active_line_number": "#387a7aff",
-        "editor.hover_line_number": "#387a7aff",
+        "editor.line_number": "#427b42ff",
+        "editor.active_line_number": "#609595ff",
+        "editor.hover_line_number": "#609595ff",
         "editor.invisible": "#005454ff",
         "editor.wrap_guide": "#003030ff",
         "editor.active_wrap_guide": "#005454ff",
@@ -5573,12 +5573,12 @@
       "style": {
         "accents": [
           "#e2931dff",
-          "#945eb8ff",
           "#6182b8ff",
+          "#e53935ff",
           "#91b859ff",
           "#f76d47ff",
           "#39adb5ff",
-          "#e53935ff"
+          "#945eb8ff"
         ],
         "border": "#d0edf1ff",
         "border.variant": "#c1def0ff",
@@ -5633,7 +5633,7 @@
         "editor.subheader.background": "#c9eef2ff",
         "editor.active_line.background": "#ecf0f1ff",
         "editor.highlighted_line.background": "#c1def0ff",
-        "editor.line_number": "#aeb5b9ff",
+        "editor.line_number": "#8b9194ff",
         "editor.active_line_number": "#01579bff",
         "editor.hover_line_number": "#01579bff",
         "editor.invisible": "#e7eaecff",
@@ -6428,12 +6428,12 @@
       "appearance": "light",
       "style": {
         "accents": [
-          "#e2931dff",
-          "#945eb8ff",
           "#6182b8ff",
-          "#91b859ff",
           "#f76d47ff",
           "#39adb5ff",
+          "#e2931dff",
+          "#945eb8ff",
+          "#91b859ff",
           "#e53935ff"
         ],
         "border": "#d9d4c7ff",
@@ -6490,8 +6490,8 @@
         "editor.active_line.background": "#ecf0f1ff",
         "editor.highlighted_line.background": "#f6d7b0ff",
         "editor.line_number": "#888477ff",
-        "editor.active_line_number": "#888477ff",
-        "editor.hover_line_number": "#888477ff",
+        "editor.active_line_number": "#757266ff",
+        "editor.hover_line_number": "#757266ff",
         "editor.invisible": "#e7eaecff",
         "editor.wrap_guide": "#b8b6a5ff",
         "editor.active_wrap_guide": "#888477ff",
@@ -7284,12 +7284,12 @@
       "appearance": "dark",
       "style": {
         "accents": [
-          "#ffcb6bff",
-          "#c792eaff",
           "#82aaffff",
-          "#c3e88dff",
           "#f78c6cff",
           "#89ddffff",
+          "#ffcb6bff",
+          "#c792eaff",
+          "#c3e88dff",
           "#f07178ff"
         ],
         "border": "#400000ff",
@@ -7345,9 +7345,9 @@
         "editor.subheader.background": "#700000ff",
         "editor.active_line.background": "#2a0000ff",
         "editor.highlighted_line.background": "#662222ff",
-        "editor.line_number": "#7f3c3cff",
-        "editor.active_line_number": "#7f6451ff",
-        "editor.hover_line_number": "#7f6451ff",
+        "editor.line_number": "#8c5050ff",
+        "editor.active_line_number": "#917a69ff",
+        "editor.hover_line_number": "#917a69ff",
         "editor.invisible": "#7f3c3cff",
         "editor.wrap_guide": "#440000ff",
         "editor.active_wrap_guide": "#7f6451ff",
@@ -8142,11 +8142,11 @@
         "accents": [
           "#ffcb6bff",
           "#c792eaff",
+          "#f78c6cff",
           "#82aaffff",
           "#c3e88dff",
-          "#f78c6cff",
-          "#89ddffff",
-          "#f07178ff"
+          "#f07178ff",
+          "#89ddffff"
         ],
         "border": "#313852ff",
         "border.variant": "#2f1d76ff",
@@ -9423,13 +9423,13 @@
       "appearance": "dark",
       "style": {
         "accents": [
-          "#ffcb8bff",
           "#c792eaff",
-          "#82aaffff",
           "#ecc48dff",
+          "#82aaffff",
           "#f78c6cff",
+          "#addb67ff",
           "#7fdbcaff",
-          "#addb67ff"
+          "#ffcb8bff"
         ],
         "border": "#122d42ff",
         "border.variant": "#0e293fff",
@@ -9484,7 +9484,7 @@
         "editor.subheader.background": "#0b253aff",
         "editor.active_line.background": "#232235ff",
         "editor.highlighted_line.background": "#0e293fff",
-        "editor.line_number": "#4b6479ff",
+        "editor.line_number": "#4f677cff",
         "editor.active_line_number": "#c5e4fdff",
         "editor.hover_line_number": "#c5e4fdff",
         "editor.invisible": "#084d81ff",
@@ -10279,13 +10279,13 @@
       "appearance": "dark",
       "style": {
         "accents": [
-          "#ffdb8eff",
-          "#baacffff",
           "#70b0ffff",
-          "#7af8caff",
+          "#ffbd76ff",
+          "#baacffff",
           "#ff9668ff",
+          "#7af8caff",
           "#ff757fff",
-          "#ffbd76ff"
+          "#ffdb8eff"
         ],
         "border": "#222436ff",
         "border.variant": "#2f334dff",
@@ -10340,7 +10340,7 @@
         "editor.subheader.background": "#444a73ff",
         "editor.active_line.background": "#2f334dff",
         "editor.highlighted_line.background": "#2f334dff",
-        "editor.line_number": "#4b5179ff",
+        "editor.line_number": "#686d8eff",
         "editor.active_line_number": "#828bb8ff",
         "editor.hover_line_number": "#828bb8ff",
         "editor.invisible": "#828bb8ff",
@@ -11136,9 +11136,9 @@
         "accents": [
           "#cb4b16ff",
           "#859900ff",
-          "#b58900ff",
           "#2aa198ff",
           "#d33682ff",
+          "#b58900ff",
           "#268bd2ff"
         ],
         "border": "#0d3640ff",
@@ -11989,12 +11989,12 @@
       "appearance": "light",
       "style": {
         "accents": [
-          "#cb4b16ff",
           "#859900ff",
-          "#b58900ff",
-          "#2aa198ff",
-          "#d33682ff",
           "#268bd2ff",
+          "#cb4b16ff",
+          "#2aa198ff",
+          "#b58900ff",
+          "#d33682ff",
           "#657b83ff"
         ],
         "border": "#edead9ff",
@@ -12847,9 +12847,9 @@
           "#f92aadff",
           "#fede5dff",
           "#36f9f6ff",
-          "#ff8b39ff",
           "#f97e72ff",
-          "#72f1b8ff"
+          "#72f1b8ff",
+          "#ff8b39ff"
         ],
         "border": "#34294fff",
         "border.variant": "#463564ff",

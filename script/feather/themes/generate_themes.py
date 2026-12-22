@@ -6,6 +6,7 @@ A new version of the plugin is a new PINNED_COMMIT, one run, and a look at what 
 Only the Python standard library is used.
 """
 
+import itertools
 import json
 import re
 import subprocess
@@ -48,7 +49,12 @@ LEFT_OUT = {
     "Monokai Pro": "a commercial palette",
 }
 
-# These two were ported by hand and have been on screen since, so no readability rule touches
+# The default of `indent_guides.background_opacity`: how much of an accent the background of an
+# indentation level takes. The first six accents are used, one for each level.
+INDENT_OPACITY = 0.1
+INDENT_LEVELS = 6
+
+# These two were ported by hand and have been on screen since, so `make_readable` does not touch
 # them. The rules of `build` give their colours; where the port chose otherwise is listed below.
 HAND_PORTED = ("Material Oceanic", "Material Oceanic Contrast")
 
@@ -469,6 +475,49 @@ def make_readable(style):
         player["selection"] = candidate
 
 
+def lab(color):
+    """CIELAB, in which the distance of two colours is close to how different they look."""
+    def linear(channel):
+        channel /= 255
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    def curve(value):
+        return value ** (1 / 3) if value > 0.008856 else 7.787 * value + 16 / 116
+
+    red, green, blue = (linear(channel) for channel in channels(color))
+    x = curve((0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.95047)
+    y = curve(0.2126 * red + 0.7152 * green + 0.0722 * blue)
+    z = curve((0.0193 * red + 0.1192 * green + 0.9505 * blue) / 1.08883)
+    return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+
+
+def spread(accents, editor):
+    """The same accents in the order in which neighbouring indentation levels differ most."""
+    levels = {color: lab(mix(editor, color, INDENT_OPACITY)) for color in accents}
+
+    def least_difference(order):
+        return min(
+            sum((first - second) ** 2 for first, second in zip(levels[color], levels[following]))
+            for color, following in zip(order, order[1:] + order[:1])
+        )
+
+    # The indentation starts again after its last level, rainbow brackets after the last accent.
+    return list(max(
+        itertools.permutations(accents),
+        key=lambda order: (least_difference(order[:INDENT_LEVELS]), least_difference(order)),
+    ))
+
+
+def raise_contrast(style):
+    """What a contrast variant owes its name. The plugin only gives it another panel colour."""
+    backgrounds = [style["editor.gutter.background"], style["editor.background"]]
+    style["editor.line_number"] = at_least(style["editor.line_number"], backgrounds, 3.0)
+    style["editor.active_line_number"] = at_least(
+        style["editor.active_line_number"], backgrounds, 4.5)
+    style["editor.hover_line_number"] = style["editor.active_line_number"]
+    style["accents"] = spread(style["accents"], style["editor.background"])
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -501,6 +550,8 @@ def main():
                 print(f"skipped {variant}: it looks exactly like {name}")
                 continue
             normal = style
+            if folder == "contrast":
+                raise_contrast(style)
             themes.append({
                 "name": variant,
                 "appearance": "dark" if content["dark"] else "light",

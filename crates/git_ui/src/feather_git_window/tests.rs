@@ -229,6 +229,28 @@ async fn test_log_opens_as_a_tool_window_at_the_bottom(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_details_go_below_the_commits_of_a_narrow_log(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+
+    for (width, is_below) in [(700., true), (1600., false)] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        test.select(commit(2), cx);
+        let commits = cx
+            .debug_bounds("git-graph-commits")
+            .expect("the commits are drawn");
+        assert!(commits.size.width > px(300.), "{commits:?}");
+        let details = cx.debug_bounds("commit-details-below");
+        assert_eq!(details.is_some(), is_below);
+        if let Some(details) = details {
+            assert_eq!(details.size.width, commits.size.width);
+            assert!(details.top() >= commits.bottom());
+            assert!(commits.size.height > px(0.));
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_each_history_has_one_tab(cx: &mut TestAppContext) {
     let (test, cx) = open_window(cx).await;
     test.focus(cx);

@@ -176,6 +176,14 @@ impl DiffHunkRenderer for SplitLhsDiffHunkRenderer {
         let renderer = splittable.read(cx).rhs_editor.read(cx).diff_hunk_renderer();
         renderer.render_hunk_as_staged(status, cx)
     }
+
+    // Feather: the controls of the left side are those of the right one.
+    fn controls_width(&self, window: &Window, cx: &App) -> Pixels {
+        self.splittable.upgrade().map_or(px(0.), |splittable| {
+            let renderer = splittable.read(cx).rhs_editor.read(cx).diff_hunk_renderer();
+            renderer.controls_width(window, cx)
+        })
+    }
 }
 
 fn patches_for_range<F>(

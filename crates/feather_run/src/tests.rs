@@ -10,7 +10,7 @@ use fs::{FakeFs, Fs as _, RemoveOptions};
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, Task, TestAppContext, VisualTestContext,
-    Window,
+    Window, px, size,
 };
 use language::Buffer;
 use project::{Project, WorktreeId, debugger::session::ThreadStatus, trusted_worktrees};
@@ -957,6 +957,35 @@ async fn test_the_dialog_writes_only_what_was_changed(cx: &mut TestAppContext) {
         fixture.text(".idea/workspace.xml").await.unwrap(),
         WORKSPACE.replace("run --bin serve", "run --bin other")
     );
+}
+
+#[gpui::test]
+async fn test_the_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        json!({ ".idea": { "runConfigurations": { "script.xml": project_file(SCRIPT) } } }),
+        cx,
+    )
+    .await;
+    let height = px(480.);
+    cx.simulate_resize(size(px(900.), height));
+    open_dialog(cx);
+    for selector in [
+        "run-configurations-buttons",
+        "run-configuration-list-buttons",
+    ] {
+        let bounds = cx.debug_bounds(selector).expect("the buttons are drawn");
+        assert!(bounds.bottom() <= height, "{selector} is at {bounds:?}");
+    }
+
+    let editor = dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .read_with(cx, |dialog, cx| dialog.input("Script text", cx))
+        .expect("a script has a text");
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "echo");
+        let bounds = editor.last_bounds().expect("the field is drawn");
+        assert!(bounds.size.width > px(200.), "the field is {bounds:?}");
+    });
 }
 
 #[gpui::test]

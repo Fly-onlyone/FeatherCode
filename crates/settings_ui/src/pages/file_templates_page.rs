@@ -114,7 +114,7 @@ impl FileTemplatesPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let name_field = cx.new(|cx| {
-            InputField::new(window, cx, "Name of the template")
+            InputField::new(window, cx, "Template name")
                 .label("Name")
                 .tab_index(0)
         });
@@ -598,7 +598,8 @@ impl Render for FileTemplatesPage {
                     .child(
                         div()
                             .flex_1()
-                            .min_h(rems(16.))
+                            // The buttons below it stay visible in a small window.
+                            .min_h_0()
                             .border_1()
                             .border_color(cx.theme().colors().border)
                             // Escape leaves the editor; it would otherwise cancel the settings.

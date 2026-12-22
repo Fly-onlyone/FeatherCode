@@ -1,6 +1,7 @@
 pub mod active_file_name;
 pub mod dock;
 pub mod feather_close_questions;
+mod feather_empty_pane;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;

@@ -377,7 +377,7 @@ impl GitActions {
         let actions = cx.weak_entity();
         self.show_name_form(
             format!("New Branch from {label}"),
-            "Name of the branch",
+            "Branch name",
             String::new(),
             vec!["Create and Check Out", "Create"],
             move |name, button, window, cx| {

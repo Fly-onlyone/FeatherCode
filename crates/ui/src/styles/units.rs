@@ -27,3 +27,12 @@ pub fn vw(percent: f32, window: &mut Window) -> Length {
 pub fn vh(percent: f32, window: &mut Window) -> Length {
     Length::from(window.viewport_size().height * percent)
 }
+
+/// Feather: the tallest that a dialog may get, so that its buttons stay inside a small window.
+///
+/// The modal layer puts a dialog 5 rems below the top of the window. One more rem stays free
+/// below it.
+pub fn modal_max_height(window: &Window) -> Length {
+    let rem_size = window.rem_size();
+    Length::from((window.viewport_size().height - rem_size * 6.).max(rem_size * 10.))
+}

@@ -91,7 +91,18 @@ impl Render for NameModal {
             .p_3()
             .gap_3()
             .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall))
-            .child(field_shape(div().px_2().py_1(), is_focused, cx).child(self.editor.clone()))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new("Name")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        field_shape(div().px_2().py_1(), is_focused, cx).child(self.editor.clone()),
+                    ),
+            )
             .child(
                 h_flex()
                     .justify_end()

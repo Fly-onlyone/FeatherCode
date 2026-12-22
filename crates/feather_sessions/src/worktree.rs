@@ -102,7 +102,7 @@ pub struct Cancelled;
 
 impl fmt::Display for Cancelled {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("The session was cancelled.")
+        formatter.write_str("The session was canceled.")
     }
 }
 

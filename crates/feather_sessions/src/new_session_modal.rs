@@ -4,13 +4,13 @@ use agent_ui::{Agent, AgentPanel};
 use editor::{Editor, EditorEvent};
 use git_ui::branch_picker;
 use gpui::{
-    Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    TaskExt as _, WeakEntity, Window,
+    Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    Subscription, Task, TaskExt as _, WeakEntity, Window,
 };
 use std::{path::Path, sync::Arc};
 use ui::{
     ContextMenu, DropdownMenu, IconPosition, KeyBinding, Modal, ModalFooter, ModalHeader,
-    PopoverMenu, Section, SwitchField, ToggleState, Tooltip, field_shape, prelude::*,
+    PopoverMenu, SwitchField, ToggleState, Tooltip, field_shape, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
@@ -92,6 +92,7 @@ pub(crate) struct NewSessionModal {
     other_folder: Option<String>,
     running: Option<Cancellation>,
     error: Option<SharedString>,
+    scroll_handle: ScrollHandle,
     _loading: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -175,6 +176,7 @@ impl NewSessionModal {
             other_folder: None,
             running: None,
             error: None,
+            scroll_handle: ScrollHandle::new(),
             _loading: loading,
             _subscriptions: subscriptions,
         }
@@ -549,7 +551,10 @@ fn repository_notes(path: &Path, info: &RepositoryInfo, choices: &Choices<'_>) -
                  where they are: {files}."
             )
         } else {
-            format!("The session does not get these uncommitted changes of {folder}: {files}.")
+            format!(
+                "These changes in {folder} are not committed, so the session starts without them: \
+                 {files}."
+            )
         });
     }
     if choices.copy_files && !info.files_to_copy.is_empty() {
@@ -619,6 +624,9 @@ impl Render for NewSessionModal {
 
         let mut form = v_flex()
             .w_full()
+            .flex_none()
+            .px_3()
+            .pb_2()
             .gap_3()
             .child(self.render_field("Task", &self.task_editor, None, window, cx))
             .child(
@@ -687,6 +695,7 @@ impl Render for NewSessionModal {
             .id("new-session")
             .key_context("FeatherSession")
             .w(rems(WIDTH_REMS))
+            .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
             .on_action(cx.listener(Self::confirm))
@@ -694,7 +703,7 @@ impl Render for NewSessionModal {
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .child(
-                Modal::new("new-session-modal", None)
+                Modal::new("new-session-modal", Some(self.scroll_handle.clone()))
                     .header(
                         ModalHeader::new()
                             .headline("New Session")
@@ -704,7 +713,7 @@ impl Render for NewSessionModal {
                             )
                             .show_dismiss_button(true),
                     )
-                    .section(Section::new().child(form))
+                    .child(form)
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
@@ -713,7 +722,7 @@ impl Render for NewSessionModal {
                                     Button::new(
                                         "cancel-session",
                                         if is_cancelling {
-                                            "Cancelling…"
+                                            "Canceling…"
                                         } else {
                                             "Cancel"
                                         },
@@ -800,7 +809,8 @@ mod tests {
         };
         assert_eq!(
             notes_for(&dirty, &NOTHING_CHOSEN),
-            "The session does not get these uncommitted changes of app: a.txt, b.txt."
+            "These changes in app are not committed, so the session starts without them: a.txt, \
+             b.txt."
         );
         let choices = Choices {
             base: None,

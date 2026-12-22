@@ -587,6 +587,7 @@ impl GitWindow {
                     div()
                         .flex_none()
                         .w(rems(15.))
+                        .max_w(relative(0.3))
                         .h_full()
                         .border_r_1()
                         .border_color(cx.theme().colors().border_variant)
@@ -612,11 +613,13 @@ impl GitWindow {
                                         .color(Color::Muted),
                                 )
                                 .child(
-                                    Label::new(
-                                        "Only matching commits are listed, so the graph has no lines between them.",
-                                    )
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                    div().flex_1().min_w_0().child(
+                                        Label::new(
+                                            "Only matching commits are listed, so the graph has no lines.",
+                                        )
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                    ),
                                 ),
                         )
                     })

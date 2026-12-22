@@ -8877,7 +8877,12 @@ impl Element for EditorElement {
 
                     let right_margin = minimap_width + vertical_scrollbar_width;
 
-                    let extended_right = 2 * em_width + right_margin;
+                    // Feather: some renderers of hunks keep room for their controls.
+                    let hunk_controls_width = {
+                        let renderer = self.editor.read(cx).diff_hunk_renderer.clone();
+                        renderer.map_or(px(0.), |renderer| renderer.controls_width(window, cx))
+                    };
+                    let extended_right = 2 * em_width + right_margin + hunk_controls_width;
                     let editor_width = text_width - gutter_dimensions.margin - extended_right;
                     let editor_margins = EditorMargins {
                         gutter: gutter_dimensions,

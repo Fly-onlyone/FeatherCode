@@ -1157,7 +1157,7 @@ impl Render for DataSourceDialog {
             .elevation_3(cx)
             .w(rems(40.))
             .h(rems(44.))
-            .max_h(vh(0.85, window))
+            .max_h(modal_max_height(window))
             .overflow_hidden()
             .child(
                 div()

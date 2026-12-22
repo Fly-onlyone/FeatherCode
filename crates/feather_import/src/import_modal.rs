@@ -10,8 +10,8 @@ use gpui::{
 use notifications::status_toast::StatusToast;
 use settings::{BaseKeymap, Settings as _};
 use ui::{
-    Checkbox, KeyBinding, ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, Section,
-    ToggleState, prelude::*,
+    Checkbox, KeyBinding, ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, ToggleState,
+    prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
@@ -47,6 +47,7 @@ pub(crate) struct ImportModal {
     importing: bool,
     ide_scroll_handle: ScrollHandle,
     details_scroll_handle: ScrollHandle,
+    body_scroll_handle: ScrollHandle,
     _loading: Task<()>,
 }
 
@@ -97,6 +98,7 @@ impl ImportModal {
             importing: false,
             ide_scroll_handle: ScrollHandle::new(),
             details_scroll_handle: ScrollHandle::new(),
+            body_scroll_handle: ScrollHandle::new(),
             _loading: loading,
         }
     }
@@ -277,7 +279,7 @@ impl ImportModal {
             Err(_) => "unreadable".to_string(),
         };
         let detail = format!(
-            "Keymap: {} · Colour scheme: {}",
+            "Keymap: {} · Color scheme: {}",
             choice(&ide.keymap),
             choice(&ide.color_scheme)
         );
@@ -356,13 +358,11 @@ impl ImportModal {
             Ok(keymap) => {
                 let plan = &keymap.plan;
                 line(
-                    format!(
-                        "Keymap “{}”: {} shortcuts are taken over, {} are removed, \
-                        {} actions have no counterpart.",
-                        plan.keymap_name,
+                    keymap_summary(
+                        &plan.keymap_name,
                         plan.taken_over,
                         plan.removed,
-                        plan.without_counterpart.len()
+                        plan.without_counterpart.len(),
                     ),
                     Color::Default,
                 );
@@ -404,7 +404,7 @@ impl ImportModal {
         }
 
         match &preview.colors {
-            Err(error) => line(format!("Colours: {error}"), Color::Warning),
+            Err(error) => line(format!("Colors: {error}"), Color::Warning),
             Ok(theme) => {
                 let mode = if theme.appearance.is_light() {
                     "light"
@@ -413,16 +413,19 @@ impl ImportModal {
                 };
                 line(
                     format!(
-                        "Colours: the theme “{}” is added and selected for {mode} mode.",
+                        "Colors: the theme “{}” is added and selected for {mode} mode.",
                         theme.name
                     ),
                     Color::Default,
                 );
                 line(
                     format!(
-                        "The scheme stores {} colours and text styles of its own. The rest \
-                        come from {}.",
-                        theme.own_entries, theme.base_name
+                        "The scheme stores {} of its own. The rest comes from {}.",
+                        match theme.own_entries {
+                            1 => "1 color or text style".to_string(),
+                            count => format!("{count} colors and text styles"),
+                        },
+                        theme.base_name
                     ),
                     Color::Muted,
                 );
@@ -430,6 +433,31 @@ impl ImportModal {
         }
         lines
     }
+}
+
+/// One plain sentence for each number that says something.
+fn keymap_summary(
+    name: &str,
+    taken_over: usize,
+    removed: usize,
+    without_counterpart: usize,
+) -> String {
+    let mut summary = match taken_over {
+        0 => format!("Keymap “{name}”: no shortcut is taken over."),
+        1 => format!("Keymap “{name}”: 1 shortcut is taken over."),
+        count => format!("Keymap “{name}”: {count} shortcuts are taken over."),
+    };
+    match removed {
+        0 => {}
+        1 => summary.push_str(" 1 shortcut is removed."),
+        count => summary.push_str(&format!(" {count} shortcuts are removed.")),
+    }
+    match without_counterpart {
+        0 => {}
+        1 => summary.push_str(" 1 action has no counterpart."),
+        count => summary.push_str(&format!(" {count} actions have no counterpart.")),
+    }
+    summary
 }
 
 impl EventEmitter<DismissEvent> for ImportModal {}
@@ -443,7 +471,7 @@ impl Focusable for ImportModal {
 impl ModalView for ImportModal {}
 
 impl Render for ImportModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ides = self.ides.clone().unwrap_or_default();
         let status = if let Some(error) = &self.error {
             Some((error.clone(), Color::Error))
@@ -466,6 +494,7 @@ impl Render for ImportModal {
         let mut ide_list = v_flex()
             .id("jetbrains-import-ides")
             .w_full()
+            .flex_none()
             .gap_0p5()
             .max_h(rems_from_px(160_f32))
             .overflow_y_scroll()
@@ -473,7 +502,14 @@ impl Render for ImportModal {
         for (index, ide) in ides.iter().enumerate() {
             ide_list = ide_list.child(self.render_ide(index, ide, cx));
         }
-        let mut list = v_flex().w_full().gap_0p5().child(ide_list);
+        // In a small window the details shrink, so that everything else stays visible.
+        let mut list = v_flex()
+            .w_full()
+            .min_h_0()
+            .px_3()
+            .pb_2()
+            .gap_0p5()
+            .child(ide_list);
         if !ides.is_empty() {
             let details = self.details(cx);
             list = list
@@ -481,7 +517,7 @@ impl Render for ImportModal {
                 .child(self.render_choice(
                     Row::Colors,
                     ides.len() + 1,
-                    "Import the editor colours",
+                    "Import the editor colors",
                     cx,
                 ))
                 .child(
@@ -506,6 +542,7 @@ impl Render for ImportModal {
             .id("jetbrains-import")
             .key_context("JetbrainsImport")
             .w(rems(WIDTH_REMS))
+            .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
             .track_focus(&self.focus_handle)
@@ -520,41 +557,69 @@ impl Render for ImportModal {
                 focus_handle.focus(window, cx);
             }))
             .child(
-                Modal::new("jetbrains-import-modal", None)
-                    .header(
-                        ModalHeader::new()
-                            .headline("Import JetBrains Settings")
-                            .description(
-                                "Takes over the keymap and the editor colours of an IDE on this \
+                Modal::new(
+                    "jetbrains-import-modal",
+                    Some(self.body_scroll_handle.clone()),
+                )
+                .header(
+                    ModalHeader::new()
+                        .headline("Import JetBrains Settings")
+                        .description(
+                            "Takes over the keymap and the editor colors of an IDE on this \
                                 computer. Nothing changes until you choose Import.",
-                            )
-                            .show_dismiss_button(true),
-                    )
-                    .section(Section::new().child(list))
-                    .footer(
-                        ModalFooter::new().end_slot(
-                            h_flex()
-                                .gap_1()
-                                .child(Button::new("jetbrains-cancel", "Cancel").on_click(
-                                    cx.listener(|this, _, window, cx| {
+                        )
+                        .show_dismiss_button(true),
+                )
+                .child(list)
+                .footer(
+                    ModalFooter::new().end_slot(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("jetbrains-cancel", "Cancel").on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.cancel(&menu::Cancel, window, cx);
-                                    }),
-                                ))
-                                .child(
-                                    Button::new("jetbrains-import-start", "Import")
-                                        .style(ButtonStyle::Filled)
-                                        .loading(self.importing)
-                                        .disabled(!self.can_import())
-                                        .key_binding(KeyBinding::for_action(
-                                            &menu::SecondaryConfirm,
-                                            cx,
-                                        ))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.start_import(&menu::SecondaryConfirm, window, cx);
-                                        })),
-                                ),
-                        ),
+                                    },
+                                )),
+                            )
+                            .child(
+                                Button::new("jetbrains-import-start", "Import")
+                                    .style(ButtonStyle::Filled)
+                                    .loading(self.importing)
+                                    .disabled(!self.can_import())
+                                    .key_binding(KeyBinding::for_action(
+                                        &menu::SecondaryConfirm,
+                                        cx,
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_import(&menu::SecondaryConfirm, window, cx);
+                                    })),
+                            ),
                     ),
+                ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_the_summary_of_a_keymap_counts_in_plain_words() {
+        assert_eq!(
+            keymap_summary("Mine", 2, 0, 0),
+            "Keymap “Mine”: 2 shortcuts are taken over."
+        );
+        assert_eq!(
+            keymap_summary("Mine", 1, 1, 1),
+            "Keymap “Mine”: 1 shortcut is taken over. 1 shortcut is removed. 1 action has no \
+             counterpart."
+        );
+        assert_eq!(
+            keymap_summary("Mine", 0, 2, 3),
+            "Keymap “Mine”: no shortcut is taken over. 2 shortcuts are removed. 3 actions have \
+             no counterpart."
+        );
     }
 }

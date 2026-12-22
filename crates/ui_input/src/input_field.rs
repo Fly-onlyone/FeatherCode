@@ -195,7 +195,14 @@ impl Render for InputField {
                         this.gap_1()
                             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
                     })
-                    .child(self.editor.render(window, cx))
+                    // Feather: a multi-line editor has no width of its own. Without this one it
+                    // broke the line after every character and showed nothing.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.editor.render(window, cx)),
+                    )
                     .when_some(self.masked, |this, is_masked| {
                         this.child(
                             IconButton::new(

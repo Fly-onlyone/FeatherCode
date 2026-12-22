@@ -218,7 +218,7 @@ fn show_notice(
 }
 
 fn cancelled() -> DatabaseError {
-    DatabaseError::new(ErrorKind::Cancelled, "The statement was cancelled.")
+    DatabaseError::new(ErrorKind::Cancelled, "The statement was canceled.")
 }
 
 /// The project window went away while something still ran for it.

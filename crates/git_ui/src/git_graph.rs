@@ -1644,11 +1644,8 @@ impl GitGraph {
     }
 
     fn is_column_visible(&self, col_idx: usize) -> bool {
-        !self
-            .column_visibility
-            .get(col_idx)
-            .copied()
-            .unwrap_or(false)
+        // Feather: a narrow log leaves out columns that the user did not hide.
+        !self.hidden_columns().get(col_idx).copied().unwrap_or(false)
     }
 
     fn is_refs_column_visible(&self) -> bool {
@@ -1675,12 +1672,13 @@ impl GitGraph {
             .column_widths
             .read(cx)
             .preview_fractions(window.rem_size());
-        let fractions = redistribute_hidden_fractions(&raw, Some(&self.column_visibility));
+        let hidden_columns = self.hidden_columns();
+        let fractions = redistribute_hidden_fractions(&raw, Some(&hidden_columns));
 
         // Hidden columns occupy no space in the layout, so report them as zero here even though
         // the shared redistribution helper preserves their stored width for when they return.
         let value = |idx: usize| {
-            if self.column_visibility.get(idx).copied().unwrap_or(false) {
+            if hidden_columns.get(idx).copied().unwrap_or(false) {
                 0.0
             } else {
                 fractions[idx]
@@ -2295,11 +2293,14 @@ impl GitGraph {
                     author_name = data.author_name.clone();
                     author_email =
                         (!data.author_email.is_empty()).then(|| data.author_email.clone());
-                    formatted_time = format_timestamp(
-                        data.commit_timestamp,
-                        GitGraphSettings::get_global(cx).date_style,
-                        cx,
-                    );
+                    // Feather: a narrow log has room for the day only.
+                    formatted_time = self.short_date(data.commit_timestamp).unwrap_or_else(|| {
+                        format_timestamp(
+                            data.commit_timestamp,
+                            GitGraphSettings::get_global(cx).date_style,
+                            cx,
+                        )
+                    });
                 } else {
                     subject = "Loading…".into();
                     author_name = SharedString::default();
@@ -2358,7 +2359,16 @@ impl GitGraph {
                     div()
                         .id(ElementId::NamedInteger("commit-subject".into(), idx as u64))
                         .overflow_hidden()
-                        .child(h_flex().gap_2().overflow_hidden().child(subject_label))
+                        // Feather: a narrow log has the branches here instead of in a column.
+                        .child(match self.render_refs_in_description(idx, cx) {
+                            Some(refs) => h_flex()
+                                .w_full()
+                                .gap_2()
+                                .overflow_hidden()
+                                .child(div().flex_1().min_w_0().child(subject_label))
+                                .child(refs),
+                            None => h_flex().gap_2().overflow_hidden().child(subject_label),
+                        })
                         .into_any_element(),
                     column_label(formatted_time.into()),
                     {
@@ -4586,7 +4596,20 @@ impl GitGraph {
 }
 
 impl Render for GitGraph {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Feather: the width decides which columns fit and where the details go.
+        let graph = cx.entity();
+        container_query(move |size, window, cx| {
+            graph.update(cx, |this, cx| {
+                this.fit_into(size.width, window, cx);
+                this.render_in_width(window, cx).into_any_element()
+            })
+        })
+    }
+}
+
+impl GitGraph {
+    fn render_in_width(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // This happens when we changed branches, we should refresh our search as well
         if let QueryState::Pending(query) = &mut self.search_state.state {
             let query = std::mem::take(query);
@@ -4626,7 +4649,9 @@ impl Render for GitGraph {
             let header_resize_info =
                 HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
 
-            let column_filter = self.column_visibility.clone();
+            let hidden_columns = self.hidden_columns();
+            let column_filter = hidden_columns.clone();
+            let has_details_below = self.feather.has_details_below();
 
             // The refs and graph columns only exist in the non-path-history layout and are
             // rendered outside the table, in sync with its scroll position.
@@ -4663,10 +4688,14 @@ impl Render for GitGraph {
 
             h_flex()
                 .size_full()
+                // Feather: a narrow log has the details below the commits.
+                .when(has_details_below, |this| this.flex_col())
                 .child(
                     v_flex()
+                        .debug_selector(|| "git-graph-commits".into())
                         .flex_1()
                         .min_w_0()
+                        .min_h_0()
                         .size_full()
                         .flex()
                         .flex_col()
@@ -4907,12 +4936,12 @@ impl Render for GitGraph {
                                     )
                                     .child(render_redistributable_columns_resize_handles(
                                         &self.column_widths,
-                                        Some(&self.column_visibility),
+                                        Some(&hidden_columns),
                                         window,
                                         cx,
                                     )),
                                 self.column_widths.clone(),
-                                Some(self.column_visibility.clone()),
+                                Some(hidden_columns),
                             )
                         }),
                 )
@@ -4924,7 +4953,10 @@ impl Render for GitGraph {
                 // Registering a drop target ends the drag here; the ratio was
                 // already applied while dragging.
                 .on_drop::<DraggedSplitHandle>(|_, _, _| {})
-                .when(self.selected_entry_idx.is_some(), |this| {
+                .when(has_details_below, |this| {
+                    this.child(self.render_details_below(window, cx))
+                })
+                .when(self.selected_entry_idx.is_some() && !has_details_below, |this| {
                     this.child(self.render_commit_view_resize_handle(window, cx))
                         .child(self.render_commit_detail_panel(window, cx))
                 })

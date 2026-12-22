@@ -193,7 +193,7 @@ pub async fn rename_scratch(fs: &Arc<dyn Fs>, path: &Path, target: &Path) -> Res
         path.to_string_lossy().to_lowercase() == target.to_string_lossy().to_lowercase();
     if !only_case && fs.metadata(target).await?.is_some() {
         bail!(
-            "A scratch file named `{}` already exists",
+            "A scratch file named “{}” already exists",
             target.file_name().unwrap_or_default().to_string_lossy()
         );
     }

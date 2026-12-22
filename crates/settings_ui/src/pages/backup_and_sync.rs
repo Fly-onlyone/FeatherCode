@@ -69,7 +69,7 @@ pub(crate) fn backup_and_sync_page() -> SettingsPage {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Path of the Archive",
+            title: "Archive Path",
             description: "The full path of the archive, for example in a folder that a cloud service keeps on all your computers. Use the same archive on each of them.",
             field: Box::new(SettingField {
                 organization_override: None,

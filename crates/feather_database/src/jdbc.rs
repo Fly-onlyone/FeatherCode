@@ -370,7 +370,7 @@ fn parse_host(text: &str) -> Result<HostAddress, UnsupportedUrl> {
         Some(rest) => {
             let (host, port) = rest
                 .split_once(']')
-                .ok_or_else(|| UnsupportedUrl("The IPv6 address in the URL has no `]`.".into()))?;
+                .ok_or_else(|| UnsupportedUrl("The IPv6 address in the URL has no “]”.".into()))?;
             (host, port.strip_prefix(':'))
         }
         None => match text.split_once(':') {

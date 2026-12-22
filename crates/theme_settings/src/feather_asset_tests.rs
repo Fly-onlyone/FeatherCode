@@ -10,18 +10,15 @@ use crate::feather_accent::{contrast, over};
 use crate::{deserialize_user_theme, refine_theme_family};
 
 /// (theme, check, why it may fail it)
-const EXCEPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "Material Oceanic",
-        "line numbers",
-        "the colors of the source, which Feather has shown since its first build",
-    ),
-    (
-        "Material Oceanic Contrast",
-        "line numbers",
-        "the colors of the source, which Feather has shown since its first build",
-    ),
-];
+const EXCEPTIONS: &[(&str, &str, &str)] = &[(
+    "Material Oceanic",
+    "line numbers",
+    "the colors of the source, which Feather has shown since its first build",
+)];
+
+/// The default of `indent_guides.background_opacity`, and how many accents it is used with.
+const INDENT_OPACITY: f32 = 0.1;
+const INDENT_LEVELS: usize = 6;
 
 fn assets() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
@@ -121,6 +118,44 @@ fn every_bundled_theme_can_be_read() -> Result<()> {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn a_contrast_theme_shows_line_numbers_and_indentation() -> Result<()> {
+    let themes = bundled_material_themes()?
+        .into_iter()
+        .filter(|theme| theme.name.ends_with(" Contrast"))
+        .collect::<Vec<_>>();
+    assert!(themes.len() >= 10, "only {} themes", themes.len());
+    for theme in themes {
+        let colors = theme.colors();
+        let editor = colors.editor_background;
+        for background in [editor, colors.editor_gutter_background] {
+            assert!(
+                contrast(over(colors.editor_line_number, background), background) >= 3.0,
+                "{}: line numbers",
+                theme.name
+            );
+        }
+
+        let levels = theme
+            .accents()
+            .0
+            .iter()
+            .take(INDENT_LEVELS)
+            .map(|accent| over(accent.opacity(INDENT_OPACITY), editor))
+            .collect::<Vec<_>>();
+        assert_eq!(levels.len(), INDENT_LEVELS, "{}", theme.name);
+        // The first level comes after the last one.
+        for (level, next) in levels.iter().zip(levels.iter().cycle().skip(1)) {
+            assert!(
+                distance(*level, *next) >= 9.0,
+                "{}: two levels of indentation look alike",
+                theme.name
+            );
+        }
+    }
     Ok(())
 }
 

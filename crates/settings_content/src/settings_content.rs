@@ -738,7 +738,8 @@ pub enum BaseKeymapContent {
 
 impl strum::VariantNames for BaseKeymapContent {
     const VARIANTS: &'static [&'static str] = &[
-        "Zed",
+        // Feather: what is shown for the value `Zed`.
+        "Default",
         "VSCode",
         "JetBrains",
         "Sublime Text",

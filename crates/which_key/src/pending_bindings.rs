@@ -426,7 +426,7 @@ mod tests {
             #[cfg(target_os = "windows")]
             assert_eq!(
                 text_for_keybinding_keystrokes(&row.keystrokes, cx),
-                "Ctrl-Shift-4"
+                "Ctrl+Shift+4"
             );
         }
     }

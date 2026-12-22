@@ -796,7 +796,7 @@ impl<'a> CargoLaunch<'a> {
                 }
             }
             command => {
-                bail!("Feather can debug `cargo run` and `cargo test`, not `cargo {command}`.")
+                bail!("Feather can debug “cargo run” and “cargo test”, not “cargo {command}”.")
             }
         }
         let mut environment = command.environment.clone();

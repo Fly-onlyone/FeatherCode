@@ -62,7 +62,7 @@ pub(crate) fn parse_keymap(text: String) -> Result<KeymapXml> {
                 shortcut
                     .attribute(attribute)
                     .map(str::to_string)
-                    .with_context(|| format!("a shortcut of `{id}` has no `{attribute}`"))
+                    .with_context(|| format!("a shortcut of “{id}” has no “{attribute}”"))
             };
             match shortcut.tag_name().name() {
                 "keyboard-shortcut" => shortcuts.push(Shortcut::Keys {

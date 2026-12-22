@@ -1,6 +1,6 @@
 //! Several selected commits and the actions of the log window, on top of the upstream graph.
 
-use super::{ChangedFileEntry, GitGraph, ScrollStrategy};
+use super::{ChangedFileEntry, GitGraph, REFS_COLUMN_INDEX, ScrollStrategy};
 use crate::{
     commit_context_menu::{git_context_menu_tasks, git_task_context},
     create_tag_at_commit,
@@ -17,11 +17,12 @@ use git::{
 };
 use gpui::{
     Action as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, Modifiers,
-    SharedString, Task, UniformListScrollHandle, Window, actions, point, px, uniform_list,
+    Pixels, SharedString, Task, UniformListScrollHandle, Window, actions, point, px, uniform_list,
 };
 use project::git_store::{Repository, RepositoryId};
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
-use ui::{ContextMenu, WithScrollbar as _, prelude::*};
+use time::{OffsetDateTime, UtcOffset};
+use ui::{ContextMenu, WithScrollbar as _, prelude::*, table_row::TableRow};
 
 actions!(
     git_graph,
@@ -63,6 +64,53 @@ actions!(
 
 const MOST_COMMITS_WITH_FILES: usize = 200;
 
+/// Below this width the details go under the commits, and the first column is left out.
+const WIDE_LOG_REMS: f32 = 50.;
+const REFS_COLUMN_MIN_REMS: f32 = 42.;
+const AUTHOR_COLUMN_MIN_REMS: f32 = 34.;
+const LONG_DATE_MIN_REMS: f32 = 28.;
+/// The details beside the commits are never narrower.
+const DETAILS_MIN_WIDTH: Pixels = px(300.);
+
+/// What the log shows in the width that it has. The default is a log with room for everything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LogLayout {
+    has_details_below: bool,
+    hides_commit: bool,
+    has_refs_in_description: bool,
+    hides_author: bool,
+    has_short_date: bool,
+}
+
+impl LogLayout {
+    /// `details` is the share of the width that the user gave to the details, or `None` when they
+    /// are closed.
+    fn new(width: Pixels, details: Option<f32>, rem_size: Pixels) -> Self {
+        let has_details_below = details.is_some() && width < rem_size * WIDE_LOG_REMS;
+        let commits_width = match details {
+            Some(share) if !has_details_below => width - (width * share).max(DETAILS_MIN_WIDTH),
+            _ => width,
+        };
+        Self {
+            has_details_below,
+            hides_commit: commits_width < rem_size * WIDE_LOG_REMS,
+            has_refs_in_description: commits_width < rem_size * REFS_COLUMN_MIN_REMS,
+            hides_author: commits_width < rem_size * AUTHOR_COLUMN_MIN_REMS,
+            has_short_date: commits_width < rem_size * LONG_DATE_MIN_REMS,
+        }
+    }
+}
+
+/// The day of a commit of this year, the month of an older one.
+fn short_date(date: OffsetDateTime, now: OffsetDateTime) -> String {
+    let month = date.month().to_string().chars().take(3).collect::<String>();
+    if date.year() == now.year() {
+        format!("{} {month}", date.day())
+    } else {
+        format!("{month} {}", date.year())
+    }
+}
+
 /// What Feather adds to the state of the graph.
 #[derive(Default)]
 pub(super) struct FeatherGraph {
@@ -75,6 +123,7 @@ pub(super) struct FeatherGraph {
     files: SelectionFiles,
     files_scroll_handle: UniformListScrollHandle,
     load_files: Option<Task<()>>,
+    layout: LogLayout,
 }
 
 #[derive(Default)]
@@ -120,6 +169,10 @@ impl SelectionFile {
 impl FeatherGraph {
     pub(super) fn is_in_tool_window(&self) -> bool {
         self.is_in_tool_window
+    }
+
+    pub(super) fn has_details_below(&self) -> bool {
+        self.layout.has_details_below
     }
 
     pub(super) fn is_selected(&self, row: usize) -> bool {
@@ -793,6 +846,132 @@ impl GitGraph {
             .collect()
     }
 
+    /// Decides what the log shows in this width.
+    pub(super) fn fit_into(&mut self, width: Pixels, window: &Window, cx: &App) {
+        let details = self
+            .selected_entry_idx
+            .is_some()
+            .then(|| self.commit_details_split_state.read(cx).right_ratio());
+        self.feather.layout = LogLayout::new(width, details, window.rem_size());
+    }
+
+    /// The columns that are not shown: those that the user hid, and those without room.
+    pub(super) fn hidden_columns(&self) -> TableRow<bool> {
+        let mut hidden = self.column_visibility.clone();
+        let description = self.table_column_offset();
+        // Without the description nothing else could take the room.
+        if hidden.get(description).copied().unwrap_or(true) {
+            return hidden;
+        }
+        let layout = self.feather.layout;
+        for (column, is_left_out) in [
+            (
+                REFS_COLUMN_INDEX,
+                layout.has_refs_in_description && !self.is_path_history(),
+            ),
+            (description + 2, layout.hides_author),
+            (description + 3, layout.hides_commit),
+        ] {
+            if is_left_out && let Some(is_hidden) = hidden.as_mut_slice().get_mut(column) {
+                *is_hidden = true;
+            }
+        }
+        hidden
+    }
+
+    /// `None` when there is room for the date in the form that the settings ask for.
+    pub(super) fn short_date(&self, timestamp: i64) -> Option<String> {
+        if !self.feather.layout.has_short_date {
+            return None;
+        }
+        let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+        let date = OffsetDateTime::from_unix_timestamp(timestamp).ok()?;
+        Some(short_date(
+            date.to_offset(offset),
+            OffsetDateTime::now_utc().to_offset(offset),
+        ))
+    }
+
+    /// The branches and tags of a commit, when they have no column of their own.
+    pub(super) fn render_refs_in_description(
+        &self,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let is_hidden_by_user = self
+            .column_visibility
+            .get(REFS_COLUMN_INDEX)
+            .copied()
+            .unwrap_or(false);
+        if !self.feather.layout.has_refs_in_description
+            || self.is_path_history()
+            || is_hidden_by_user
+        {
+            return None;
+        }
+        let commit = self.graph_data.commits.get(row)?;
+        let mut names = commit.data.ref_names.clone();
+        let head_branch = self.get_repository(cx).and_then(|repository| {
+            let repository = repository.read(cx);
+            Some(SharedString::from(
+                repository.branch.as_ref()?.name().to_string(),
+            ))
+        });
+        Self::prioritize_head_ref(&mut names, &head_branch);
+        let first = names.first()?.clone();
+        let accent_color = cx
+            .theme()
+            .accents()
+            .color_for_index(commit.color_idx as u32);
+        let background = cx.theme().colors().editor_background;
+        let is_head = Self::is_head_ref(&first, &head_branch);
+        let others = names.split_off(1);
+        Some(
+            h_flex()
+                .flex_none()
+                .max_w(relative(0.5))
+                .gap_1()
+                .overflow_hidden()
+                .child(div().min_w_0().child(self.render_ref_chip(
+                    first,
+                    accent_color,
+                    is_head,
+                    row,
+                    background,
+                    cx,
+                )))
+                .when(!others.is_empty(), |this| {
+                    this.child(self.render_ref_count_chip(others, accent_color, row, cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The details under the commits. They scroll as a whole, because a tool window at the bottom
+    /// is rarely tall enough for them.
+    pub(super) fn render_details_below(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("commit-details-below")
+            .debug_selector(|| "commit-details-below".into())
+            .flex_none()
+            .w_full()
+            .h(relative(0.55))
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .min_h(rems(26.))
+                    .child(self.render_commit_detail_panel(window, cx)),
+            )
+    }
+
     /// The details of several selected commits. `None` when at most one is selected.
     pub(super) fn render_selection_panel(
         &self,
@@ -982,5 +1161,72 @@ where
         actions.update(cx, |actions, cx| {
             run(actions, repository.clone(), window, cx);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::Month;
+
+    #[test]
+    fn test_a_narrow_log_leaves_out_one_column_after_the_other() {
+        let rem_size = px(16.);
+        let layout = |width: f32| LogLayout::new(px(width), None, rem_size);
+        assert_eq!(layout(1200.), LogLayout::default());
+
+        let without_commit = LogLayout {
+            hides_commit: true,
+            ..LogLayout::default()
+        };
+        assert_eq!(layout(700.), without_commit);
+        let without_refs = LogLayout {
+            has_refs_in_description: true,
+            ..without_commit
+        };
+        assert_eq!(layout(600.), without_refs);
+        let without_author = LogLayout {
+            hides_author: true,
+            ..without_refs
+        };
+        assert_eq!(layout(500.), without_author);
+        assert_eq!(
+            layout(350.),
+            LogLayout {
+                has_short_date: true,
+                ..without_author
+            }
+        );
+    }
+
+    #[test]
+    fn test_details_take_no_width_from_a_narrow_log() {
+        let rem_size = px(16.);
+        let narrow = LogLayout::new(px(600.), Some(0.5), rem_size);
+        assert!(narrow.has_details_below);
+        assert!(!narrow.hides_author);
+
+        let wide = LogLayout::new(px(1000.), Some(0.), rem_size);
+        assert!(!wide.has_details_below);
+        // The commits have 700 pixels beside the details.
+        assert!(wide.hides_commit);
+        assert!(!wide.has_refs_in_description);
+        assert_eq!(
+            LogLayout::new(px(1200.), Some(0.), rem_size),
+            LogLayout::default()
+        );
+    }
+
+    #[test]
+    fn test_short_dates() {
+        let date = |year, month, day| {
+            time::Date::from_calendar_date(year, month, day)
+                .expect("the date exists")
+                .midnight()
+                .assume_utc()
+        };
+        let now = date(2026, Month::December, 23);
+        assert_eq!(short_date(date(2026, Month::January, 4), now), "4 Jan");
+        assert_eq!(short_date(date(2025, Month::May, 31), now), "May 2025");
     }
 }

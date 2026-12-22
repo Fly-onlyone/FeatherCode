@@ -1766,7 +1766,7 @@ fn keymap_page() -> SettingsPage {
             SettingsPageItem::ActionLink(ActionLink {
                 title: "Import JetBrains Settings".into(),
                 description: Some(
-                    "Take over the keymap and editor colours of a JetBrains IDE.".into(),
+                    "Take over the keymap and editor colors of a JetBrains IDE.".into(),
                 ),
                 button_text: "Import".into(),
                 on_click: Arc::new(|settings_window, window, cx| {
@@ -9487,7 +9487,7 @@ fn version_control_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::ActionLink(ActionLink {
-                title: "Delete the History of the Project".into(),
+                title: "Delete Project History".into(),
                 description: Some(
                     "Delete all versions and labels of the files of the open project.".into(),
                 ),

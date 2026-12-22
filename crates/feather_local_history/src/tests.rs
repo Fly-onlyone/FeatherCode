@@ -7,7 +7,7 @@ use editor::Editor;
 use fs::{FakeFs, Fs as _, MTime};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
 use git::repository::repo_path;
-use gpui::{Entity, TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{Entity, TestAppContext, UpdateGlobal as _, VisualTestContext, px, size};
 use language::Buffer;
 use project::{Project, ProjectPath, trusted_worktrees};
 use serde_json::json;
@@ -722,6 +722,24 @@ async fn test_a_hunk_is_reverted_from_the_view(cx: &mut TestAppContext) {
     let editor = view.read_with(cx, |view, cx| {
         view.diff_editor().unwrap().read(cx).rhs_editor().clone()
     });
+
+    for (width, is_wide) in [(560., false), (1400., true)] {
+        cx.simulate_resize(size(px(width), px(700.)));
+        cx.run_until_parked();
+        let revisions = cx
+            .debug_bounds("local-history-revisions")
+            .expect("the versions are drawn");
+        let diff = cx
+            .debug_bounds("local-history-diff")
+            .expect("the difference is drawn");
+        if is_wide {
+            assert!(revisions.right() <= diff.left());
+        } else {
+            assert!(revisions.bottom() <= diff.top());
+            assert_eq!(revisions.size.width, diff.size.width);
+        }
+    }
+
     let hunks = editor.update(cx, |editor, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         snapshot.diff_hunks().collect::<Vec<_>>()

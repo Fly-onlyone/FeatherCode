@@ -4712,7 +4712,21 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                placeholder
+                                // Feather: say how to open a file, only in the editor area.
+                                let is_in_editor_area =
+                                    self.workspace.upgrade().is_some_and(|workspace| {
+                                        workspace.read(cx).panes().contains(&cx.entity())
+                                    });
+                                let hints = (has_worktrees && is_in_editor_area)
+                                    .then(|| {
+                                        crate::feather_empty_pane::render_hints(
+                                            &self.focus_handle,
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .flatten();
+                                placeholder.children(hints)
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

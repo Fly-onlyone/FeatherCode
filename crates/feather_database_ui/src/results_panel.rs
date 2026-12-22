@@ -682,7 +682,7 @@ impl ResultsPanel {
                     ),
                     Err(error) if error.kind == ErrorKind::Cancelled => (
                         Severity::Info,
-                        format!("The export of {label} was cancelled. No file was written.").into(),
+                        format!("The export of {label} was canceled. No file was written.").into(),
                     ),
                     Err(error) => (
                         Severity::Error,

@@ -253,9 +253,9 @@ mod tests {
         }
 
         let expected_display_text = if cfg!(target_os = "windows") {
-            "Ctrl-Shift-2"
+            "Ctrl+Shift+2"
         } else if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            "Ctrl-@"
+            "Ctrl+@"
         } else {
             "Control-@"
         };

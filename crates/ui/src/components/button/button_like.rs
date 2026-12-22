@@ -609,7 +609,7 @@ impl ButtonLike {
 
     /// Sets the keyboard shortcut announced by assistive technology for this
     /// button. Use a human-friendly display string (the accelerator shown to
-    /// sighted users), e.g. `"Ctrl-S"` - see
+    /// sighted users), e.g. `"Ctrl+S"` - see
     /// [`KeyBinding::keyboard_shortcut_text`](crate::KeyBinding::keyboard_shortcut_text).
     /// [`Button`](crate::Button) sets this automatically from its displayed
     /// keybinding.

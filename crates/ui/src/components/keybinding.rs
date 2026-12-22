@@ -218,8 +218,8 @@ impl KeyBinding {
     }
 
     /// Resolves this keybinding to a human-readable shortcut string in the same
-    /// platform format shown to sighted users (e.g. `"Ctrl-S"`, `"Command-S"`,
-    /// or `"Ctrl-K Ctrl-S"` for a chord), matching the visible accelerator. This
+    /// platform format shown to sighted users (e.g. `"Ctrl+S"`, `"Command-S"`,
+    /// or `"Ctrl+K Ctrl+S"` for a chord), matching the visible accelerator. This
     /// is the format AccessKit's `keyboard_shortcut` property expects. Returns
     /// `None` when there is no binding.
     pub fn keyboard_shortcut_text(&self, window: &Window, cx: &App) -> Option<SharedString> {
@@ -708,7 +708,12 @@ fn keystroke_text(
     vim_mode: bool,
 ) -> String {
     let mut text = String::new();
-    let delimiter = '-';
+    // Feather: Windows and Linux write "Ctrl+S". The Vim notation is the same everywhere.
+    let delimiter = match platform_style {
+        PlatformStyle::Mac => '-',
+        PlatformStyle::Linux | PlatformStyle::Windows if vim_mode => '-',
+        PlatformStyle::Linux | PlatformStyle::Windows => '+',
+    };
 
     if modifiers.function {
         match vim_mode {
@@ -895,7 +900,7 @@ mod tests {
                 PlatformStyle::Linux,
                 false
             ),
-            "Super-C".to_string()
+            "Super+C".to_string()
         );
         assert_eq!(
             keystroke_text(
@@ -904,7 +909,7 @@ mod tests {
                 PlatformStyle::Windows,
                 false
             ),
-            "Win-C".to_string()
+            "Win+C".to_string()
         );
 
         let keystroke = Keystroke::parse("ctrl-alt-delete").unwrap();
@@ -924,7 +929,7 @@ mod tests {
                 PlatformStyle::Linux,
                 false
             ),
-            "Ctrl-Alt-Delete".to_string()
+            "Ctrl+Alt+Delete".to_string()
         );
         assert_eq!(
             keystroke_text(
@@ -933,7 +938,7 @@ mod tests {
                 PlatformStyle::Windows,
                 false
             ),
-            "Ctrl-Alt-Delete".to_string()
+            "Ctrl+Alt+Delete".to_string()
         );
 
         let keystroke = Keystroke::parse("shift-pageup").unwrap();
@@ -953,7 +958,7 @@ mod tests {
                 PlatformStyle::Linux,
                 false,
             ),
-            "Shift-PageUp".to_string()
+            "Shift+PageUp".to_string()
         );
         assert_eq!(
             keystroke_text(
@@ -962,7 +967,20 @@ mod tests {
                 PlatformStyle::Windows,
                 false
             ),
-            "Shift-PageUp".to_string()
+            "Shift+PageUp".to_string()
         );
+
+        let keystroke = Keystroke::parse("ctrl-shift-enter").unwrap();
+        for (vim_mode, expected) in [(false, "Ctrl+Shift+Enter"), (true, "ctrl-shift-enter")] {
+            assert_eq!(
+                keystroke_text(
+                    &keystroke.modifiers,
+                    &keystroke.key,
+                    PlatformStyle::Windows,
+                    vim_mode
+                ),
+                expected
+            );
+        }
     }
 }

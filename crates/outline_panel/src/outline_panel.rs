@@ -1071,7 +1071,7 @@ impl OutlinePanel {
         cx.new(|cx| {
             let filter_editor = cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text("Search buffer symbols…", window, cx);
+                editor.set_placeholder_text("Search symbols in this file…", window, cx);
                 editor
             });
             let filter_update_subscription = cx.subscribe_in(

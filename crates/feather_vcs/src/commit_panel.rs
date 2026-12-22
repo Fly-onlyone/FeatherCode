@@ -1905,9 +1905,14 @@ impl CommitPanel {
                 .into_any_element(),
             None => div().w(rems_from_px(20_f32)).into_any_element(),
         };
-        let checkbox = self.tick_of(row, cx).map(|state| {
+        // An empty changelist keeps a box, so that its name is in line with the others.
+        let is_empty_list = matches!(row, Row::List(_)) && self.files_of_group(row, cx).is_empty();
+        let state = self
+            .tick_of(row, cx)
+            .or_else(|| is_empty_list.then_some(ToggleState::Unselected));
+        let checkbox = state.map(|state| {
             Checkbox::new(("commit-row-checkbox", index), state)
-                .disabled(self.is_tick_fixed(row, cx))
+                .disabled(is_empty_list || self.is_tick_fixed(row, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_row(index, cx);

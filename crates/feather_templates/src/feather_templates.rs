@@ -140,7 +140,7 @@ async fn load_template(
     store::combine(&user, &project)
         .into_iter()
         .find(|template| template.key.id() == key.id())
-        .with_context(|| format!("The template `{}` no longer exists", key.file_name()))
+        .with_context(|| format!("The template “{}” no longer exists", key.file_name()))
 }
 
 /// Asks for the name and the template's own variables, then creates and opens the file.
@@ -705,7 +705,7 @@ fn ask_to_delete(
         .any(|(_, is_dirty)| *is_dirty);
     let answer = window.prompt(
         PromptLevel::Warning,
-        &format!("Move `{}` to the recycle bin?", scratch.file_name),
+        &format!("Move “{}” to the recycle bin?", scratch.file_name),
         unsaved.then_some("Its unsaved changes are lost."),
         &["Move to Recycle Bin", "Cancel"],
         cx,

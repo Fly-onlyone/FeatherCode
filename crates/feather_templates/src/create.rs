@@ -53,7 +53,7 @@ pub fn check_file_component(component: &str) -> Result<(), String> {
         return Err("A part of the name is empty".to_string());
     }
     if component == "." || component == ".." {
-        return Err(format!("`{component}` cannot be used in a name"));
+        return Err(format!("“{component}” cannot be used in a name"));
     }
     if let Some(character) = component.chars().find(|character| {
         character.is_control()
@@ -63,7 +63,7 @@ pub fn check_file_component(component: &str) -> Result<(), String> {
             )
     }) {
         return Err(format!(
-            "`{}` cannot be used in a file name",
+            "“{}” cannot be used in a file name",
             character.escape_debug()
         ));
     }
@@ -93,7 +93,7 @@ pub fn check_file_component(component: &str) -> Result<(), String> {
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
         )
     {
-        return Err(format!("`{stem}` is a name that Windows reserves"));
+        return Err(format!("“{stem}” is a name that Windows reserves"));
     }
     Ok(())
 }
@@ -234,16 +234,16 @@ impl ParsedTemplate {
         let text = template
             .text
             .as_ref()
-            .map_err(|problem| anyhow!("The template `{}` {problem}", template.key.file_name()))?;
+            .map_err(|problem| anyhow!("The template “{}” {problem}", template.key.file_name()))?;
         if template.has_more_files {
             bail!(
-                "The template `{}` creates several files, which Feather cannot do",
+                "The template “{}” creates several files, which Feather cannot do",
                 template.key.name
             );
         }
         let parse = |source: &str, what: &str| {
             template_language::parse(source)
-                .map_err(|error| anyhow!("{what} `{}`, {error}", template.key.file_name()))
+                .map_err(|error| anyhow!("{what} “{}”, {error}", template.key.file_name()))
         };
         Ok(Self {
             text: parse(text, "Template")?,
@@ -298,7 +298,7 @@ impl ParsedTemplate {
             let directory = directory_of(&target.directories)?;
             let rendered = file_name.render(&variables(&target, &directory)).text;
             let renamed = target_name(rendered.trim(), &self.extension)
-                .map_err(|error| anyhow!("The template's file name gives `{rendered}`. {error}"))?;
+                .map_err(|error| anyhow!("The template's file name gives “{rendered}”. {error}"))?;
             target.directories.extend(renamed.directories);
             target.file_name = renamed.file_name;
         }
@@ -426,17 +426,17 @@ pub fn create_from_template(
 
         let shown = prepared.path.as_unix_str().to_string();
         if fs.metadata(&abs_path).await?.is_some() {
-            bail!("`{shown}` already exists");
+            bail!("“{shown}” already exists");
         }
         if let Some(parent) = abs_path.parent() {
             fs.create_dir(parent)
                 .await
-                .with_context(|| format!("Failed to create the folder of `{shown}`"))?;
+                .with_context(|| format!("Failed to create the folder of “{shown}”"))?;
         }
         // Takes the name first, so that nothing that appears in the meantime is overwritten.
         fs.create_file(&abs_path, CreateOptions::default())
             .await
-            .with_context(|| format!("Failed to create `{shown}`"))?;
+            .with_context(|| format!("Failed to create “{shown}”"))?;
         let written = worktree
             .update(cx, |worktree, cx| {
                 worktree.create_entry(prepared.path.clone(), false, Some(content.into_bytes()), cx)
@@ -448,7 +448,7 @@ pub fn create_from_template(
                 fs.remove_file(&abs_path, RemoveOptions::default())
                     .await
                     .log_err();
-                return Err(error.context(format!("Failed to write `{shown}`")));
+                return Err(error.context(format!("Failed to write “{shown}”")));
             }
         };
         Ok(CreatedFile {
@@ -617,13 +617,13 @@ mod tests {
         let error = ParsedTemplate::new(&broken).expect_err("refused");
         assert_eq!(
             error.to_string(),
-            "Template `Broken.rs`, line 2: `#foreach` is not supported"
+            "Template “Broken.rs”, line 2: “#foreach” is not supported"
         );
 
         let mut unreadable = template("Binary.rs", "", None);
         unreadable.text = Err("is not UTF-8 text".to_string());
         let error = ParsedTemplate::new(&unreadable).expect_err("refused");
-        assert!(error.to_string().contains("Binary.rs` is not UTF-8"));
+        assert!(error.to_string().contains("Binary.rs” is not UTF-8"));
 
         let mut several = template("Several.rs", "", None);
         several.has_more_files = true;

@@ -92,7 +92,7 @@ impl Clock {
 
     pub fn describe(&self, reason: StopReason) -> String {
         match reason {
-            StopReason::Cancelled => "The script was cancelled".to_string(),
+            StopReason::Cancelled => "The script was canceled".to_string(),
             StopReason::RanTooLong => format!(
                 "The script ran longer than {} and was stopped",
                 describe_duration(self.running_limit)

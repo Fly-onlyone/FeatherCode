@@ -273,7 +273,7 @@ impl IdeaDocument {
                 !node
                     .children()
                     .any(|child| child.is_text() && !is_blank(child.text().unwrap_or(""))),
-                "cannot add an element to `{}`, which holds text",
+                "cannot add an element to “{}”, which holds text",
                 node.tag_name().name()
             );
             let count = element_children(node).count();
@@ -378,7 +378,7 @@ impl IdeaDocument {
             let name = node.tag_name().name();
             ensure!(
                 element_children(node).next().is_none(),
-                "cannot set the text of `{name}`, which holds elements"
+                "cannot set the text of “{name}”, which holds elements"
             );
             if element_text(node) == text {
                 return Ok(());
@@ -400,7 +400,7 @@ impl IdeaDocument {
                     !node
                         .children()
                         .any(|child| child.is_comment() || child.is_pi()),
-                    "cannot set the text of `{name}` without losing the comment inside it"
+                    "cannot set the text of “{name}” without losing the comment inside it"
                 );
                 let inner = tag.end..end_tag_start(&self.text, &range)?;
                 let current = slice(&self.text, inner.clone())?.trim();
@@ -629,7 +629,7 @@ fn ensure_single_component(root: Node, name: &str) -> Result<()> {
         .count();
     ensure!(
         count <= 1,
-        "the file has {count} components named `{name}`; remove all but one before changing it"
+        "the file has {count} components named “{name}”; remove all but one before changing it"
     );
     Ok(())
 }

@@ -70,7 +70,7 @@ impl GrpcStatus {
     fn describe(&self) -> (&'static str, &'static str) {
         match self.code {
             0 => ("OK", "The call succeeded."),
-            1 => ("CANCELLED", "The call was cancelled."),
+            1 => ("CANCELLED", "The call was canceled."),
             2 => ("UNKNOWN", "The server failed without a known reason."),
             3 => ("INVALID_ARGUMENT", "The server doesn't accept the message."),
             4 => ("DEADLINE_EXCEEDED", "The call took too long."),
@@ -1103,7 +1103,7 @@ async fn converse(
                 after,
             },
             _ => {
-                HttpError::Request("The call was cancelled before the server answered.".to_string())
+                HttpError::Request("The call was canceled before the server answered.".to_string())
             }
         });
     };
