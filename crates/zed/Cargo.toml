@@ -2,7 +2,7 @@
 description = "The fast, collaborative code editor."
 edition.workspace = true
 name = "zed"
-version = "0.1.0-pre.1"
+version = "0.1.0-pre.2"
 publish.workspace = true
 license = "GPL-3.0-or-later"
 default-run = "feathercode"
