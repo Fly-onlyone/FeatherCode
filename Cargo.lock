@@ -6396,6 +6396,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_sync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "async_zip",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "log",
+ "migrator",
+ "paths",
+ "pretty_assertions",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "sysinfo 0.39.6",
+ "util",
+ "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_tray"
 version = "0.1.0"
 dependencies = [
@@ -17244,6 +17270,7 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
+ "feather_sync",
  "feature_flags",
  "fs",
  "futures 0.3.34",
@@ -17276,6 +17303,8 @@ dependencies = [
  "telemetry",
  "theme",
  "theme_settings",
+ "time",
+ "time_format",
  "ui",
  "ui_input",
  "url",
@@ -23338,6 +23367,7 @@ dependencies = [
  "feather_material",
  "feather_search",
  "feather_shell",
+ "feather_sync",
  "feature_flags",
  "feedback",
  "file_finder",

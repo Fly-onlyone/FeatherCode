@@ -1816,6 +1816,32 @@
     // speed.
     "include_agent_processes": false,
   },
+  // Backup and Sync keeps the settings of several computers the same through
+  // one archive file, for example in a folder that a cloud service keeps on all
+  // of them. For each category the newest change wins. Passwords, API keys,
+  // connections, project files and paths of this computer are never written to
+  // the archive.
+  "backup_and_sync": {
+    // Whether to sync with the archive.
+    "enabled": false,
+    // The full path of the archive.
+    "path": null,
+    // Which settings are synced.
+    "categories": {
+      // Themes, fonts, window layout, tabs and panels.
+      "ui": true,
+      // The keymap, the base keymap, and Vim and Helix mode.
+      "keymap": true,
+      // Indentation, formatting, completion, language settings and snippets.
+      "code_editing": true,
+      // Terminal, version control, debugger, AI and task settings.
+      "tools": true,
+      // Which extensions are installed and updated automatically.
+      "extensions": true,
+      // Start, saving, updates, windows, and which files are scanned.
+      "system": true,
+    },
+  },
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:

@@ -489,6 +489,9 @@ pub struct SettingsContent {
     /// of Feather while none of its windows is active (Windows only).
     pub efficiency_mode: Option<EfficiencyModeSettingsContent>,
 
+    /// Keeps the settings of several computers the same through one archive file.
+    pub backup_and_sync: Option<BackupAndSyncSettingsContent>,
+
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
 
@@ -584,8 +587,8 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
-        title_bar, vim_mode, calls, efficiency_mode, which_key, vim, modeline_lines, feature_flags,
-        instrumentation,
+        title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, which_key, vim,
+        modeline_lines, feature_flags, instrumentation,
     },
     // A malformed permission policy must not be dropped in favor of default allowances.
     defaults: { experimental },
@@ -936,6 +939,85 @@ pub struct EfficiencyModeSettingsContent {
     ///
     /// Default: false
     pub include_agent_processes: Option<bool>,
+}
+
+/// Configuration of Backup and Sync.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct BackupAndSyncSettingsContent {
+    /// Whether the settings of this computer are kept the same as those in the
+    /// archive at `path`. Passwords, API keys, connections and paths of this
+    /// computer are never written to the archive.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+
+    /// The full path of the archive, for example in a folder that a cloud
+    /// service keeps on all your computers.
+    ///
+    /// Default: null
+    pub path: Option<BackupAndSyncPath>,
+
+    /// Which settings are synced.
+    pub categories: Option<BackupAndSyncCategoriesContent>,
+}
+
+/// The full path of a Backup and Sync archive.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct BackupAndSyncPath(pub String);
+
+impl AsRef<str> for BackupAndSyncPath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for BackupAndSyncPath {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<BackupAndSyncPath> for String {
+    fn from(value: BackupAndSyncPath) -> Self {
+        value.0
+    }
+}
+
+/// The groups of settings that Backup and Sync can sync.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct BackupAndSyncCategoriesContent {
+    /// Themes, fonts, window layout, tabs and panels.
+    ///
+    /// Default: true
+    pub ui: Option<bool>,
+
+    /// The keymap, the base keymap, and Vim and Helix mode.
+    ///
+    /// Default: true
+    pub keymap: Option<bool>,
+
+    /// Indentation, formatting, completion, language settings and snippets.
+    ///
+    /// Default: true
+    pub code_editing: Option<bool>,
+
+    /// Terminal, version control, debugger, AI and task settings.
+    ///
+    /// Default: true
+    pub tools: Option<bool>,
+
+    /// Which extensions are installed and updated automatically.
+    ///
+    /// Default: true
+    pub extensions: Option<bool>,
+
+    /// Start, saving, updates, windows, and which files are scanned.
+    ///
+    /// Default: true
+    pub system: Option<bool>,
 }
 
 #[with_fallible_options]

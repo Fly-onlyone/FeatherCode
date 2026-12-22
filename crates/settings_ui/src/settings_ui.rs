@@ -690,6 +690,11 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::AudioInputDeviceName>(render_input_audio_device_dropdown)
         .add_basic_renderer::<settings::AudioOutputDeviceName>(render_output_audio_device_dropdown)
         .add_basic_renderer::<settings::TerminalBell>(render_dropdown)
+        // Feather: the page of Backup and Sync.
+        .add_basic_renderer::<settings::BackupAndSyncPath>(pages::render_backup_and_sync_path)
+        .add_renderer::<pages::BackupAndSyncStatus>(
+            |_, _, _, _, _, _, _, cx| pages::render_backup_and_sync_status(cx),
+        )
         // please semicolon stay on next line
         ;
 }
@@ -1951,6 +1956,12 @@ impl SettingsWindow {
             cx.notify();
         })
         .detach();
+
+        // Feather: the page of Backup and Sync shows its state.
+        if let Some(backup_and_sync) = feather_sync::BackupAndSync::global(cx) {
+            cx.observe(&backup_and_sync, |_, _, cx| cx.notify())
+                .detach();
+        }
 
         let language_model_registry = language_model::LanguageModelRegistry::global(cx);
         cx.subscribe(&language_model_registry, |_, _, _event, cx| {

@@ -32,6 +32,7 @@ Available in the current test builds:
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.
+- **Backup and Sync through one file.** Settings, keymap, themes, snippets and tasks stay the same on all your computers through a zip archive in a folder you choose, such as one that a cloud service keeps in sync. Off by default; passwords, API keys and connections are left out.
 - **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.
 
 ## Roadmap
@@ -43,6 +44,7 @@ Planned for version 1, not built yet:
 - Run configurations, the commit tool window with log and shelf, local history.
 - Database tools and an HTTP client.
 - Settings backup to a local file.
+- A tray application for updates and recent projects.
 
 ## Performance
 

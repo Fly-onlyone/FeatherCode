@@ -84,6 +84,7 @@ members = [
     "crates/feather_search",
     "crates/feather_shell",
     "crates/feather_tray",
+    "crates/feather_sync",
     "crates/feather_update",
     "crates/feature_flags",
     "crates/feature_flags_macros",
@@ -353,6 +354,7 @@ feather_extensions = { path = "crates/feather_extensions" }
 feather_material = { path = "crates/feather_material" }
 feather_search = { path = "crates/feather_search" }
 feather_shell = { path = "crates/feather_shell" }
+feather_sync = { path = "crates/feather_sync" }
 feather_update = { path = "crates/feather_update" }
 feature_flags = { path = "crates/feature_flags" }
 feature_flags_macros = { path = "crates/feature_flags_macros" }
@@ -943,6 +945,9 @@ debug = "full"
 debug = "full"
 
 [profile.dev.package]
+# Feather: it miscalculates a number while it reports a damaged archive. That must be an error in
+# debug builds and tests as well, as it is in a release, and not a crash.
+async_zip = { overflow-checks = false }
 # proc-macros start
 gpui-macros = { opt-level = 3 }
 gpui_derive_refineable = { opt-level = 3 }

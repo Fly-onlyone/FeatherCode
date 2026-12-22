@@ -66,6 +66,11 @@ const CATEGORIES: &[Category] = &[
         pages: &["Terminal", "AI", "Developer"],
         is_page: false,
     },
+    Category {
+        title: "Backup and Sync",
+        pages: &["Backup and Sync"],
+        is_page: true,
+    },
 ];
 
 fn category_position(page_title: &str) -> Option<(usize, usize)> {

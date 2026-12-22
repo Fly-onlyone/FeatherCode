@@ -6393,6 +6393,7 @@ mod tests {
                 "assistant",
                 "assistant2",
                 "auto_update",
+                "backup_and_sync",
                 "branch_picker",
                 "bedrock",
                 "branches",

@@ -116,6 +116,7 @@ feather_efficiency.workspace = true
 feather_material.workspace = true
 feather_search.workspace = true
 feather_shell.workspace = true
+feather_sync.workspace = true
 feature_flags.workspace = true
 feedback.workspace = true
 file_finder.workspace = true

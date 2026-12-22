@@ -84,6 +84,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         ai_page(cx),
         network_page(),
         developer_page(cx),
+        crate::pages::backup_and_sync_page(),
     ]
 }
 
