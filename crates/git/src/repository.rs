@@ -42,6 +42,10 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+// Feather: commits without touching Git's index, for the commit window and the shelf.
+mod feather_commit;
+pub use feather_commit::*;
+
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 
 pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
@@ -1153,6 +1157,11 @@ pub trait GitRepository: Send + Sync {
     ) -> BoxFuture<'_, Result<GitResponse>> {
         async { bail!("this repository does not support the actions of the log") }.boxed()
     }
+
+    /// Feather: `None` for a repository that is not on this computer.
+    fn feather_git(&self) -> Option<FeatherGit> {
+        None
+    }
 }
 
 pub enum DiffType {
@@ -1417,6 +1426,16 @@ fn parse_remote_urls(stdout: &str) -> HashMap<String, String> {
 }
 
 impl GitRepository for RealGitRepository {
+    fn feather_git(&self) -> Option<FeatherGit> {
+        Some(FeatherGit {
+            git_binary_path: self.any_git_binary_path.clone(),
+            working_directory: self.working_directory.clone()?,
+            git_directory: self.path(),
+            executor: self.executor.clone(),
+            is_trusted: self.is_trusted(),
+        })
+    }
+
     fn path(&self) -> PathBuf {
         self.git_dir.clone()
     }

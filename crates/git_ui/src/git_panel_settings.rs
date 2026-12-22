@@ -35,6 +35,8 @@ pub struct GitPanelSettings {
     pub commit_title_max_length: usize,
     pub entry_primary_click_action: GitPanelClickBehavior,
     pub commit_editor: GitPanelCommitEditor,
+    /// Feather: whether the Commit window takes the place of the panel.
+    pub commit_window: bool,
 }
 
 #[derive(Default)]
@@ -86,6 +88,7 @@ impl Settings for GitPanelSettings {
             commit_title_max_length: git_panel.commit_title_max_length.unwrap(),
             entry_primary_click_action: git_panel.entry_primary_click_action.unwrap(),
             commit_editor: git_panel.commit_editor.unwrap(),
+            commit_window: git_panel.commit_window.unwrap(),
         }
     }
 }

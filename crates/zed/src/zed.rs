@@ -787,6 +787,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             workspace_handle.clone(),
             cx.clone(),
         );
+        // Feather: the Commit window, in place of the Git panel.
+        let commit_panel = feather_vcs::CommitPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the collaboration panel is only loaded and docked when collaboration is enabled.
         let channels_panel = crate::COLLABORATION_ENABLED.then(|| {
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone())
@@ -816,6 +818,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_window, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(commit_panel, workspace_handle.clone(), cx.clone()),
             futures::future::OptionFuture::from(channels_panel.map(|panel_task| {
                 add_panel_when_ready(panel_task, workspace_handle.clone(), cx.clone())
             })),
@@ -2404,37 +2407,18 @@ pub fn load_default_keymap(cx: &mut App) {
         ));
     }
 
-    // Feather: the keys inside Feather's popups, which no base keymap knows.
-    if let Some(key_bindings) = KeymapFile::load_asset(
+    // Feather: the keys inside Feather's popups and tool windows, which no base keymap knows.
+    for asset_path in [
         "keymaps/feather/default.json",
-        Some(KeybindSource::Default),
-        cx,
-    )
-    .log_err()
-    {
-        cx.bind_keys(key_bindings);
-    }
-
-    // Feather: the keys inside the Feather tool windows.
-    if let Some(key_bindings) = KeymapFile::load_asset(
+        "keymaps/feather/commit_window.json",
         "keymaps/feather/tool_windows.json",
-        Some(KeybindSource::Default),
-        cx,
-    )
-    .log_err()
-    {
-        cx.bind_keys(key_bindings);
-    }
-
-    // Feather: the keys inside the list of scratch files.
-    if let Some(key_bindings) = KeymapFile::load_asset(
         "keymaps/feather/templates.json",
-        Some(KeybindSource::Default),
-        cx,
-    )
-    .log_err()
-    {
-        cx.bind_keys(key_bindings);
+    ] {
+        if let Some(key_bindings) =
+            KeymapFile::load_asset(asset_path, Some(KeybindSource::Default), cx).log_err()
+        {
+            cx.bind_keys(key_bindings);
+        }
     }
 
     // Feather: the IntelliJ shortcuts missing from the upstream JetBrains keymap live in their own
@@ -6502,9 +6486,10 @@ mod tests {
                 "feather_editor",
                 "feather_run",
                 "feather_search",
+                "feather_templates",
                 "feather_todo",
                 "feather_tool_window",
-                "feather_templates",
+                "feather_vcs",
                 "feedback",
                 "file_finder",
                 "git",
@@ -6760,6 +6745,7 @@ mod tests {
             command_palette::init(cx);
             editor::init(cx);
             collab_ui::init(&app_state, cx);
+            feather_vcs::init(cx);
             git_ui::init(cx);
             project_panel::init(cx);
             outline_panel::init(cx);

@@ -92,6 +92,7 @@ members = [
     "crates/feather_sync",
     "crates/feather_templates",
     "crates/feather_update",
+    "crates/feather_vcs",
     "crates/feature_flags",
     "crates/feature_flags_macros",
     "crates/feedback",
@@ -368,6 +369,7 @@ feather_sync = { path = "crates/feather_sync" }
 feather_todo = { path = "crates/feather_todo" }
 feather_templates = { path = "crates/feather_templates" }
 feather_update = { path = "crates/feather_update" }
+feather_vcs = { path = "crates/feather_vcs" }
 feature_flags = { path = "crates/feature_flags" }
 feature_flags_macros = { path = "crates/feature_flags_macros" }
 feedback = { path = "crates/feedback" }

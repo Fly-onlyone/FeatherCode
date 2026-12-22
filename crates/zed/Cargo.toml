@@ -122,6 +122,7 @@ feather_shell.workspace = true
 feather_sync.workspace = true
 feather_todo.workspace = true
 feather_templates.workspace = true
+feather_vcs.workspace = true
 feature_flags.workspace = true
 feedback.workspace = true
 file_finder.workspace = true

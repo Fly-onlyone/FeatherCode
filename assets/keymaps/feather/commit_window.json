@@ -1,0 +1,52 @@
+// Feather: the keys inside the Commit window, loaded for every base keymap.
+[
+  {
+    "context": "CommitPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-1": "feather_vcs::ShowCommitTab",
+      "ctrl-2": "feather_vcs::ShowShelfTab",
+      "ctrl-enter": "feather_vcs::Commit",
+      "ctrl-alt-k": "feather_vcs::CommitAndPush",
+      "alt-m": "feather_vcs::ToggleAmend",
+      "alt-shift-o": "feather_vcs::ShowCommitOptions",
+      "alt-insert": "feather_vcs::NewChangelist",
+    },
+  },
+  {
+    "context": "CommitPanel > CommitList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "left": "feather_vcs::CollapseSelected",
+      "right": "feather_vcs::ExpandSelected",
+      "space": "feather_vcs::ToggleTicked",
+      "enter": "menu::Confirm",
+      "ctrl-d": "menu::Confirm",
+      "f4": "feather_vcs::OpenSelectedFile",
+      "f2": "feather_vcs::RenameSelected",
+      "shift-f6": "feather_vcs::RenameSelected",
+      "delete": "feather_vcs::DeleteSelected",
+      "ctrl-alt-z": "feather_vcs::Rollback",
+      "alt-shift-m": "feather_vcs::MoveToChangelist",
+      "menu": "feather_vcs::OpenContextMenu",
+      "shift-f10": "feather_vcs::OpenContextMenu",
+      "tab": "feather_vcs::FocusMessage",
+    },
+  },
+  {
+    "context": "CommitPanel > CommitMessage > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::Newline",
+      "tab": "feather_vcs::FocusChanges",
+      "shift-tab": "feather_vcs::FocusChanges",
+      "escape": "feather_vcs::FocusChanges",
+      "ctrl-enter": "feather_vcs::Commit",
+      "alt-down": "feather_vcs::ShowMessageHistory",
+    },
+  },
+]

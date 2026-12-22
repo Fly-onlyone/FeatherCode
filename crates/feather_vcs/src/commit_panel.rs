@@ -1,0 +1,2619 @@
+//! The Commit window: the changes of the project in their changelists, the commit message below
+//! them, and the shelf in a second tab.
+
+use crate::{
+    CollapseSelected, Commit, CommitAndPush, DeleteSelected, ExpandSelected, FocusChanges,
+    MoveToChangelist, NewChangelist, OpenContextMenu, OpenSelectedFile, RenameSelected, Rollback,
+    SetActiveChangelist, Shelve, ShowCommitOptions, ShowCommitOutput, ShowCommitTab,
+    ShowMessageHistory, ShowShelfTab, ToggleAmend, ToggleTicked, Unshelve,
+    changelists::ChangeKind,
+    changes::{ChangedFile, Changes, ChangesEvent, CommitReport, joined_state},
+    messages::CommitMessages,
+    name_modal::NameModal,
+    patch::{self, PatchKind},
+    shelf::{ShelvedFile, ShelvedList},
+};
+use anyhow::Result;
+use collections::HashSet;
+use editor::{Editor, EditorEvent, file_status_label_color};
+use file_icons::FileIcons;
+use git::{
+    repository::{AskPassDelegate, CommitOptions, REMOTE_CANCELLED_BY_USER, RepoPath},
+    status::{FileStatus, StatusCode},
+};
+use git_ui::git_panel::feather_commit_window::{
+    CommitWindowSettings, open_file_changes, push_in_turn, uses_commit_window,
+};
+use git_ui_core::{askpass_modal::AskPassModal, notifications::open_output};
+use gpui::{
+    Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
+    Render, ScrollStrategy, SharedString, Subscription, Task, TaskExt as _,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, px, uniform_list,
+};
+use language::Buffer;
+use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
+use project::{Fs, Project, git_store::Repository};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use ui::{
+    Checkbox, ContextMenu, Disclosure, PopoverMenu, Tooltip, field_shape, focus_ring_color,
+    hover_state_layer, prelude::*, tonal_fill,
+};
+use util::ResultExt as _;
+use workspace::{
+    HideStatusItem, Workspace,
+    dock::{DockPosition, Panel, PanelEvent},
+    notifications::NotifyTaskExt as _,
+};
+use zed_actions::git_panel::ToggleFocus;
+
+const UNVERSIONED: &str = "unversioned";
+const LAST_COMMIT: &str = "last commit";
+const SHELVED_BEFORE: &str = "unshelved";
+const SHELF_DELETED: &str = "deleted";
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+const MAXIMUM_MENU_LINE: usize = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelTab {
+    Commit,
+    Shelf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
+    /// A changelist by its identifier, or one of the groups that are not changelists.
+    List(String),
+    Group(&'static str),
+    File {
+        /// `None` for an unversioned file.
+        list: Option<String>,
+        path: String,
+    },
+    Hunk {
+        list: Option<String>,
+        path: String,
+        index: usize,
+    },
+    Note(SharedString),
+    CommittedFile(char, RepoPath),
+    Shelved(PathBuf),
+    ShelvedFile {
+        list: PathBuf,
+        index: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub is_error: bool,
+    pub text: SharedString,
+    pub details: Option<String>,
+}
+
+struct Amend {
+    previous_text: String,
+    files: Vec<(char, RepoPath)>,
+}
+
+struct OpenMenu {
+    menu: Entity<ContextMenu>,
+    position: Point<Pixels>,
+    _subscription: Subscription,
+}
+
+pub struct CommitPanel {
+    workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
+    fs: Arc<dyn Fs>,
+    pub(crate) changes: Entity<Changes>,
+    focus_handle: FocusHandle,
+    list_focus_handle: FocusHandle,
+    pub(crate) tab: PanelTab,
+    pub(crate) rows: Vec<Row>,
+    pub(crate) selected: Option<usize>,
+    collapsed: HashSet<String>,
+    expanded: HashSet<(Option<String>, String)>,
+    expanded_shelves: HashSet<PathBuf>,
+    ticked_shelved: HashSet<(PathBuf, usize)>,
+    pub(crate) editor: Entity<Editor>,
+    pub(crate) messages: CommitMessages,
+    messages_root: Option<PathBuf>,
+    /// The changelist whose message is in the editor.
+    message_list: String,
+    /// What Git proposed for a merge or the like, so that it is proposed only once.
+    suggestion: Option<SharedString>,
+    amend: Option<Amend>,
+    skip_hooks: bool,
+    pub(crate) busy: Option<&'static str>,
+    pub(crate) notice: Option<Notice>,
+    scroll_handle: UniformListScrollHandle,
+    menu: Option<OpenMenu>,
+    save_messages: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub fn register(workspace: &mut Workspace) {
+    // These are registered before the Git panel's own, and let them pass when that panel is used.
+    workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
+        if uses_commit_window(workspace.project().read(cx), cx) {
+            workspace.toggle_panel_focus::<CommitPanel>(window, cx);
+        } else {
+            cx.propagate();
+        }
+    });
+    workspace.register_action(|workspace, _: &git_ui::git_panel::Toggle, window, cx| {
+        if !uses_commit_window(workspace.project().read(cx), cx) {
+            cx.propagate();
+        } else if !workspace.toggle_panel_focus::<CommitPanel>(window, cx) {
+            workspace.close_panel::<CommitPanel>(window, cx);
+        }
+    });
+    workspace.register_action(
+        |workspace, _: &git_ui::git_panel::FocusEditor, window, cx| {
+            start_commit_message(workspace, false, window, cx);
+        },
+    );
+    workspace.register_action(|workspace, _: &git::Commit, window, cx| {
+        start_commit_message(workspace, false, window, cx);
+    });
+    workspace.register_action(|workspace, _: &git::Amend, window, cx| {
+        start_commit_message(workspace, true, window, cx);
+    });
+}
+
+fn start_commit_message(
+    workspace: &mut Workspace,
+    is_amended: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !uses_commit_window(workspace.project().read(cx), cx) {
+        cx.propagate();
+        return;
+    }
+    if let Some(panel) = workspace.focus_panel::<CommitPanel>(window, cx) {
+        panel.update(cx, |panel, cx| {
+            panel.set_tab(PanelTab::Commit, cx);
+            if !panel.changes.read(cx).has_ticks() {
+                panel
+                    .changes
+                    .update(cx, |changes, cx| changes.tick_active_list(cx));
+            }
+            if is_amended && panel.amend.is_none() {
+                panel.toggle_amend(&ToggleAmend, window, cx);
+            }
+            panel.editor.focus_handle(cx).focus(window, cx);
+        });
+    }
+}
+
+impl CommitPanel {
+    pub async fn load(
+        workspace: WeakEntity<Workspace>,
+        mut cx: AsyncWindowContext,
+    ) -> Result<Entity<Self>> {
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            Self::new(workspace, window, cx)
+        })
+    }
+
+    pub fn new(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
+        let project = workspace.project().clone();
+        let fs = workspace.app_state().fs.clone();
+        let workspace = workspace.weak_handle();
+        cx.new(|cx| {
+            let changes = cx.new(|cx| Changes::new(project.clone(), cx));
+            let editor = cx.new(|cx| {
+                let mut editor = Editor::auto_height(3, 8, window, cx);
+                editor.set_placeholder_text("Commit message", window, cx);
+                editor.set_show_wrap_guides(false, cx);
+                editor.set_show_indent_guides(false, cx);
+                editor.set_use_autoclose(false);
+                editor
+            });
+            let subscriptions = vec![
+                cx.observe_in(&changes, window, |this: &mut Self, _, window, cx| {
+                    this.changes_changed(window, cx);
+                }),
+                cx.subscribe(&changes, |this, _, event, cx| match event {
+                    ChangesEvent::Problem(text) => this.show_error(text.clone(), cx),
+                }),
+                cx.subscribe(&editor, |this, _, event, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.message_edited(cx);
+                    }
+                }),
+                // Another IDE may have written its changelists or its shelf in the meantime.
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_window_active() {
+                        this.changes
+                            .update(cx, |changes, cx| changes.reload_files(cx));
+                    }
+                }),
+            ];
+            let mut this = Self {
+                workspace,
+                project,
+                fs,
+                changes,
+                focus_handle: cx.focus_handle(),
+                list_focus_handle: cx.focus_handle(),
+                tab: PanelTab::Commit,
+                rows: Vec::new(),
+                selected: None,
+                collapsed: [SHELVED_BEFORE, SHELF_DELETED]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+                expanded: HashSet::default(),
+                expanded_shelves: HashSet::default(),
+                ticked_shelved: HashSet::default(),
+                editor,
+                messages: CommitMessages::default(),
+                messages_root: None,
+                message_list: String::new(),
+                suggestion: None,
+                amend: None,
+                skip_hooks: false,
+                busy: None,
+                notice: None,
+                scroll_handle: UniformListScrollHandle::new(),
+                menu: None,
+                save_messages: None,
+                _subscriptions: subscriptions,
+            };
+            this.changes_changed(window, cx);
+            this
+        })
+    }
+
+    fn changes_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.changes.read(cx).root().map(Path::to_path_buf);
+        if root != self.messages_root
+            && let Some(root) = &root
+        {
+            self.messages = CommitMessages::load(root, cx);
+            self.message_list.clear();
+        }
+        self.messages_root = root;
+        self.show_message_of_active_list(window, cx);
+        self.rebuild_rows(cx);
+    }
+
+    // Message
+
+    fn message(&self, cx: &App) -> String {
+        self.editor.read(cx).text(cx)
+    }
+
+    fn set_message(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(text, window, cx));
+    }
+
+    /// Each changelist has its own message, and the active one is what gets committed next.
+    fn show_message_of_active_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, comment) = {
+            let active = self.changes.read(cx).lists().active();
+            (active.name.clone(), active.comment.clone())
+        };
+        if self.amend.is_some() {
+            return;
+        }
+        // The project's file is read after the first message is shown.
+        let is_late_comment = self.messages.draft(&name).is_none()
+            && !comment.is_empty()
+            && self.message(cx).is_empty();
+        if self.message_list != name || is_late_comment {
+            self.message_list = name;
+            // A JetBrains IDE keeps the message in the comment of the list.
+            let text = self
+                .messages
+                .draft(&self.message_list)
+                .unwrap_or(&comment)
+                .to_string();
+            self.set_message(&text, window, cx);
+        }
+        let suggestion = self
+            .project
+            .read(cx)
+            .active_repository(cx)
+            .and_then(|repository| repository.read(cx).merge.message.clone());
+        if self.suggestion != suggestion {
+            if let Some(suggestion) = &suggestion
+                && self.message(cx).is_empty()
+            {
+                self.set_message(suggestion, window, cx);
+            }
+            self.suggestion = suggestion;
+        }
+    }
+
+    fn message_edited(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.amend.is_some() || self.message_list.is_empty() {
+            return;
+        }
+        let text = self.message(cx);
+        if text.is_empty() && self.messages.draft(&self.message_list).is_none() {
+            return;
+        }
+        if self.messages.set_draft(&self.message_list, &text) {
+            self.save_messages_later(cx);
+        }
+    }
+
+    fn save_messages_later(&mut self, cx: &mut Context<Self>) {
+        self.save_messages = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let save = this.read_with(cx, |this, cx| {
+                let root = this.messages_root.as_ref()?;
+                Some(this.messages.save(root, cx))
+            });
+            if let Some(Some(save)) = save.log_err() {
+                save.await.log_err();
+            }
+        }));
+    }
+
+    pub(crate) fn toggle_amend(
+        &mut self,
+        _: &ToggleAmend,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(amend) = self.amend.take() {
+            self.set_message(&amend.previous_text, window, cx);
+            self.rebuild_rows(cx);
+            return;
+        }
+        let message = self
+            .project
+            .read(cx)
+            .active_repository(cx)
+            .and_then(|repository| repository.read(cx).head_commit.clone())
+            .map(|commit| commit.message);
+        let Some(message) = message else {
+            self.show_error("There is no commit to amend.", cx);
+            return;
+        };
+        self.amend = Some(Amend {
+            previous_text: self.message(cx),
+            files: Vec::new(),
+        });
+        self.set_message(message.trim_end(), window, cx);
+        let files = self
+            .changes
+            .update(cx, |changes, cx| changes.files_of_last_commit(cx));
+        cx.spawn(async move |this, cx| {
+            let files = files.await;
+            this.update(cx, |this, cx| {
+                match files {
+                    Ok(files) => {
+                        if let Some(amend) = &mut this.amend {
+                            amend.files = files;
+                        }
+                    }
+                    Err(error) => this.show_error(format!("{error:#}"), cx),
+                }
+                this.rebuild_rows(cx);
+            })
+            .log_err();
+        })
+        .detach();
+        self.rebuild_rows(cx);
+    }
+
+    pub(crate) fn is_amending(&self) -> bool {
+        self.amend.is_some()
+    }
+
+    // Rows
+
+    pub(crate) fn set_tab(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.selected = None;
+            if tab == PanelTab::Shelf {
+                self.changes
+                    .update(cx, |changes, cx| changes.reload_shelf(cx))
+                    .detach();
+            }
+        }
+        self.rebuild_rows(cx);
+    }
+
+    fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        let selected_row = self
+            .selected
+            .and_then(|index| self.rows.get(index))
+            .cloned();
+        self.rows = match self.tab {
+            PanelTab::Commit => self.change_rows(cx),
+            PanelTab::Shelf => self.shelf_rows(cx),
+        };
+        self.selected = selected_row
+            .and_then(|selected| self.rows.iter().position(|row| *row == selected))
+            .or(self
+                .selected
+                .map(|index| index.min(self.rows.len().saturating_sub(1))))
+            .filter(|_| !self.rows.is_empty());
+        cx.notify();
+    }
+
+    fn change_rows(&self, cx: &App) -> Vec<Row> {
+        let changes = self.changes.read(cx);
+        let mut rows = Vec::new();
+        let mut lists: Vec<_> = changes.lists().lists().iter().collect();
+        lists.sort_by_key(|list| !list.is_active);
+        for list in lists {
+            rows.push(Row::List(list.id.clone()));
+            if !self.collapsed.contains(&list.id) {
+                for file in changes.files_in(&list.id) {
+                    self.push_file(&mut rows, Some(list.id.clone()), file, changes);
+                }
+            }
+        }
+        if changes.unversioned().next().is_some() {
+            rows.push(Row::Group(UNVERSIONED));
+            if !self.collapsed.contains(UNVERSIONED) {
+                for file in changes.unversioned() {
+                    self.push_file(&mut rows, None, file, changes);
+                }
+            }
+        }
+        if let Some(amend) = &self.amend {
+            rows.push(Row::Group(LAST_COMMIT));
+            if !self.collapsed.contains(LAST_COMMIT) {
+                rows.extend(
+                    amend
+                        .files
+                        .iter()
+                        .map(|(status, path)| Row::CommittedFile(*status, path.clone())),
+                );
+            }
+        }
+        rows
+    }
+
+    fn push_file(
+        &self,
+        rows: &mut Vec<Row>,
+        list: Option<String>,
+        file: &ChangedFile,
+        changes: &Changes,
+    ) {
+        let path = file.path.clone();
+        rows.push(Row::File {
+            list: list.clone(),
+            path: path.clone(),
+        });
+        if !self.expanded.contains(&(list.clone(), path.clone())) {
+            return;
+        }
+        if changes.is_loading_lines(&path) {
+            rows.push(Row::Note("Loading…".into()));
+        } else if changes.hunks(&path).is_none() {
+            rows.push(Row::Note("This file can only be chosen as a whole.".into()));
+        } else {
+            for index in changes.hunks_in(&path, list.as_deref()) {
+                rows.push(Row::Hunk {
+                    list: list.clone(),
+                    path: path.clone(),
+                    index,
+                });
+            }
+        }
+    }
+
+    fn shelf_rows(&self, cx: &App) -> Vec<Row> {
+        let shelved = self.changes.read(cx).shelved();
+        let mut rows = Vec::new();
+        let is_new = |list: &&ShelvedList| !list.is_deleted && !list.is_unshelved;
+        for list in shelved.iter().filter(is_new) {
+            self.push_shelved(&mut rows, list);
+        }
+        let is_old = |list: &&ShelvedList| !list.is_deleted && list.is_unshelved;
+        let is_deleted = |list: &&ShelvedList| list.is_deleted;
+        let groups: [(&'static str, Vec<&ShelvedList>); 2] = [
+            (SHELVED_BEFORE, shelved.iter().filter(is_old).collect()),
+            (SHELF_DELETED, shelved.iter().filter(is_deleted).collect()),
+        ];
+        for (group, lists) in groups {
+            if lists.is_empty() {
+                continue;
+            }
+            rows.push(Row::Group(group));
+            if !self.collapsed.contains(group) {
+                for list in lists {
+                    self.push_shelved(&mut rows, list);
+                }
+            }
+        }
+        rows
+    }
+
+    fn push_shelved(&self, rows: &mut Vec<Row>, list: &ShelvedList) {
+        rows.push(Row::Shelved(list.file.clone()));
+        if self.expanded_shelves.contains(&list.file) {
+            if let Some(problem) = &list.problem {
+                rows.push(Row::Note(problem.clone().into()));
+            }
+            rows.extend((0..list.files.len()).map(|index| Row::ShelvedFile {
+                list: list.file.clone(),
+                index,
+            }));
+        }
+    }
+
+    fn selected_row(&self) -> Option<&Row> {
+        self.rows.get(self.selected?)
+    }
+
+    fn shelved_list<'a>(&self, file: &Path, cx: &'a App) -> Option<&'a ShelvedList> {
+        self.changes
+            .read(cx)
+            .shelved()
+            .iter()
+            .find(|list| list.file == file)
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.rows.len() {
+            self.selected = Some(index);
+            self.scroll_handle
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.selected.map_or(0, |index| index + 1), cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.selected.map_or(0, |index| index.saturating_sub(1)), cx);
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(0, cx);
+    }
+
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.rows.len().saturating_sub(1), cx);
+    }
+
+    fn is_open(&self, row: &Row) -> Option<bool> {
+        match row {
+            Row::List(id) => Some(!self.collapsed.contains(id)),
+            Row::Group(group) => Some(!self.collapsed.contains(*group)),
+            Row::File { list, path } => Some(self.expanded.contains(&(list.clone(), path.clone()))),
+            Row::Shelved(list) => Some(self.expanded_shelves.contains(list)),
+            Row::Hunk { .. } | Row::Note(_) | Row::CommittedFile(..) | Row::ShelvedFile { .. } => {
+                None
+            }
+        }
+    }
+
+    pub(crate) fn set_open(&mut self, index: usize, is_open: bool, cx: &mut Context<Self>) {
+        match self.rows.get(index).cloned() {
+            Some(Row::List(id)) => set_contained(&mut self.collapsed, id, !is_open),
+            Some(Row::Group(group)) => {
+                set_contained(&mut self.collapsed, group.to_string(), !is_open)
+            }
+            Some(Row::File { list, path }) => {
+                if is_open {
+                    self.changes
+                        .update(cx, |changes, cx| changes.load_lines(&path, cx));
+                }
+                set_contained(&mut self.expanded, (list, path), is_open);
+            }
+            Some(Row::Shelved(list)) => {
+                set_contained(&mut self.expanded_shelves, list, is_open);
+            }
+            _ => {}
+        }
+        self.rebuild_rows(cx);
+    }
+
+    fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else {
+            return;
+        };
+        match self.rows.get(index).and_then(|row| self.is_open(row)) {
+            Some(false) => self.set_open(index, true, cx),
+            _ => self.select(index + 1, cx),
+        }
+    }
+
+    fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else {
+            return;
+        };
+        if self.rows.get(index).and_then(|row| self.is_open(row)) == Some(true) {
+            self.set_open(index, false, cx);
+            return;
+        }
+        let level = |row: &Row| match row {
+            Row::List(_) | Row::Group(_) => 0,
+            Row::File { .. } | Row::Shelved(_) | Row::CommittedFile(..) => 1,
+            Row::Hunk { .. } | Row::Note(_) | Row::ShelvedFile { .. } => 2,
+        };
+        let Some(own_level) = self.rows.get(index).map(level) else {
+            return;
+        };
+        let parent = self
+            .rows
+            .iter()
+            .take(index)
+            .rposition(|row| level(row) < own_level);
+        if let Some(parent) = parent {
+            self.select(parent, cx);
+        }
+    }
+
+    // Ticks
+
+    fn files_of_group<'a>(&self, row: &Row, cx: &'a App) -> Vec<&'a ChangedFile> {
+        let changes = self.changes.read(cx);
+        match row {
+            Row::List(id) => changes.files_in(id).collect(),
+            Row::Group(UNVERSIONED) => changes.unversioned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `None` for a row without a checkbox.
+    pub(crate) fn tick_of(&self, row: &Row, cx: &App) -> Option<ToggleState> {
+        let changes = self.changes.read(cx);
+        match row {
+            Row::List(_) | Row::Group(UNVERSIONED) => {
+                let list = match row {
+                    Row::List(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                let files = self.files_of_group(row, cx);
+                (!files.is_empty()).then(|| {
+                    joined_state(
+                        files
+                            .into_iter()
+                            .map(|file| changes.tick_of(&file.path, list)),
+                    )
+                })
+            }
+            Row::File { list, path } => Some(changes.tick_of(path, list.as_deref())),
+            Row::Hunk { path, index, .. } => Some(changes.tick_of_hunk(path, *index)),
+            Row::ShelvedFile { list, index } => {
+                Some(self.ticked_shelved.contains(&(list.clone(), *index)).into())
+            }
+            Row::Group(_) | Row::Note(_) | Row::CommittedFile(..) | Row::Shelved(_) => None,
+        }
+    }
+
+    fn is_tick_fixed(&self, row: &Row, cx: &App) -> bool {
+        let changes = self.changes.read(cx);
+        match row {
+            Row::File { path, .. } | Row::Hunk { path, .. } => changes.is_forced(path),
+            Row::List(_) => {
+                let files = self.files_of_group(row, cx);
+                !files.is_empty() && files.iter().all(|file| changes.is_forced(&file.path))
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn toggle_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index).cloned() else {
+            return;
+        };
+        let Some(state) = self.tick_of(&row, cx) else {
+            return;
+        };
+        if self.is_tick_fixed(&row, cx) {
+            return;
+        }
+        let is_ticked = state != ToggleState::Selected;
+        match &row {
+            Row::ShelvedFile { list, index } => {
+                set_contained(&mut self.ticked_shelved, (list.clone(), *index), is_ticked);
+                cx.notify();
+            }
+            Row::Hunk { path, index, .. } => self.changes.update(cx, |changes, cx| {
+                changes.set_hunk_ticked(path, *index, is_ticked, cx)
+            }),
+            Row::File { list, path } => self.changes.update(cx, |changes, cx| {
+                changes.set_ticked(path, list.as_deref(), is_ticked, cx)
+            }),
+            _ => {
+                let list = match &row {
+                    Row::List(id) => Some(id.clone()),
+                    _ => None,
+                };
+                let paths: Vec<String> = self
+                    .files_of_group(&row, cx)
+                    .into_iter()
+                    .map(|file| file.path.clone())
+                    .collect();
+                self.changes.update(cx, |changes, cx| {
+                    for path in paths {
+                        changes.set_ticked(&path, list.as_deref(), is_ticked, cx);
+                    }
+                });
+            }
+        }
+    }
+
+    fn toggle_ticked(&mut self, _: &ToggleTicked, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.selected {
+            self.toggle_row(index, cx);
+        }
+    }
+
+    // Notices and tasks
+
+    fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(Notice {
+            is_error: true,
+            text: text.into(),
+            details: None,
+        });
+        cx.notify();
+    }
+
+    /// Runs one task at a time and shows how it ended.
+    fn run(&mut self, name: &'static str, task: Task<Result<()>>, cx: &mut Context<Self>) {
+        self.busy = Some(name);
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(()) => cx.notify(),
+                    Err(error) => this.show_error(format!("{error:#}"), cx),
+                }
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    // Commit
+
+    pub(crate) fn commit(&mut self, _: &Commit, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_commit(false, window, cx);
+    }
+
+    fn commit_and_push(&mut self, _: &CommitAndPush, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_commit(true, window, cx);
+    }
+
+    fn start_commit(&mut self, is_pushed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let message = self.message(cx);
+        if message.trim().is_empty() {
+            self.show_error("Write a commit message first.", cx);
+            self.editor.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        let is_amended = self.amend.is_some();
+        let mut chosen = self.changes.read(cx).chosen();
+        if chosen.is_empty() && is_amended {
+            chosen.extend(self.changes.read(cx).active_repository(cx));
+        }
+        if chosen.is_empty() {
+            self.show_error("Tick the changes to commit first.", cx);
+            return;
+        }
+        let repositories: Vec<Entity<Repository>> = chosen
+            .iter()
+            .map(|changes| changes.repository.clone())
+            .collect();
+        let chosen: Vec<_> = chosen
+            .into_iter()
+            .map(|changes| (changes, self.askpass_delegate(window, cx)))
+            .collect();
+        let options = CommitOptions {
+            amend: is_amended,
+            signoff: self.messages.signs_off(),
+            allow_empty: false,
+            no_verify: self.skip_hooks,
+        };
+        let task = self.changes.update(cx, |changes, cx| {
+            changes.commit(chosen, message.clone(), options, cx)
+        });
+        self.busy = Some("Committing…");
+        self.notice = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match result {
+                    Ok(report) => {
+                        this.committed(&message, report, window, cx);
+                        if is_pushed {
+                            this.workspace
+                                .update(cx, |workspace, cx| {
+                                    push_in_turn(workspace, repositories, window, cx)
+                                })
+                                .log_err();
+                        }
+                    }
+                    Err(error) if error.to_string().contains(REMOTE_CANCELLED_BY_USER) => {
+                        cx.notify()
+                    }
+                    Err(error) => {
+                        let text = format!("{error:#}");
+                        let text = text.trim();
+                        let first_line = text.lines().next().unwrap_or("The commit failed.");
+                        this.notice = Some(Notice {
+                            is_error: true,
+                            text: format!("Nothing was committed. {first_line}").into(),
+                            details: Some(text.to_string()),
+                        });
+                        if let Some(notice) = &mut this.notice
+                            && text.starts_with("The commit in ")
+                        {
+                            notice.text = first_line.to_string().into();
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    fn committed(
+        &mut self,
+        message: &str,
+        report: CommitReport,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.messages.remember(message);
+        self.skip_hooks = false;
+        match self.amend.take() {
+            Some(amend) => self.set_message(&amend.previous_text, window, cx),
+            None => {
+                self.set_message("", window, cx);
+                self.messages.set_draft(&self.message_list, "");
+            }
+        }
+        self.save_messages_later(cx);
+
+        let has_several = report.outcomes.len() > 1;
+        let committed = report
+            .outcomes
+            .iter()
+            .map(|(name, outcome)| {
+                let sha = outcome.sha.get(..8).unwrap_or(&outcome.sha);
+                if has_several {
+                    format!("{sha} in {name}")
+                } else {
+                    sha.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let problems: Vec<&str> = report
+            .outcomes
+            .iter()
+            .filter_map(|(_, outcome)| outcome.index_problem.as_deref())
+            .collect();
+        let details = report
+            .outcomes
+            .iter()
+            .map(|(_, outcome)| outcome.output.as_str())
+            .chain(problems.iter().copied())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.notice = Some(Notice {
+            is_error: !problems.is_empty(),
+            text: if problems.is_empty() {
+                format!("Committed {committed}")
+            } else {
+                format!(
+                    "Committed {committed}, but Git's index could not be updated. Committed files \
+                     can still look changed."
+                )
+            }
+            .into(),
+            details: (!details.is_empty()).then_some(details),
+        });
+        self.rebuild_rows(cx);
+    }
+
+    fn askpass_delegate(&self, window: &mut Window, cx: &mut Context<Self>) -> AskPassDelegate {
+        let workspace = self.workspace.clone();
+        let window = window.window_handle();
+        AskPassDelegate::new_with_cancellation(
+            &mut cx.to_async(),
+            move |prompt, sender, cancellation, cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.toggle_modal(window, cx, |window, cx| {
+                                AskPassModal::new(
+                                    "git commit".into(),
+                                    prompt.into(),
+                                    sender,
+                                    cancellation,
+                                    window,
+                                    cx,
+                                )
+                            });
+                        })
+                    })
+                    .log_err();
+            },
+        )
+    }
+
+    fn show_commit_output(
+        &mut self,
+        _: &ShowCommitOutput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(details) = self
+            .notice
+            .as_ref()
+            .and_then(|notice| notice.details.clone())
+        else {
+            return;
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                open_output("commit", workspace, &details, window, cx)
+            })
+            .log_err();
+    }
+
+    // Changelists
+
+    /// The changelist that an action works on: the selected one, or the one of the selected file.
+    fn selected_list(&self) -> Option<String> {
+        match self.selected_row()? {
+            Row::List(id) => Some(id.clone()),
+            Row::File { list, .. } | Row::Hunk { list, .. } => list.clone(),
+            _ => None,
+        }
+    }
+
+    fn ask_for_name(
+        &self,
+        title: &'static str,
+        button: &'static str,
+        text: &str,
+        on_confirm: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                NameModal::open(
+                    workspace,
+                    title,
+                    button,
+                    text,
+                    move |name, _, cx| {
+                        this.update(cx, |this, cx| on_confirm(this, name, cx))
+                            .log_err();
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .log_err();
+    }
+
+    fn new_changelist(&mut self, _: &NewChangelist, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_for_name(
+            "New Changelist",
+            "Create",
+            "",
+            |this, name, cx| {
+                let task = this
+                    .changes
+                    .update(cx, |changes, cx| changes.create_list(name, cx));
+                this.run("Writing the changelists…", task, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn rename_selected(&mut self, _: &RenameSelected, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_row().cloned() {
+            Some(Row::List(id)) => {
+                let Some(name) = self
+                    .changes
+                    .read(cx)
+                    .lists()
+                    .list(&id)
+                    .map(|list| list.name.clone())
+                else {
+                    return;
+                };
+                self.ask_for_name(
+                    "Rename Changelist",
+                    "Rename",
+                    &name.clone(),
+                    move |this, new_name, cx| {
+                        let changes = this.changes.clone();
+                        let task = changes.update(cx, |changes, cx| {
+                            changes.rename_list(id.clone(), new_name.clone(), cx)
+                        });
+                        let has_new_name = changes
+                            .read(cx)
+                            .lists()
+                            .list(&id)
+                            .is_some_and(|list| list.name == new_name);
+                        if has_new_name {
+                            this.messages.rename_draft(&name, &new_name);
+                            if this.message_list == name {
+                                this.message_list = new_name;
+                            }
+                            this.save_messages_later(cx);
+                        }
+                        this.run("Writing the changelists…", task, cx);
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Some(Row::Shelved(file)) => {
+                let Some(list) = self.shelved_list(&file, cx).cloned() else {
+                    return;
+                };
+                self.ask_for_name(
+                    "Rename Shelved Changes",
+                    "Rename",
+                    &list.description.clone(),
+                    move |this, name, cx| {
+                        let task = this
+                            .changes
+                            .update(cx, |changes, cx| changes.rename_shelved(list, name, cx));
+                        this.run("Writing the shelf…", task, cx);
+                    },
+                    window,
+                    cx,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_row().cloned() {
+            Some(Row::List(id)) => {
+                let lists = self.changes.read(cx).lists();
+                if lists.lists().len() > 1
+                    && let Some(list) = lists.list(&id)
+                {
+                    self.messages.forget_draft(&list.name);
+                }
+                let task = self
+                    .changes
+                    .update(cx, |changes, cx| changes.delete_list(id, cx));
+                self.run("Writing the changelists…", task, cx);
+            }
+            Some(Row::File { .. }) => self.rollback(&Rollback, window, cx),
+            Some(Row::Shelved(file)) => {
+                let Some(list) = self.shelved_list(&file, cx).cloned() else {
+                    return;
+                };
+                if !list.is_deleted {
+                    let task = self.changes.update(cx, |changes, cx| {
+                        changes.set_shelved_deleted(list, true, cx)
+                    });
+                    self.run("Writing the shelf…", task, cx);
+                    return;
+                }
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Delete \"{}\" for good?", list.description),
+                    Some("These changes cannot be restored afterwards."),
+                    &["Delete", "Cancel"],
+                    cx,
+                );
+                self.run_after(
+                    answer,
+                    move |this, cx| {
+                        let task = this
+                            .changes
+                            .update(cx, |changes, cx| changes.delete_shelved_for_good(list, cx));
+                        this.run("Writing the shelf…", task, cx);
+                    },
+                    cx,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes on when the first button of a question was pressed.
+    fn run_after(
+        &self,
+        answer: futures::channel::oneshot::Receiver<usize>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update(cx, |this, cx| action(this, cx)).log_err();
+            }
+        })
+        .detach();
+    }
+
+    fn set_active_changelist(
+        &mut self,
+        _: &SetActiveChangelist,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.selected_list() {
+            let task = self
+                .changes
+                .update(cx, |changes, cx| changes.set_active_list(id, cx));
+            self.run("Writing the changelists…", task, cx);
+        }
+    }
+
+    pub(crate) fn move_selected(&mut self, to: String, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        let task = match &row {
+            Row::List(from) => {
+                let paths = self
+                    .files_of_group(&row, cx)
+                    .into_iter()
+                    .map(|file| file.path.clone())
+                    .collect();
+                self.changes
+                    .update(cx, |changes, cx| changes.move_files(paths, from, to, cx))
+            }
+            Row::File {
+                list: Some(from),
+                path,
+            } => self.changes.update(cx, |changes, cx| {
+                changes.move_files(vec![path.clone()], from, to, cx)
+            }),
+            Row::Hunk {
+                list: Some(_),
+                path,
+                index,
+            } => self
+                .changes
+                .update(cx, |changes, cx| changes.move_hunk(path, *index, to, cx)),
+            _ => return,
+        };
+        self.run("Writing the changelists…", task, cx);
+    }
+
+    /// The changelists that the selected change can go to.
+    fn other_lists(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(own) = self.selected_list() else {
+            return Vec::new();
+        };
+        self.changes
+            .read(cx)
+            .lists()
+            .lists()
+            .iter()
+            .filter(|list| list.id != own)
+            .map(|list| (list.id.clone(), list.name.clone()))
+            .collect()
+    }
+
+    fn move_to_changelist(
+        &mut self,
+        _: &MoveToChangelist,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lists = self.other_lists(cx);
+        if lists.is_empty() {
+            if self.selected_list().is_some() {
+                self.new_changelist(&NewChangelist, window, cx);
+            }
+            return;
+        }
+        let this = cx.weak_entity();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            add_lists(menu.header("Move to Changelist"), lists, this)
+        });
+        let position = self.position_of_selected();
+        self.open_menu(menu, position, window, cx);
+    }
+
+    // Files
+
+    fn open_selected(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected else {
+            return;
+        };
+        match self.rows.get(index).cloned() {
+            Some(Row::File { path, .. } | Row::Hunk { path, .. }) => {
+                let Some(file) = self.changes.read(cx).file(&path).cloned() else {
+                    return;
+                };
+                open_file_changes(
+                    file.repository,
+                    file.repo_path,
+                    file.status,
+                    file.diff_stat,
+                    self.workspace.clone(),
+                    window,
+                    cx,
+                )
+                .detach_and_notify_err(self.workspace.clone(), window, cx);
+            }
+            Some(Row::ShelvedFile { list, index }) => {
+                let shelved = self
+                    .shelved_list(&list, cx)
+                    .and_then(|list| list.files.get(index))
+                    .cloned();
+                if let Some(shelved) = shelved {
+                    self.show_shelved(vec![shelved], window, cx);
+                }
+            }
+            Some(Row::Shelved(file)) => {
+                let files = self
+                    .shelved_list(&file, cx)
+                    .map(|list| list.files.clone())
+                    .unwrap_or_default();
+                self.show_shelved(files, window, cx);
+            }
+            Some(row) => {
+                if let Some(is_open) = self.is_open(&row) {
+                    self.set_open(index, !is_open, cx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn open_selected_file(
+        &mut self,
+        _: &OpenSelectedFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Row::File { path, .. } | Row::Hunk { path, .. }) = self.selected_row().cloned()
+        else {
+            return;
+        };
+        let project_path = self.changes.read(cx).file(&path).and_then(|file| {
+            file.repository
+                .read(cx)
+                .repo_path_to_project_path(&file.repo_path, cx)
+        });
+        if let Some(project_path) = project_path {
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    workspace
+                        .open_path(project_path, None, true, window, cx)
+                        .detach_and_log_err(cx);
+                })
+                .log_err();
+        }
+    }
+
+    /// Shows shelved changes as a patch in a tab that cannot be edited.
+    fn show_shelved(
+        &mut self,
+        files: Vec<ShelvedFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = match files.as_slice() {
+            [file] => format!("{} (shelved)", file.path()),
+            _ => "Shelved changes".to_string(),
+        };
+        let text = files
+            .iter()
+            .map(shelved_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let languages = self.project.read(cx).languages().clone();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                let buffer = cx.new(|cx| {
+                    let mut buffer = Buffer::local(text, cx);
+                    buffer.set_capability(language::Capability::ReadOnly, cx);
+                    buffer
+                });
+                let language = languages.language_for_name("Diff");
+                cx.spawn({
+                    let buffer = buffer.downgrade();
+                    async move |_, cx| {
+                        if let Some(language) = language.await.log_err() {
+                            buffer
+                                .update(cx, |buffer, cx| buffer.set_language(Some(language), cx))
+                                .log_err();
+                        }
+                    }
+                })
+                .detach();
+                let editor = cx.new(|cx| {
+                    let mut editor = Editor::for_buffer(buffer, None, window, cx);
+                    editor
+                        .buffer()
+                        .update(cx, |buffer, cx| buffer.set_title(title, cx));
+                    editor.set_read_only(true);
+                    editor
+                });
+                workspace.add_item_to_center(Box::new(editor), window, cx);
+            })
+            .log_err();
+    }
+
+    fn rollback(&mut self, _: &Rollback, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        let paths: Vec<String> = match &row {
+            Row::File { path, .. } => vec![path.clone()],
+            Row::List(_) => self
+                .files_of_group(&row, cx)
+                .into_iter()
+                .map(|file| file.path.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let changes = self.changes.read(cx);
+        let files: Vec<&ChangedFile> = paths.iter().filter_map(|path| changes.file(path)).collect();
+        if files.is_empty() {
+            return;
+        }
+        let names = files
+            .iter()
+            .take(10)
+            .map(|file| file.repo_path.as_unix_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let more = if files.len() > 10 {
+            format!("\nand {} more", files.len() - 10)
+        } else {
+            String::new()
+        };
+        let has_new = files.iter().any(|file| file.kind == ChangeKind::Added);
+        let detail = format!(
+            "The changes since the last commit are lost{}:\n{names}{more}",
+            if has_new {
+                ", and new files go to the recycle bin"
+            } else {
+                ""
+            }
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Roll back these changes?",
+            Some(&detail),
+            &["Roll Back", "Cancel"],
+            cx,
+        );
+        self.run_after(
+            answer,
+            move |this, cx| {
+                let task = this
+                    .changes
+                    .update(cx, |changes, cx| changes.discard(&paths, cx));
+                this.run("Rolling back…", task, cx);
+            },
+            cx,
+        );
+    }
+
+    fn mark_resolved(&mut self, path: String, cx: &mut Context<Self>) {
+        let task = self
+            .changes
+            .update(cx, |changes, cx| changes.mark_resolved(&path, cx));
+        self.run("Marking as resolved…", task, cx);
+    }
+
+    // Shelf
+
+    pub(crate) fn shelve(&mut self, _: &Shelve, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let chosen = self.changes.read(cx).chosen();
+        if chosen.is_empty() {
+            self.show_error("Tick the changes to shelve first.", cx);
+            return;
+        }
+        let name = self
+            .message(cx)
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .unwrap_or(&self.message_list)
+            .to_string();
+        self.ask_for_name(
+            "Shelve Changes",
+            "Shelve",
+            &name,
+            move |this, name, cx| this.shelve_as(name, cx),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn shelve_as(&mut self, name: String, cx: &mut Context<Self>) {
+        let task = self.changes.update(cx, |changes, cx| {
+            let chosen = changes.chosen();
+            changes.shelve(chosen, name, cx)
+        });
+        self.run("Shelving…", task, cx);
+    }
+
+    pub(crate) fn unshelve(&mut self, _: &Unshelve, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let (Some(Row::Shelved(file)) | Some(Row::ShelvedFile { list: file, .. })) =
+            self.selected_row().cloned()
+        else {
+            self.show_error("Select shelved changes first.", cx);
+            return;
+        };
+        let Some(list) = self.shelved_list(&file, cx).cloned() else {
+            return;
+        };
+        let ticked: Vec<ShelvedFile> = list
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.ticked_shelved.contains(&(file.clone(), *index)))
+            .map(|(_, shelved)| shelved.clone())
+            .collect();
+        let part = match self.selected_row() {
+            _ if !ticked.is_empty() && ticked.len() < list.files.len() => Some(ticked),
+            Some(Row::ShelvedFile { index, .. }) if ticked.is_empty() => {
+                list.files.get(*index).map(|shelved| vec![shelved.clone()])
+            }
+            _ => None,
+        };
+        self.ticked_shelved.retain(|(list, _)| *list != file);
+        let task = self
+            .changes
+            .update(cx, |changes, cx| changes.unshelve(list, part, cx));
+        self.run("Unshelving…", task, cx);
+    }
+
+    fn restore_shelved(&mut self, list: ShelvedList, cx: &mut Context<Self>) {
+        let task = self.changes.update(cx, |changes, cx| {
+            changes.set_shelved_deleted(list, false, cx)
+        });
+        self.run("Writing the shelf…", task, cx);
+    }
+
+    // Menus
+
+    fn position_of_selected(&self) -> Point<Pixels> {
+        let state = self.scroll_handle.0.borrow();
+        let bounds = state.base_handle.bounds();
+        let row_height = state
+            .last_item_size
+            .map_or(px(24.), |size| size.item.height);
+        let row = self.selected.unwrap_or(0) as f32;
+        let y = bounds.origin.y + state.base_handle.offset().y + row_height * (row + 1.);
+        point(
+            bounds.origin.x + px(24.),
+            y.max(bounds.origin.y).min(bounds.bottom()),
+        )
+    }
+
+    fn open_menu(
+        &mut self,
+        menu: Entity<ContextMenu>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_handle = menu.focus_handle(cx);
+        window.defer(cx, move |window, cx| window.focus(&focus_handle, cx));
+        let subscription =
+            cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+                if menu.focus_handle(cx).contains_focused(window, cx) {
+                    this.list_focus_handle.focus(window, cx);
+                }
+                this.menu = None;
+                cx.notify();
+            });
+        self.menu = Some(OpenMenu {
+            menu,
+            position,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn open_context_menu(
+        &mut self,
+        _: &OpenContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.position_of_selected();
+        self.open_menu_of_selected(position, window, cx);
+    }
+
+    fn open_menu_of_selected(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        let this = cx.weak_entity();
+        let focus_handle = self.list_focus_handle.clone();
+        let lists = self.other_lists(cx);
+        let conflict = match &row {
+            Row::File { path, .. } => self
+                .changes
+                .read(cx)
+                .file(path)
+                .filter(|file| file.status.is_conflicted())
+                .map(|file| file.path.clone()),
+            _ => None,
+        };
+        let deleted_shelf = match &row {
+            Row::Shelved(file) => self
+                .shelved_list(file, cx)
+                .filter(|list| list.is_deleted || list.is_unshelved)
+                .cloned(),
+            _ => None,
+        };
+        let is_unversioned = matches!(&row, Row::File { list: None, .. });
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            let menu = menu.context(focus_handle);
+            match row {
+                Row::List(_) => add_move(
+                    menu.action("New Changelist…", Box::new(NewChangelist))
+                        .action("Rename…", Box::new(RenameSelected))
+                        .action("Set Active", Box::new(SetActiveChangelist))
+                        .action("Delete", Box::new(DeleteSelected)),
+                    lists,
+                    this,
+                )
+                .separator()
+                .action("Shelve Ticked Changes…", Box::new(Shelve))
+                .action("Rollback…", Box::new(Rollback)),
+                Row::File { .. } | Row::Hunk { .. } => {
+                    let is_hunk = matches!(row, Row::Hunk { .. });
+                    let menu = menu
+                        .action("Show Diff", Box::new(Confirm))
+                        .action("Open File", Box::new(OpenSelectedFile))
+                        .separator();
+                    let menu = match conflict {
+                        Some(path) => {
+                            let this = this.clone();
+                            menu.entry("Mark as Resolved", None, move |_, cx| {
+                                this.update(cx, |this, cx| this.mark_resolved(path.clone(), cx))
+                                    .log_err();
+                            })
+                        }
+                        None => menu,
+                    };
+                    let menu = if is_unversioned {
+                        menu
+                    } else {
+                        add_move(menu, lists, this)
+                    };
+                    let menu = menu.action("Shelve Ticked Changes…", Box::new(Shelve));
+                    if is_hunk {
+                        menu
+                    } else {
+                        menu.action("Rollback…", Box::new(Rollback))
+                    }
+                }
+                Row::Shelved(_) => {
+                    let menu = menu
+                        .action("Unshelve", Box::new(Unshelve))
+                        .action("Show Diff", Box::new(Confirm))
+                        .action("Rename…", Box::new(RenameSelected));
+                    let menu = match deleted_shelf {
+                        Some(list) => menu.entry("Restore to the Shelf", None, move |_, cx| {
+                            this.update(cx, |this, cx| this.restore_shelved(list.clone(), cx))
+                                .log_err();
+                        }),
+                        None => menu,
+                    };
+                    menu.action("Delete", Box::new(DeleteSelected))
+                }
+                Row::ShelvedFile { .. } => menu
+                    .action("Unshelve", Box::new(Unshelve))
+                    .action("Show Diff", Box::new(Confirm)),
+                Row::Group(_) | Row::Note(_) | Row::CommittedFile(..) => {
+                    menu.action("New Changelist…", Box::new(NewChangelist))
+                }
+            }
+        });
+        self.open_menu(menu, position, window, cx);
+    }
+
+    /// The last messages of the project. One of them goes into the message field.
+    fn message_history_menu(
+        this: WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<ContextMenu>> {
+        let messages = this
+            .read_with(cx, |this, _| this.messages.history().to_vec())
+            .log_err()?;
+        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+            if messages.is_empty() {
+                return menu.header("No Commit Messages Yet");
+            }
+            menu = menu.header("Commit Message History");
+            for message in messages {
+                let this = this.clone();
+                let label = shortened(message.lines().next().unwrap_or_default());
+                menu = menu.entry(label, None, move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.set_message(&message, window, cx);
+                        this.editor.focus_handle(cx).focus(window, cx);
+                    })
+                    .log_err();
+                });
+            }
+            menu
+        }))
+    }
+
+    fn show_message_history(
+        &mut self,
+        _: &ShowMessageHistory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_built_menu(Self::message_history_menu, window, cx);
+    }
+
+    fn show_commit_options(
+        &mut self,
+        _: &ShowCommitOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_built_menu(Self::options_menu, window, cx);
+    }
+
+    fn open_built_menu(
+        &mut self,
+        build: fn(WeakEntity<Self>, &mut Window, &mut App) -> Option<Entity<ContextMenu>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        // The menu reads this panel, which is being updated right now.
+        window.defer(cx, move |window, cx| {
+            if let Some(menu) = build(this.clone(), window, cx) {
+                this.update(cx, |this, cx| {
+                    let bounds = this.scroll_handle.0.borrow().base_handle.bounds();
+                    this.open_menu(menu, bounds.origin, window, cx);
+                })
+                .log_err();
+            }
+        });
+    }
+
+    fn options_menu(
+        this: WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<ContextMenu>> {
+        let (signs_off, skips_hooks) = this
+            .read_with(cx, |this, _| (this.messages.signs_off(), this.skip_hooks))
+            .log_err()?;
+        Some(ContextMenu::build(window, cx, move |menu, _, _| {
+            let sign_off = this.clone();
+            let skip_hooks = this.clone();
+            menu.toggleable_entry(
+                "Sign Off",
+                signs_off,
+                IconPosition::Start,
+                None,
+                move |_, cx| {
+                    sign_off
+                        .update(cx, |this, cx| {
+                            this.messages.set_signs_off(!signs_off);
+                            this.save_messages_later(cx);
+                            cx.notify();
+                        })
+                        .log_err();
+                },
+            )
+            .toggleable_entry(
+                "Skip Hooks This Time",
+                skips_hooks,
+                IconPosition::Start,
+                None,
+                move |_, cx| {
+                    skip_hooks
+                        .update(cx, |this, cx| {
+                            this.skip_hooks = !skips_hooks;
+                            cx.notify();
+                        })
+                        .log_err();
+                },
+            )
+            .separator()
+            .action("Shelve Ticked Changes…", Box::new(Shelve))
+        }))
+    }
+
+    // Drawing
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shelved = self
+            .changes
+            .read(cx)
+            .shelved()
+            .iter()
+            .filter(|list| !list.is_deleted && !list.is_unshelved)
+            .count();
+        let tab = |id: &'static str, label: &'static str, count: usize, tab: PanelTab| {
+            let is_active = self.tab == tab;
+            h_flex()
+                .id(id)
+                .relative()
+                .h_full()
+                .flex_1()
+                .justify_center()
+                .gap_1()
+                .cursor_pointer()
+                .when(!is_active, |this| {
+                    this.hover(|style| style.bg(hover_state_layer(gpui::transparent_black(), cx)))
+                })
+                .child(Label::new(label).when(!is_active, |label| label.color(Color::Muted)))
+                .when(count > 0, |this| {
+                    this.child(
+                        Label::new(count.to_string())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+                .child(div().absolute().bottom_0().left_0().right_0().map(|this| {
+                    if is_active {
+                        this.h(px(2.)).bg(cx.theme().colors().text_accent)
+                    } else {
+                        this.h(px(1.)).bg(cx.theme().colors().border)
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_tab(tab, cx);
+                    this.list_focus_handle.focus(window, cx);
+                }))
+        };
+        h_flex()
+            .h(rems_from_px(32_f32))
+            .flex_none()
+            .w_full()
+            .child(tab(
+                "commit-tab",
+                "Commit",
+                self.changes.read(cx).count(),
+                PanelTab::Commit,
+            ))
+            .child(tab("shelf-tab", "Shelf", shelved, PanelTab::Shelf))
+    }
+
+    fn render_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_empty = self.rows.is_empty();
+        v_flex()
+            .id("commit-list")
+            .key_context("CommitList")
+            .track_focus(&self.list_focus_handle)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::expand_selected))
+            .on_action(cx.listener(Self::collapse_selected))
+            .on_action(cx.listener(Self::toggle_ticked))
+            .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::open_selected_file))
+            .on_action(cx.listener(Self::open_context_menu))
+            .on_action(cx.listener(Self::rename_selected))
+            .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::set_active_changelist))
+            .on_action(cx.listener(Self::move_to_changelist))
+            .on_action(cx.listener(Self::rollback))
+            .on_action(cx.listener(Self::unshelve))
+            .when(is_empty, |this| {
+                this.child(
+                    div().p_3().child(
+                        Label::new(match self.tab {
+                            PanelTab::Commit => "There are no changes.",
+                            PanelTab::Shelf => {
+                                "The shelf is empty. Tick changes in the Commit tab and shelve them."
+                            }
+                        })
+                        .color(Color::Muted),
+                    ),
+                )
+            })
+            .child(
+                uniform_list(
+                    "commit-rows",
+                    self.rows.len(),
+                    cx.processor(|this, range: Range<usize>, window, cx| {
+                        range
+                            .filter_map(|index| this.render_row(index, window, cx))
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.scroll_handle)
+                .size_full(),
+            )
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let row = self.rows.get(index)?;
+        let is_selected = self.selected == Some(index);
+        let is_focused = is_selected && self.list_focus_handle.is_focused(window);
+        let level: f32 = match row {
+            Row::List(_) | Row::Group(_) => 0.,
+            Row::Shelved(_) => 0.,
+            Row::File { .. } | Row::CommittedFile(..) | Row::ShelvedFile { .. } => 1.,
+            Row::Hunk { .. } | Row::Note(_) => 2.,
+        };
+        let colors = cx.theme().colors();
+        let (hover, selection) = (colors.element_hover, colors.element_selected);
+
+        let disclosure = match self.is_open(row) {
+            Some(is_open) => Disclosure::new(("commit-row-disclosure", index), is_open)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_open(index, !is_open, cx);
+                }))
+                .into_any_element(),
+            None => div().w(rems_from_px(20_f32)).into_any_element(),
+        };
+        let checkbox = self.tick_of(row, cx).map(|state| {
+            Checkbox::new(("commit-row-checkbox", index), state)
+                .disabled(self.is_tick_fixed(row, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_row(index, cx);
+                }))
+        });
+
+        Some(
+            h_flex()
+                .id(("commit-row", index))
+                .w_full()
+                .h(rems_from_px(24_f32))
+                .pl(rems_from_px(4. + level * 16.))
+                .pr_2()
+                .gap_1()
+                .when(is_selected, |this| this.bg(selection))
+                .when(!is_selected, |this| this.hover(|style| style.bg(hover)))
+                .border_1()
+                .border_color(if is_focused {
+                    focus_ring_color(cx)
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(disclosure)
+                .children(checkbox)
+                .child(self.render_row_content(row, cx))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.select(index, cx);
+                    this.list_focus_handle.focus(window, cx);
+                    if event.click_count() > 1 {
+                        this.open_selected(&Confirm, window, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.select(index, cx);
+                        this.open_menu_of_selected(event.position, window, cx);
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_row_content(&self, row: &Row, cx: &App) -> AnyElement {
+        let changes = self.changes.read(cx);
+        let title = |text: SharedString, count: usize| {
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(Label::new(text).truncate())
+                .child(
+                    Label::new(match count {
+                        1 => "1 file".to_string(),
+                        count => format!("{count} files"),
+                    })
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+        };
+        match row {
+            Row::List(id) => {
+                let Some(list) = changes.lists().list(id) else {
+                    return div().into_any_element();
+                };
+                title(list.name.clone().into(), self.files_of_group(row, cx).len())
+                    .when(
+                        list.is_active && changes.lists().lists().len() > 1,
+                        |this| {
+                            this.child(
+                                Label::new("Active")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Accent),
+                            )
+                        },
+                    )
+                    .into_any_element()
+            }
+            Row::Group(group) => {
+                let shelved = changes.shelved().iter();
+                let (text, count) = match *group {
+                    UNVERSIONED => ("Unversioned Files", changes.unversioned().count()),
+                    LAST_COMMIT => (
+                        "In the Last Commit",
+                        self.amend.as_ref().map_or(0, |amend| amend.files.len()),
+                    ),
+                    SHELVED_BEFORE => (
+                        "Already Unshelved",
+                        shelved
+                            .filter(|list| list.is_unshelved && !list.is_deleted)
+                            .map(|list| list.files.len())
+                            .sum(),
+                    ),
+                    _ => (
+                        "Recently Deleted",
+                        shelved
+                            .filter(|list| list.is_deleted)
+                            .map(|list| list.files.len())
+                            .sum(),
+                    ),
+                };
+                title(text.into(), count).into_any_element()
+            }
+            Row::File { path, .. } => {
+                let Some(file) = changes.file(path) else {
+                    return div().into_any_element();
+                };
+                let folder = file
+                    .repo_path
+                    .parent()
+                    .map(|folder| folder.as_unix_str().to_string())
+                    .filter(|folder| !folder.is_empty());
+                let folder = if changes.has_several_repositories(cx) {
+                    let name = file.repository.read(cx).display_name();
+                    Some(match folder {
+                        Some(folder) => format!("{name}/{folder}"),
+                        None => name.to_string(),
+                    })
+                } else {
+                    folder
+                };
+                render_file(
+                    file.repo_path.as_std_path(),
+                    folder,
+                    file_status_label_color(Some(file.status)),
+                    cx,
+                )
+                .when(file.status.is_conflicted(), |this| {
+                    this.child(
+                        Label::new("Conflict")
+                            .size(LabelSize::Small)
+                            .color(Color::Conflict),
+                    )
+                })
+                .into_any_element()
+            }
+            Row::Hunk { path, index, .. } => {
+                let hunk = changes.hunks(path).and_then(|hunks| {
+                    let hunk = hunks.hunks.get(*index)?;
+                    let text = if hunk.new_text.trim_ascii().is_empty() {
+                        hunks.old_text(hunk)
+                    } else {
+                        hunk.new_text.clone()
+                    };
+                    Some((hunk.clone(), text))
+                });
+                let Some((hunk, text)) = hunk else {
+                    return div().into_any_element();
+                };
+                let color = if hunk.old.is_empty() {
+                    Color::Created
+                } else if hunk.new.is_empty() {
+                    Color::Deleted
+                } else {
+                    Color::Modified
+                };
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        Label::new(lines_label(&hunk.new))
+                            .size(LabelSize::Small)
+                            .color(color)
+                            .flex_none(),
+                    )
+                    .child(
+                        Label::new(first_line(&text))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .buffer_font(cx)
+                            .truncate(),
+                    )
+                    .into_any_element()
+            }
+            Row::Note(text) => Label::new(text.clone())
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate()
+                .into_any_element(),
+            Row::CommittedFile(status, path) => {
+                let code = match status {
+                    'A' => StatusCode::Added,
+                    'D' => StatusCode::Deleted,
+                    _ => StatusCode::Modified,
+                };
+                render_file(
+                    path.as_std_path(),
+                    path.parent()
+                        .map(|folder| folder.as_unix_str().to_string())
+                        .filter(|folder| !folder.is_empty()),
+                    file_status_label_color(Some(FileStatus::index(code))),
+                    cx,
+                )
+                .into_any_element()
+            }
+            Row::Shelved(file) => {
+                let Some(list) = self.shelved_list(file, cx) else {
+                    return div().into_any_element();
+                };
+                title(list.description.clone().into(), list.files.len())
+                    .when(list.problem.is_some(), |this| {
+                        this.child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::Small)
+                                .color(Color::Warning),
+                        )
+                    })
+                    .into_any_element()
+            }
+            Row::ShelvedFile { list, index } => {
+                let Some(file) = self
+                    .shelved_list(list, cx)
+                    .and_then(|list| list.files.get(*index))
+                else {
+                    return div().into_any_element();
+                };
+                let path = Path::new(file.path());
+                let color = match file.kind() {
+                    PatchKind::Added => Color::Created,
+                    PatchKind::Deleted => Color::Disabled,
+                    PatchKind::Modified => Color::Modified,
+                };
+                render_file(
+                    path,
+                    path.parent()
+                        .map(|folder| folder.to_string_lossy().replace('\\', "/"))
+                        .filter(|folder| !folder.is_empty()),
+                    color,
+                    cx,
+                )
+                .into_any_element()
+            }
+        }
+    }
+
+    fn render_operations(&self, cx: &App) -> Vec<AnyElement> {
+        let changes = self.changes.read(cx);
+        changes
+            .operations()
+            .map(|(id, operation)| {
+                let name = changes
+                    .has_several_repositories(cx)
+                    .then(|| {
+                        let repository = self.project.read(cx).repositories(cx).get(&id)?;
+                        Some(format!(" in {}", repository.read(cx).display_name()))
+                    })
+                    .flatten()
+                    .unwrap_or_default();
+                div()
+                    .px_2()
+                    .py_1()
+                    .bg(tonal_fill(cx.theme().status().warning_background, cx))
+                    .child(
+                        Label::new(format!(
+                            "A {}{name} is not finished. Git commits all changes together then.",
+                            operation.name()
+                        ))
+                        .size(LabelSize::Small),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.notice.as_ref()?;
+        let status = cx.theme().status();
+        let (icon, color, background) = if notice.is_error {
+            (IconName::XCircle, Color::Error, status.error_background)
+        } else {
+            (IconName::Check, Color::Success, status.success_background)
+        };
+        let has_details = notice.details.is_some();
+        Some(
+            h_flex()
+                .id("commit-notice")
+                .flex_none()
+                .items_start()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .bg(tonal_fill(background, cx))
+                .child(Icon::new(icon).size(IconSize::Small).color(color))
+                .child(
+                    div()
+                        .id("commit-notice-text")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(rems(10.))
+                        .overflow_y_scroll()
+                        .child(Label::new(notice.text.clone()).size(LabelSize::Small)),
+                )
+                .when(has_details, |this| {
+                    this.child(
+                        Button::new("commit-details", "Show Output")
+                            .label_size(LabelSize::Small)
+                            .tab_index(0isize)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_commit_output(&ShowCommitOutput, window, cx)
+                            })),
+                    )
+                })
+                .child(
+                    IconButton::new("commit-notice-close", IconName::Close)
+                        .icon_size(IconSize::Small)
+                        .aria_label("Close")
+                        .tab_index(0isize)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_message(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_focused = self.editor.focus_handle(cx).is_focused(window);
+        let is_busy = self.busy.is_some();
+        let this = cx.weak_entity();
+        let history = {
+            let this = this.clone();
+            PopoverMenu::new("commit-history-menu")
+                .trigger_with_tooltip(
+                    IconButton::new("commit-history", IconName::HistoryRerun)
+                        .icon_size(IconSize::Small)
+                        .aria_label("Commit Message History")
+                        .tab_index(0isize),
+                    Tooltip::text("Commit Message History"),
+                )
+                .menu(move |window, cx| Self::message_history_menu(this.clone(), window, cx))
+                .anchor(Anchor::BottomRight)
+        };
+        let options = PopoverMenu::new("commit-options-menu")
+            .trigger_with_tooltip(
+                IconButton::new("commit-options", IconName::Settings)
+                    .icon_size(IconSize::Small)
+                    .aria_label("Commit Options")
+                    .tab_index(0isize),
+                Tooltip::text("Commit Options"),
+            )
+            .menu(move |window, cx| Self::options_menu(this.clone(), window, cx))
+            .anchor(Anchor::BottomRight);
+
+        v_flex()
+            .flex_none()
+            .p_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Checkbox::new("commit-amend", self.amend.is_some().into())
+                            .label("Amend")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_amend(&ToggleAmend, window, cx)
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .when(self.messages.signs_off(), |this| {
+                                this.child(
+                                    Label::new("Signed off")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                            })
+                            .when(self.skip_hooks, |this| {
+                                this.child(
+                                    Label::new("Without hooks")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Warning),
+                                )
+                            })
+                            .child(history)
+                            .child(options),
+                    ),
+            )
+            .child(
+                field_shape(div().px_2().py_1(), is_focused, cx)
+                    .key_context("CommitMessage")
+                    .child(self.editor.clone()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new(
+                            "commit",
+                            if self.is_amending() {
+                                "Amend Commit"
+                            } else {
+                                "Commit"
+                            },
+                        )
+                        .style(ButtonStyle::Filled)
+                        .disabled(is_busy)
+                        .loading(self.busy == Some("Committing…"))
+                        .tab_index(0isize)
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("Commit the ticked changes", &Commit, cx)
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.commit(&Commit, window, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("commit-and-push", "Commit and Push…")
+                            .disabled(is_busy)
+                            .tab_index(0isize)
+                            .tooltip(|_, cx| {
+                                Tooltip::for_action(
+                                    "Commit the ticked changes and push the branch",
+                                    &CommitAndPush,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_and_push(&CommitAndPush, window, cx)
+                            })),
+                    )
+                    .children(
+                        self.busy.map(|busy| {
+                            Label::new(busy).size(LabelSize::Small).color(Color::Muted)
+                        }),
+                    ),
+            )
+    }
+
+    fn render_shelf_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                Button::new("unshelve", "Unshelve")
+                    .style(ButtonStyle::Filled)
+                    .disabled(self.busy.is_some())
+                    .tab_index(0isize)
+                    .tooltip(|_, cx| {
+                        Tooltip::for_action(
+                            "Put the ticked files, or all of the selected list, back",
+                            &Unshelve,
+                            cx,
+                        )
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.unshelve(&Unshelve, window, cx)),
+                    ),
+            )
+            .children(
+                self.busy
+                    .map(|busy| Label::new(busy).size(LabelSize::Small).color(Color::Muted)),
+            )
+    }
+}
+
+fn set_contained<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, item: T, is_contained: bool) {
+    if is_contained {
+        set.insert(item);
+    } else {
+        set.remove(&item);
+    }
+}
+
+fn add_lists(
+    menu: ContextMenu,
+    lists: Vec<(String, String)>,
+    panel: WeakEntity<CommitPanel>,
+) -> ContextMenu {
+    lists.into_iter().fold(menu, |menu, (id, name)| {
+        let panel = panel.clone();
+        menu.entry(name, None, move |_, cx| {
+            panel
+                .update(cx, |panel, cx| panel.move_selected(id.clone(), cx))
+                .log_err();
+        })
+    })
+}
+
+fn add_move(
+    menu: ContextMenu,
+    lists: Vec<(String, String)>,
+    panel: WeakEntity<CommitPanel>,
+) -> ContextMenu {
+    if lists.is_empty() {
+        return menu;
+    }
+    menu.submenu("Move to Changelist", move |menu, _, _| {
+        add_lists(menu, lists.clone(), panel.clone())
+    })
+}
+
+fn render_file(path: &Path, folder: Option<String>, color: Color, cx: &App) -> Div {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .children(FileIcons::get_icon(path, cx).map(|icon| {
+            Icon::from_path(icon)
+                .size(IconSize::Small)
+                .color(Color::Muted)
+        }))
+        .child(Label::new(name).color(color).flex_none())
+        .children(folder.map(|folder| {
+            Label::new(folder)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate_start()
+        }))
+}
+
+fn lines_label(lines: &Range<usize>) -> String {
+    match lines.len() {
+        0 => format!("Line {}", lines.start.max(1)),
+        1 => format!("Line {}", lines.start + 1),
+        _ => format!("Lines {}-{}", lines.start + 1, lines.end),
+    }
+}
+
+fn first_line(text: &[u8]) -> String {
+    let text = String::from_utf8_lossy(text);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("(empty lines)");
+    shortened(line)
+}
+
+fn shortened(line: &str) -> String {
+    match line.char_indices().nth(MAXIMUM_MENU_LINE) {
+        Some((end, _)) => format!("{}…", line.get(..end).unwrap_or(line)),
+        None => line.to_string(),
+    }
+}
+
+fn shelved_text(file: &ShelvedFile) -> String {
+    match file {
+        ShelvedFile::Text(file) => patch::write(std::slice::from_ref(file)),
+        ShelvedFile::Binary(_) => format!(
+            "{}: {} binary file\n",
+            file.path(),
+            match file.kind() {
+                PatchKind::Added => "new",
+                PatchKind::Deleted => "deleted",
+                PatchKind::Modified => "changed",
+            }
+        ),
+    }
+}
+
+impl EventEmitter<PanelEvent> for CommitPanel {}
+
+impl Focusable for CommitPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Panel for CommitPanel {
+    fn persistent_name() -> &'static str {
+        "CommitPanel"
+    }
+
+    fn panel_key() -> &'static str {
+        "CommitPanel"
+    }
+
+    fn activation_focus_handle(&self, _: &App) -> FocusHandle {
+        self.list_focus_handle.clone()
+    }
+
+    fn position(&self, _: &Window, cx: &App) -> DockPosition {
+        CommitWindowSettings::get(cx).dock
+    }
+
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        matches!(position, DockPosition::Left | DockPosition::Right)
+    }
+
+    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
+        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
+            settings.git_panel.get_or_insert_default().dock = Some(position.into());
+        });
+    }
+
+    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
+        CommitWindowSettings::get(cx).default_width
+    }
+
+    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
+        (self.enabled(cx) && CommitWindowSettings::get(cx).has_button)
+            .then_some(IconName::GitCommit)
+    }
+
+    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+        Some("Commit")
+    }
+
+    fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
+        let count = self.changes.read(cx).count();
+        (CommitWindowSettings::get(cx).has_count_badge && count > 0).then(|| count.to_string())
+    }
+
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(ToggleFocus)
+    }
+
+    fn starts_open(&self, _: &Window, cx: &App) -> bool {
+        self.enabled(cx) && CommitWindowSettings::get(cx).starts_open
+    }
+
+    fn activation_priority(&self) -> u32 {
+        4
+    }
+
+    fn enabled(&self, cx: &App) -> bool {
+        uses_commit_window(self.project.read(cx), cx)
+    }
+
+    fn hide_button_setting(&self, _: &App) -> Option<HideStatusItem> {
+        Some(HideStatusItem::new(|settings| {
+            settings.git_panel.get_or_insert_default().button = Some(false);
+        }))
+    }
+}
+
+impl Render for CommitPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_repository = !self.project.read(cx).repositories(cx).is_empty();
+        let base = v_flex()
+            .id("commit-panel")
+            .key_context("CommitPanel")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .overflow_hidden()
+            .bg(cx.theme().colors().panel_background);
+        if !has_repository {
+            return base.child(
+                v_flex()
+                    .track_focus(&self.list_focus_handle)
+                    .p_3()
+                    .gap_2()
+                    .items_start()
+                    .child(Label::new("This project has no Git repository.").color(Color::Muted))
+                    .child(
+                        Button::new("commit-init", "Initialize Repository")
+                            .style(ButtonStyle::Filled)
+                            .tab_index(0isize)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(git::Init), cx)
+                            }),
+                    ),
+            );
+        }
+
+        base.on_action(cx.listener(Self::commit))
+            .on_action(cx.listener(Self::commit_and_push))
+            .on_action(cx.listener(Self::toggle_amend))
+            .on_action(cx.listener(Self::new_changelist))
+            .on_action(cx.listener(Self::shelve))
+            .on_action(cx.listener(Self::show_message_history))
+            .on_action(cx.listener(Self::show_commit_options))
+            .on_action(cx.listener(Self::show_commit_output))
+            .on_action(cx.listener(|this, _: &ShowCommitTab, window, cx| {
+                this.set_tab(PanelTab::Commit, cx);
+                this.list_focus_handle.focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowShelfTab, window, cx| {
+                this.set_tab(PanelTab::Shelf, cx);
+                this.list_focus_handle.focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusChanges, window, cx| {
+                this.list_focus_handle.focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::FocusMessage, window, cx| {
+                this.set_tab(PanelTab::Commit, cx);
+                this.editor.focus_handle(cx).focus(window, cx);
+            }))
+            .child(self.render_tabs(cx))
+            .children(self.render_operations(cx))
+            .child(self.render_rows(cx))
+            .children(self.render_notice(cx))
+            .map(|this| match self.tab {
+                PanelTab::Commit => this.child(self.render_message(window, cx)),
+                PanelTab::Shelf => this.child(self.render_shelf_buttons(cx)),
+            })
+            .children(self.menu.as_ref().map(|menu| {
+                deferred(
+                    anchored()
+                        .position(menu.position)
+                        .anchor(Anchor::TopLeft)
+                        .child(menu.menu.clone()),
+                )
+                .with_priority(1)
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

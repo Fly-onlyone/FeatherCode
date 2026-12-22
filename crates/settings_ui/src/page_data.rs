@@ -6855,9 +6855,29 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn git_panel_section() -> [SettingsPageItem; 20] {
+    fn git_panel_section() -> [SettingsPageItem; 21] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
+            // Feather: a setting of its own.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Window",
+                description: "Use the Commit window, with changelists and a shelf, instead of the Git panel. A project on another computer always uses the Git panel.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("git_panel.commit_window"),
+                    pick: |settings_content| {
+                        settings_content.git_panel.as_ref()?.commit_window.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_window = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Date Style",
                 description: "Show relative or absolute dates in commit history.",

@@ -1242,6 +1242,9 @@
     // Choices: expanded, collapsed
     // Default: expanded
     "commit_editor": "expanded",
+    // Feather: whether the Commit window, with changelists and a shelf, takes the place of the git
+    // panel. A project on another computer always uses the git panel.
+    "commit_window": true,
   },
   "agent": {
     // Whether the inline assistant should use streaming tools, when available

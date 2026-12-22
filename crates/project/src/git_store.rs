@@ -1,5 +1,6 @@
 mod conflict_set;
 pub mod diff_buffer_list;
+mod feather_commit;
 mod feather_log;
 pub mod git_traversal;
 pub mod job_debug_queue;

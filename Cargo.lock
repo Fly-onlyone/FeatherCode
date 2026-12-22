@@ -6640,6 +6640,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_vcs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "editor",
+ "encoding_rs",
+ "feather_idea",
+ "file_content",
+ "file_icons",
+ "fs",
+ "futures 0.3.34",
+ "git",
+ "git_ui",
+ "git_ui_core",
+ "gpui",
+ "imara-diff",
+ "language",
+ "language_model",
+ "menu",
+ "pretty_assertions",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "ui",
+ "util",
+ "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feature_flags"
 version = "0.1.0"
 dependencies = [
@@ -23545,6 +23580,7 @@ dependencies = [
  "feather_sync",
  "feather_templates",
  "feather_todo",
+ "feather_vcs",
  "feature_flags",
  "feedback",
  "file_finder",

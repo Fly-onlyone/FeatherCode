@@ -1,4 +1,5 @@
 mod branch_mode;
+pub mod feather_commit_window;
 
 use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
@@ -10450,6 +10451,10 @@ impl Panel for GitPanel {
     }
 
     fn icon(&self, _: &Window, cx: &App) -> Option<ui::IconName> {
+        // Feather: the Commit window has the button instead.
+        if feather_commit_window::uses_commit_window(self.project.read(cx), cx) {
+            return None;
+        }
         GitPanelSettings::get_global(cx)
             .button
             .then_some(ui::IconName::GitBranch)

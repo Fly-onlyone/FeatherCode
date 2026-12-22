@@ -101,6 +101,14 @@
   },
   { "context": "GitWindow", "bindings": { "alt-9": "workspace::CloseActiveDock" } },
   {
+    // The chord that opens a tool window also closes it.
+    "context": "CommitPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-0": "workspace::CloseActiveDock",
+    },
+  },
+  {
     "context": "ProjectSearchBar",
     "use_key_equivalents": true,
     "bindings": {

@@ -1154,6 +1154,12 @@ pub struct GitPanelSettingsContent {
     ///
     /// Default: expanded
     pub commit_editor: Option<GitPanelCommitEditor>,
+
+    /// Feather: whether the Commit window, with changelists and a shelf, takes the place of the
+    /// Git panel. A project on another computer always uses the Git panel.
+    ///
+    /// Default: true
+    pub commit_window: Option<bool>,
 }
 
 #[with_fallible_options]

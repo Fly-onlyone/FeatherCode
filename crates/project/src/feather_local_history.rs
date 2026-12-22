@@ -114,7 +114,8 @@ pub(crate) async fn before_git_job(
 /// added later; a job that only reads must not contain them.
 fn label_of_git_job(description: &str) -> Option<&'static str> {
     Some(match description {
-        "checkout_files" => "Before Git Discard",
+        "checkout_files" | "discard changes" => "Before Git Discard",
+        "take shelved changes out" => "Before Shelving Changes",
         "create_branch" | "change_branch" => "Before Git Checkout",
         "stash_pop" | "stash_apply" => "Before Applying a Git Stash",
         "stash_entries" | "stash_staged" => "Before Git Stash",
@@ -156,6 +157,8 @@ mod tests {
             "feather_continue",
             "feather_skip",
             "feather_abort",
+            "discard changes",
+            "take shelved changes out",
         ] {
             assert!(label_of_git_job(job).is_some(), "{job}");
         }
@@ -167,6 +170,8 @@ mod tests {
             "show",
             "stage_or_unstage_entries",
             "feather_operation",
+            "commit chosen changes",
+            "read changes for the shelf",
         ] {
             assert!(label_of_git_job(job).is_none(), "{job}");
         }
