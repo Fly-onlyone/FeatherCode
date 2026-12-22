@@ -4,6 +4,7 @@ mod indent_indicator;
 mod main_toolbar;
 mod navigation_bar;
 mod tool_window_stripe;
+mod zed_import;
 
 use gpui::{App, AppContext as _};
 use title_bar::TitleBar;
@@ -20,6 +21,7 @@ pub fn init(cx: &mut App) {
         let right_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Right, workspace, cx));
         workspace.set_left_stripe(left_stripe.into(), cx);
         workspace.set_right_stripe(right_stripe.into(), cx);
+        zed_import::init(workspace, cx);
     })
     .detach();
 

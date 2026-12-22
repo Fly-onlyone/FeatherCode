@@ -6,6 +6,7 @@ mod color_extractor;
 mod context_server_store;
 mod debugger;
 mod dynamic_registration;
+mod feather_file;
 mod git_store;
 mod idea;
 mod image_store;

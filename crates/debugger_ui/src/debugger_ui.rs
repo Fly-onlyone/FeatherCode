@@ -18,6 +18,8 @@ use zed_actions::debug_panel::{Toggle, ToggleFocus};
 pub mod attach_modal;
 pub mod debugger_panel;
 mod dropdown_menus;
+// Feather: debug configurations in `.idea/feather.xml`.
+mod feather_component;
 mod new_process_modal;
 mod persistence;
 pub(crate) mod session;

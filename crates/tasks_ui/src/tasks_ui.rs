@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Context as _;
 use collections::HashMap;
-use editor::{Editor, MultiBufferOffset, ToPoint as _};
+use editor::{ComponentEdit, Editor, MultiBufferOffset, ToPoint as _};
 use gpui::{App, AppContext as _, Context, Entity, Task, TaskExt, Window};
 use project::{Location, TaskContexts, TaskSourceKind, Worktree};
 use task::{
@@ -27,6 +27,32 @@ pub fn insert_task_json_into_editor(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> anyhow::Result<()> {
+    let content = editor.text(cx);
+    let (position, insertion, cursor_position) = task_insertion(&content, &new_task)?;
+    let position = MultiBufferOffset(position);
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.edit([(position..position, insertion)], cx);
+        let snapshot = editor.buffer().read(cx).read(cx);
+        let point = MultiBufferOffset(cursor_position).to_point(&snapshot);
+        drop(snapshot);
+        editor.go_to_singleton_buffer_point(point, window, cx);
+    });
+    Ok(())
+}
+
+/// Feather: the same for the JSON text of a component of `.idea/feather.xml`.
+pub fn insert_task_json(mut content: String, new_task: &str) -> anyhow::Result<ComponentEdit> {
+    let (position, insertion, cursor) = task_insertion(&content, new_task)?;
+    content.insert_str(position, &insertion);
+    Ok(ComponentEdit {
+        json: content,
+        cursor,
+    })
+}
+
+/// Returns where the new text goes, that text, and where the cursor goes.
+// Feather: split from `insert_task_json_into_editor`, because a component is not a whole editor.
+fn task_insertion(content: &str, new_task: &str) -> anyhow::Result<(usize, String, usize)> {
     static LAST_ITEM_QUERY: LazyLock<Query> = LazyLock::new(|| {
         Query::new(
             &tree_sitter_json::LANGUAGE.into(),
@@ -42,12 +68,11 @@ pub fn insert_task_json_into_editor(
         .expect("Failed to create EMPTY_ARRAY_QUERY")
     });
 
-    let content = editor.text(cx);
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&tree_sitter_json::LANGUAGE.into())?;
     let mut cursor = tree_sitter::QueryCursor::new();
     let syntax_tree = parser
-        .parse(&content, None)
+        .parse(content, None)
         .context("could not parse tasks file")?;
     let mut matches = cursor.matches(
         &LAST_ITEM_QUERY,
@@ -58,15 +83,11 @@ pub fn insert_task_json_into_editor(
     let mut last_offset = None;
     while let Some(mat) = matches.next() {
         if let Some(pos) = mat.captures().first().map(|m| m.node.byte_range().end) {
-            last_offset = Some(MultiBufferOffset(pos))
+            last_offset = Some(pos)
         }
     }
-    let mut edits = Vec::new();
-    let mut cursor_position = MultiBufferOffset(0);
-
     if let Some(pos) = last_offset {
-        edits.push((pos..pos, format!(",\n{new_task}")));
-        cursor_position = pos + ",\n  ".len();
+        Ok((pos, format!(",\n{new_task}"), pos + ",\n  ".len()))
     } else {
         let mut matches = cursor.matches(
             &EMPTY_ARRAY_QUERY,
@@ -75,29 +96,16 @@ pub fn insert_task_json_into_editor(
         );
 
         if let Some(mat) = matches.next() {
-            if let Some(pos) = mat.captures().first().map(|m| m.node.byte_range().end - 1) {
-                edits.push((
-                    MultiBufferOffset(pos)..MultiBufferOffset(pos),
-                    format!("\n{new_task}\n"),
-                ));
-                cursor_position = MultiBufferOffset(pos) + "\n  ".len();
-            }
+            let pos = mat
+                .captures()
+                .first()
+                .map(|m| m.node.byte_range().end - 1)
+                .context("could not find the end of the tasks")?;
+            Ok((pos, format!("\n{new_task}\n"), pos + "\n  ".len()))
         } else {
-            edits.push((
-                MultiBufferOffset(0)..MultiBufferOffset(0),
-                format!("[\n{}\n]", new_task),
-            ));
-            cursor_position = MultiBufferOffset("[\n  ".len());
+            Ok((0, format!("[\n{new_task}\n]"), "[\n  ".len()))
         }
     }
-    editor.transact(window, cx, |editor, window, cx| {
-        editor.edit(edits, cx);
-        let snapshot = editor.buffer().read(cx).read(cx);
-        let point = cursor_position.to_point(&snapshot);
-        drop(snapshot);
-        editor.go_to_singleton_buffer_point(point, window, cx);
-    });
-    Ok(())
 }
 
 pub fn init(cx: &mut App) {
@@ -561,6 +569,19 @@ mod tests {
     use crate::{
         Rerun, Spawn, task_contexts, use_project_root_for_external_item, worktree_context,
     };
+
+    #[test]
+    fn insert_task_json_adds_to_the_end() {
+        for (content, expected) in [
+            ("", "[\n  {}\n]"),
+            ("// Tasks\n[]", "// Tasks\n[\n  {}\n]"),
+            ("[\n  { \"a\": [{}] }\n]", "[\n  { \"a\": [{}] },\n  {}\n]"),
+        ] {
+            let edit = crate::insert_task_json(content.to_string(), "  {}").unwrap();
+            assert_eq!(edit.json, expected);
+            assert!(edit.json.get(edit.cursor..).unwrap().starts_with("{}"));
+        }
+    }
 
     const GLOBAL_TASKS_JSON: &str = r#"[
         {

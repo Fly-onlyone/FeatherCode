@@ -42,6 +42,18 @@ pub fn set_json(
     document.set_text(&path, &text, TextForm::CharacterData)
 }
 
+/// Where a position of the text that [`json`] gives is in the file.
+pub fn json_position(
+    document: &IdeaDocument,
+    component: FeatherComponent,
+    offset: usize,
+) -> Result<Option<usize>> {
+    document
+        .component(component.name())?
+        .map(|path| document.text_position(&path, offset))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +138,39 @@ mod tests {
         assert_eq!(document.text(), written);
         set_json(&mut document, FeatherComponent::Settings, "[]")?;
         assert!(document.text().contains("<![CDATA[[]]]>"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_position_of_the_json_is_found_in_the_file() -> Result<()> {
+        let samples = [
+            SAMPLE.to_string(),
+            SAMPLE.replace('\n', "\r\n"),
+            SAMPLE.replace("<![CDATA[{", "\n    <![CDATA[ \n{"),
+        ];
+        for sample in samples {
+            let document = IdeaDocument::parse(sample)?;
+            for (component, target, expected) in [
+                (FeatherComponent::Settings, "{", "{"),
+                (FeatherComponent::Settings, "2", "2"),
+                (FeatherComponent::Tasks, "a", "a&quot;]"),
+            ] {
+                let text = json(&document, component)?.unwrap_or_default();
+                let offset = text.find(target).unwrap();
+                let position = json_position(&document, component, offset)?.unwrap();
+                let rest = document.text().get(position..).unwrap();
+                assert!(rest.starts_with(expected), "{target}: {rest}");
+            }
+        }
+
+        let mut document = IdeaDocument::parse(SAMPLE)?;
+        assert_eq!(json_position(&document, FeatherComponent::Debug, 0)?, None);
+        let value = r#"["]]>", "b"]"#;
+        set_json(&mut document, FeatherComponent::Debug, value)?;
+        let offset = value.find('b').unwrap();
+        let position = json_position(&document, FeatherComponent::Debug, offset)?.unwrap();
+        let rest = document.text().get(position..).unwrap();
+        assert!(rest.starts_with(r#"b"]"#), "{rest}");
         Ok(())
     }
 

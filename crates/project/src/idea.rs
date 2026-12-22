@@ -36,7 +36,7 @@ use util::{
 };
 use worktree::{UpdatedEntriesSet, Worktree, WorktreeId};
 
-const IDEA_FOLDER: &str = ".idea";
+pub(crate) const IDEA_FOLDER: &str = ".idea";
 const FEATHER_FILE: &str = "feather.xml";
 const PYTHON_SDK_TYPE: &str = "Python SDK";
 const WATCHED_FILES: &[&str] = &[
@@ -282,14 +282,14 @@ fn component_behind(path: &Path, cx: &App) -> Option<FeatherComponent> {
     }
 }
 
-fn relative(path: &str) -> Arc<RelPath> {
+pub(crate) fn relative(path: &str) -> Arc<RelPath> {
     RelPath::new(Path::new(path), PathStyle::Unix)
         .map(|path| path.into_arc())
         .log_err()
         .unwrap_or_else(RelPath::empty_arc)
 }
 
-fn feather_file_path() -> Arc<RelPath> {
+pub(crate) fn feather_file_path() -> Arc<RelPath> {
     relative(&format!("{IDEA_FOLDER}/{FEATHER_FILE}"))
 }
 

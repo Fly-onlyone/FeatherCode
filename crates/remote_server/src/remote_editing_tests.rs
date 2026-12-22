@@ -559,6 +559,13 @@ async fn test_remote_telemetry_event_forwarding(
         })
         .detach();
 
+    // Feather: `telemetry.metrics` defaults to false here, and then no event is queued.
+    cx.update_global(|store: &mut SettingsStore, cx| {
+        store.update_default_settings(cx, |settings| {
+            settings.telemetry.get_or_insert_default().metrics = Some(true);
+        });
+    });
+
     // The remote server forwards a bare `FlexibleEvent` as JSON; mirror that
     // here by sending the proto message the forwarding task would send.
     let event_json = json!({
@@ -1566,6 +1573,58 @@ async fn test_remote_idea_folder(cx: &mut TestAppContext, server_cx: &mut TestAp
         let settings = LanguageSettings::for_buffer(buffer.read(cx), cx);
         assert_eq!(settings.tab_size.get(), 3);
     });
+}
+
+#[gpui::test]
+async fn test_remote_feather_file_is_created(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use project::feather_file::{FeatherComponent, FeatherFile};
+
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(path!("/code/project1"), json!({ "lib.rs": "" }))
+        .await;
+    cx.update(|cx| cx.set_global(settings::ProjectFolder::Idea));
+    server_cx.update(|cx| cx.set_global(settings::ProjectFolder::Idea));
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let (worktree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    for (json, is_new) in [
+        ("{ \"tab_size\": 2 }", true),
+        ("{ \"tab_size\": 3 }", false),
+    ] {
+        let project = project.clone();
+        let worktree = worktree.clone();
+        let saved = cx
+            .spawn(async move |mut cx| {
+                let mut file = FeatherFile::open(&project, &worktree, &mut cx).await?;
+                file.set_json(FeatherComponent::Settings, json)?;
+                file.save(&mut cx).await
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(saved.created_directory, is_new);
+        assert_eq!(saved.previous_text.is_none(), is_new);
+        assert_eq!(
+            fs.load(path!("/code/project1/.idea/feather.xml").as_ref())
+                .await
+                .unwrap(),
+            saved.text
+        );
+        assert!(saved.text.contains(json));
+        assert!(
+            fs.is_file(path!("/code/project1/.idea/.gitignore").as_ref())
+                .await
+        );
+    }
 }
 
 #[gpui::test]

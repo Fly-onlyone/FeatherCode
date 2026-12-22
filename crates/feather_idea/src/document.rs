@@ -387,6 +387,35 @@ impl IdeaDocument {
         self.apply(vec![replacement])
     }
 
+    /// Where a position of an element's text, without the white space around that text, is in the
+    /// file. For a caller that shows the user the text it has just written.
+    pub fn text_position(&self, element: &ElementPath, offset: usize) -> Result<usize> {
+        let tree = self.tree()?;
+        let node = resolve(&tree, element)?;
+        let range = node.range();
+        let tag = start_tag(&self.text, range.start)?;
+        if tag.self_closing {
+            return Ok(range.start);
+        }
+        let inner = slice(&self.text, tag.end..end_tag_start(&self.text, &range)?)?;
+        let start = inner.trim_start();
+        let (form, content) = match start.strip_prefix(CHARACTER_DATA_START) {
+            Some(content) => (TextForm::CharacterData, content.trim_start()),
+            None => (TextForm::Escaped, start),
+        };
+        let text = element_text(node);
+        let before = text.trim_start().get(..offset).unwrap_or("");
+        let encoded_length =
+            encode_text(before, form, line_ending_near(&self.text, range.start)).len();
+        let length = match form {
+            TextForm::Escaped => encoded_length,
+            TextForm::CharacterData => {
+                encoded_length - CHARACTER_DATA_START.len() - CHARACTER_DATA_END.len()
+            }
+        };
+        Ok(tag.end + inner.len() - content.len() + length.min(content.len()))
+    }
+
     /// The component to edit. Refuses two of the same name, as no one can tell which one JetBrains
     /// reads.
     pub fn component(&self, name: &str) -> Result<Option<ElementPath>> {
@@ -468,8 +497,7 @@ impl IdeaDocument {
         let inner = tag.end..end_tag_start(&self.text, &range)?;
         let last = parent
             .children()
-            .filter(|node| !node.is_text())
-            .last()
+            .rfind(|node| !node.is_text())
             .map(|node| node.range().end);
         Ok(match last {
             Some(end) => Replacement {

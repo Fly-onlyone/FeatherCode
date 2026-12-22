@@ -1,3 +1,4 @@
+use crate::feather_component;
 use crate::persistence::DebuggerPaneItem;
 use crate::session::DebugSession;
 use crate::session::running::RunningState;
@@ -29,7 +30,7 @@ use project::debugger::session::{Session, SessionQuirks, SessionState, SessionSt
 use project::{DebugScenarioContext, Fs, ProjectPath, TaskSourceKind, WorktreeId};
 use project::{Project, debugger::session::ThreadStatus};
 use rpc::proto::{self};
-use settings::Settings;
+use settings::{ProjectFolder, Settings};
 use std::sync::Arc;
 use task::{DebugScenario, SharedTaskContext};
 
@@ -643,13 +644,15 @@ impl DebugPanel {
                 })
         };
 
+        // Feather: names the file that is opened.
+        let debug_file = ProjectFolder::get(cx).debug_file_name();
         let edit_debug_json_button = || {
             IconButton::new("debug-edit-debug-json", IconName::Code)
                 .icon_size(IconSize::Small)
                 .on_click(|_, window, cx| {
                     window.dispatch_action(zed_actions::OpenProjectDebugTasks.boxed_clone(), cx);
                 })
-                .tooltip(Tooltip::text("Edit debug.json"))
+                .tooltip(Tooltip::text(format!("Edit {debug_file}")))
         };
 
         let documentation_button = || {
@@ -1134,6 +1137,9 @@ impl DebugPanel {
             } => {
                 let relative_path = if dir.ends_with(RelPath::from_unix_str(".vscode").unwrap()) {
                     dir.join(RelPath::from_unix_str("launch.json").unwrap())
+                } else if dir.file_name() == Some(".idea") {
+                    // Feather: `.idea` keeps the debug configurations in one file.
+                    dir.join(RelPath::from_unix_str("feather.xml").unwrap())
                 } else {
                     dir.join(RelPath::from_unix_str("debug.json").unwrap())
                 };
@@ -1185,6 +1191,17 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // Feather: `.idea` holds the debug configurations in a component and not in a file.
+        if ProjectFolder::get(cx) == ProjectFolder::Idea {
+            return feather_component::save_scenario(
+                &self.workspace,
+                &scenario,
+                worktree_id,
+                window,
+                cx,
+            );
+        }
+
         let this = cx.weak_entity();
         let project = self.project.clone();
         self.workspace
@@ -1607,6 +1624,8 @@ impl Panel for DebugPanel {
 impl Render for DebugPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
+        // Feather: names the file that is opened.
+        let debug_file = ProjectFolder::get(cx).debug_file_name();
 
         if self
             .active_session
@@ -1811,7 +1830,7 @@ impl Render for DebugPanel {
                                 }),
                         )
                         .child(
-                            Button::new("edit-debug-settings", "Edit debug.json")
+                            Button::new("edit-debug-settings", format!("Edit {debug_file}"))
                                 .start_icon(
                                     Icon::new(IconName::Code)
                                         .size(IconSize::Small)

@@ -25,6 +25,8 @@ mod document_symbols;
 mod editor_settings;
 mod element;
 mod emmet_ext;
+// Feather: opens a component of `.idea/feather.xml`.
+mod feather_component;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -111,6 +113,7 @@ pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
 };
+pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,

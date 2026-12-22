@@ -289,6 +289,75 @@ async fn test_save_debug_scenario_to_file(executor: BackgroundExecutor, cx: &mut
 }
 
 #[gpui::test]
+async fn test_save_debug_scenario_into_the_idea_folder(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    cx.update(|cx| cx.set_global(settings::ProjectFolder::Idea));
+
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    workspace
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                NewProcessModal::show(workspace, window, NewProcessMode::Debug, None, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let modal = workspace
+        .update(cx, |workspace, _, cx| {
+            workspace.active_modal::<NewProcessModal>(cx)
+        })
+        .unwrap()
+        .expect("Modal should be active");
+
+    for (program, stop_on_entry) in [("/project/main", false), ("/project/other", true)] {
+        modal.update_in(cx, |modal, window, cx| {
+            modal.set_configure(program, "/project", stop_on_entry, window, cx);
+            modal.save_debug_scenario(window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    let written = fs
+        .load(path!("/project/.idea/feather.xml").as_ref())
+        .await
+        .expect("feather.xml should exist");
+    let (_, json) = written
+        .split_once("<component name=\"FeatherDebug\"><![CDATA[")
+        .expect("the component should exist");
+    let (json, _) = json.split_once("]]></component>").expect("its end");
+    let scenarios: Vec<serde_json::Value> = serde_json_lenient::from_str(json).expect("valid JSON");
+    let programs = scenarios
+        .iter()
+        .map(|scenario| scenario["program"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(programs, ["/project/main", "/project/other"]);
+    assert!(!fs.is_dir(path!("/project/.zed").as_ref()).await);
+
+    let text_at_cursor = workspace
+        .update(cx, |workspace, _window, cx| {
+            let editor = workspace.active_item_as::<Editor>(cx).unwrap();
+            editor.update(cx, |editor, cx| {
+                let row = editor
+                    .selections
+                    .newest::<Point>(&editor.display_snapshot(cx))
+                    .head()
+                    .row;
+                editor.text(cx).lines().nth(row as usize).map(String::from)
+            })
+        })
+        .unwrap();
+    assert_eq!(text_at_cursor.as_deref(), Some("  {"));
+}
+
+#[gpui::test]
 async fn test_debug_modal_subtitles_with_multiple_worktrees(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,

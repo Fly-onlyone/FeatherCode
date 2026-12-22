@@ -32,6 +32,14 @@ impl ProjectFolder {
         }
     }
 
+    /// The name of the file with the project's debug configurations, for labels.
+    pub fn debug_file_name(self) -> &'static str {
+        match self {
+            Self::Zed => "debug.json",
+            Self::Idea => "feather.xml",
+        }
+    }
+
     /// Whether a directory is scanned even when Git ignores it.
     pub fn is_force_scanned(self, directory: &RelPath) -> bool {
         match self {

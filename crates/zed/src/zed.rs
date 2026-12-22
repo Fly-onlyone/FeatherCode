@@ -1,5 +1,7 @@
 mod app_menus;
 pub mod edit_prediction_registry;
+// Feather: tasks in `.idea/feather.xml`.
+mod feather_component;
 pub(crate) mod feather_efficiency_signals;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -26,7 +28,7 @@ use breadcrumbs::Breadcrumbs;
 use client::zed_urls;
 use collections::VecDeque;
 use debugger_ui::debugger_panel::DebugPanel;
-use editor::{Editor, MultiBuffer};
+use editor::{ComponentEdit, Editor, MultiBuffer, show_feather_component};
 use extension_host::ExtensionStore;
 use feature_flags::{FeatureFlagAppExt as _, PanicFeatureFlag};
 use fs::Fs;
@@ -64,6 +66,7 @@ use paths::{
 };
 use project::{
     DirectoryLister, DisableAiSettings, ProjectItem,
+    feather_file::component_of_zed_file,
     project_settings::{SettingsObserver, SettingsObserverEvent},
 };
 use project_panel::ProjectPanel;
@@ -74,9 +77,10 @@ use rope::Rope;
 use search::project_search::ProjectSearchBar;
 use settings::{
     BaseKeymap, DEFAULT_KEYMAP_PATH, DefaultOpenBehavior, InvalidSettingsError, KeybindSource,
-    KeymapFile, KeymapFileLoadResult, MigrationStatus, SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings,
-    SettingsFile, SettingsStore, VIM_KEYMAP_PATH, initial_local_debug_tasks_content,
-    initial_project_settings_content, initial_tasks_content, update_settings_file,
+    KeymapFile, KeymapFileLoadResult, MigrationStatus, ProjectFolder,
+    SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings, SettingsFile, SettingsStore, VIM_KEYMAP_PATH,
+    initial_local_debug_tasks_content, initial_project_settings_content, initial_tasks_content,
+    update_settings_file,
 };
 use sidebar::Sidebar;
 #[cfg(debug_assertions)]
@@ -2563,7 +2567,7 @@ fn open_worktree_setup_tasks_file(
     // Kept harmless on purpose: tasks with the `create_worktree` hook run automatically
     // when a worktree is created, so the example must be safe to save unedited.
     const WORKTREE_SETUP_TASK_EXAMPLE: &str = r#"  {
-    // Runs automatically after Zed creates a new git worktree.
+    // Runs automatically after Feather creates a new git worktree.
     // $ZED_WORKTREE_ROOT is the new worktree's root directory, and
     // $ZED_MAIN_GIT_WORKTREE is the original repository's working directory.
     "label": "Set up new worktree",
@@ -2571,6 +2575,17 @@ fn open_worktree_setup_tasks_file(
     "cwd": "$ZED_WORKTREE_ROOT",
     "hooks": ["create_worktree"]
   }"#;
+
+    // Feather: the example goes into a component and not into a file of its own.
+    if let Some(open_task) = feather_component::open_worktree_setup_tasks(
+        workspace,
+        WORKTREE_SETUP_TASK_EXAMPLE,
+        window,
+        cx,
+    ) {
+        open_task.detach_and_log_err(cx);
+        return;
+    }
 
     let Some(open_task) = open_local_file(
         workspace,
@@ -2634,6 +2649,19 @@ fn open_local_file(
         .find_map(|tree| tree.read(cx).root_entry()?.is_dir().then_some(tree));
     if let Some(worktree) = worktree {
         let tree_id = worktree.read(cx).id();
+        // Feather: `.idea/feather.xml` holds the content of each of these files as a component.
+        if ProjectFolder::get(cx) == ProjectFolder::Idea
+            && let Some(component) = component_of_zed_file(settings_relative_path)
+        {
+            return Some(show_feather_component(
+                workspace,
+                tree_id,
+                component,
+                ComponentEdit::keep_or_start_with(initial_contents),
+                window,
+                cx,
+            ));
+        }
         Some(cx.spawn_in(window, async move |workspace, cx| {
             // Check if the file actually exists on disk (even if it's excluded from worktree)
             let file_exists = {
@@ -3257,6 +3285,19 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths_action(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // Feather: here the project panel is on the left, the agent panel on the right, and the
+        // threads list stays closed.
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_default_settings(cx, |settings| {
+                    settings.project_panel.get_or_insert_default().dock =
+                        Some(settings::DockSide::Right);
+                    let agent = settings.agent.get_or_insert_default();
+                    agent.dock = Some(settings::DockPosition::Left);
+                    agent.threads_sidebar.get_or_insert_default().auto_open = Some(true);
+                });
+            });
+        });
         app_state
             .fs
             .as_fake()

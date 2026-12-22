@@ -6,6 +6,7 @@ pub mod color_extractor;
 pub mod context_server_store;
 pub mod debounced_delay;
 pub mod debugger;
+pub mod feather_file;
 pub mod git_store;
 pub mod idea;
 pub mod image_store;

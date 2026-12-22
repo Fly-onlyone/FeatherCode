@@ -7,6 +7,7 @@ pub mod pending_op;
 use crate::{
     Project, ProjectEnvironment, ProjectItem, ProjectPath,
     buffer_store::{BufferStore, BufferStoreEvent},
+    idea::IdeaModels,
     project_settings::ProjectSettings,
     trusted_worktrees::{
         PathTrust, TrustedWorktrees, TrustedWorktreesEvent, TrustedWorktreesStore,
@@ -1180,6 +1181,9 @@ impl GitStore {
             this.set_diff_base(setting, cx);
             this.activate_parked_repositories_where_parking_disabled(cx);
         }));
+        // Feather: `.idea` can be read after a repository that it maps was found and parked.
+        _subscriptions
+            .push(cx.observe_global::<IdeaModels>(Self::activate_parked_repositories_of_idea));
         _subscriptions.push(
             cx.observe_global::<GlobalGitConfigWritten>(|git_store, cx| {
                 git_store.rescan_repositories(cx)
@@ -2931,7 +2935,9 @@ impl GitStore {
         worktree: &Entity<Worktree>,
         cx: &App,
     ) -> bool {
-        if !Self::parking_enabled(repository.worktree_id, cx) {
+        if !Self::parking_enabled(repository.worktree_id, cx)
+            || Self::is_mapped_in_idea(repository, worktree, cx)
+        {
             return false;
         }
         let worktree = worktree.read(cx);
@@ -2962,6 +2968,41 @@ impl GitStore {
                         abs_path.starts_with(&repository.work_directory_abs_path)
                     })
             })
+    }
+
+    /// Feather: a repository that the project maps in `.idea/vcs.xml` is wanted from the start,
+    /// not only once a file in it is opened.
+    fn is_mapped_in_idea(
+        repository: &ParkedRepository,
+        worktree: &Entity<Worktree>,
+        cx: &App,
+    ) -> bool {
+        IdeaModels::model(repository.worktree_id, cx).is_some_and(|model| {
+            model.git_roots.iter().any(|root| {
+                worktree.read(cx).absolutize(root) == repository.work_directory_abs_path.as_ref()
+            })
+        })
+    }
+
+    fn activate_parked_repositories_of_idea(&mut self, cx: &mut Context<Self>) {
+        let mapped = self
+            .parked_repositories
+            .iter()
+            .filter(|parked| {
+                self.worktree_store
+                    .read(cx)
+                    .worktree_for_id(parked.worktree_id, cx)
+                    .is_some_and(|worktree| Self::is_mapped_in_idea(parked, &worktree, cx))
+            })
+            .map(|parked| parked.work_directory_abs_path.clone())
+            .collect::<HashSet<_>>();
+        if mapped.is_empty() {
+            return;
+        }
+        self.activate_parked_repositories(
+            |parked| mapped.contains(&parked.work_directory_abs_path),
+            cx,
+        );
     }
 
     fn parking_enabled(worktree_id: WorktreeId, cx: &App) -> bool {

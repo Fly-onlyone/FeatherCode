@@ -1,4 +1,6 @@
 mod components;
+// Feather: project settings in `.idea/feather.xml`.
+mod idea_settings;
 mod page_data;
 pub mod pages;
 // Feather: the category tree and OK / Cancel / Apply.
@@ -25,7 +27,8 @@ use release_channel::{ReleaseChannel, brand_text};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
-    IntoGpui, Settings, SettingsContent, SettingsStore, initial_project_settings_content,
+    IntoGpui, ProjectFolder, Settings, SettingsContent, SettingsStore,
+    initial_project_settings_content,
 };
 use std::{
     any::{Any, TypeId, type_name},
@@ -534,12 +537,12 @@ fn init_renderers(cx: &mut App) {
                     settings_window,
                     item,
                     settings_file,
-                    Button::new("open-in-settings-file", "Edit in settings.json")
+                    Button::new("open-in-settings-file", format!("Edit in {}", settings_window.settings_file_name(cx)))
                         .style(ButtonStyle::Outlined)
                         .size(ButtonSize::Medium)
                         .tab_index(0_isize)
                         .tooltip(Tooltip::for_action_title_in(
-                            "Edit in settings.json",
+                            format!("Edit in {}", settings_window.settings_file_name(cx)),
                             &OpenCurrentFile,
                             &settings_window.focus_handle,
                         ))
@@ -3056,17 +3059,21 @@ impl SettingsWindow {
                     }),
             )
             .child(
-                Button::new(edit_in_json_id, "Edit in settings.json")
-                    .tab_index(0_isize)
-                    .style(ButtonStyle::OutlinedGhost)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Edit in settings.json",
-                        &OpenCurrentFile,
-                        &self.focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_current_settings_file(window, cx);
-                    })),
+                // Feather: names the file that is opened.
+                Button::new(
+                    edit_in_json_id,
+                    format!("Edit in {}", self.settings_file_name(cx)),
+                )
+                .tab_index(0_isize)
+                .style(ButtonStyle::OutlinedGhost)
+                .tooltip(Tooltip::for_action_title_in(
+                    format!("Edit in {}", self.settings_file_name(cx)),
+                    &OpenCurrentFile,
+                    &self.focus_handle,
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_current_settings_file(window, cx);
+                })),
             )
     }
 
@@ -3968,17 +3975,23 @@ impl SettingsWindow {
                         .flex_shrink_0()
                         .when(current_sub_page.link.in_json, |this| {
                             this.child(
-                                Button::new("open-in-settings-file", "Edit in settings.json")
-                                    .tab_index(0_isize)
-                                    .style(ButtonStyle::OutlinedGhost)
-                                    .tooltip(Tooltip::for_action_title_in(
-                                        "Edit in settings.json",
-                                        &OpenCurrentFile,
-                                        &self.focus_handle,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                // Feather: names the file that is opened.
+                                Button::new(
+                                    "open-in-settings-file",
+                                    format!("Edit in {}", self.settings_file_name(cx)),
+                                )
+                                .tab_index(0_isize)
+                                .style(ButtonStyle::OutlinedGhost)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    format!("Edit in {}", self.settings_file_name(cx)),
+                                    &OpenCurrentFile,
+                                    &self.focus_handle,
+                                ))
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.open_current_settings_file(window, cx);
-                                    })),
+                                    },
+                                )),
                             )
                         })
                         .when(is_llm_providers_page, |this| {
@@ -4027,6 +4040,7 @@ impl SettingsWindow {
             fn banner(
                 label: &'static str,
                 error: String,
+                settings_file: &'static str,
                 shown_errors: &mut HashSet<String>,
                 cx: &mut Context<SettingsWindow>,
             ) -> impl IntoElement {
@@ -4044,7 +4058,7 @@ impl SettingsWindow {
                     )
                     .action_slot(
                         div().pr_1().pb_1().child(
-                            Button::new("fix-in-json", "Fix in settings.json")
+                            Button::new("fix-in-json", format!("Fix in {settings_file}"))
                                 .tab_index(0_isize)
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -4054,6 +4068,8 @@ impl SettingsWindow {
                     )
             }
 
+            // Feather: names the file that is opened.
+            let settings_file = self.settings_file_name(cx);
             let parse_error = error.parse_error();
             let parse_failed = parse_error.is_some();
 
@@ -4063,6 +4079,7 @@ impl SettingsWindow {
                     this.child(banner(
                         "Failed to load your settings. Some values may be incorrect and changes may be lost.",
                         err,
+                        settings_file,
                         &mut self.shown_errors,
                         cx,
                     ))
@@ -4074,6 +4091,7 @@ impl SettingsWindow {
                             SettingsUiFile::User => "They can be automatically migrated to the latest version.",
                             SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "They must be manually migrated to the latest version."
                         }.to_string(),
+                        settings_file,
                         &mut self.shown_errors,
                         cx,
                     )),
@@ -4081,6 +4099,7 @@ impl SettingsWindow {
                         .child(banner(
                             "Your settings file is out of date, automatic migration failed",
                             err.clone(),
+                            settings_file,
                             &mut self.shown_errors,
                             cx,
                         )),
@@ -4332,6 +4351,18 @@ impl SettingsWindow {
 
                     return;
                 };
+
+                // Feather: `.idea` holds the settings in a component and not in a file.
+                if ProjectFolder::get(cx) == ProjectFolder::Idea {
+                    idea_settings::open_in_workspace(
+                        workspace_window,
+                        &corresponding_workspace,
+                        *worktree_id,
+                        cx,
+                    );
+                    window.remove_window();
+                    return;
+                }
 
                 let create_task = if worktree.read(cx).entry_for_path(&settings_path).is_some() {
                     None
@@ -4974,6 +5005,11 @@ impl ProjectSettingsUpdateQueue {
     }
 
     async fn process_entry(entry: ProjectSettingsUpdateEntry, cx: &mut AsyncApp) -> Result<()> {
+        // Feather: `.idea` holds the settings in a component and not in a file.
+        if cx.update(|cx| ProjectFolder::get(cx)) == ProjectFolder::Idea {
+            return idea_settings::process_entry(entry, cx).await;
+        }
+
         let ProjectSettingsUpdateEntry {
             worktree_id,
             rel_path,

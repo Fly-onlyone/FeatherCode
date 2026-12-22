@@ -1,7 +1,7 @@
 use gpui::{App, Menu, MenuItem, OsAction};
 use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
-use settings::Settings;
+use settings::{ProjectFolder, Settings};
 use terminal_view::terminal_panel;
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
 
@@ -64,6 +64,12 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         ));
         view_items.push(MenuItem::separator());
     }
+
+    // Feather: `.idea/feather.xml` holds both, so no item can name a file of its own.
+    let (edit_tasks, edit_debug) = match ProjectFolder::get(cx) {
+        ProjectFolder::Zed => ("Edit tasks.json…", "Edit debug.json…"),
+        ProjectFolder::Idea => ("Edit Tasks…", "Edit Debug Configurations…"),
+    };
 
     vec![
         Menu {
@@ -276,8 +282,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 ),
                 MenuItem::action("Start Debugger", debugger_ui::Start),
                 MenuItem::separator(),
-                MenuItem::action("Edit tasks.json…", zed_actions::OpenProjectTasks),
-                MenuItem::action("Edit debug.json…", zed_actions::OpenProjectDebugTasks),
+                MenuItem::action(edit_tasks, zed_actions::OpenProjectTasks),
+                MenuItem::action(edit_debug, zed_actions::OpenProjectDebugTasks),
                 MenuItem::separator(),
                 MenuItem::action("Continue", debugger_ui::Continue),
                 MenuItem::action("Step Over", debugger_ui::StepOver),

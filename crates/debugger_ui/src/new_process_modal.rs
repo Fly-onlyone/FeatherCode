@@ -452,7 +452,16 @@ impl NewProcessModal {
                 cx.emit(DismissEvent);
             })
         })
-        .detach_and_prompt_err("Failed to edit debug.json", window, cx, |_, _, _| None);
+        .detach_and_prompt_err(
+            // Feather: names the file that is written.
+            &format!(
+                "Failed to edit {}",
+                settings::ProjectFolder::get(cx).debug_file_name()
+            ),
+            window,
+            cx,
+            |_, _, _| None,
+        );
     }
 
     fn adapter_drop_down_menu(
@@ -565,6 +574,8 @@ impl Render for NewProcessModal {
         let debug_focus_handle = focus_handle.clone();
         let attach_focus_handle = focus_handle.clone();
         let launch_focus_handle = focus_handle;
+        // Feather: names the file that is written.
+        let debug_file = settings::ProjectFolder::get(cx).debug_file_name();
 
         v_flex()
             .key_context({
@@ -731,20 +742,23 @@ impl Render for NewProcessModal {
                         container
                             .child(
                                 h_flex().child(
-                                    Button::new("edit-custom-debug", "Edit in debug.json")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.save_debug_scenario(window, cx);
-                                        }))
-                                        .key_binding(KeyBinding::for_action(&*secondary_action, cx))
-                                        .disabled(
-                                            self.debugger.is_none()
-                                                || self
-                                                    .configure_mode
-                                                    .read(cx)
-                                                    .program
-                                                    .read(cx)
-                                                    .is_empty(cx),
-                                        ),
+                                    Button::new(
+                                        "edit-custom-debug",
+                                        format!("Edit in {debug_file}"),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_debug_scenario(window, cx);
+                                    }))
+                                    .key_binding(KeyBinding::for_action(&*secondary_action, cx))
+                                    .disabled(
+                                        self.debugger.is_none()
+                                            || self
+                                                .configure_mode
+                                                .read(cx)
+                                                .program
+                                                .read(cx)
+                                                .is_empty(cx),
+                                    ),
                                 ),
                             )
                             .child(
@@ -778,7 +792,7 @@ impl Render for NewProcessModal {
                         let secondary_action = menu::SecondaryConfirm.boxed_clone();
                         container
                             .child(div().child({
-                                Button::new("edit-attach-task", "Edit in debug.json")
+                                Button::new("edit-attach-task", format!("Edit in {debug_file}"))
                                     .key_binding(KeyBinding::for_action(&*secondary_action, cx))
                                     .on_click(move |_, window, cx| {
                                         window.dispatch_action(secondary_action.boxed_clone(), cx)
@@ -1484,6 +1498,8 @@ impl PickerDelegate for DebugDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<ui::AnyElement> {
         let current_modifiers = window.modifiers();
+        // Feather: names the file that is opened.
+        let debug_file = settings::ProjectFolder::get(cx).debug_file_name();
         let footer = h_flex()
             .w_full()
             .p_1p5()
@@ -1493,17 +1509,17 @@ impl PickerDelegate for DebugDelegate {
             .child({
                 let action = menu::SecondaryConfirm.boxed_clone();
                 if self.matches.is_empty() {
-                    Button::new("edit-debug-json", "Edit debug.json").on_click(cx.listener(
-                        |_picker, _, window, cx| {
+                    Button::new("edit-debug-json", format!("Edit {debug_file}")).on_click(
+                        cx.listener(|_picker, _, window, cx| {
                             window.dispatch_action(
                                 zed_actions::OpenProjectDebugTasks.boxed_clone(),
                                 cx,
                             );
                             cx.emit(DismissEvent);
-                        },
-                    ))
+                        }),
+                    )
                 } else {
-                    Button::new("edit-debug-task", "Edit in debug.json")
+                    Button::new("edit-debug-task", format!("Edit in {debug_file}"))
                         .key_binding(KeyBinding::for_action(&*action, cx))
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(action.boxed_clone(), cx)

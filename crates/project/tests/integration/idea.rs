@@ -400,7 +400,8 @@ fn code_style_files(per_project: bool) -> Value {
 #[gpui::test]
 async fn test_code_styles(cx: &mut TestAppContext) {
     init_idea_test(cx);
-    let (fs, _, worktree_id) = open_project(
+    // Bound to a name because the project stops watching the folder when it is dropped.
+    let (fs, _project, worktree_id) = open_project(
         json!({
             ".idea": {
                 "feather.xml": feather_xml(
@@ -434,6 +435,50 @@ async fn test_code_styles(cx: &mut TestAppContext) {
         .await;
     cx.run_until_parked();
     assert_eq!(style("a.ts", Some("TypeScript"), cx), (8, false, 70));
+}
+
+#[gpui::test]
+async fn test_mapping_a_repository_that_was_found_before(cx: &mut TestAppContext) {
+    init_idea_test(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.worktree.file_scan_depth = Some(5);
+            });
+        });
+    });
+    let (fs, project, _) = open_project(
+        json!({ "libraries": { "mapped": { ".git": {} }, "unmapped": { ".git": {} } } }),
+        cx,
+    )
+    .await;
+    let repositories = |cx: &mut TestAppContext| {
+        project.read_with(cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .map(|repository| repository.read(cx).work_directory_abs_path.to_path_buf())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(repositories(cx), Vec::<PathBuf>::new());
+
+    fs.insert_tree(
+        path!("/dir/.idea"),
+        json!({
+            "vcs.xml": project_xml(
+                r#"  <component name="VcsDirectoryMappings">
+    <mapping directory="$PROJECT_DIR$/libraries/mapped" vcs="Git" />
+  </component>"#
+            ),
+        }),
+    )
+    .await;
+    cx.run_until_parked();
+    assert_eq!(
+        repositories(cx),
+        [PathBuf::from(path!("/dir/libraries/mapped"))]
+    );
 }
 
 #[gpui::test]

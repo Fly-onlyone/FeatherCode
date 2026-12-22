@@ -276,6 +276,8 @@ pub trait AnySettingValue: 'static + Send + Sync {
     fn all_local_values(&self) -> Vec<(WorktreeId, Arc<RelPath>, &dyn Any)>;
     fn set_global_value(&mut self, value: Box<dyn Any>);
     fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>);
+    // Feather: for a settings file that was removed.
+    fn remove_local_value(&mut self, root_id: WorktreeId, path: &RelPath);
     fn clear_local_values(&mut self, root_id: WorktreeId);
     fn has_local_values(&self, root_id: WorktreeId) -> bool;
 }
@@ -1146,6 +1148,11 @@ impl SettingsStore {
                     .local_settings
                     .remove(&(root_id, directory_path.clone()))
                     .is_some();
+                // Feather: `recompute_values` only visits files that exist, so the values of this
+                // one would stay in effect.
+                for setting_value in self.setting_values.values_mut() {
+                    setting_value.remove_local_value(root_id, &directory_path);
+                }
                 self.file_errors
                     .remove(&SettingsFile::Project((root_id, directory_path)));
             }
@@ -1742,6 +1749,12 @@ impl<T: Settings> AnySettingValue for SettingValue<T> {
         }
     }
 
+    fn remove_local_value(&mut self, root_id: WorktreeId, path: &RelPath) {
+        self.local_values.retain(|(worktree_id, local_path, _)| {
+            *worktree_id != root_id || local_path.as_ref() != path
+        });
+    }
+
     fn clear_local_values(&mut self, root_id: WorktreeId) {
         self.local_values
             .retain(|(worktree_id, _, _)| *worktree_id != root_id);
@@ -2045,6 +2058,41 @@ mod tests {
             })),
             &AutoUpdateSetting { auto_update: false }
         );
+    }
+
+    #[gpui::test]
+    fn test_removed_local_settings_lose_their_effect(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &default_settings());
+        store.register_setting::<DefaultLanguageSettings>();
+        let worktree_id = WorktreeId::from_usize(1);
+        let mut set = |store: &mut SettingsStore, path: &str, content: Option<&str>| {
+            store
+                .set_local_settings(
+                    worktree_id,
+                    LocalSettingsPath::InWorktree(rel_path(path).into()),
+                    LocalSettingsKind::Settings,
+                    content,
+                    cx,
+                )
+                .unwrap();
+        };
+        let tab_size = |store: &SettingsStore, path: &str| {
+            store
+                .get::<DefaultLanguageSettings>(Some(SettingsLocation {
+                    worktree_id,
+                    path: rel_path(path),
+                }))
+                .tab_size
+                .get()
+        };
+
+        set(&mut store, "", Some(r#"{ "tab_size": 5 }"#));
+        set(&mut store, "nested", Some(r#"{ "tab_size": 9 }"#));
+        set(&mut store, "", None);
+        assert_eq!(tab_size(&store, "file"), 4);
+        assert_eq!(tab_size(&store, "nested/file"), 9);
+        set(&mut store, "nested", None);
+        assert_eq!(tab_size(&store, "nested/file"), 4);
     }
 
     #[gpui::test]

@@ -1646,7 +1646,7 @@ mod tests {
             let event = stream_rx.expect_authorization().await;
             assert_eq!(
                 event.tool_call.title,
-                MaybeUndefined::Value(format!("Edit `{path}` (local settings)").into())
+                MaybeUndefined::Value(format!("Edit `{path}` (local settings)"))
             );
         }
     }

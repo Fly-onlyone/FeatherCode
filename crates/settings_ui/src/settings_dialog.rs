@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use fs::{Fs, RemoveOptions};
 use futures::{FutureExt as _, channel::oneshot, future::LocalBoxFuture};
 use gpui::{AsyncApp, Entity, ReadGlobal as _, WeakEntity};
-use project::{Project, ProjectPath, Worktree};
+use project::{Project, ProjectPath, Worktree, feather_file};
 use settings::{SettingsFileWriteObserver, SettingsStore};
 use ui::{TreeViewItem, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
@@ -216,6 +216,17 @@ pub(crate) struct DialogState {
 }
 
 impl DialogState {
+    /// The outcome of the last write to a project's settings, which takes the place of any notice
+    /// before it.
+    pub(crate) fn set_notice(&mut self, notice: Option<SharedString>) {
+        self.notice = notice;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notice(&self) -> Option<SharedString> {
+        self.notice.clone()
+    }
+
     pub(crate) fn observe_user_writes(&self, window: &Window, cx: &mut App) {
         let settings_window = window.window_handle();
         let writes = self.writes.clone();
@@ -368,10 +379,7 @@ async fn restore_project_file(
             .await?;
         // An edit made on disk a moment ago may not have reached the buffer yet.
         if !buffer.read_with(cx, |buffer, _| buffer.is_dirty()) {
-            buffer
-                .update(cx, |buffer, cx| buffer.reload(cx))
-                .await
-                .context("Failed to reload the settings file")?;
+            feather_file::reload_buffer(&project, &buffer, cx).await?;
         }
         write.file.edited_elsewhere |= buffer.read_with(cx, |buffer, _| buffer.has_conflict());
         Some(buffer)
@@ -403,6 +411,9 @@ async fn restore_project_file(
                     .await?;
             }
             if write.created_directory {
+                if project_path.path == feather_file::path() {
+                    feather_file::remove_created_gitignore(&project, &worktree, cx).await?;
+                }
                 remove_created_directory(&project, &worktree, &project_path.path, cx).await;
             }
             Ok(true)
