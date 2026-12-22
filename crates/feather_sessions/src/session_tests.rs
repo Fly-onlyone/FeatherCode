@@ -95,6 +95,15 @@ async fn open_project(
     (multi_workspace, workspace, cx)
 }
 
+/// The files are real, so the scan is not over when the executor has nothing left to run.
+async fn wait_for_git(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.run_until_parked();
+}
+
 fn request(agent: SessionAgent) -> NewSession {
     NewSession {
         task: "Fix the login bug".into(),
@@ -142,6 +151,7 @@ async fn test_a_session_opens_its_worktree_and_gives_the_task_to_the_agent(
     let workspace =
         multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
     assert_ne!(workspace, first_workspace);
+    wait_for_git(&workspace, cx).await;
     let session = workspace
         .read_with(cx, |workspace, cx| open_session(workspace, cx))
         .expect("the worktree belongs to a session");
