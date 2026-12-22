@@ -15,7 +15,9 @@ use settings::{
     CenteredPaddingSettings, CodeFade, DelayMs, FontSize, FontWeightContent, InactiveOpacity,
     MinimumContrast, PixelSetting,
 };
-use ui::prelude::*;
+use ui::{
+    field_border_color, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -505,11 +507,14 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             }
         };
 
-        let bg_color = cx.theme().colors().surface_background;
-        let hover_bg_color = cx.theme().colors().element_hover;
+        // Feather: one outlined group, in the fill and the outline color of `field_shape`, with
+        // the Material state layers on its buttons.
+        let bg_color = cx.theme().colors().editor_background;
+        let hover_bg_color = hover_state_layer(bg_color, cx);
+        let pressed_bg_color = pressed_state_layer(bg_color, cx);
 
-        let border_color = cx.theme().colors().border_variant;
-        let focus_border_color = cx.theme().colors().border_focused;
+        let border_color = field_border_color(cx);
+        let focus_border_color = focus_ring_color(cx);
 
         let base_button = |icon: IconName| {
             h_flex()
@@ -609,6 +614,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                         decrement.child(
                             base_button(IconName::Dash)
                                 .id((self.id.clone(), "decrement_button"))
+                                .active(move |style| style.bg(pressed_bg_color))
                                 .role(Role::Button)
                                 .aria_label("Decrement")
                                 .rounded_tl_sm()
@@ -795,9 +801,13 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                         .flex_1()
                                         .h_full()
                                         .track_focus(&focus_handle)
-                                        .when(is_focused, |this| {
-                                            this.border_1()
-                                                .border_color(cx.theme().colors().border_focused)
+                                        // Feather: the border is always there, so that the
+                                        // value does not move when it takes the focus.
+                                        .border_1()
+                                        .border_color(if is_focused {
+                                            focus_border_color
+                                        } else {
+                                            gpui::transparent_black()
                                         })
                                         .child(editor)
                                         .on_action::<menu::Confirm>({
@@ -826,6 +836,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                         increment.child(
                             base_button(IconName::Plus)
                                 .id((self.id.clone(), "increment_button"))
+                                .active(move |style| style.bg(pressed_bg_color))
                                 .role(Role::Button)
                                 .aria_label("Increment")
                                 .rounded_tr_sm()

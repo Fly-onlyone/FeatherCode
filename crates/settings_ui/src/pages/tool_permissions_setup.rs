@@ -8,7 +8,7 @@ use settings::{Settings as _, SettingsStore, ToolPermissionMode};
 use shell_command_parser::extract_commands;
 use std::sync::Arc;
 use theme_settings::ThemeSettings;
-use ui::{Banner, ContextMenu, Divider, PopoverMenu, Severity, Tooltip, prelude::*};
+use ui::{Banner, ContextMenu, Divider, PopoverMenu, Severity, Tooltip, field_shape, prelude::*};
 use util::ResultExt as _;
 use util::shell::ShellKind;
 
@@ -546,10 +546,8 @@ fn render_verification_section(
                         .w_full()
                         .h_8()
                         .px_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(color.border)
-                        .bg(color.editor_background)
+                        // Feather: a Material text field.
+                        .map(|this| field_shape(this, focus_handle.is_focused(window), cx))
                         .track_focus(&focus_handle)
                         .child(editor),
                 )

@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use theme_settings::ThemeSettings;
-use ui::{Banner, Divider, SwitchField, WithScrollbar, prelude::*};
+use ui::{Banner, Divider, SwitchField, WithScrollbar, field_shape, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
 use util::rel_path::RelPath;
@@ -793,23 +793,14 @@ impl SkillCreatorPage {
             .tab_index(BODY_FIELD_TAB_INDEX)
             .tab_stop(true);
 
-        let border_color = if has_error {
-            theme.status().error_border
-        } else if focus_handle.contains_focused(window, cx) {
-            theme.colors().border_focused
-        } else {
-            theme.colors().border
-        };
-
         div()
             .w_full()
             .flex_1()
             .min_h(px(160.))
             .p_2p5()
-            .rounded_md()
-            .border_1()
-            .border_color(border_color)
-            .bg(theme.colors().editor_background)
+            // Feather: a Material text field.
+            .map(|this| field_shape(this, focus_handle.contains_focused(window, cx), cx))
+            .when(has_error, |this| this.border_color(theme.status().error))
             .track_focus(&focus_handle)
             .overflow_hidden()
             .child(EditorElement::new(

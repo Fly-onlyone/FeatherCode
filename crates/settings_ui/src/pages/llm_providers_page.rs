@@ -14,7 +14,7 @@ use settings::{
 };
 use ui::{
     ButtonLink, Checkbox, ConfiguredApiCard, ContextMenu, Divider, DividerColor, DropdownMenu,
-    DropdownStyle, IconPosition, PopoverMenu, ToggleState, prelude::*,
+    DropdownStyle, IconPosition, PopoverMenu, ToggleState, field_shape, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -715,7 +715,6 @@ fn render_form_field(
     editor: &Entity<Editor>,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
-    let colors = cx.theme().colors();
     let focus_handle = editor.focus_handle(cx).tab_index(0).tab_stop(true);
     v_flex()
         .w_full()
@@ -743,12 +742,10 @@ fn render_form_field(
                 .min_w_64()
                 .h_8()
                 .px_2()
-                .rounded_md()
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.editor_background)
+                // Feather: a Material text field.
+                .map(|this| field_shape(this, false, cx))
                 .track_focus(&focus_handle)
-                .focus(|style| style.border_color(colors.border_focused))
+                .focus(|style| style.border_color(ui::focus_ring_color(cx)))
                 .child(editor.clone()),
         )
         .into_any_element()

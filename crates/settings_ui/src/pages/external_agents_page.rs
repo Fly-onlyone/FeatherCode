@@ -14,7 +14,7 @@ use settings::{
 };
 use ui::{
     AiSettingItem, AiSettingItemSource, AiSettingItemStatus, ContextMenu, ContextMenuEntry,
-    Divider, PopoverMenu, Tooltip, prelude::*,
+    Divider, PopoverMenu, Tooltip, field_shape, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace, create_and_open_local_file};
@@ -554,7 +554,6 @@ fn render_custom_agent_form_page(
 }
 
 fn input_box(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
-    let colors = cx.theme().colors();
     // All form inputs share tab index 0, so tab order follows render (insertion)
     // order. Tracking the editor's focus handle makes the field a tab stop and
     // routes keyboard focus into the editor when tabbed to.
@@ -564,12 +563,10 @@ fn input_box(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
         .py_1()
         .px_2()
         .h_8()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.editor_background)
+        // Feather: a Material text field.
+        .map(|this| field_shape(this, false, cx))
         .track_focus(&focus_handle)
-        .focus(|style| style.border_color(colors.border_focused))
+        .focus(|style| style.border_color(ui::focus_ring_color(cx)))
         .child(editor.clone())
 }
 
@@ -708,7 +705,8 @@ fn render_form_actions(
 /// (keyboard or programmatic), transparent otherwise.
 fn focus_ring_color(handle: &FocusHandle, window: &Window, cx: &App) -> gpui::Hsla {
     if handle.is_focused(window) {
-        cx.theme().colors().border_focused
+        // Feather: the focus color of every control.
+        ui::focus_ring_color(cx)
     } else {
         gpui::transparent_black()
     }

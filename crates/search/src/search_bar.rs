@@ -4,7 +4,7 @@ use gpui::{
 };
 use settings::Settings;
 use theme_settings::ThemeSettings;
-use ui::{IconButton, IconButtonShape};
+use ui::{IconButton, IconButtonShape, field_shape};
 use ui::{Tooltip, prelude::*};
 
 pub(super) enum HistoryNavigationDirection {
@@ -68,32 +68,42 @@ pub(super) fn render_local_action_button<T: 'static, A: Action>(
     })
 }
 
-pub(crate) fn input_base_styles(border_color: Hsla, map: impl FnOnce(Div) -> Div) -> Div {
+pub(crate) fn input_base_styles(
+    is_focused: bool,
+    error_color: Option<Hsla>,
+    map: impl FnOnce(Div) -> Div,
+    cx: &App,
+) -> Div {
     h_flex()
         .map(map)
         .min_w_32()
         .min_h_8()
         .pl_2()
         .pr_1()
-        .border_1()
-        .border_color(border_color)
-        .rounded_md()
+        // Feather: a Material text field.
+        .map(|field| field_shape(field, is_focused, cx))
+        .when_some(error_color, |field, error_color| {
+            field.border_color(error_color)
+        })
 }
 pub(crate) fn filter_search_results_input(
-    border_color: Hsla,
+    is_focused: bool,
+    error_color: Option<Hsla>,
     map: impl FnOnce(Div) -> Div,
     cx: &App,
 ) -> Div {
-    input_base_styles(border_color, map).pl_0().child(
-        h_flex()
-            .mr_2()
-            .px_2()
-            .h_full()
-            .border_r_1()
-            .border_color(cx.theme().colors().border)
-            .bg(cx.theme().colors().text_accent.opacity(0.05))
-            .child(Label::new("Find in Results").color(Color::Muted)),
-    )
+    input_base_styles(is_focused, error_color, map, cx)
+        .pl_0()
+        .child(
+            h_flex()
+                .mr_2()
+                .px_2()
+                .h_full()
+                .border_r_1()
+                .border_color(cx.theme().colors().border)
+                .bg(cx.theme().colors().text_accent.opacity(0.05))
+                .child(Label::new("Find in Results").color(Color::Muted)),
+        )
 }
 
 pub(crate) fn render_text_input(
@@ -123,7 +133,8 @@ pub(crate) fn render_text_input(
     };
 
     let mut editor_style = EditorStyle {
-        background: app.theme().colors().toolbar_background,
+        // Feather: the fill of the field around it.
+        background: app.theme().colors().editor_background,
         local_player: app.theme().players().local(),
         text: text_style,
         ..EditorStyle::default()

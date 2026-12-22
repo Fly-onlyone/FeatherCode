@@ -200,23 +200,26 @@ impl Render for BufferSearchBar {
         let in_replace = self.replacement_editor.focus_handle(cx).is_focused(window);
 
         let theme_colors = cx.theme().colors();
-        let query_border = if self.query_error.is_some() {
-            Color::Error.color(cx)
-        } else {
-            theme_colors.border
-        };
-        let replacement_border = theme_colors.border;
+        // Feather: what the Material field shape around each editor shows.
+        let query_focused = self.query_editor.focus_handle(cx).is_focused(window);
+        let query_error_color = self.query_error.is_some().then(|| Color::Error.color(cx));
 
         let container_width = window.viewport_size().width;
         let input_width = SearchInputWidth::calc_width(container_width);
 
-        let input_base_styles =
-            |border_color| input_base_styles(border_color, |div| div.w(input_width));
+        let input_base_styles = |is_focused, error_color| {
+            input_base_styles(is_focused, error_color, |div| div.w(input_width), cx)
+        };
 
         let input_style = if find_in_results {
-            filter_search_results_input(query_border, |div| div.w(input_width), cx)
+            filter_search_results_input(
+                query_focused,
+                query_error_color,
+                |div| div.w(input_width),
+                cx,
+            )
         } else {
-            input_base_styles(query_border)
+            input_base_styles(query_focused, query_error_color)
         };
 
         let query_column = input_style
@@ -378,7 +381,7 @@ impl Render for BufferSearchBar {
             .child(mode_column);
 
         let replace_line = should_show_replace_input.then(|| {
-            let replace_column = input_base_styles(replacement_border).child(
+            let replace_column = input_base_styles(in_replace, None).child(
                 div()
                     .flex_1()
                     .py_1()

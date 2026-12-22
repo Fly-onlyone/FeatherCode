@@ -4,7 +4,7 @@ use gpui::{
 };
 use ui::{
     ActiveTheme as _, Color, IconButton, IconButtonShape, IconName, IconSize, Label, LabelSize,
-    ParentElement as _, Render, Styled as _, Tooltip, Window, prelude::*,
+    ParentElement as _, Render, Styled as _, Tooltip, Window, field_shape, prelude::*,
 };
 
 actions!(
@@ -545,23 +545,10 @@ impl Render for KeystrokeInput {
             .w_full()
             .flex_1()
             .justify_between()
-            .rounded_md()
             .overflow_hidden()
-            .map(|this| {
-                if is_recording {
-                    this.bg(recording_bg_color)
-                } else {
-                    this.bg(colors.editor_background)
-                }
-            })
-            .border_1()
-            .map(|this| {
-                if is_focused {
-                    this.border_color(colors.border_focused)
-                } else {
-                    this.border_color(colors.border_variant)
-                }
-            })
+            // Feather: a Material text field, tinted while it records.
+            .map(|this| field_shape(this, is_focused, cx))
+            .when(is_recording, |this| this.bg(recording_bg_color))
             .child(
                 h_flex()
                     .w(width)
@@ -595,7 +582,11 @@ impl Render for KeystrokeInput {
                     .justify_center()
                     .flex_wrap()
                     .gap_1()
-                    .children(self.render_keystrokes(is_recording)),
+                    // Feather: each keystroke is a key cap, as in `KeyBinding`.
+                    .children(
+                        self.render_keystrokes(is_recording)
+                            .map(|key_cap| key_cap.rounded_sm().bg(colors.element_background)),
+                    ),
             )
             .child(
                 h_flex()

@@ -89,6 +89,13 @@ pub fn popup_shape<E: Styled>(element: E) -> E {
     element.rounded_lg().shadow(tokens::elevation(8))
 }
 
+/// The outline of a text field without the focus.
+// Not `border`: the default theme's is about 1.2:1 on every surface, and a field that shares its
+// surface's fill could not be told from it.
+pub fn field_border_color(cx: &App) -> Hsla {
+    cx.theme().colors().text.opacity(0.65)
+}
+
 /// The box around a text field. The caller keeps its own padding and size, and the border has
 /// the same width in both states, so that nothing moves when the field takes the focus.
 pub fn field_shape<E: Styled>(element: E, is_focused: bool, cx: &App) -> E {
@@ -100,7 +107,7 @@ pub fn field_shape<E: Styled>(element: E, is_focused: bool, cx: &App) -> E {
         .border_color(if is_focused {
             focus_ring_color(cx)
         } else {
-            colors.border
+            field_border_color(cx)
         })
 }
 

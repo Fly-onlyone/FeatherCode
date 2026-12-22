@@ -43,7 +43,7 @@ use theme_settings::ThemeSettings;
 use ui::{
     Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, KeyBinding,
     KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, TreeViewItem, WithScrollbar,
-    prelude::*,
+    field_shape, prelude::*,
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
@@ -3138,10 +3138,14 @@ impl SettingsWindow {
             .h_7()
             .mb_3()
             .gap_1p5()
-            .rounded_sm()
-            .bg(cx.theme().colors().editor_background)
-            .border_1()
-            .border_color(cx.theme().colors().border)
+            // Feather: a Material text field.
+            .map(|this| {
+                field_shape(
+                    this,
+                    self.search_bar.focus_handle(cx).is_focused(window),
+                    cx,
+                )
+            })
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(self.search_bar.clone())
             .when(has_query, |this| {

@@ -35,7 +35,7 @@ use ui::{
     ActiveTheme as _, App, Banner, BorrowAppContext, ColumnWidthConfig, ContextMenu,
     IconButtonShape, IconPosition, Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _,
     PopoverMenu, RedistributableColumnsState, Render, Section, SharedString, Styled as _, Table,
-    TableInteractionState, TableResizeBehavior, Tooltip, Window, prelude::*,
+    TableInteractionState, TableResizeBehavior, Tooltip, Window, field_shape, prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt;
@@ -1981,7 +1981,7 @@ impl Item for KeymapEditor {
 }
 
 impl Render for KeymapEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut ui::Context<Self>) -> impl ui::IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut ui::Context<Self>) -> impl ui::IntoElement {
         if let SearchMode::KeyStroke { exact_match } = self.search_mode {
             let button = IconButton::new("keystrokes-exact-match", IconName::CaseSensitive)
                 .tooltip(move |_window, cx| {
@@ -2055,9 +2055,14 @@ impl Render for KeymapEditor {
                                     .min_w_0()
                                     .h_8()
                                     .px_2()
-                                    .border_1()
-                                    .border_color(theme.colors().border)
-                                    .rounded_md()
+                                    // Feather: a Material text field.
+                                    .map(|field| {
+                                        let is_focused = self
+                                            .filter_editor
+                                            .focus_handle(cx)
+                                            .contains_focused(window, cx);
+                                        field_shape(field, is_focused, cx)
+                                    })
                                     .child(self.filter_editor.clone()),
                             )
                             .child(
@@ -3481,20 +3486,15 @@ impl Render for ActionArgumentsEditor {
         let settings = theme_settings::ThemeSettings::get_global(cx);
         let colors = cx.theme().colors();
 
-        let border_color = if self.is_loading {
-            colors.border_disabled
-        } else if self.focus_handle.contains_focused(window, cx) {
-            colors.border_focused
-        } else {
-            colors.border_variant
-        };
+        let is_focused = !self.is_loading && self.focus_handle.contains_focused(window, cx);
 
         let text_style = {
             TextStyleRefinement {
                 font_size: Some(rems(0.875).into()),
                 font_weight: Some(settings.buffer_font.weight),
                 line_height: Some(relative(1.2)),
-                color: self.is_loading.then_some(colors.text_disabled),
+                // Feather: muted text shows that the field is not ready yet.
+                color: self.is_loading.then_some(colors.text_muted),
                 ..Default::default()
             }
         };
@@ -3507,10 +3507,8 @@ impl Render for ActionArgumentsEditor {
             .min_w_48()
             .px_2()
             .flex_grow_1()
-            .rounded_md()
-            .bg(cx.theme().colors().editor_background)
-            .border_1()
-            .border_color(border_color)
+            // Feather: a Material text field.
+            .map(|field| field_shape(field, is_focused, cx))
             .track_focus(&self.focus_handle)
             .child(self.editor.clone())
     }

@@ -2605,12 +2605,11 @@ impl ProjectSearchView {
             ))
     }
 
-    fn border_color_for(&self, panel: InputPanel, cx: &App) -> Hsla {
-        if self.panels_with_errors.contains_key(&panel) {
-            Color::Error.color(cx)
-        } else {
-            cx.theme().colors().border
-        }
+    // Feather: the field shape draws every other outline.
+    fn error_color_for(&self, panel: InputPanel, cx: &App) -> Option<Hsla> {
+        self.panels_with_errors
+            .contains_key(&panel)
+            .then(|| Color::Error.color(cx))
     }
 
     fn move_focus_to_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3078,10 +3077,21 @@ impl Render for ProjectSearchBar {
         let input_width = SearchInputWidth::calc_width(container_width);
 
         let input_base_styles = |panel: InputPanel| {
-            input_base_styles(search.border_color_for(panel, cx), |div| match panel {
-                InputPanel::Query | InputPanel::Replacement => div.w(input_width),
-                InputPanel::Include | InputPanel::Exclude => div.flex_grow_1(),
-            })
+            let editor = match panel {
+                InputPanel::Query => &search.query_editor,
+                InputPanel::Replacement => &search.replacement_editor,
+                InputPanel::Include => &search.included_files_editor,
+                InputPanel::Exclude => &search.excluded_files_editor,
+            };
+            input_base_styles(
+                editor.focus_handle(cx).is_focused(window),
+                search.error_color_for(panel, cx),
+                |div| match panel {
+                    InputPanel::Query | InputPanel::Replacement => div.w(input_width),
+                    InputPanel::Include | InputPanel::Exclude => div.flex_grow_1(),
+                },
+                cx,
+            )
         };
         let theme_colors = cx.theme().colors();
         let project_search = search.entity.read(cx);
