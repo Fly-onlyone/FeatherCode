@@ -13131,8 +13131,24 @@ mod tests {
 
         let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
 
-        // Default `Inline` location: the long line plus the reserved inline blame
-        // width push the horizontal scroll range past the viewport.
+        let set_location = |location, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings
+                            .git
+                            .get_or_insert_default()
+                            .inline_blame
+                            .get_or_insert_default()
+                            .location = Some(location);
+                    });
+                });
+            });
+        };
+
+        // `Inline` location, which is not Feather's default: the long line plus the reserved
+        // inline blame width push the horizontal scroll range past the viewport.
+        set_location(settings::InlineBlameLocation::Inline, cx);
         let (_, state) = cx.draw(Default::default(), size(px(226.), px(500.)), |_, _| {
             EditorElement::new(&editor, style.clone())
         });
@@ -13144,18 +13160,7 @@ mod tests {
 
         // Moving blame to the status bar paints nothing inline, so the reservation
         // must be dropped and the scroll range shrink accordingly.
-        cx.update(|_, cx| {
-            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .git
-                        .get_or_insert_default()
-                        .inline_blame
-                        .get_or_insert_default()
-                        .location = Some(settings::InlineBlameLocation::StatusBar);
-                });
-            });
-        });
+        set_location(settings::InlineBlameLocation::StatusBar, cx);
 
         let (_, state) = cx.draw(Default::default(), size(px(226.), px(500.)), |_, _| {
             EditorElement::new(&editor, style.clone())
