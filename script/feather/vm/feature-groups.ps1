@@ -1,4 +1,4 @@
-# The groups T5 to T11 of test-feather.ps1, which dot-sources this file. It only
+# The groups T5 to T12 of test-feather.ps1, which dot-sources this file. It only
 # defines functions, so that the parts that need no guest (the test projects,
 # the git download, the archive check) can be run by themselves.
 #
@@ -1193,6 +1193,278 @@ function Invoke-DatabaseGroup {
     }
 }
 
+# ---------------------------------------------------------------- T12, the HTTP client
+$script:apiKey = "vm-made-up-api-key-2291"
+$script:httpLog = "C:\vmtest\http\requests.log"
+
+# Code for Windows PowerShell: a server on localhost, which needs no rights
+# there, that writes one line for each request and answers with JSON. The answer
+# repeats the key it was sent, so that the history has something to hide.
+function Get-HttpServerScript {
+    param([Parameter(Mandatory)][string]$Folder, [int]$Port = 18765)
+    @'
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add('http://localhost:__PORT__/')
+$listener.Start()
+Set-Content -LiteralPath '__FOLDER__\server.pid' $PID
+while ($listener.IsListening) {
+    $context = $listener.GetContext()
+    $request = $context.Request
+    $body = (New-Object IO.StreamReader($request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd()
+    $headers = ($request.Headers.AllKeys | ForEach-Object { "${_}: $($request.Headers[$_])" }) -join ' | '
+    Add-Content -LiteralPath '__FOLDER__\requests.log' "request=$($request.HttpMethod) $($request.Url.PathAndQuery) | $headers | body: $($body -replace '\s+', ' ')"
+    $answer = [Text.Encoding]::UTF8.GetBytes('{"token":"vm-token-77","echo":"' + $request.Headers['X-Api-Key'] + '"}')
+    $context.Response.ContentType = 'application/json'
+    $context.Response.ContentLength64 = $answer.Length
+    $context.Response.OutputStream.Write($answer, 0, $answer.Length)
+    $context.Response.Close()
+}
+'@.Replace('__FOLDER__', $Folder).Replace('__PORT__', "$Port")
+}
+
+# Code for Windows PowerShell that makes the project of the HTTP group anew.
+# The request lines that the steps go to: 5 (POST), 19 (the global), 28.
+function Get-HttpProjectFixture {
+    param([Parameter(Mandatory)][string]$Project, [int]$Port = 18765)
+    @'
+$project = '__PROJECT__'
+if (Test-Path -LiteralPath $project) { Remove-Item -LiteralPath $project -Recurse -Force }
+function Write-Lines([string]$Name, [string[]]$Lines) {
+    $path = Join-Path $project $Name
+    New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
+    [IO.File]::WriteAllText($path, (($Lines -join "`n") + "`n"))
+}
+Write-Lines 'vm.http' @(
+    '@server = http://localhost:__PORT__',
+    '',
+    '### Create',
+    '< {% request.variables.set("runId", "vm-" + (6 * 7)); %}',
+    'POST {{server}}/items',
+    'Content-Type: application/json',
+    'X-Env: {{envName}}',
+    'X-Api-Key: {{apiKey}}',
+    '',
+    '{"run": "{{runId}}", "name": "made-up item"}',
+    '',
+    '> {%',
+    '    client.test("status is 200", function () { client.assert(response.status === 200, "not 200"); });',
+    '    client.global.set("token", response.body.token);',
+    '    client.log("token stored");',
+    '%}',
+    '',
+    '### Use the global',
+    'GET {{server}}/me',
+    'Authorization: Bearer {{token}}',
+    '',
+    '### Into a file',
+    'GET {{server}}/file',
+    '',
+    '>> out/response.json',
+    '',
+    '### Unknown variable',
+    'GET {{server}}/unknown/{{missingValue}}')
+Write-Lines 'http-client.env.json' @('{ "dev": { "envName": "vm-dev" } }')
+Write-Lines 'http-client.private.env.json' @('{ "dev": { "apiKey": "__KEY__" } }')
+Write-Lines 'readme.txt' @('requests')
+New-Item -ItemType Directory -Force (Join-Path $project 'out') | Out-Null
+'http=ready'
+'@.Replace('__PROJECT__', $Project).Replace('__PORT__', "$Port").Replace('__KEY__', $script:apiKey)
+}
+
+function Start-HttpServer {
+    Set-GuestFile "C:\vmtest\http\server.ps1" (Get-HttpServerScript -Folder "C:\vmtest\http")
+    $code = @'
+Remove-Item 'C:\vmtest\http\server.pid', 'C:\vmtest\http\requests.log' -Force -ErrorAction SilentlyContinue
+Start-Process -FilePath powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\vmtest\http\server.ps1'
+$deadline = (Get-Date).AddSeconds(30)
+do {
+    try { [void](Invoke-WebRequest -Uri 'http://localhost:18765/ping' -TimeoutSec 3 -UseBasicParsing); 'server=up' } catch { Start-Sleep -Milliseconds 500 }
+} while (-not (Test-Path 'C:\vmtest\http\server.pid') -and (Get-Date) -lt $deadline)
+if (Test-Path 'C:\vmtest\http\server.pid') { 'server=up' }
+Set-Content -LiteralPath 'C:\vmtest\http\requests.log' -Value $null
+'@
+    if ((Invoke-GuestCode -Code $code) -notmatch 'server=up') { throw "the web server did not start in the guest" }
+}
+
+function Stop-HttpServer {
+    $code = @'
+if (Test-Path 'C:\vmtest\http\server.pid') {
+    Stop-Process -Id ([int](Get-Content 'C:\vmtest\http\server.pid')) -Force -ErrorAction SilentlyContinue
+    Remove-Item 'C:\vmtest\http\server.pid' -Force
+}
+'stopped'
+'@
+    [void](Invoke-GuestCode -Code $code -InProcess)
+}
+
+# The requests that the server got since the log was last emptied.
+function Get-HttpRequests {
+    @((Get-GuestText $script:httpLog) -split "`r?`n" | Where-Object { $_ -like "request=*" })
+}
+
+function Clear-HttpRequests {
+    [void](Invoke-GuestCode -Code "Set-Content -LiteralPath '$($script:httpLog)' -Value `$null" -InProcess)
+}
+
+function Invoke-RequestLine {
+    param([string]$File, [int]$Line)
+    Open-InApp $File
+    Send-Keys "ctrl+g"
+    Send-Text "$Line"
+    Send-Keys "enter"
+    Wait-ScreenSettled -TimeoutSec 2 -What "the caret is on line $Line"
+    Send-Keys "ctrl+shift+f10"
+}
+
+# The Run button of the bar above the text, found by its green: no key chooses
+# the environment, so the button beside it has to be clicked.
+function Find-RunButton {
+    param($Window)
+    $size = Get-GuestScreenSize
+    if (-not $size) { return }
+    $bytes = Get-GuestScreenBytes -Width $size.Width -Height $size.Height
+    if (-not $bytes) { return }
+    $left = [math]::Max(0, $Window.Left)
+    $top = [math]::Max(0, $Window.Top)
+    # Below the tabs and above the first line of the text.
+    for ($y = $top + 62; $y -lt $top + 100; $y++) {
+        for ($x = $left + 36; $x -lt $left + 90; $x++) {
+            $at = 2 * ($y * $size.Width + $x)
+            $value = [int]$bytes[$at] -bor ([int]$bytes[$at + 1] -shl 8)
+            $red = ($value -shr 11) * 8
+            $green = (($value -shr 5) -band 63) * 4
+            $blue = ($value -band 31) * 8
+            if ($green -gt 140 -and $green -gt $red + 20 -and $green -gt $blue + 30) {
+                return [pscustomobject]@{ X = $x; Y = $y }
+            }
+        }
+    }
+}
+
+function Invoke-HttpGroup {
+    $project = "$guestHome\Documents\Feather http"
+    $file = "$project\vm.http"
+    Start-GroupClock 4
+
+    Invoke-Step -Id "T12.0" -Title "A request file, its environments and a web server in the guest" -Expect "the server answers and the app opens the project" -LimitSec 90 -Setup {
+        Install-IfMissing
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code (Get-HttpProjectFixture -Project $project))
+        Start-HttpServer
+        Set-GuestSettings
+        Start-Feather $project
+        $script:stepProject = $project
+        Set-Check $true "server on localhost:18765; app started"
+    }
+
+    Invoke-Step -Id "T12.1" -Title "The request file, and the environment chosen" -Expect "colours, run marks and the bar; 'dev' is chosen in its list" -LimitSec 45 {
+        Open-InApp $file
+        Invoke-Palette "workspace: close all docks"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the request file is drawn"
+        Add-Picture "http-file"
+        $window = Show-GuestWindow -ProcessName $app.Process
+        # Beside the Run button where its green is seen, else where the layout puts the bar.
+        $places = @()
+        $run = Find-RunButton $window
+        if ($run) { $places += , @(($run.X + 120), ($run.Y + 6)) }
+        $places += , @(([math]::Max(0, $window.Left) + 170), ([math]::Max(0, $window.Top) + 78))
+        $opened = $false
+        foreach ($place in $places) {
+            $before = Get-ScreenFrame
+            Send-Click -X $place[0] -Y $place[1]
+            # A tooltip is smaller than this; the list of environments is not.
+            $opened = Wait-ScreenChange -TimeoutSec 4 -Since $before -Tolerance 0.02 -What "the list of environments" -PassThru
+            if ($opened) { break }
+        }
+        Add-Picture "http-environments"
+        # Without the list these keys would edit the file and move its lines.
+        if (-not $opened) {
+            Set-Verdict -Status inconclusive -Observed "no click opened the list of environments, so the requests below miss their values; read the pictures for where the bar is"
+            return
+        }
+        # "No Environment" is first, "dev" second.
+        Send-Keys "home", "down", "enter"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the environment is chosen"
+        Add-Picture "http-environment-chosen"
+        Set-Verdict -Status note -Observed "clicked $($place -join ','); read the pictures: colours and run marks, the list with 'dev', then 'dev' on the button"
+    }
+
+    Invoke-Step -Id "T12.2" -Title "The request at the cursor" -Expect "the server gets the environment's header, the key and the body of the pre-request script" -LimitSec 60 {
+        Clear-HttpRequests
+        Invoke-RequestLine $file 5
+        [void](Wait-Step "the server has the request" 15 { @(Get-HttpRequests).Count })
+        $got = @(Get-HttpRequests)
+        $sent = $got -join "`n"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the response is shown"
+        Add-Picture "http-response"
+        # From the list of requests, Enter goes into the response, where the tabs are.
+        Invoke-Palette "feather http: toggle focus"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the HTTP Client window has the focus"
+        Send-Keys "enter"
+        Send-Keys "alt+right", "alt+right"
+        Wait-ScreenSettled -TimeoutSec 2 -What "the tests"
+        Add-Picture "http-tests"
+        Send-Keys "alt+right"
+        Wait-ScreenSettled -TimeoutSec 2 -What "the log of the script"
+        Add-Picture "http-log"
+        $ok = $got.Count -eq 1 -and $sent -match 'request=POST /items ' -and $sent -match 'X-Env: vm-dev' -and $sent -match "X-Api-Key: $($script:apiKey)" -and $sent -match '"run": "vm-42"'
+        Set-Check $ok "requests: $($got.Count); $($sent -replace $script:apiKey, '(the key)')"
+    }
+
+    Invoke-Step -Id "T12.3" -Title "Run all requests in the file" -Expect "three requests in order, the second with the global of the first's script" -LimitSec 60 {
+        Open-InApp $file
+        Clear-HttpRequests
+        Invoke-Palette "feather http: run all requests"
+        [void](Wait-Step "the server has the requests" 20 { @(Get-HttpRequests).Count -ge 3 })
+        Hold-For 3 -Reason "T12.3: the request with the unknown variable must not arrive either"
+        $got = @(Get-HttpRequests)
+        Add-Picture "http-run-all"
+        $order = @($got | ForEach-Object { ($_ -split '\|')[0].Trim() -replace '^request=', '' }) -join ", "
+        $global = @($got | Where-Object { $_ -match 'request=GET /me ' }) -join "" -match 'Authorization: Bearer vm-token-77'
+        Set-Check ($order -eq "POST /items, GET /me, GET /file" -and $global) "server got: $order; the global arrived: $global"
+    }
+
+    Invoke-Step -Id "T12.4" -Title "A variable without a value" -Expect "nothing is sent and the problem is shown" -LimitSec 40 {
+        Clear-HttpRequests
+        Invoke-RequestLine $file 28
+        Hold-For 5 -Reason "T12.4: a request that was sent would be at the server by now"
+        $got = @(Get-HttpRequests)
+        Add-Picture "http-unknown-variable"
+        Set-Check ($got.Count -eq 0) "requests at the server: $($got.Count); read the picture for a sentence that names missingValue"
+    }
+
+    Invoke-Step -Id "T12.5" -Title "The response file, and no secret in the history or the log" -Expect "out\response.json is written; neither .idea\httpRequests nor the app's log holds the key" -LimitSec 40 {
+        $code = @'
+$history = @(Get-ChildItem -LiteralPath '__PROJECT__\.idea\httpRequests' -Recurse -File -Force -ErrorAction SilentlyContinue)
+"files=$($history.Count)"
+foreach ($entry in $history) { if (Select-String -LiteralPath $entry.FullName -SimpleMatch '__KEY__' -Quiet) { "holds=$($entry.Name)" } }
+if (Test-Path -LiteralPath '__PROJECT__\out\response.json') { "response=$([IO.File]::ReadAllText('__PROJECT__\out\response.json').Trim())" }
+'@.Replace('__PROJECT__', $project).Replace('__KEY__', $script:apiKey)
+        $found = Invoke-GuestCode -Code $code -InProcess
+        $files = if ($found -match '(?m)^files=(\d+)') { [int]$Matches[1] } else { 0 }
+        $holding = @([regex]::Matches($found, '(?m)^holds=(.+?)\s*$') | ForEach-Object { $_.Groups[1].Value })
+        $response = if ($found -match '(?m)^response=(.*)$') { $Matches[1].Trim() } else { "" }
+        $log = Get-GuestText $app.Log
+        if (-not $log) { throw "the app's log is empty or absent" }
+        $inLog = $log.Contains($script:apiKey)
+        $ok = $files -gt 0 -and -not $holding -and -not $inLog -and $response -match 'vm-token-77'
+        Set-Check $ok "history files: $files, holding the key: $(if ($holding) { $holding -join ', ' } else { 'none' }); the app's log holds it: $inLog; out\response.json: '$response'"
+    }
+
+    Invoke-Step -Id "T12.6" -Title "A server that is stopped" -Expect "a plain sentence says that nothing answers" -LimitSec 40 {
+        Stop-HttpServer
+        Invoke-RequestLine $file 19
+        Hold-For 6 -Reason "T12.6: localhost is tried on both addresses before it is given up"
+        Add-Picture "http-server-stopped"
+        $alive = @(Get-AppWindows).Count -ge 1
+        Set-Verdict -Status $(if ($alive) { "note" } else { "fail" }) -Observed "app still open: $alive; read the picture for a plain sentence, without a stack of internal errors"
+    }
+
+    # Also when the steps above were skipped.
+    Stop-HttpServer
+}
+
 # ---------------------------------------------------------------- T6, the tray
 function Get-TrayProcesses {
     $code = @'
@@ -1408,14 +1680,18 @@ try {
 
 # ---------------------------------------------------------------- the groups
 function Invoke-FeatureGroups {
-    $ran = @("T8", "T5", "T9", "T10", "T7", "T11", "T6", "T6.4") | Where-Object { Test-Selected $_ }
+    $ran = @("T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
     if (-not $ran) { return }
+    # The newest groups run first, so that a run that is cut short has them. A
+    # group that shares the app of another follows it: T5 T8's, T10 T9's. The
+    # tray groups close the app and come last.
+    Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }
+    Test-Case "T12" "HTTP client" "see T12.x" { Invoke-HttpGroup }
     Test-Case "T8" "Tools: tool windows, run configurations, templates, scratch" "see T8.x" { Invoke-ToolsGroup }
     Test-Case "T5" "Editor colours" "see T5.x" { Invoke-EditorGroup }
     Test-Case "T9" "Git: Commit window, shelf, log, Local History" "see T9.x" { Invoke-GitGroup }
     Test-Case "T10" "Agent sessions" "see T10.1" { Invoke-SessionGroup }
     Test-Case "T7" "Backup and Sync, JetBrains import" "see T7.x" { Invoke-SyncGroup }
-    Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }
     Test-Case "T6" "Tray program" "see T6.x" { Invoke-TrayGroup }
     Test-Case "T6.4" "Tray program: versions and projects" "see T6.4.x" { Invoke-TrayUpdateGroup }
     # H1 closes the app and would pass without looking when none runs.

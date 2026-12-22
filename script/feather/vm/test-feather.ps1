@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T11 are in feature-groups.ps1. Each installs the app when it
+# The groups T5 to T12 are in feature-groups.ps1. Each installs the app when it
 # is missing and starts it by itself, so each can be chosen alone, as
 # -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
 # for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
@@ -23,6 +23,8 @@
 #        edited and submitted, a console, the question before DELETE, a CSV
 #        export, an open transaction, an unreachable server, and the log. The
 #        host's Python makes the database and reads it back.
+#   T12  about 3 min, limit 4: the HTTP client against a web server started in
+#        the guest, with environments, scripts, a response file and the history.
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
