@@ -10,4 +10,6 @@ pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 
 Add `-UpdateFrom <older installer>` to also check the in-app update: on a fresh checkpoint the older version is installed and updates itself to the newest GitHub release (`inconclusive` when no newer one is published).
 
+`-Only T8,T9` runs chosen groups: the tool windows and run configurations (T8), editor colours (T5), Git (T9), agent sessions (T10), Backup and Sync with the JetBrains import (T7) and the tray program (T6). The header of `test-feather.ps1` says how long each takes. The guest has no git, so the run copies in MinGit, kept in `target\vm-cache`.
+
 The reports land in `target\vm-reports\<date>\` and `target\vm-reports\<date>-gpu\`, outside git; `cargo clean` deletes them. Start with `logs\results.json`, then read every picture in `screenshots\`.

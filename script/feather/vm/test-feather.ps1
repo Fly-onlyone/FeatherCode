@@ -4,6 +4,26 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
+# The groups T5 to T10 are in feature-groups.ps1. Each installs the app when it
+# is missing and starts it by itself, so each can be chosen alone, as
+# -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
+# for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
+# steps after its limit and calls the rest inconclusive.
+#   T8   about 4.5 min, limit 5.5: Structure, TODO, Bookmarks, run configurations,
+#        a Shell Script run, a file from a template, a scratch file. Holds the
+#        silent install and the guest's git when it is the first group.
+#   T5   about 1 min, limit 2: bracket and indentation colours, a light and
+#        a contrast theme. Uses T8's app when it runs.
+#   T9   about 4 min, limit 5.5: Commit window with two changelists, shelve and
+#        unshelve, the Git log, Local History.
+#   T10  under 1 min, limit 1.5: the New Session dialog. Uses T9's app.
+#   T7   about 2.5 min, limit 3.5: Backup and Sync, the archive without secrets,
+#        the JetBrains import.
+#   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
+# T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# target\vm-cache, else the newest one is downloaded there before the guest
+# starts.
+#
 # The guest account is not written into the repository (it is public): it comes
 # from FEATHER_VM_USER and FEATHER_VM_PASSWORD. Leave the password variable
 # unset for an account without one.
@@ -42,7 +62,9 @@ param(
     # The report folder of an earlier run, to compare the timing with.
     [string]$Previous,
     # Run every guest script as a scheduled task of its own, without the helper.
-    [switch]$NoGuestAgent
+    [switch]$NoGuestAgent,
+    # A MinGit zip for the guest, for the groups that need git.
+    [string]$GitZip
 )
 $ErrorActionPreference = "Stop"
 # "pwsh -File ... -Only A1,C1" hands the list over as one text.
@@ -72,7 +94,9 @@ function New-AppSettings {
         Log            = "$ProfileFolder\AppData\Local\FeatherCode\logs\FeatherCode.log"
         # A line is "<time> ERROR [module] message".
         ErrorPattern   = '^\S+ ERROR |panicked at|\bPANIC\b|Unhandled exception'
-        ExpectedErrors = @()
+        # An INFO line of the start that the pattern's "PANIC" would take, and the terminal of a program
+        # that has ended.
+        ExpectedErrors = @('panic handler registered', 'failed to resize alacritty pty: sending on a closed channel')
     }
 }
 $guestHome = "C:\Users\$guestUser"
@@ -172,6 +196,8 @@ function Test-Case {
         Add-ErrorCheck $Id
         $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
         for ($i = $first; $i -lt $results.Count; $i++) {
+            # A step of a group has written its own times.
+            if ($results[$i].started) { continue }
             $results[$i] | Add-Member -NotePropertyName started -NotePropertyValue $began.ToString("o") -Force
             $results[$i] | Add-Member -NotePropertyName ended -NotePropertyValue (Get-Date).ToString("o") -Force
             $results[$i] | Add-Member -NotePropertyName seconds -NotePropertyValue $seconds -Force
@@ -422,6 +448,8 @@ function Stop-App {
     [void](Wait-GuestProcessGone -Name $app.Process -TimeoutSec 5 -What "the app's processes end")
 }
 
+. (Join-Path $PSScriptRoot "feature-groups.ps1")
+
 # ---------------------------------------------------------------- A, host
 Test-Case "A1" "The installer file" "a Feather setup program; README: unsigned unless a certificate is configured" {
     $file = Get-Item $Installer
@@ -588,6 +616,7 @@ function Add-UpdateResult {
 
 $freshFiles = $null
 $updateLogs = $null
+Initialize-FeatureGroups -GitZip $GitZip -Cache (Join-Path $root "target\vm-cache")
 try {
     Start-FreshGuest
     $app = New-AppSettings $guestHome
@@ -909,6 +938,8 @@ $global:LASTEXITCODE = 0
             -Status $(if ($main.Count -eq 1) { "pass" } else { "fail" }) -Shots @(Shot "second-copy") `
             -Observed "main processes: $($main.Count); windows: $(@(Get-AppWindows).Count)"
     }
+
+    Invoke-FeatureGroups
 
     Test-Case "H1" "Close the app" "Alt+F4 on every window ends all its processes" {
         if ($starved) {
