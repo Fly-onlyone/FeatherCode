@@ -2,8 +2,9 @@ name: Feather Windows
 
 on:
   push:
+    # Feather pre-releases only. Upstream tags such as v1.33.0 must start nothing.
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+-pre.[0-9]+"
   workflow_dispatch:
 
 permissions:
@@ -14,12 +15,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows_installer:
+  build:
     name: Build Windows installer
     runs-on: windows-latest
     timeout-minutes: 350
+    # No write access: the build scripts of every dependency run in this job.
     permissions:
-      contents: write
+      contents: read
+      actions: read
     env:
       # Debug information is the biggest part of target/; the bundle script
       # builds with --release and .cargo/bundle-config.toml sets no debug level.
@@ -30,6 +33,19 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
     steps:
+      - name: Require passed checks for a release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $passed = gh run list --repo $env:GITHUB_REPOSITORY --workflow checks.yml `
+            --commit $env:GITHUB_SHA --status success --json databaseId --jq length
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ([int]$passed -eq 0) {
+            throw "The Checks workflow has not passed on $env:GITHUB_SHA. Tag a commit it passed on; wiki commits have no checks."
+          }
+
       - name: Enable long paths
         shell: pwsh
         run: git config --system core.longpaths true
@@ -106,7 +122,6 @@ jobs:
           "INSTALLER_PATH=$installer" >> $env:GITHUB_ENV
 
       - name: Upload the installer as a workflow artifact
-        if: github.ref_type != 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: FeatherCode-x86_64
@@ -114,18 +129,65 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish the pre-release
-        if: github.ref_type == 'tag'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+  publish:
+    name: Publish the pre-release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Named, so that bash also fails on a failure inside a pipe.
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG_NAME: ${{ github.ref_name }}
+      INSTALLER: FeatherCode-x86_64.exe
+    steps:
+      - name: Download the installer
+        run: gh run download "$GITHUB_RUN_ID" --name FeatherCode-x86_64
+
+      - name: Write the checksum
+        run: sha256sum "$INSTALLER" | tee "$INSTALLER.sha256"
+
+      - name: Attest where the installer was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.INSTALLER }}
+
+      - name: Write the release notes
         run: |
-          $version = $env:TAG_NAME -replace '^v', ''
-          gh release create $env:TAG_NAME $env:INSTALLER_PATH `
-            --repo $env:GITHUB_REPOSITORY `
-            --verify-tag `
-            --prerelease `
-            --title "Feather IDE $version (test build)" `
-            --notes 'Unannounced test build, not code signed.'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          previous=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref' |
+            sed 's|refs/tags/||' | { cat; echo "$TAG_NAME"; } |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-pre\.[0-9]+$' | sort -Vu |
+            grep -B1 -Fx "$TAG_NAME" | head -n 1)
+          {
+            echo "Unannounced test build, not code signed."
+            echo
+            if [ "$previous" = "$TAG_NAME" ]; then
+              echo "First test build of Feather IDE for Windows 11. The README lists what it can do."
+            else
+              gh api --paginate "repos/$GH_REPO/compare/$previous...$TAG_NAME?per_page=100" \
+                --jq '.commits[].commit.message | split("\n")[0]' > commits.txt
+              echo "Changes since $previous:"
+              echo
+              # Upstream commits do not use these prefixes, so a merge adds none of them.
+              grep -E '^(feat|fix|perf)(\([^)]+\))?!?: ' commits.txt | sed 's/^/- /' ||
+                echo "- No user-facing changes."
+            fi
+            echo
+            echo "Check a download with \`gh attestation verify $INSTALLER --repo $GH_REPO\`."
+          } > notes.md
+          cat notes.md
+
+      - name: Create the pre-release
+        run: |
+          gh release create "$TAG_NAME" "$INSTALLER" "$INSTALLER.sha256" \
+            --verify-tag --prerelease \
+            --title "Feather IDE ${TAG_NAME#v} (test build)" \
+            --notes-file notes.md

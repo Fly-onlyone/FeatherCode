@@ -1,0 +1,122 @@
+name: Checks
+
+# Runs on each push to `feather` and on each pull request. feather_windows.yml
+# publishes a release only from a commit this workflow passed on.
+on:
+  push:
+    branches: [feather]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # Do not set RUSTFLAGS here: it replaces the flags in .cargo/config.toml.
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the formatting
+        run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      # Nothing here is debugged, and debug information fills the runner's disk.
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+    steps:
+      - name: Enable long paths
+        shell: pwsh
+        run: git config --system core.longpaths true
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/feather' }}
+
+      - name: Run clippy on the workspace
+        shell: pwsh
+        run: |
+          ./script/clippy.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Show free disk space
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Free } |
+            ForEach-Object { '{0}: {1:N1} GB free' -f $_.Name, ($_.Free / 1GB) }
+
+  tests:
+    name: Feather tests
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
+    steps:
+      - name: Enable long paths
+        shell: pwsh
+        run: git config --system core.longpaths true
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/feather' }}
+
+      # Only the crates Feather adds or changes; upstream tests the others.
+      - name: Test the crates Feather changes
+        run: cargo test -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # The action lists the pull request's commits.
+      pull-requests: read
+    steps:
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # On a push or a pull request the action scans only the new commits. A
+      # manual run scans the whole history, about 41,000 upstream commits
+      # included, so it is skipped there. A confirmed false positive goes into
+      # .gitleaksignore by its fingerprint.
+      - name: Scan the new commits for secrets
+        if: github.event_name != 'workflow_dispatch'
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_ENABLE_COMMENTS: "false"

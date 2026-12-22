@@ -1,0 +1,88 @@
+name: Upstream
+
+# Every Monday, and on demand: is a newer stable Zed release out than `feather`
+# has merged, and would it merge cleanly? Keeps one open issue labelled
+# `upstream` in step with the answer.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  zed:
+    name: Compare with Zed
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Named, so that bash also fails on a failure inside a pipe.
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      UPSTREAM: https://github.com/zed-industries/zed
+    steps:
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: feather
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Update the issue
+        run: |
+          tag=$(git ls-remote --tags --refs "$UPSTREAM" 'v*' | sed 's|.*refs/tags/||' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1) || true
+          if [ -z "$tag" ]; then
+            echo "::error::Found no stable release tag in $UPSTREAM"
+            exit 1
+          fi
+          git fetch --quiet --no-tags "$UPSTREAM" "refs/tags/$tag"
+          release=$(git rev-parse 'FETCH_HEAD^{commit}')
+          issue=$(gh issue list --label upstream --state open --json number --jq '.[0].number // empty')
+
+          if git merge-base --is-ancestor "$release" HEAD; then
+            echo "Zed $tag is merged." | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "Zed $tag is merged."
+            fi
+            exit 0
+          fi
+
+          status=0
+          git merge-tree --write-tree --name-only --no-messages HEAD "$release" > merge.txt || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::git merge-tree ended with status $status"
+            exit 1
+          fi
+          {
+            echo "Zed [$tag]($UPSTREAM/releases/tag/$tag) is out and not merged into \`feather\` yet."
+            echo
+            if [ "$status" -eq 0 ]; then
+              echo "It merges without conflicts."
+            else
+              # The first line is the tree's hash, the others are the files.
+              tail -n +2 merge.txt | sed '/^$/d' | sort -u > conflicts.txt
+              echo "Files with conflicts: $(wc -l < conflicts.txt)"
+              echo
+              head -n 200 conflicts.txt | sed 's/.*/- `&`/'
+            fi
+          } > body.md
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+
+          title="Merge Zed $tag"
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --title "$title" --body-file body.md
+          else
+            gh issue create --title "$title" --label upstream --body-file body.md
+          fi
