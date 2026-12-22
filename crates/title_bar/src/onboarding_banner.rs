@@ -122,9 +122,10 @@ impl Render for OnboardingBanner {
             return div();
         }
 
-        let border_color = cx.theme().colors().editor_foreground.opacity(0.3);
+        // Feather: an outlined Material chip. A fill would lower the contrast of its muted text.
+        let border_color = cx.theme().colors().border_variant;
         let banner = h_flex()
-            .rounded_sm()
+            .rounded_md()
             .border_1()
             .border_color(border_color)
             .occlude()

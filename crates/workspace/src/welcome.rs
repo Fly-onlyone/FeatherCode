@@ -6,11 +6,11 @@ use crate::{
 };
 use agent_settings::AgentSettings;
 use git::Clone as GitClone;
+use gpui::WeakEntity;
 use gpui::{
     Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     ParentElement, Render, Styled, Task, TaskExt, Window, actions,
 };
-use gpui::{WeakEntity, linear_color_stop, linear_gradient};
 use menu::{SelectNext, SelectPrevious};
 
 use schemars::JsonSchema;
@@ -341,11 +341,8 @@ impl WelcomePage {
             .rounded_md()
             .border_1()
             .border_color(color.border_variant)
-            .bg(linear_gradient(
-                360.,
-                linear_color_stop(color.panel_background, 1.0),
-                linear_color_stop(color.editor_background, 0.45),
-            ))
+            // Feather: a Material card is one flat fill inside a hairline.
+            .bg(color.panel_background)
             .child(
                 h_flex()
                     .gap_1p5()

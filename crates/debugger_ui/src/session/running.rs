@@ -425,17 +425,12 @@ impl Render for DraggedTabPreview {
         let ui_font = theme_settings::ThemeSettings::get_global(cx)
             .ui_font
             .clone();
-        let colors = cx.theme().colors();
-
         h_flex()
             .font(ui_font)
             .h_6()
             .px_1()
-            .rounded_sm()
-            .shadow_md()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
+            // Feather: the shared Material surface.
+            .elevation_2(cx)
             .child(Label::new(self.label.clone()).size(LabelSize::Small))
     }
 }
@@ -461,14 +456,19 @@ fn render_debugger_tab(
                 .id(format!("debugger_tab_{}", item.item_id().as_u64()))
                 .p_1()
                 .rounded_sm()
-                .map(|s| {
-                    if selected {
-                        s.bg(colors.text_accent.opacity(0.08))
-                            .hover(|s| s.bg(colors.text_accent.opacity(0.25)))
-                            .text_color(colors.text_accent)
-                    } else {
-                        s.hover(|s| s.bg(colors.element_hover))
-                    }
+                // Feather: a Material tab. The indicator is absolute, so that nothing moves.
+                .when(selected, |s| s.text_color(colors.text_accent))
+                .hover(|s| s.bg(ui::hover_state_layer(gpui::transparent_black(), cx)))
+                .when(selected, |s| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(colors.text_accent),
+                    )
                 })
                 .when(deemphasized, |s| s.opacity(0.8))
                 .child(item.tab_content(

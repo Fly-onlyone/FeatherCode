@@ -123,6 +123,12 @@ impl ModuleList {
 
     fn render_entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let module = self.entries[ix].clone();
+        // Feather: Material state layers. A selected row keeps its fill under the pointer.
+        let hover_background = if Some(ix) == self.selected_ix {
+            cx.theme().colors().element_hover
+        } else {
+            ui::hover_state_layer(gpui::transparent_black(), cx)
+        };
 
         v_flex()
             .rounded_md()
@@ -148,7 +154,7 @@ impl ModuleList {
                 })
             })
             .p_1()
-            .hover(|s| s.bg(cx.theme().colors().element_hover))
+            .hover(|s| s.bg(hover_background))
             .when(Some(ix) == self.selected_ix, |s| {
                 s.bg(cx.theme().colors().element_hover)
             })

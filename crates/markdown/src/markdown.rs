@@ -385,7 +385,8 @@ impl MarkdownStyle {
         };
         self.code_block.margin.top = Some(Length::Definite(px(16.).into()));
         self.code_block.margin.bottom = Some(Length::Definite(px(16.).into()));
-        let code_block_corner_radius = AbsoluteLength::Pixels(px(6.));
+        // Feather: code blocks and tables share one radius and one hairline.
+        let code_block_corner_radius = AbsoluteLength::Pixels(px(4.));
         self.code_block.corner_radii.top_left = Some(code_block_corner_radius);
         self.code_block.corner_radii.top_right = Some(code_block_corner_radius);
         self.code_block.corner_radii.bottom_left = Some(code_block_corner_radius);
@@ -2330,7 +2331,8 @@ impl MarkdownElement {
                     .w_full()
                     .mb_2()
                     .border_1()
-                    .border_color(self.style.effective_theme(cx).colors().border)
+                    // Feather: the hairline of code blocks and tables, here and in the cells.
+                    .border_color(self.style.effective_theme(cx).colors().border_variant)
                     .rounded_sm()
                     .overflow_hidden(),
                 content_range,
@@ -2366,7 +2368,7 @@ impl MarkdownElement {
 
             builder.pop_div();
         } else {
-            let mut metadata_block = div().w_full().rounded_md();
+            let mut metadata_block = div().w_full().rounded_sm();
             metadata_block.style().refine(&self.style.code_block);
             builder.push_text_style(self.style.code_block.text.to_owned());
             builder.push_code_block(None);
@@ -2404,7 +2406,7 @@ impl MarkdownElement {
                 .min_w_0()
                 .px_2()
                 .py_1()
-                .border_color(colors.border)
+                .border_color(colors.border_variant)
                 .when(cell_style.row_index > 0, |this| this.border_t_1())
                 .when(!cell_style.is_key, |this| this.border_l_1())
                 .when(cell_style.is_key, |this| this.bg(colors.panel_background)),
@@ -3042,13 +3044,13 @@ impl Element for MarkdownElement {
                                         .group("code_block")
                                         .relative()
                                         .w_full()
-                                        .when(scroll_handle.is_some(), |this| this.rounded_lg());
+                                        // Feather: one radius for every code block.
+                                        .rounded_sm();
 
                                     if let CodeBlockRenderer::Default { border: true, .. } =
                                         &self.code_block_renderer
                                     {
                                         parent_container = parent_container
-                                            .rounded_md()
                                             .border_1()
                                             .border_color(colors.border_variant);
                                     }
@@ -3086,7 +3088,7 @@ impl Element for MarkdownElement {
 
                                     let code_block = div()
                                         .id(("code-block", range.start))
-                                        .rounded_lg()
+                                        .rounded_sm()
                                         .map(|code_block| {
                                             if let Some(scroll_handle) = scroll_handle.as_ref() {
                                                 code_block
@@ -3271,8 +3273,9 @@ impl Element for MarkdownElement {
                                         this.grid_cols_max_content(column_count as u16)
                                     })
                                     .mb_2()
-                                    .border(px(1.5))
-                                    .border_color(colors.border)
+                                    // Feather: the hairline of code blocks.
+                                    .border_1()
+                                    .border_color(colors.border_variant)
                                     .rounded_sm()
                                     .restrict_scroll_to_axis()
                                     .custom_scrollbars(
@@ -3320,7 +3323,7 @@ impl Element for MarkdownElement {
                                 .h_full()
                                 .when(col_index > 0, |this| this.border_l_1())
                                 .when(row_index > 0, |this| this.border_t_1())
-                                .border_color(colors.border)
+                                .border_color(colors.border_variant)
                                 .px(self.style.table_cell_padding.x)
                                 .py(self.style.table_cell_padding.y)
                                 .when(is_header, |this| this.bg(colors.title_bar_background))

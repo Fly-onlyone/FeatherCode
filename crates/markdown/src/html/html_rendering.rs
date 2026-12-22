@@ -211,7 +211,8 @@ impl MarkdownElement {
         }
 
         let colors = self.style.effective_theme(cx).colors();
-        let border_color = colors.border;
+        // Feather: the hairline of code blocks and Markdown tables.
+        let border_color = colors.border_variant;
         let header_background = colors.title_bar_background;
         let alternating_row_background = colors.panel_background;
         let total_rows = table.header.len() + table.body.len();
@@ -231,7 +232,7 @@ impl MarkdownElement {
                     this.grid_cols_max_content(max_column_count as u16)
                 })
                 .mb_2()
-                .border(px(1.5))
+                .border_1()
                 .border_color(border_color)
                 .rounded_sm()
                 .overflow_hidden(),

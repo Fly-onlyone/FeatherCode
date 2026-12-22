@@ -48,7 +48,8 @@ impl LoadedSourceList {
             .w_full()
             .group("")
             .p_1()
-            .hover(|s| s.bg(cx.theme().colors().element_hover))
+            // Feather: a Material state layer.
+            .hover(|s| s.bg(ui::hover_state_layer(gpui::transparent_black(), cx)))
             .child(
                 h_flex()
                     .gap_0p5()

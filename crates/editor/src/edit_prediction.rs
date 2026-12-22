@@ -1245,7 +1245,8 @@ impl Editor {
                         h_flex()
                             .elevation_2(cx)
                             .border(BORDER_WIDTH)
-                            .border_color(cx.theme().colors().border)
+                            // Feather: the Material hairline, also between the two parts.
+                            .border_color(cx.theme().colors().border_variant)
                             .when(keybind_display.missing_accept_keystroke, |el| {
                                 el.border_color(cx.theme().status().error)
                             })
@@ -1276,7 +1277,7 @@ impl Editor {
                                     .px_2()
                                     .rounded_r(RADIUS - BORDER_WIDTH)
                                     .border_l_1()
-                                    .border_color(cx.theme().colors().border)
+                                    .border_color(cx.theme().colors().border_variant)
                                     .bg(Self::edit_prediction_line_popover_bg_color(cx))
                                     .when(keybind_display.show_hold_label, |el| {
                                         el.child(

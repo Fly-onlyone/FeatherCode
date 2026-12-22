@@ -746,15 +746,16 @@ pub(crate) fn render_buffer_header(
                 .flex_basis(Length::Definite(DefiniteLength::Fraction(0.667)))
                 .pl_1()
                 .pr_2()
-                .rounded_sm()
+                // Feather: the Material corners, hairline and focus color.
+                .rounded_md()
                 .gap_1p5()
                 .border_1()
                 .map(|border| {
                     let border_color =
                         if is_selected && is_folded && focus_handle.contains_focused(window, cx) {
-                            colors.border_focused
+                            ui::focus_ring_color(cx)
                         } else {
-                            colors.border
+                            colors.border_variant
                         };
                     border.border_color(border_color)
                 })
@@ -772,8 +773,11 @@ pub(crate) fn render_buffer_header(
 
                     header.child(
                         div()
-                            .hover(|style| style.bg(colors.element_selected))
-                            .rounded_xs()
+                            // Feather: a Material state layer.
+                            .hover(|style| {
+                                style.bg(ui::hover_state_layer(gpui::transparent_black(), cx))
+                            })
+                            .rounded_sm()
                             .child(
                                 ButtonLike::new("toggle-buffer-fold")
                                     .style(ButtonStyle::Transparent)

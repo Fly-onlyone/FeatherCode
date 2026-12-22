@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore, TerminalDockPosition};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
+    ContextMenu, CountBadge, Divider, DividerColor, IconButton, TintColor, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
@@ -1539,6 +1539,8 @@ impl Render for PanelButtons {
                             let button = IconButton::new((name, is_active_button as u64), icon)
                                 .icon_size(IconSize::Small)
                                 .toggle_state(is_active_button)
+                                // Feather: a tonal fill marks the open tool window.
+                                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                                 .tab_index(0isize)
                                 .aria_label(icon_tooltip)
                                 .on_click({

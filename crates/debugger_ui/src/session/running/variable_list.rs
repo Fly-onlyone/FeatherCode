@@ -1325,6 +1325,8 @@ impl VariableList {
             .id(entry.item_id())
             .group("variable_list_entry")
             .pl_2()
+            // Feather: rounded like the other rows.
+            .rounded_sm()
             .border_1()
             .border_r_2()
             .border_color(border_color)
@@ -1454,6 +1456,8 @@ impl VariableList {
             .id(var_ref as usize)
             .group("variable_list_entry")
             .pl_2()
+            // Feather: rounded like the other rows.
+            .rounded_sm()
             .border_1()
             .border_r_2()
             .border_color(border_color)
@@ -1534,6 +1538,8 @@ impl VariableList {
             .id(variable.item_id())
             .group("variable_list_entry")
             .pl_2()
+            // Feather: rounded like the other rows.
+            .rounded_sm()
             .border_1()
             .border_r_2()
             .border_color(border_color)
@@ -1681,7 +1687,8 @@ fn get_entry_color(cx: &Context<VariableList>) -> EntryColors {
 
     EntryColors {
         default: colors.panel_background,
-        hover: colors.ghost_element_hover,
+        // Feather: a Material state layer.
+        hover: ui::hover_state_layer(gpui::transparent_black(), cx),
         marked_active: colors.ghost_element_selected,
     }
 }

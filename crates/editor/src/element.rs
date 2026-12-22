@@ -1666,6 +1666,7 @@ impl EditorElement {
             editor_bounds,
             scroll_range,
             glyph_grid_cell,
+            ..
         } = scrollbar_layout_information;
 
         let line_height = glyph_grid_cell.height;
@@ -6302,12 +6303,16 @@ impl EditorElement {
                                 cx.theme().colors().scrollbar_thumb_background
                             }
                         };
+                        // Feather: a Material thumb floats inside its track. Only the drawing
+                        // is inset: presses and drags still take all of `thumb_bounds`.
+                        let painted_thumb_bounds = thumb_bounds.dilate(-px(2.));
                         window.paint_quad(quad(
-                            thumb_bounds,
-                            Corners::default(),
+                            painted_thumb_bounds,
+                            Corners::all(Pixels::MAX)
+                                .clamp_radii_for_quad_size(painted_thumb_bounds.size),
                             scrollbar_thumb_color,
-                            scrollbar_edges,
-                            cx.theme().colors().scrollbar_thumb_border,
+                            Edges::default(),
+                            Hsla::transparent_black(),
                             BorderStyle::Solid,
                         ));
 
@@ -10423,6 +10428,8 @@ struct ScrollbarLayoutInformation {
     scroll_range: Size<Pixels>,
     /// The space available for one glyph in the editor.
     glyph_grid_cell: Size<Pixels>,
+    // Feather: the scroll range includes the empty space below the last line, so it cannot tell.
+    document_fits_vertically: bool,
 }
 
 impl ScrollbarLayoutInformation {
@@ -10448,6 +10455,9 @@ impl ScrollbarLayoutInformation {
             editor_bounds,
             scroll_range: document_size + overscroll,
             glyph_grid_cell,
+            // `document_size` ends at the top of the last row.
+            document_fits_vertically: document_size.height + glyph_grid_cell.height
+                <= editor_bounds.size.height,
         }
     }
 }
@@ -10577,6 +10587,7 @@ impl EditorScrollbars {
             editor_bounds,
             scroll_range,
             glyph_grid_cell,
+            document_fits_vertically,
         } = layout_information;
 
         let viewport_size = size(editor_width, editor_bounds.size.height);
@@ -10607,6 +10618,14 @@ impl EditorScrollbars {
             (show_scrollbar.along(axis)
                 && (axis == ScrollbarAxis::Vertical || scroll_range > viewport_size))
                 .then(|| {
+                    let thumb_state =
+                        scrollbar_state.and_then(|state| state.thumb_state_for_axis(axis));
+                    // Feather: a file that fits can only scroll into the empty space below it,
+                    // and its thumb would fill the track. A dragged thumb stays.
+                    let only_empty_space_to_scroll = axis == ScrollbarAxis::Vertical
+                        && *document_fits_vertically
+                        && scroll_position.y <= 0.
+                        && thumb_state != Some(ScrollbarThumbState::Dragging);
                     ScrollbarLayout::new(
                         window.insert_hitbox(scrollbar_bounds_for(axis), HitboxBehavior::Normal),
                         viewport_size,
@@ -10614,12 +10633,10 @@ impl EditorScrollbars {
                         glyph_grid_cell.along(axis),
                         content_offset.along(axis),
                         scroll_position.along(axis),
-                        show_scrollbars,
+                        show_scrollbars && !only_empty_space_to_scroll,
                         axis,
                     )
-                    .with_thumb_state(
-                        scrollbar_state.and_then(|state| state.thumb_state_for_axis(axis)),
-                    )
+                    .with_thumb_state(thumb_state)
                 })
         };
 
@@ -13637,6 +13654,7 @@ mod tests {
                 editor_bounds,
                 scroll_range: size(px(500.), px(4000.)),
                 glyph_grid_cell: size(px(10.), px(20.)),
+                document_fits_vertically: false,
             };
             let mut scrollbars = None;
             // Laying out scrollbars inserts hitboxes, which is only allowed while drawing.

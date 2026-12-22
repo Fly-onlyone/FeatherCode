@@ -7,7 +7,7 @@ use dap::StackFrameId;
 use dap::adapters::DebugAdapterName;
 use db::kvp::KeyValueStore;
 use gpui::{
-    Action, AnyElement, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ListState,
+    Action, AnyElement, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, ListState,
     Subscription, Task, TaskExt, WeakEntity, list,
 };
 use util::{debug_panic, paths::PathStyle};
@@ -21,6 +21,19 @@ use ui::{Tooltip, WithScrollbar, prelude::*};
 use workspace::{Workspace, WorkspaceId};
 
 use super::RunningState;
+
+// Feather: the hover and pressed fills of a frame row.
+fn row_backgrounds(is_selected: bool, cx: &App) -> (Hsla, Hsla) {
+    if is_selected {
+        let selected = cx.theme().colors().element_hover;
+        (selected, selected)
+    } else {
+        (
+            ui::hover_state_layer(gpui::transparent_black(), cx),
+            ui::pressed_state_layer(gpui::transparent_black(), cx),
+        )
+    }
+}
 
 #[derive(Debug)]
 pub enum StackFrameListEvent {
@@ -598,6 +611,9 @@ impl StackFrameList {
                     | dap::StackFramePresentationHint::Deemphasize
             )
         );
+        // Feather: Material state layers. A selected row keeps its fill under the pointer.
+        let (hover_background, pressed_background) = row_backgrounds(is_selected_frame, cx);
+
         h_flex()
             .rounded_md()
             .justify_between()
@@ -615,7 +631,8 @@ impl StackFrameList {
                 this.selected_ix = Some(ix);
                 this.activate_selected_entry(window, cx);
             }))
-            .hover(|style| style.bg(cx.theme().colors().element_hover).cursor_pointer())
+            .hover(|style| style.bg(hover_background).cursor_pointer())
+            .active(|style| style.bg(pressed_background))
             .overflow_x_scroll()
             .child(
                 v_flex()
@@ -640,11 +657,15 @@ impl StackFrameList {
                             .overflow_hidden()
                             .rounded_md()
                             .border_1()
-                            .border_color(cx.theme().colors().element_selected)
+                            // Feather: the Material hairline and state layer.
+                            .border_color(cx.theme().colors().border_variant)
                             .bg(cx.theme().colors().element_background)
                             .hover(|style| {
                                 style
-                                    .bg(cx.theme().colors().ghost_element_hover)
+                                    .bg(ui::hover_state_layer(
+                                        cx.theme().colors().element_background,
+                                        cx,
+                                    ))
                                     .cursor_pointer()
                             })
                             .child(
@@ -700,6 +721,7 @@ impl StackFrameList {
     ) -> AnyElement {
         let first_stack_frame = &stack_frames[0];
         let is_selected = Some(ix) == self.selected_ix;
+        let (hover_background, pressed_background) = row_backgrounds(is_selected, cx);
 
         h_flex()
             .rounded_md()
@@ -718,7 +740,8 @@ impl StackFrameList {
                 this.selected_ix = Some(ix);
                 this.activate_selected_entry(window, cx);
             }))
-            .hover(|style| style.bg(cx.theme().colors().element_hover).cursor_pointer())
+            .hover(|style| style.bg(hover_background).cursor_pointer())
+            .active(|style| style.bg(pressed_background))
             .child(
                 v_flex()
                     .text_ui_sm(cx)

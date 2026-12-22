@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{Anchor, Entity, EntityId, Focusable as _, Subscription, WeakEntity};
 use settings::{Settings as _, SettingsStore};
-use ui::{ContextMenu, CountBadge, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, CountBadge, TintColor, Tooltip, prelude::*, right_click_menu};
 use workspace::{
     Workspace, WorkspaceSettings,
     dock::{Dock, DockPosition, PanelHandle},
@@ -104,6 +104,8 @@ impl ToolWindowStripe {
                             .size(ButtonSize::Medium)
                             .width(rems_from_px(28_f32))
                             .toggle_state(is_open)
+                            // A tonal fill marks the open tool window.
+                            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                             .tab_index(0isize)
                             .aria_label(title)
                             .on_click(move |_, window, cx| {

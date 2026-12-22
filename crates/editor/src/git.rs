@@ -1045,14 +1045,12 @@ impl Editor {
             .w(width - px(1.))
             .h(relative(0.9))
             .justify_center()
-            .rounded_sm()
+            // Feather: a Material tonal button has no outline. The clear border keeps the size.
+            .rounded_md()
             .border_1()
-            .border_color(text_color.opacity(0.1))
+            .border_color(gpui::transparent_black())
             .bg(text_color.opacity(0.15))
-            .hover(|s| {
-                s.bg(icon_color.opacity(0.4))
-                    .border_color(icon_color.opacity(0.5))
-            })
+            .hover(|s| s.bg(icon_color.opacity(0.4)))
             .child(Icon::new(IconName::Plus).size(IconSize::Small))
             .tooltip(Tooltip::text("Add Review (drag to select multiple lines)"))
             .on_mouse_down(
@@ -2573,7 +2571,8 @@ impl Editor {
             .w_full()
             .bg(colors.editor_background)
             .border_b_1()
-            .border_color(colors.border)
+            // Feather: the Material hairline, here and on the other borders of this box.
+            .border_color(colors.border_variant)
             .px_2()
             .pb_2()
             .gap_2()
@@ -2619,15 +2618,16 @@ impl Editor {
                             }),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .border_1()
-                            .border_color(colors.border)
-                            .rounded_md()
-                            .bg(colors.editor_background)
-                            .px_2()
-                            .py_1()
-                            .child(prompt_editor.clone()),
+                        // Feather: the Material text field.
+                        ui::field_shape(
+                            div(),
+                            prompt_editor.focus_handle(cx.app).is_focused(cx.window),
+                            cx.app,
+                        )
+                        .flex_1()
+                        .px_2()
+                        .py_1()
+                        .child(prompt_editor.clone()),
                     )
                     .child(
                         h_flex()
@@ -2780,8 +2780,9 @@ impl Editor {
                 div()
                     .flex_1()
                     .border_1()
-                    .border_color(colors.border)
-                    .rounded_md()
+                    // Feather: the outline of a Material text field that is being edited.
+                    .border_color(colors.text_accent)
+                    .rounded_sm()
                     .bg(colors.editor_background)
                     .px_2()
                     .py_1()

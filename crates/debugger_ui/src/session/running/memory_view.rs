@@ -875,29 +875,22 @@ impl Render for MemoryView {
                     .mb_1()
                     .gap_1()
                     .child(
-                        h_flex()
-                            .px_1()
-                            .h_6()
-                            .w_full()
-                            .rounded_sm()
-                            .gap_1()
-                            .border_1()
-                            .when_else(
-                                self.query_editor
-                                    .focus_handle(cx)
-                                    .contains_focused(window, cx),
-                                |this| this.border_color(cx.theme().colors().border_focused),
-                                |this| this.border_color(cx.theme().colors().border_variant),
-                            )
-                            .bg(cx.theme().colors().editor_background)
-                            .child(
-                                div()
-                                    .id("memory-view-editor-icon")
-                                    .child(Icon::new(icon).size(ui::IconSize::XSmall))
-                                    .tooltip(Tooltip::text(tooltip_text)),
-                            )
-                            .child(Divider::vertical())
-                            .child(self.render_query_bar(cx)),
+                        // Feather: the Material text field.
+                        ui::field_shape(
+                            h_flex().px_1().h_6().w_full().gap_1(),
+                            self.query_editor
+                                .focus_handle(cx)
+                                .contains_focused(window, cx),
+                            cx,
+                        )
+                        .child(
+                            div()
+                                .id("memory-view-editor-icon")
+                                .child(Icon::new(icon).size(ui::IconSize::XSmall))
+                                .tooltip(Tooltip::text(tooltip_text)),
+                        )
+                        .child(Divider::vertical())
+                        .child(self.render_query_bar(cx)),
                     )
                     .child(self.render_width_picker(window, cx)),
             )

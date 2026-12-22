@@ -176,9 +176,15 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
                         .rounded(ThemePreviewTile::ROOT_RADIUS)
                         .map(|this| {
                             if is_selected {
-                                this.border_color(colors.border_selected)
+                                // Feather: the Material choice mark. The fill shows in the ring
+                                // between the accent outline and the preview.
+                                this.border_color(ui::focus_ring_color(cx))
+                                    .bg(ui::tonal_fill(colors.text_accent.opacity(0.24), cx))
                             } else {
-                                this.opacity(0.8).hover(|s| s.border_color(colors.border))
+                                this.opacity(0.8).hover(|s| {
+                                    s.border_color(colors.border)
+                                        .bg(ui::hover_state_layer(gpui::transparent_black(), cx))
+                                })
                             }
                         })
                         .tab_index({
