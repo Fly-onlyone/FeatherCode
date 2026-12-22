@@ -1046,12 +1046,15 @@ impl Editor {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl Editor {
+    /// Feather: also outside of tests, for a provider that adds to the one before it.
     pub fn completion_provider(&self) -> Option<Rc<dyn CompletionProvider>> {
         self.completion_provider.clone()
     }
+}
 
+#[cfg(any(test, feature = "test-support"))]
+impl Editor {
     pub fn current_completions(&self) -> Option<Vec<project::Completion>> {
         let menu = self.context_menu.borrow();
         if let CodeContextMenu::Completions(menu) = menu.as_ref()? {
