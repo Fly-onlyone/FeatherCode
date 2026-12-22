@@ -125,7 +125,7 @@ fn visited_rows(workspace: &Workspace, cx: &App) -> Vec<(ProjectPath, u32)> {
                 }
             });
     }
-    visits.sort_by(|first, second| second.0.cmp(&first.0));
+    visits.sort_by_key(|visit| std::cmp::Reverse(visit.0));
 
     let mut locations: Vec<(ProjectPath, u32)> = Vec::new();
     for (_, project_path, row) in visits {
