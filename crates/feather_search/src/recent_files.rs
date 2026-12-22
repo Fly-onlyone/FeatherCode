@@ -257,6 +257,8 @@ impl TwoColumns {
     }
 }
 
+/// Must not run while the workspace is being updated, as in an action handler of the workspace:
+/// a panel may read the workspace to describe itself, as the terminal does, and that panics.
 pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Entry> {
     workspace
         .all_docks()
@@ -363,23 +365,30 @@ impl Focusable for RecentFiles {
 }
 
 pub(crate) fn register(workspace: &mut Workspace) {
-    workspace.register_action(|workspace, _: &ToggleRecentFiles, window, cx| {
-        RecentFiles::toggle(workspace, window, cx);
+    workspace.register_action(|_, _: &ToggleRecentFiles, window, cx| {
+        let workspace = cx.entity();
+        // Deferred because of `tool_window_entries`.
+        window.defer(cx, move |window, cx| {
+            RecentFiles::toggle(&workspace, window, cx)
+        });
     });
 }
 
 impl RecentFiles {
-    fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        if workspace.active_modal::<Self>(cx).is_some() {
-            workspace.hide_modal(window, cx);
-            return;
-        }
-        if workspace.has_active_modal(window, cx) && !workspace.hide_modal(window, cx) {
+    fn toggle(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+        let can_open = workspace.update(cx, |workspace, cx| {
+            if workspace.active_modal::<Self>(cx).is_some() {
+                workspace.hide_modal(window, cx);
+                return false;
+            }
+            !workspace.has_active_modal(window, cx) || workspace.hide_modal(window, cx)
+        });
+        if !can_open {
             return;
         }
 
-        let tool_windows = tool_window_entries(workspace, window, cx);
-        let files = recent_files(workspace, cx)
+        let tool_windows = tool_window_entries(workspace.read(cx), window, cx);
+        let files = recent_files(workspace.read(cx), cx)
             .into_iter()
             .map(|file| Entry {
                 icon: Some(file.icon(cx)),
@@ -388,30 +397,32 @@ impl RecentFiles {
                 target: Target::File(file.project_path),
             })
             .collect();
-        let weak_workspace = workspace.weak_handle();
+        let weak_workspace = workspace.downgrade();
 
-        workspace.toggle_modal(window, cx, move |window, cx| {
-            let query_editor = cx.new(|cx| {
-                let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text("Search recent files and tool windows", window, cx);
-                editor
+        workspace.update(cx, |workspace, cx| {
+            workspace.toggle_modal(window, cx, move |window, cx| {
+                let query_editor = cx.new(|cx| {
+                    let mut editor = Editor::single_line(window, cx);
+                    editor.set_placeholder_text("Search recent files and tool windows", window, cx);
+                    editor
+                });
+                let query_subscription = cx.subscribe(
+                    &query_editor,
+                    |this: &mut RecentFiles, query_editor, event: &EditorEvent, cx| {
+                        if matches!(event, EditorEvent::BufferEdited) {
+                            let query = query_editor.read(cx).text(cx);
+                            this.columns.filter(&query);
+                            cx.notify();
+                        }
+                    },
+                );
+                RecentFiles {
+                    workspace: weak_workspace,
+                    columns: TwoColumns::new(tool_windows, files),
+                    query_editor,
+                    _query_subscription: query_subscription,
+                }
             });
-            let query_subscription = cx.subscribe(
-                &query_editor,
-                |this: &mut RecentFiles, query_editor, event: &EditorEvent, cx| {
-                    if matches!(event, EditorEvent::BufferEdited) {
-                        let query = query_editor.read(cx).text(cx);
-                        this.columns.filter(&query);
-                        cx.notify();
-                    }
-                },
-            );
-            RecentFiles {
-                workspace: weak_workspace,
-                columns: TwoColumns::new(tool_windows, files),
-                query_editor,
-                _query_subscription: query_subscription,
-            }
         });
     }
 

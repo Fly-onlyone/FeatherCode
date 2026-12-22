@@ -44,12 +44,13 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use editor::Editor;
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
     use language::Point;
     use picker::Picker;
     use project::{Project, ProjectPath};
     use serde_json::json;
     use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile};
+    use terminal_view::terminal_panel::TerminalPanel;
     use util::{path, rel_path::rel_path};
     use workspace::{AppState, ModalView, MultiWorkspace, Workspace};
 
@@ -194,6 +195,32 @@ mod tests {
                 editor.map(|editor| editor.read(cx).title(cx).to_string()),
                 Some("2.txt".to_string())
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_popups_list_a_panel_that_reads_the_workspace(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "", "two.txt": "" }), cx).await;
+        cx.update(|_, cx| terminal_view::init(cx));
+        open_file("one.txt", &workspace, cx).await;
+        open_file("two.txt", &workspace, cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(terminal_panel, window, cx);
+        });
+
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            let tool_windows = &recent_files.columns.tool_windows;
+            assert_eq!(tool_windows.visible_names(), ["Terminal Panel"]);
+        });
+
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+        active_modal::<Switcher>(&workspace, cx).read_with(cx, |switcher, _| {
+            let tool_windows = &switcher.columns.tool_windows;
+            assert_eq!(tool_windows.visible_names(), ["Terminal Panel"]);
         });
     }
 

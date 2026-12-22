@@ -3,7 +3,7 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Modifiers,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Modifiers,
     ModifiersChangedEvent, Render, WeakEntity, Window, rems,
 };
 use ui::prelude::*;
@@ -36,11 +36,11 @@ impl Focusable for Switcher {
 
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace
-        .register_action(|workspace, _: &ToggleSwitcher, window, cx| {
-            Switcher::toggle(workspace, true, window, cx);
+        .register_action(|_, _: &ToggleSwitcher, window, cx| {
+            Switcher::toggle_deferred(true, window, cx);
         })
-        .register_action(|workspace, _: &ToggleSwitcherReverse, window, cx| {
-            Switcher::toggle(workspace, false, window, cx);
+        .register_action(|_, _: &ToggleSwitcherReverse, window, cx| {
+            Switcher::toggle_deferred(false, window, cx);
         });
 }
 
@@ -94,17 +94,23 @@ fn open_tabs(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Entry> {
 }
 
 impl Switcher {
-    fn toggle(
-        workspace: &mut Workspace,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) {
-        if let Some(switcher) = workspace.active_modal::<Self>(cx) {
-            switcher.update(cx, |switcher, cx| switcher.step(forward, cx));
-            return;
-        }
-        if workspace.has_active_modal(window, cx) && !workspace.hide_modal(window, cx) {
+    /// Deferred because of `tool_window_entries`.
+    fn toggle_deferred(forward: bool, window: &mut Window, cx: &mut Context<Workspace>) {
+        let workspace = cx.entity();
+        window.defer(cx, move |window, cx| {
+            Self::toggle(&workspace, forward, window, cx)
+        });
+    }
+
+    fn toggle(workspace: &Entity<Workspace>, forward: bool, window: &mut Window, cx: &mut App) {
+        let can_open = workspace.update(cx, |workspace, cx| {
+            if let Some(switcher) = workspace.active_modal::<Self>(cx) {
+                switcher.update(cx, |switcher, cx| switcher.step(forward, cx));
+                return false;
+            }
+            !workspace.has_active_modal(window, cx) || workspace.hide_modal(window, cx)
+        });
+        if !can_open {
             return;
         }
 
@@ -114,21 +120,23 @@ impl Switcher {
         let held_modifiers = modifiers.modified().then_some(modifiers);
 
         let mut columns = TwoColumns::new(
-            tool_window_entries(workspace, window, cx),
-            open_tabs(workspace, window, cx),
+            tool_window_entries(workspace.read(cx), window, cx),
+            open_tabs(workspace.read(cx), window, cx),
         );
         if !forward {
             // The last entry is the tab on screen.
             let oldest = columns.files.len().saturating_sub(2);
             columns.files.select(oldest);
         }
-        let weak_workspace = workspace.weak_handle();
+        let weak_workspace = workspace.downgrade();
 
-        workspace.toggle_modal(window, cx, move |_window, cx| Switcher {
-            workspace: weak_workspace,
-            columns,
-            held_modifiers,
-            focus_handle: cx.focus_handle(),
+        workspace.update(cx, |workspace, cx| {
+            workspace.toggle_modal(window, cx, move |_window, cx| Switcher {
+                workspace: weak_workspace,
+                columns,
+                held_modifiers,
+                focus_handle: cx.focus_handle(),
+            });
         });
     }
 

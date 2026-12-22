@@ -6335,6 +6335,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "terminal_view",
  "ui",
  "util",
  "workspace",
