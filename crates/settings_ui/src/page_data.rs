@@ -4563,7 +4563,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Worktree Name",
-                description: "Show the worktree name button in the titlebar.",
+                description: "Show the name of a linked worktree in the titlebar. The main one has no name.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_worktree_name"),
