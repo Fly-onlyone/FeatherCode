@@ -11028,6 +11028,18 @@ mod tests {
         });
     }
 
+    // Feather: `git_panel.dock` defaults to "left" here.
+    fn dock_git_panel_on_the_right(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_default_settings(cx, |settings| {
+                    settings.git_panel.get_or_insert_default().dock =
+                        Some(settings::DockPosition::Right);
+                });
+            });
+        });
+    }
+
     #[gpui::test]
     fn test_commit_generation_hint_distinguishes_unavailable_saved_model(cx: &mut TestAppContext) {
         use language_model::{
@@ -17405,6 +17417,7 @@ mod tests {
     #[gpui::test]
     async fn test_toggle_without_repository(cx: &mut TestAppContext) {
         init_test(cx);
+        dock_git_panel_on_the_right(cx);
 
         let (_, _project, workspace, panel, mut cx) =
             setup_git_panel_with_changes(cx, json!({ "file": "" }), &[]).await;
@@ -17431,6 +17444,7 @@ mod tests {
     #[gpui::test]
     async fn test_history_tab_pane_navigation_focuses_rendered_panel(cx: &mut TestAppContext) {
         init_test(cx);
+        dock_git_panel_on_the_right(cx);
 
         let (_, _project, workspace, panel, mut cx) =
             setup_git_panel_with_changes(cx, json!({ ".git": {} }), &[]).await;

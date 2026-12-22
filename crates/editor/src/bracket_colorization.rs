@@ -394,7 +394,7 @@ mod tests {
     use crate::{
         DisplayPoint, EditorMode, EditorSnapshot, MoveToBeginning, MoveToEnd, MoveUp,
         display_map::{DisplayRow, ToDisplayPoint},
-        editor_tests::init_test,
+        editor_tests::{init_test, use_upstream_line_spacing},
         test::{
             editor_lsp_test_context::EditorLspTestContext, editor_test_context::EditorTestContext,
         },
@@ -1300,6 +1300,7 @@ mod foo «1{
         init_test(cx, |language_settings| {
             language_settings.defaults.colorize_brackets = Some(true);
         });
+        use_upstream_line_spacing(cx);
         let mut cx = EditorLspTestContext::new(
             Arc::into_inner(rust_lang()).unwrap(),
             lsp::ServerCapabilities::default(),

@@ -12951,6 +12951,8 @@ async fn test_focus_follows_mouse_into_blank_area(cx: &mut gpui::TestAppContext)
                     enabled: Some(true),
                     debounce_ms: Some(100),
                 });
+                // Feather: `project_panel.dock` defaults to "left" here.
+                settings.project_panel.get_or_insert_default().dock = Some(DockSide::Right);
             });
         });
     });

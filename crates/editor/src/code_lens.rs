@@ -759,7 +759,7 @@ mod tests {
     use crate::{
         DisplayRow, Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT,
         display_map::Block,
-        editor_tests::{init_test, update_test_editor_settings},
+        editor_tests::{init_test, update_test_editor_settings, use_upstream_line_spacing},
         scroll::ScrollAnchor,
         test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
     };
@@ -1712,6 +1712,7 @@ mod tests {
     #[gpui::test]
     async fn test_code_lens_resolve_only_visible(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
+        use_upstream_line_spacing(cx);
         update_test_editor_settings(cx, &|settings| {
             settings.code_lens = Some(CodeLens::On);
         });

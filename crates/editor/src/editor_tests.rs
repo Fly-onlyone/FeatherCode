@@ -44195,6 +44195,19 @@ pub(crate) fn init_test(cx: &mut TestAppContext, f: fn(&mut AllLanguageSettingsC
     update_test_language_settings(cx, &f);
 }
 
+// Feather: `buffer_line_height` and `unstable.ui_density` have other defaults here (1.4 and
+// "compact"), so the test window shows more lines than tests about the visible rows expect.
+pub(crate) fn use_upstream_line_spacing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_default_settings(cx, |settings| {
+                settings.theme.buffer_line_height = Some(settings::BufferLineHeight::Comfortable);
+                settings.theme.ui_density = Some(settings::UiDensity::Default);
+            });
+        });
+    });
+}
+
 #[track_caller]
 fn assert_hunk_revert(
     not_reverted_text_with_selections: &str,
