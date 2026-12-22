@@ -130,6 +130,58 @@ impl JsonSchema for ThemeColor {
     }
 }
 
+/// Feather: the value of `accent_color`. Unlike [`ThemeColor`] it is checked when the settings are
+/// read, so that a typo is reported instead of silently leaving the theme's accent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, MergeFrom)]
+#[serde(transparent)]
+pub struct AccentColorContent(String);
+
+impl AccentColorContent {
+    /// Stands for the null default in the settings window. It is never written to a file.
+    pub const UNSET: Self = Self(String::new());
+}
+
+impl<'de> Deserialize<'de> for AccentColorContent {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        match gpui::Rgba::try_from(value.as_str()) {
+            Ok(_) => Ok(Self(value)),
+            Err(error) => Err(serde::de::Error::custom(format!("accent_color: {error}"))),
+        }
+    }
+}
+
+impl JsonSchema for AccentColorContent {
+    fn schema_name() -> Cow<'static, str> {
+        "AccentColor".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        ThemeColor::json_schema(generator)
+    }
+}
+
+impl From<String> for AccentColorContent {
+    fn from(value: String) -> Self {
+        AccentColorContent(value)
+    }
+}
+
+impl From<AccentColorContent> for String {
+    fn from(value: AccentColorContent) -> Self {
+        value.0
+    }
+}
+
+impl AsRef<str> for AccentColorContent {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 impl From<String> for ThemeColor {
     fn from(value: String) -> Self {
         ThemeColor(value)
@@ -221,6 +273,11 @@ pub struct ThemeSettingsContent {
     pub theme: Option<ThemeSelection>,
     /// The name of the icon theme to use.
     pub icon_theme: Option<IconThemeSelection>,
+
+    /// A color that replaces the accent of the current theme, as `#rrggbb`. It is lightened or
+    /// darkened where the theme's backgrounds would make it hard to read, and its alpha is
+    /// ignored. `null` keeps the theme's own accent.
+    pub accent_color: Option<AccentColorContent>,
 
     /// UNSTABLE: Expect many elements to be broken.
     ///

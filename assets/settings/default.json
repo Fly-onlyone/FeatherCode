@@ -15,9 +15,12 @@
   // - "dark": Use the theme indicated by the "dark" field
   "theme": {
     "mode": "dark",
-    "light": "One Light",
+    "light": "Material Lighter Contrast",
     "dark": "Material Oceanic Contrast",
   },
+  // Feather: a color such as "#ff9800" that replaces the accent of the current theme, lightened
+  // or darkened where it would be hard to read. null keeps the theme's own accent.
+  "accent_color": null,
   "icon_theme": "Material File Icons",
   // Feather: the most compact UI density.
   "unstable.ui_density": "compact",

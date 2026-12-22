@@ -28,6 +28,7 @@ Available in the current test builds:
 - **IntelliJ keymap by default.** The shortcuts of the default JetBrains Windows keymap work out of the box; other base keymaps stay selectable.
 - **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
 - **Colors that show the structure.** Brackets and indentation levels have colors of their own, wrong indentation is marked, and Ctrl+right-click or Alt+right-click highlights the scope around the click.
+- **Material themes.** Dark and light Material themes and a few other free palettes, each with a normal and a contrast variant where they differ. The `accent_color` setting recolors the accent of any theme. File and folder icons stay legible in one color; languages and tools get a letter badge instead of a logo.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.

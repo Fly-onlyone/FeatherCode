@@ -4,9 +4,10 @@ use crate::schema::{status_colors_refinement, syntax_overrides, theme_colors_ref
 use crate::{merge_accent_colors, merge_player_colors};
 use collections::HashMap;
 use gpui::{
-    App, Context, Font, FontFallbacks, FontStyle, FontWeight, Global, Pixels, SharedString,
+    App, Context, Font, FontFallbacks, FontStyle, FontWeight, Global, Hsla, Pixels, SharedString,
     Subscription, Window, px,
 };
+use gpui_util::ResultExt as _;
 use refineable::Refineable;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,8 @@ pub struct ThemeSettings {
     ///
     /// Note: This setting is still experimental. See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)
     pub experimental_theme_overrides: Option<settings::ThemeStyleContent>,
+    /// Feather: the color that replaces the accent of the current theme.
+    pub accent_color: Option<Hsla>,
     /// Manual overrides per theme
     pub theme_overrides: HashMap<String, settings::ThemeStyleContent>,
     /// The current icon theme selection.
@@ -523,6 +526,13 @@ impl ThemeSettings {
 
     /// Applies the theme overrides, if there are any, to the current theme.
     pub fn apply_theme_overrides(&self, mut arc_theme: Arc<Theme>) -> Arc<Theme> {
+        // Feather: before the overrides, so that a color the user names for one key wins.
+        if let Some(accent_color) = self.accent_color {
+            let mut theme = (*arc_theme).clone();
+            crate::feather_accent::apply_accent_color(&mut theme, accent_color);
+            arc_theme = Arc::new(theme);
+        }
+
         if let Some(experimental_theme_overrides) = &self.experimental_theme_overrides {
             let mut theme = (*arc_theme).clone();
             ThemeSettings::modify_theme(&mut theme, experimental_theme_overrides);
@@ -784,6 +794,10 @@ impl settings::Settings for ThemeSettings {
                 .unwrap_or(FontWeight::SEMIBOLD),
             theme: theme_selection,
             experimental_theme_overrides: content.experimental_theme_overrides.clone(),
+            accent_color: content
+                .accent_color
+                .as_ref()
+                .and_then(|color| theme::try_parse_color(color.as_ref()).log_err()),
             theme_overrides: content.theme_overrides.clone(),
             icon_theme: icon_theme_selection,
             ui_density: ui_density_from_settings(content.ui_density.unwrap_or_default()),

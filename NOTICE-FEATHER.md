@@ -2,7 +2,7 @@
 
 ## Origin
 
-Feather is a modified version of the Zed editor (https://github.com/zed-industries/zed), based on release v1.31.0. Copyright Zed Industries, Inc. It has been modified by Fly since 2026-12-03.
+Feather is a modified version of the Zed editor (https://github.com/zed-industries/zed), based on release v1.33.0. Copyright Zed Industries, Inc. It has been modified by Fly since 2026-12-03.
 
 Zed's editor code is used under the GNU General Public License, version 3 or later (see `LICENSE-GPL`), and GPUI (`crates/gpui`) under the Apache License 2.0 (see `LICENSE-APACHE`). The licence files and copyright notices in the source tree remain in place.
 
@@ -16,8 +16,28 @@ Assets added on top of the upstream Zed code. Upstream Zed notices stay in the e
 |---|---|---|---|
 | Inter 4.1 (Regular, Italic, Medium, SemiBold, Bold, Bold Italic) | https://github.com/rsms/inter, tag v4.1 (e3a3d4c57d5e), release zip `extras/ttf` | SIL OFL 1.1 | `assets/fonts/inter/` (licence: `OFL.txt`) |
 | JetBrains Mono 2.304 (Regular, Italic, Bold, Bold Italic) | https://github.com/JetBrains/JetBrainsMono, tag v2.304 (cd5227bd1f61), release zip `fonts/ttf` | SIL OFL 1.1 | `assets/fonts/jetbrains-mono/` (licence: `OFL.txt`) |
-| Material Oceanic and Material Oceanic Contrast colours (ported to a Zed theme) | https://github.com/AtomMaterialUI/material-theme-ui-lite, commit 177403842fdea09d38e0c30a9f2d4e655456ef3d (`themes/regular/Material Oceanic.theme.json`, `themes/contrast/Material Oceanic Contrast.theme.json`, `colors/Material Oceanic.xml`) | MIT, Copyright (c) 2015-2022 Elior Boukhobza | `assets/themes/material/material.json` (licence: `LICENSE`, also in `assets/themes/LICENSES`) |
-| Material file icons, folder, json, markdown, yaml, toml, terminal, image, lock, document, settings, c, cpp (verbatim SVGs) | https://github.com/material-extensions/vscode-material-icon-theme, tag v5.41.0 (commit c983b865539c), `icons/` | MIT, Copyright (c) 2025 Material Extensions | `assets/icons/material_file_icons/` (licence: `LICENSE`, also in `assets/icons/LICENSES`) |
-| Rust, Python, Go, Java, JavaScript, TypeScript, HTML, CSS, version-control and open-folder icons | Drawn for Feather as plain letter badges; not taken from any third party, to avoid language logos | GPL-3.0-or-later (same as Feather) | `assets/icons/feather_file_icons/` |
+| Material theme colours and editor schemes (converted by `script/feather/themes/generate_themes.py`) | https://github.com/AtomMaterialUI/material-theme-ui-lite, commit 177403842fdea09d38e0c30a9f2d4e655456ef3d (`themes.yml`, `themes/regular`, `themes/contrast`, `colors/*.xml`) | MIT, Copyright (c) 2015-2022 Elior Boukhobza; the palettes under it are listed in Theme families | `assets/themes/material/material.json` (licences: `LICENSE`, also in `assets/themes/LICENSES`) |
+| Material file icons for generic file types and the closed folder (verbatim SVGs, copied by `script/feather/themes/generate_icons.py`) | https://github.com/material-extensions/vscode-material-icon-theme, tag v5.41.0 (commit fc676cab6b20), `icons/` | MIT, Copyright (c) 2025 Material Extensions | `assets/icons/material_file_icons/` (licence: `LICENSE`, also in `assets/icons/LICENSES`) |
+| Letter badges for languages, tools and companies, named folders in closed and open form, the open folder and the version-control icon | Drawn for Feather; not taken from any third party, to avoid logos | GPL-3.0-or-later (same as Feather) | `assets/icons/feather_file_icons/` |
 
-The icon theme `Material File Icons` is defined in `assets/icons/material_file_icons/material_file_icons.json`. Icons it does not define fall back to Zed's default file icons.
+The icon theme `Material File Icons` is defined in `assets/icons/material_file_icons/material_file_icons.json`, which `script/feather/themes/generate_icons.py` writes. It has an icon for every file type of Zed's default icon theme; the chevrons are Zed's.
+
+## Theme families
+
+The themes come from what Material Theme UI Lite ships under MIT. A family is included when its palette also has a free licence of its own and its name is not a mark that the licence does not cover. Each family has a normal and a contrast theme; "Compact" in the plugin is the density of its user interface, which Feather has anyway.
+
+| Family | Included | Palette source | Licence | Evidence |
+|---|---|---|---|---|
+| Material Oceanic, Darker, Lighter, Palenight, Deep Ocean | yes | Community Material Theme (commit 597509e9dbf0), where Oceanic is "Default" and Deep Ocean is "Ocean" | Apache-2.0 | https://github.com/myambitions/vsc-community-material-theme/blob/597509e9dbf097e4f1ca394e12cb5d224483d591/LICENSE |
+| Material Forest, Sky Blue, Sandy Beach, Volcano, Space | yes | The plugin itself | MIT | https://github.com/AtomMaterialUI/material-theme-ui-lite/blob/177403842fdea09d38e0c30a9f2d4e655456ef3d/LICENSE |
+| Light Owl, Night Owl | yes | Night Owl by Sarah Drasner (commit cc291eba7976) | MIT | https://github.com/sdras/night-owl-vscode-theme/blob/cc291eba7976b20d7c66bde6883c27b902196b07/LICENSE |
+| Moonlight | yes | Moonlight by atomiks, the colours of its 2019 versions | MIT | https://github.com/atomiks/moonlight-vscode-theme/blob/05c2cdb1fbd65b6e58ab0e8abdea0db7619f2acf/LICENSE |
+| Solarized Dark, Solarized Light | yes | Solarized by Ethan Schoonover (commit 62f656a02f93) | MIT | https://github.com/altercation/solarized/blob/62f656a02f93c5190a8753159e34b385588d5ff3/LICENSE |
+| SynthWave '84 | yes | SynthWave '84 by Robb Owen (commit ecfa2fe1279f) | MIT | https://github.com/robb0wen/synthwave-vscode/blob/ecfa2fe1279f7233663fa3f98a96e6756000567b/LICENSE |
+| Arc Dark | no | Interface: Arc. Editor colours: TextMate's Twilight | Arc is under version 3 of the GPL only, Feather is under version 3 or later | https://github.com/horst3180/arc-theme/blob/master/COPYING |
+| Dracula | no | The interface uses Dracula's colours, the editor scheme those of Dracula PRO (#9580ff, #8aff80, #80ffea) | Dracula PRO is sold | https://draculatheme.com/pro |
+| Monokai Pro | no | Monokai Pro | Commercial | https://monokai.pro |
+| GitHub, GitHub Dark | no | Primer | MIT, but the name is a trademark of GitHub | https://github.com/logos |
+| Atom One Dark, Atom One Light | no | atom/one-dark-syntax and one-light-syntax | MIT, but the name carries GitHub's product name; the palettes already ship as One Dark and One Light | https://github.com/atom/one-dark-syntax/blob/master/LICENSE.md |
+
+Light Owl has no contrast theme: its contrast colour is its background colour, so the two would be the same.

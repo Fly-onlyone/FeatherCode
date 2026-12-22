@@ -5,6 +5,9 @@
 //! This crate provides theme settings integration for Zed,
 //! bridging the theme system with the settings infrastructure.
 
+mod feather_accent;
+#[cfg(test)]
+mod feather_asset_tests;
 mod schema;
 mod settings;
 
@@ -100,6 +103,7 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         settings.experimental_theme_overrides.clone(),
         settings.theme_overrides.clone(),
     );
+    let mut prev_accent_color = settings.accent_color;
 
     cx.observe_global::<SettingsStore>(move |cx| {
         let settings = ThemeSettings::get_global(cx);
@@ -116,6 +120,7 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
             settings.experimental_theme_overrides.clone(),
             settings.theme_overrides.clone(),
         );
+        let accent_color = settings.accent_color;
 
         if buffer_font_size_settings != prev_buffer_font_size_settings {
             prev_buffer_font_size_settings = buffer_font_size_settings;
@@ -147,9 +152,13 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
             reset_markdown_preview_font_size(cx);
         }
 
-        if theme_name != prev_theme_name || theme_overrides != prev_theme_overrides {
+        if theme_name != prev_theme_name
+            || theme_overrides != prev_theme_overrides
+            || accent_color != prev_accent_color
+        {
             prev_theme_name = theme_name;
             prev_theme_overrides = theme_overrides;
+            prev_accent_color = accent_color;
             reload_theme(cx);
         }
 

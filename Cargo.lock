@@ -18931,6 +18931,7 @@ dependencies = [
  "serde_json_lenient",
  "settings",
  "theme",
+ "usvg",
  "uuid",
 ]
 

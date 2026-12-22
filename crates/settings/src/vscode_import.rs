@@ -1045,6 +1045,7 @@ impl VsCodeSettings {
             mermaid_font_family: None,
             theme: None,
             icon_theme: None,
+            accent_color: None,
             ui_density: None,
             unnecessary_code_fade: None,
             experimental_theme_overrides: None,

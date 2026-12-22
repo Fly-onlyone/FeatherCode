@@ -26,24 +26,14 @@ use crate::{
     theme_preview::{ThemePreviewStyle, ThemePreviewTile},
 };
 
-// Feather: Material, the default theme, comes first. It has no light variant, so Gruvbox Light
-// takes its place among the light themes.
-const LIGHT_THEMES: [&str; 3] = ["Gruvbox Light", "One Light", "Ayu Light"];
+// Feather: Material, the default theme, comes first.
+const LIGHT_THEMES: [&str; 3] = ["Material Lighter Contrast", "One Light", "Ayu Light"];
 const DARK_THEMES: [&str; 3] = ["Material Oceanic Contrast", "One Dark", "Ayu Dark"];
 const FAMILY_NAMES: [SharedString; 3] = [
     SharedString::new_static("Material"),
     SharedString::new_static("One"),
     SharedString::new_static("Ayu"),
 ];
-
-// Feather: the tile must not be called Material while it shows a Gruvbox theme.
-fn family_name(index: usize, theme_mode: ThemeAppearanceMode) -> Option<SharedString> {
-    if index == 0 && theme_mode == ThemeAppearanceMode::Light {
-        Some(SharedString::new_static("Gruvbox"))
-    } else {
-        FAMILY_NAMES.get(index).cloned()
-    }
-}
 
 // Feather: without a theme in the user's settings, changing the mode or one theme would fill the
 // other names with One, not with the themes Feather shows by default.
@@ -227,7 +217,7 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
                         }),
                 )
                 .child(
-                    Label::new(family_name(index, theme_mode).unwrap_or_default())
+                    Label::new(FAMILY_NAMES[index].clone())
                         .color(Color::Muted)
                         .size(LabelSize::Small),
                 )
@@ -788,16 +778,13 @@ mod tests {
 
     #[test]
     fn test_first_tile_is_the_default_theme() {
-        let Some(settings::ThemeSelection::Dynamic { mode, dark, .. }) = default_selection() else {
+        let Some(settings::ThemeSelection::Dynamic { mode, light, dark }) = default_selection()
+        else {
             panic!("the default theme should name a light and a dark theme");
         };
         assert_eq!(mode, ThemeAppearanceMode::Dark);
+        assert_eq!(LIGHT_THEMES.first(), Some(&light.0.as_ref()));
         assert_eq!(DARK_THEMES.first(), Some(&dark.0.as_ref()));
-        assert_eq!(family_name(0, mode), Some("Material".into()));
-        assert_eq!(
-            family_name(0, ThemeAppearanceMode::Light),
-            Some("Gruvbox".into())
-        );
     }
 
     #[test]

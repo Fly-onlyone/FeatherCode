@@ -24,6 +24,11 @@ const DEFAULT_STRING: String = String::new();
 /// to avoid the "NO DEFAULT" case.
 const DEFAULT_EMPTY_STRING: Option<&String> = Some(&DEFAULT_STRING);
 
+// Feather: `accent_color` is null by default, which would count as a missing default.
+const DEFAULT_ACCENT_COLOR: settings::AccentColorContent = settings::AccentColorContent::UNSET;
+const DEFAULT_UNSET_ACCENT_COLOR: Option<&settings::AccentColorContent> =
+    Some(&DEFAULT_ACCENT_COLOR);
+
 const DEFAULT_AUDIO_OUTPUT: AudioOutputDeviceName = AudioOutputDeviceName(None);
 const DEFAULT_EMPTY_AUDIO_OUTPUT: Option<&AudioOutputDeviceName> = Some(&DEFAULT_AUDIO_OUTPUT);
 const DEFAULT_AUDIO_INPUT: AudioInputDeviceName = AudioInputDeviceName(None);
@@ -534,7 +539,7 @@ fn general_page(cx: &App) -> SettingsPage {
 }
 
 fn appearance_page() -> SettingsPage {
-    fn theme_section() -> [SettingsPageItem; 3] {
+    fn theme_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader("Theme"),
             SettingsPageItem::DynamicItem(DynamicItem {
@@ -896,6 +901,31 @@ fn appearance_page() -> SettingsPage {
                         ],
                     }
                 }).collect(),
+            }),
+            // Feather: `accent_color`.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Accent Color",
+                description: "A color such as #ff9800 that replaces the accent of the theme. Leave empty for the theme's own.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("accent_color"),
+                    pick: |settings_content| {
+                        settings_content
+                            .theme
+                            .accent_color
+                            .as_ref()
+                            .or(DEFAULT_UNSET_ACCENT_COLOR)
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.theme.accent_color =
+                            value.filter(|color| !color.as_ref().is_empty());
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    placeholder: Some("#rrggbb"),
+                    ..Default::default()
+                })),
+                files: USER,
             }),
         ]
     }
