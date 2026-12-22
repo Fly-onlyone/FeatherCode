@@ -27,8 +27,8 @@ pub struct TelemetrySubscription {
     pub live_events: mpsc::UnboundedReceiver<EventWrapper>,
 }
 
-// Feather: no server receives events or crash reports, so sending stays off even when the telemetry settings are enabled by hand.
-const TELEMETRY_ENABLED: bool = false;
+// Feather: no server receives usage events, so sending them stays off even when the setting is enabled by hand. Crash reports follow their own setting and need `MINIDUMP_ENDPOINT`.
+pub const USAGE_EVENTS_ENABLED: bool = false;
 
 pub struct HistoricalEvents {
     pub events: Vec<EventWrapper>,
@@ -405,7 +405,7 @@ impl Telemetry {
     }
 
     pub fn diagnostics_enabled(self: &Arc<Self>) -> bool {
-        TELEMETRY_ENABLED && self.state.lock().settings.diagnostics
+        self.state.lock().settings.diagnostics
     }
 
     pub fn set_authenticated_user_info(
@@ -710,7 +710,7 @@ impl Telemetry {
             )
         };
 
-        if !TELEMETRY_ENABLED {
+        if !USAGE_EVENTS_ENABLED {
             return Ok(());
         }
 

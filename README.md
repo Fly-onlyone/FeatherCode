@@ -29,7 +29,7 @@ Available in the current test builds:
 - **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
-- **No account, no telemetry.** There is no sign-in, and nothing is reported. Updates are read from this repository's GitHub Releases.
+- **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.
 
 ## Roadmap
 

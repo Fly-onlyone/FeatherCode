@@ -911,9 +911,9 @@ impl VsCodeSettings {
 
     fn telemetry_settings_content(&self) -> Option<TelemetrySettingsContent> {
         self.read_enum("telemetry.telemetryLevel", |level| {
+            // Feather: allowing reports to Microsoft does not allow them to Feather, so an import
+            // only ever carries over a refusal.
             let (metrics, diagnostics) = match level {
-                "all" => (true, true),
-                "error" | "crash" => (false, true),
                 "off" => (false, false),
                 _ => return None,
             };

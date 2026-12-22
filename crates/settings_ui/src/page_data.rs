@@ -432,8 +432,9 @@ fn general_page(cx: &App) -> SettingsPage {
         [
             SettingsPageItem::SectionHeader("Privacy"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Telemetry Diagnostics",
-                description: "Send debug information like crash reports.",
+                // Feather: says what a report holds, because it can include the user's own text.
+                title: "Send Crash Reports",
+                description: "After a crash, send a report at the next start. It can hold small pieces of memory, such as text from an open file.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("telemetry.diagnostics"),

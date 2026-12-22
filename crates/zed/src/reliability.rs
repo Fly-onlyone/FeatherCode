@@ -17,6 +17,7 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs,
+    path::Path,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -320,19 +321,26 @@ async fn upload_minidump(
         )
         .text("sentry[tags][version]", metadata.init.zed_version.clone())
         .text("sentry[tags][binary]", metadata.init.binary.clone())
-        .text("sentry[release]", metadata.init.commit_sha.clone())
+        // Feather: Sentry sorts releases by version, so the commit goes into a tag.
+        .text(
+            "sentry[release]",
+            format!("feathercode@{}", metadata.init.zed_version),
+        )
+        .text("sentry[environment]", metadata.init.release_channel.clone())
+        .text("sentry[tags][commit]", metadata.init.commit_sha.clone())
         .text("platform", "rust");
     let mut panic_message = "".to_owned();
     if let Some(panic_info) = metadata.panic.as_ref() {
-        panic_message = panic_info.message.clone();
+        panic_message = hide_home_directory(&panic_info.message, util::paths::home_dir());
         form = form
-            .text("sentry[logentry][formatted]", panic_info.message.clone())
+            .text("sentry[logentry][formatted]", panic_message.clone())
             .text("span", panic_info.span.clone());
     }
     if let Some(minidump_error) = metadata.minidump_error.clone() {
         form = form.text("minidump_error", minidump_error);
     }
     if let Some(abort_message) = metadata.abort_message.as_ref() {
+        let abort_message = hide_home_directory(abort_message, util::paths::home_dir());
         // Sentry tag values are limited to 200 characters on a single line, so
         // put a searchable prefix in the tag (which grouping rules also match
         // on) and the full message in a context.
@@ -345,7 +353,7 @@ async fn upload_minidump(
             .collect();
         form = form
             .text("sentry[tags][abort_message]", tag)
-            .text("sentry[contexts][abort][message]", abort_message.clone());
+            .text("sentry[contexts][abort][message]", abort_message);
     }
 
     for (key, value) in &metadata.tags {
@@ -446,6 +454,38 @@ async fn upload_minidump(
     Ok(())
 }
 
+/// Feather: a panic message can hold a path, and the home directory names the person using the
+/// computer. Debug formatting doubles the backslashes, so that spelling is covered too.
+fn hide_home_directory(message: &str, home_directory: &Path) -> String {
+    let home_directory = home_directory.to_string_lossy();
+    if home_directory.is_empty() {
+        return message.to_owned();
+    }
+    [
+        home_directory.replace('\\', "\\\\"),
+        home_directory.replace('\\', "/"),
+        home_directory.into_owned(),
+    ]
+    .iter()
+    .fold(message.to_owned(), |message, spelling| {
+        replace_ignoring_ascii_case(&message, spelling, "~")
+    })
+}
+
+fn replace_ignoring_ascii_case(text: &str, pattern: &str, replacement: &str) -> String {
+    // Lowercasing ASCII only keeps every byte offset valid in the original text.
+    let lowercase_text = text.to_ascii_lowercase();
+    let mut result = String::with_capacity(text.len());
+    let mut copied_until = 0;
+    for (start, matched) in lowercase_text.match_indices(&pattern.to_ascii_lowercase()) {
+        result.push_str(&text[copied_until..start]);
+        result.push_str(replacement);
+        copied_until = start + matched.len();
+    }
+    result.push_str(&text[copied_until..]);
+    result
+}
+
 #[derive(Debug, Deserialize)]
 struct BuildTiming {
     started_at: chrono::DateTime<chrono::Utc>,
@@ -538,6 +578,30 @@ impl FormExt for Form {
         match value {
             Some(value) => self.text(label.into(), value.into()),
             None => self,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hide_home_directory() {
+        let home_directory = Path::new(r"C:\Users\Someone");
+        for (message, expected) in [
+            (
+                r"cannot open C:\Users\Someone\code\main.rs",
+                r"cannot open ~\code\main.rs",
+            ),
+            (
+                r#"cannot open "c:\\users\\someone\\code""#,
+                r#"cannot open "~\\code""#,
+            ),
+            ("C:/Users/Someone/a and C:/Users/Someone/b", "~/a and ~/b"),
+            ("index out of bounds: é", "index out of bounds: é"),
+        ] {
+            assert_eq!(hide_home_directory(message, home_directory), expected);
         }
     }
 }

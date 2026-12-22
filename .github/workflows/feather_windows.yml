@@ -24,9 +24,9 @@ jobs:
       contents: read
       actions: read
     env:
-      # Debug information is the biggest part of target/; the bundle script
-      # builds with --release and .cargo/bundle-config.toml sets no debug level.
-      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      # Full debug information is the biggest part of target/. Line tables are
+      # the least that gives a crash report file names and line numbers.
+      CARGO_PROFILE_RELEASE_DEBUG: "line-tables-only"
       # Without this Cargo strips by default when debug is off, and the bundle
       # script's Compress-Archive step fails when no .pdb exists.
       CARGO_PROFILE_RELEASE_STRIP: "none"
@@ -101,6 +101,24 @@ jobs:
             -requires Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre -property installationPath
           if ($LASTEXITCODE -ne 0) { throw 'vswhere failed' }
 
+      # The DSN is a public key that only allows sending, so it is a variable and
+      # not a secret. A copy of this repository has none and builds without crash
+      # reports: an empty endpoint must not reach the compiler, which would count
+      # it as set.
+      - name: Set where crash reports go
+        shell: pwsh
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+        run: |
+          if (-not $env:SENTRY_DSN) {
+            Write-Host 'No SENTRY_DSN variable: this build sends no crash reports.'
+            exit 0
+          }
+          if ($env:SENTRY_DSN -notmatch '^https://(?<key>[0-9a-f]+)@(?<host>[a-z0-9.-]+)/(?<project>[0-9]+)$') {
+            throw 'The SENTRY_DSN variable is not a Sentry DSN.'
+          }
+          "ZED_MINIDUMP_ENDPOINT=https://$($Matches.host)/api/$($Matches.project)/minidump/?sentry_key=$($Matches.key)" >> $env:GITHUB_ENV
+
       - name: Build the installer
         shell: pwsh
         run: |
@@ -128,6 +146,55 @@ jobs:
           path: ${{ env.INSTALLER_PATH }}
           if-no-files-found: error
           retention-days: 7
+
+      # The program goes along: a 64-bit Windows program holds its own unwind tables.
+      - name: Collect the debug symbols
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:TARGET_ROOT 'x86_64-pc-windows-msvc\release'
+          $symbols = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'symbols')
+          Copy-Item (Join-Path $release 'feathercode.exe'), (Join-Path $release 'feathercode.pdb') $symbols
+
+      - name: Upload the debug symbols as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FeatherCode-symbols
+          path: ${{ runner.temp }}/symbols
+          if-no-files-found: error
+          retention-days: 7
+
+  symbols:
+    name: Send the debug symbols to Sentry
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # A job of its own, so that the build scripts of the dependencies never run
+    # beside the Sentry token.
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+      SENTRY_CLI_VERSION: 3.8.4
+      SENTRY_CLI_SHA256: a5adb21837465fad4ac0b12648d2f8b82456cd55f2a80c293f6a342ee8b51374
+    steps:
+      - name: Upload the symbols
+        run: |
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then
+            echo "::notice::No SENTRY_AUTH_TOKEN secret: crash reports of this build show addresses, not function names."
+            exit 0
+          fi
+          gh run download "$GITHUB_RUN_ID" --name FeatherCode-symbols --dir symbols
+          curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"
+          echo "$SENTRY_CLI_SHA256  sentry-cli" | sha256sum -c -
+          chmod +x sentry-cli
+          ./sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" --wait-for 300 symbols
 
   publish:
     name: Publish the pre-release

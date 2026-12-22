@@ -411,11 +411,15 @@ fn main() {
                 InitCrashHandler {
                     session_id,
                     // strip the build and channel information from the version string, we send them separately
-                    zed_version: semver::Version::new(
-                        app_version.major,
-                        app_version.minor,
-                        app_version.patch,
-                    )
+                    zed_version: semver::Version {
+                        // Feather: keep the pre-release part, it tells the test builds apart.
+                        pre: app_version.pre.clone(),
+                        ..semver::Version::new(
+                            app_version.major,
+                            app_version.minor,
+                            app_version.patch,
+                        )
+                    }
                     .to_string(),
                     binary: "zed".to_string(),
                     release_channel: release_channel::RELEASE_CHANNEL_NAME.clone(),

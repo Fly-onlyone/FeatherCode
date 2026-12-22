@@ -240,14 +240,15 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
     }
 }
 
-// Feather: no server receives telemetry, so the onboarding page no longer shows these switches.
-#[allow(dead_code)]
-fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement {
+// Feather: a build without an address for crash reports shows no switch for them.
+fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> Option<impl IntoElement> {
+    client::telemetry::MINIDUMP_ENDPOINT.as_ref()?;
     let fs = <dyn Fs>::global(cx);
 
-    v_flex()
+    let section = v_flex()
         .gap_4()
-        .child(
+        // Feather: usage events are never sent, so their switch stays hidden.
+        .children(client::telemetry::USAGE_EVENTS_ENABLED.then(|| {
             SwitchField::new(
                 "onboarding-telemetry-metrics",
                 None::<&str>,
@@ -284,14 +285,14 @@ fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement
             .tab_index({
                 *tab_index += 1;
                 *tab_index
-            }),
-        )
+            })
+        }))
         .child(
             SwitchField::new(
                 "onboarding-telemetry-crash-reports",
-                None::<&str>,
+                Some("Send crash reports"),
                 Some(
-                    "Help fix Feather by sending crash reports so we can fix critical issues fast"
+                    "When Feather crashes, the next start sends what the program was doing, your Windows version, your graphics card and a random installation number. The report can hold small pieces of memory, such as text from an open file."
                         .into(),
                 ),
                 if TelemetrySettings::get_global(cx).diagnostics {
@@ -327,7 +328,8 @@ fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement
                 *tab_index += 1;
                 *tab_index
             }),
-        )
+        );
+    Some(section)
 }
 
 fn render_base_keymap_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement {
@@ -726,4 +728,5 @@ pub(crate) fn render_basics_page(user_store: &Entity<UserStore>, cx: &mut App) -
         .child(render_import_settings_section(&mut tab_index, cx))
         .child(render_vim_mode_switch(&mut tab_index, cx))
         .child(render_worktree_auto_trust_switch(&mut tab_index, cx))
+        .children(render_telemetry_section(&mut tab_index, cx))
 }
