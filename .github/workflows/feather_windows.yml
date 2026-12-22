@@ -43,7 +43,7 @@ jobs:
             --commit $env:GITHUB_SHA --status success --json databaseId --jq length
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ([int]$passed -eq 0) {
-            throw "The Checks workflow has not passed on $env:GITHUB_SHA. Tag a commit it passed on; wiki commits have no checks."
+            throw "The Checks workflow has not passed on $env:GITHUB_SHA. Tag a commit it passed on."
           }
 
       - name: Enable long paths
