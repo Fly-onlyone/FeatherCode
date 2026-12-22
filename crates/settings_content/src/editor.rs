@@ -36,6 +36,11 @@ pub struct EditorSettingsContent {
     ///
     /// Default: true
     pub selection_highlight: Option<bool>,
+    /// Whether Ctrl+right-click tints the innermost bracket pair around the click, and
+    /// Alt+right-click fades everything outside it. Esc ends the highlight.
+    ///
+    /// Default: true
+    pub bracket_scope_highlight: Option<bool>,
     /// Whether the text selection should have rounded corners.
     ///
     /// Default: true

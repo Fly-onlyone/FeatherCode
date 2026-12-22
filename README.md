@@ -27,6 +27,7 @@ Available in the current test builds:
 - **Every language through language servers.** Highlighting, completion, navigation, diagnostics and formatting come from the Language Server Protocol, so no language needs its own edition of the IDE.
 - **IntelliJ keymap by default.** The shortcuts of the default JetBrains Windows keymap work out of the box; other base keymaps stay selectable.
 - **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
+- **Colors that show the structure.** Brackets and indentation levels have colors of their own, wrong indentation is marked, and Ctrl+right-click or Alt+right-click highlights the scope around the click.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.

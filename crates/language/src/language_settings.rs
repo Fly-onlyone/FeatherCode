@@ -12,7 +12,7 @@ use ec4rs::{
     },
 };
 use globset::{Glob, GlobMatcher, GlobSet, GlobSetBuilder};
-use gpui::{App, Modifiers, SharedString};
+use gpui::{App, Hsla, Modifiers, Rgba, SharedString};
 use itertools::Itertools;
 use settings::{DelayMs, DocumentFoldingRanges, DocumentSymbols, IntoGpui, SemanticTokens};
 
@@ -234,8 +234,20 @@ pub struct IndentGuideSettings {
     pub coloring: settings::IndentGuideColoring,
     /// Determines how indent guide backgrounds are colored.
     ///
-    /// Default: Disabled
+    /// Default: IndentAware
     pub background_coloring: settings::IndentGuideBackgroundColoring,
+    /// The opacity of the indent backgrounds, between 0 and 1.
+    ///
+    /// Default: 0.1
+    pub background_opacity: f32,
+    /// The colors of the indent backgrounds by level; empty for the accents of the theme.
+    ///
+    /// Default: []
+    pub background_colors: Arc<[Hsla]>,
+    /// The background of a wrongly indented row; `None` for the error color of the theme.
+    ///
+    /// Default: None
+    pub wrong_indent_background: Option<Hsla>,
 }
 
 impl IndentGuideSettings {
@@ -840,6 +852,12 @@ impl settings::Settings for AllLanguageSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let all_languages = &content.project.all_languages;
 
+        // Feather: an invalid color counts as not set. The JSON schema already marks it in the
+        // settings file, and this runs for every language on every settings change.
+        fn parse_color(color: &settings::ThemeColor) -> Option<Hsla> {
+            Rgba::try_from(color).ok().map(Hsla::from)
+        }
+
         fn load_from_content(settings: LanguageSettingsContent) -> LanguageSettings {
             let inlay_hints = settings.inlay_hints.unwrap();
             let completions = settings.completions.unwrap();
@@ -862,6 +880,17 @@ impl settings::Settings for AllLanguageSettings {
                     active_line_width: indent_guides.active_line_width.unwrap(),
                     coloring: indent_guides.coloring.unwrap(),
                     background_coloring: indent_guides.background_coloring.unwrap(),
+                    background_opacity: indent_guides.background_opacity.unwrap().0.clamp(0.0, 1.0),
+                    background_colors: indent_guides
+                        .background_colors
+                        .unwrap()
+                        .iter()
+                        .filter_map(parse_color)
+                        .collect(),
+                    wrong_indent_background: indent_guides
+                        .wrong_indent_background
+                        .as_ref()
+                        .and_then(parse_color),
                 },
                 format_on_save: settings.format_on_save.unwrap(),
                 remove_trailing_whitespace_on_save: settings

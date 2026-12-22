@@ -824,6 +824,16 @@ impl EditorElement {
         }
 
         let point_for_position = position_map.point_for_position(event.position);
+        // Feather: Ctrl and Alt mark the bracket scope around the click and open no menu.
+        if editor.mark_bracket_scope_on_click(
+            event.modifiers,
+            point_for_position.nearest_valid,
+            window,
+            cx,
+        ) {
+            cx.stop_propagation();
+            return;
+        }
         mouse_context_menu::deploy_context_menu(
             editor,
             Some(event.position),

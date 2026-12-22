@@ -26,6 +26,7 @@ use crate::{
         CurrentLineHighlight, DocumentColorsRenderMode, GitGutterWidth, Minimap, MinimapThumb,
         MinimapThumbBorder, ScrollBeyondLastLine, ScrollbarAxes, ScrollbarDiagnostics, ShowMinimap,
     },
+    feather_indent_backgrounds::{WrongIndent, indent_background_color, unmarked_spans},
     git::blame::{BlameRenderer, GitBlame, GlobalBlameRenderer},
     hover_popover::{
         self, HOVER_POPOVER_GAP, MIN_POPOVER_CHARACTER_WIDTH, MIN_POPOVER_LINE_HEIGHT,
@@ -2456,12 +2457,18 @@ impl EditorElement {
                 .find_active_indent_guide_indices(&indent_guides, snapshot, window, cx)
                 .unwrap_or_default()
         });
+        let shows_backgrounds = self.editor.read(cx).has_code_decorations();
 
         Some(
             indent_guides
                 .into_iter()
                 .enumerate()
-                .filter_map(|(i, indent_guide)| {
+                .filter_map(|(i, mut indent_guide)| {
+                    // Feather: read-only previews have no indent backgrounds.
+                    if !shows_backgrounds {
+                        indent_guide.settings.background_coloring =
+                            IndentGuideBackgroundColoring::Disabled;
+                    }
                     let single_indent_width =
                         column_pixels(&self.style, indent_guide.tab_size as usize, window);
                     let total_width = single_indent_width * indent_guide.depth as f32;
@@ -2469,7 +2476,13 @@ impl EditorElement {
                         ScrollOffset::from(content_origin.x + total_width)
                             - scroll_pixel_position.x,
                     );
-                    if start_x >= text_origin.x {
+                    // Feather: a background is wider than the line, so it can still be in view
+                    // after the line scrolled out to the left.
+                    let shows_line = start_x >= text_origin.x;
+                    let shows_background = indent_guide.settings.background_coloring
+                        != IndentGuideBackgroundColoring::Disabled
+                        && start_x + single_indent_width > text_origin.x;
+                    if shows_line || shows_background {
                         let (offset_y, length, display_row_range) =
                             Self::calculate_indent_guide_bounds(
                                 indent_guide.start_row..indent_guide.end_row,
@@ -2489,6 +2502,7 @@ impl EditorElement {
                             display_row_range,
                             depth: indent_guide.depth,
                             active: active_indent_guide_indices.contains(&i),
+                            shows_line,
                             settings: indent_guide.settings,
                         })
                     } else {
@@ -2505,7 +2519,9 @@ impl EditorElement {
     ) -> Pixels {
         indent_guides
             .iter()
-            .find(|guide| guide.depth == 0 && guide.display_row_range.contains(&row))
+            .find(|guide| {
+                guide.depth == 0 && guide.shows_line && guide.display_row_range.contains(&row)
+            })
             .and_then(|guide| {
                 guide
                     .settings
@@ -5366,6 +5382,22 @@ impl EditorElement {
             faded
         };
 
+        let text_left = layout.position_map.text_hitbox.origin.x;
+        let line_height = layout.position_map.line_height;
+        let scroll_pixel_position = layout.position_map.scroll_pixel_position;
+        let row_top = |row: DisplayRow| {
+            Pixels::from(
+                ScrollOffset::from(layout.content_origin.y)
+                    + row.as_f64() * ScrollOffset::from(line_height)
+                    - scroll_pixel_position.y,
+            )
+        };
+        let wrong_indent_spans = layout
+            .wrong_indents
+            .iter()
+            .map(|wrong_indent| row_top(wrong_indent.rows.start)..row_top(wrong_indent.rows.end))
+            .collect::<Vec<_>>();
+
         for indent_guide in indent_guides {
             let indent_accent_colors = cx.theme().accents().color_for_index(indent_guide.depth);
             let settings = &indent_guide.settings;
@@ -5373,8 +5405,6 @@ impl EditorElement {
             // TODO fixed for now, expose them through themes later
             const INDENT_AWARE_ALPHA: f32 = 0.2;
             const INDENT_AWARE_ACTIVE_ALPHA: f32 = 0.4;
-            const INDENT_AWARE_BACKGROUND_ALPHA: f32 = 0.1;
-            const INDENT_AWARE_BACKGROUND_ACTIVE_ALPHA: f32 = 0.2;
 
             let line_color = match (settings.coloring, indent_guide.active) {
                 (IndentGuideColoring::Disabled, _) => None,
@@ -5392,20 +5422,18 @@ impl EditorElement {
                 }
             };
 
-            let background_color = match (settings.background_coloring, indent_guide.active) {
-                (IndentGuideBackgroundColoring::Disabled, _) => None,
-                (IndentGuideBackgroundColoring::IndentAware, false) => Some(faded_color(
-                    indent_accent_colors,
-                    INDENT_AWARE_BACKGROUND_ALPHA,
-                )),
-                (IndentGuideBackgroundColoring::IndentAware, true) => Some(faded_color(
-                    indent_accent_colors,
-                    INDENT_AWARE_BACKGROUND_ACTIVE_ALPHA,
-                )),
-            };
+            let background_color = indent_background_color(
+                settings,
+                indent_guide.depth,
+                indent_guide.active,
+                &cx.theme().accents().0,
+            );
 
             let mut line_indicator_width = 0.;
-            if let Some(requested_line_width) = settings.visible_line_width(indent_guide.active) {
+            if let Some(requested_line_width) = settings
+                .visible_line_width(indent_guide.active)
+                .filter(|_| indent_guide.shows_line)
+            {
                 if let Some(color) = line_color {
                     window.paint_quad(fill(
                         window.pixel_snap_bounds(Bounds {
@@ -5419,16 +5447,33 @@ impl EditorElement {
             }
 
             if let Some(color) = background_color {
-                let width = indent_guide.single_indent_width - px(line_indicator_width);
+                let left = (indent_guide.origin.x + px(line_indicator_width)).max(text_left);
+                let right = indent_guide.origin.x + indent_guide.single_indent_width;
+                let guide_span = indent_guide.origin.y..indent_guide.origin.y + indent_guide.length;
+                for span in unmarked_spans(guide_span, &wrong_indent_spans) {
+                    window.paint_quad(fill(
+                        window.pixel_snap_bounds(Bounds::from_corners(
+                            point(left, span.start),
+                            point(right, span.end),
+                        )),
+                        color,
+                    ));
+                }
+            }
+        }
+
+        let indent_left =
+            Pixels::from(ScrollOffset::from(layout.content_origin.x) - scroll_pixel_position.x);
+        for (wrong_indent, span) in layout.wrong_indents.iter().zip(wrong_indent_spans) {
+            let right =
+                indent_left + column_pixels(&self.style, wrong_indent.columns as usize, window);
+            if right > text_left {
                 window.paint_quad(fill(
-                    window.pixel_snap_bounds(Bounds {
-                        origin: point(
-                            indent_guide.origin.x + px(line_indicator_width),
-                            indent_guide.origin.y,
-                        ),
-                        size: size(width, indent_guide.length),
-                    }),
-                    color,
+                    window.pixel_snap_bounds(Bounds::from_corners(
+                        point(indent_left.max(text_left), span.start),
+                        point(right, span.end),
+                    )),
+                    wrong_indent.color,
                 ));
             }
         }
@@ -9365,6 +9410,16 @@ impl Element for EditorElement {
                         ),
                         self.style.background,
                     );
+                    // Feather: the tint of a bracket scope comes after the contrast adjustment
+                    // above, which would change the text colors of the whole scope, and lies
+                    // below all other highlights.
+                    if let Some(scope_tint) = self
+                        .editor
+                        .read(cx)
+                        .bracket_scope_tint(start_row..end_row, &snapshot)
+                    {
+                        highlighted_ranges.insert(0, scope_tint);
+                    }
 
                     let mut line_layouts = Self::layout_lines(
                         start_row..end_row,
@@ -9649,6 +9704,16 @@ impl Element for EditorElement {
                         } else {
                             indent_guides
                         };
+                    // Feather: the marks behind wrong indentation.
+                    let wrong_indents = self.editor.update(cx, |editor, cx| {
+                        editor.wrong_indents(
+                            &row_infos,
+                            start_row,
+                            start_anchor..end_anchor,
+                            &snapshot,
+                            cx,
+                        )
+                    });
 
                     let crease_trailers =
                         window.with_element_namespace("crease_trailers", |window| {
@@ -10251,6 +10316,7 @@ impl Element for EditorElement {
                         visible_display_row_range: start_row..end_row,
                         wrap_guides,
                         indent_guides,
+                        wrong_indents,
                         hitbox,
                         gutter_hitbox,
                         display_hunks,
@@ -10472,6 +10538,7 @@ pub struct EditorLayout {
     mode: EditorMode,
     wrap_guides: SmallVec<[(Pixels, bool); 2]>,
     indent_guides: Option<Vec<IndentGuideLayout>>,
+    wrong_indents: Vec<WrongIndent>,
     visible_display_row_range: Range<DisplayRow>,
     active_rows: BTreeMap<DisplayRow, LineHighlightSpec>,
     highlighted_rows: BTreeMap<DisplayRow, LineHighlight>,
@@ -11215,6 +11282,7 @@ pub struct IndentGuideLayout {
     display_row_range: Range<DisplayRow>,
     depth: u32,
     active: bool,
+    shows_line: bool,
     settings: IndentGuideSettings,
 }
 

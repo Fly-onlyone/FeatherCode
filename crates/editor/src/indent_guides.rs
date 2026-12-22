@@ -65,6 +65,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> Option<HashSet<usize>> {
+        // Feather: the guide of a marked bracket scope is the active one.
+        if let Some(scope_guides) = self.bracket_scope_indent_guides(indent_guides, snapshot) {
+            return Some(scope_guides);
+        }
+
         let selection = self.selections.newest::<Point>(&self.display_snapshot(cx));
         let cursor_row = MultiBufferRow(selection.head().row);
 

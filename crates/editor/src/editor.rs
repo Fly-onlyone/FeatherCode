@@ -25,8 +25,10 @@ mod document_symbols;
 mod editor_settings;
 mod element;
 mod emmet_ext;
+mod feather_bracket_scope;
 // Feather: opens a component of `.idea/feather.xml`.
 mod feather_component;
+mod feather_indent_backgrounds;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -163,6 +165,8 @@ use edit_prediction_types::{
 };
 use editor_settings::{GoToDefinitionFallback, Minimap as MinimapSettings};
 use element::{LineWithInvisibles, PositionMap, layout_line};
+use feather_bracket_scope::BracketScope;
+use feather_indent_backgrounds::WrongIndentState;
 use futures::{
     FutureExt,
     future::{self, Shared},
@@ -1226,6 +1230,9 @@ pub struct Editor {
     sticky_headers_task: Task<()>,
     sticky_headers: Option<Vec<OutlineItem<Anchor>>>,
     pub(crate) colorize_brackets_task: Task<()>,
+    pub(crate) bracket_scope: Option<BracketScope>,
+    pub(crate) bracket_scope_task: Task<()>,
+    pub(crate) wrong_indents: WrongIndentState,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2609,6 +2616,9 @@ impl Editor {
             sticky_headers_task: Task::ready(()),
             sticky_headers: None,
             colorize_brackets_task: Task::ready(()),
+            bracket_scope: None,
+            bracket_scope_task: Task::ready(()),
+            wrong_indents: WrongIndentState::default(),
         };
 
         if let Some(project) = editor.project.clone() {
@@ -3545,6 +3555,10 @@ impl Editor {
 
         if self.dismiss_menus_and_popups(true, window, cx) {
             cx.notify();
+            return;
+        }
+        // Feather: the marked bracket scope ends before Esc changes the selections.
+        if self.cancel_bracket_scope(cx) {
             return;
         }
         if self.clear_expanded_diff_hunks(cx) {
@@ -10126,6 +10140,11 @@ impl Editor {
             } => {
                 self.scrollbar_marker_state.dirty = true;
                 self.active_indent_guides_state.dirty = true;
+                // Feather: bracket scopes and wrong indentation follow the text.
+                self.bracket_scope_buffer_changed(cx);
+                if source.is_local() {
+                    self.wrong_indents_buffer_edited();
+                }
                 self.fit_gutter_line_number_width(false, cx);
                 self.refresh_active_diagnostics(cx);
                 self.refresh_code_actions_for_selection(window, cx);
@@ -10251,6 +10270,7 @@ impl Editor {
                 self.refresh_runnables(Some(*buffer_id), window, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
+                self.refresh_bracket_scope_color(cx);
                 if let Some(buffer) = multibuffer.read(cx).buffer(*buffer_id) {
                     jsx_tag_auto_close::refresh_enabled_for_buffer(self, &buffer, cx);
                 }
@@ -10397,6 +10417,7 @@ impl Editor {
         let new_accents = self.fetch_accent_data(cx);
         let accents_changed = new_accents != self.accent_data;
         self.accent_data = new_accents;
+        self.bracket_scope_settings_changed(cx);
 
         if self.diagnostics_enabled() {
             let new_severity = EditorSettings::get_global(cx)

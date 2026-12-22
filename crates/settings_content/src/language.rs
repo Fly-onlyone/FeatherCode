@@ -1,4 +1,4 @@
-use std::{borrow::Cow, num::NonZeroU32};
+use std::{borrow::Cow, fmt::Display, num::NonZeroU32};
 
 use collections::{HashMap, HashSet};
 use schemars::JsonSchema;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::{
     DelayMs, DocumentFoldingRanges, DocumentSymbols, ExtendingSet, SemanticTokens, SplicingVec,
-    merge_from,
+    ThemeColor, merge_from, serialize_f32_with_two_decimal_places,
 };
 
 /// The state of the modifier keys at some point in time
@@ -812,7 +812,7 @@ pub struct LanguageSettingsContent {
     pub word_diff_enabled: Option<bool>,
     /// Whether to use tree-sitter bracket queries to detect and colorize the brackets in the editor.
     ///
-    /// Default: false
+    /// Default: true
     pub colorize_brackets: Option<bool>,
 }
 
@@ -1259,7 +1259,7 @@ struct LanguageServerSpecifierContent {
 
 /// The settings for indent guides.
 #[with_fallible_options]
-#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct IndentGuideSettingsContent {
     /// Whether to display indent guides in the editor.
     ///
@@ -1279,8 +1279,57 @@ pub struct IndentGuideSettingsContent {
     pub coloring: Option<IndentGuideColoring>,
     /// Determines how indent guide backgrounds are colored.
     ///
-    /// Default: Disabled
+    /// Default: IndentAware
     pub background_coloring: Option<IndentGuideBackgroundColoring>,
+    /// The opacity of the indent backgrounds, between 0 and 1. The active block is drawn at twice
+    /// this opacity.
+    ///
+    /// Default: 0.1
+    pub background_opacity: Option<IndentBackgroundOpacity>,
+    /// The colors of the indent backgrounds, one for each level and then from the start again.
+    /// An empty list uses the first six accents of the theme.
+    ///
+    /// Default: []
+    pub background_colors: Option<Vec<ThemeColor>>,
+    /// The background of a row whose indentation is not a multiple of the tab size or mixes tabs
+    /// and spaces. It is drawn at `background_opacity`. `null` uses the error color of the theme,
+    /// and a transparent color such as "#00000000" turns the mark off.
+    ///
+    /// Default: null
+    pub wrong_indent_background: Option<ThemeColor>,
+}
+
+/// Opacity of the indent backgrounds. 0 means transparent, 1 means opaque.
+///
+/// Valid range: 0.0 to 1.0
+/// Default: 0.1
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    PartialOrd,
+    derive_more::FromStr,
+)]
+#[serde(transparent)]
+pub struct IndentBackgroundOpacity(
+    #[serde(serialize_with = "serialize_f32_with_two_decimal_places")] pub f32,
+);
+
+impl Display for IndentBackgroundOpacity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:.2}", self.0)
+    }
+}
+
+impl From<f32> for IndentBackgroundOpacity {
+    fn from(opacity: f32) -> Self {
+        Self(opacity)
+    }
 }
 
 /// The task settings for a particular language.

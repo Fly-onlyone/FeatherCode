@@ -1510,7 +1510,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
-    fn highlighting_section() -> [SettingsPageItem; 6] {
+    fn highlighting_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Highlighting"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -1552,6 +1552,22 @@ fn appearance_page() -> SettingsPage {
                     pick: |settings_content| settings_content.editor.selection_highlight.as_ref(),
                     write: |settings_content, value, _| {
                         settings_content.editor.selection_highlight = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Bracket Scope Highlight",
+                description: "Ctrl+right-click tints the innermost bracket pair around the click, Alt+right-click fades everything outside it. Esc ends the highlight.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bracket_scope_highlight"),
+                    pick: |settings_content| {
+                        settings_content.editor.bracket_scope_highlight.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.editor.bracket_scope_highlight = value;
                     },
                 }),
                 metadata: None,
@@ -10131,7 +10147,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn indent_guides_section() -> [SettingsPageItem; 6] {
+    fn indent_guides_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Indent Guides"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -10251,6 +10267,98 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                         })
                     },
                 }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Background Opacity",
+                description: "The opacity of the indent backgrounds (0.0 - 1.0). The active block is drawn at twice this opacity.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("languages.$(language).indent_guides.background_opacity"),
+                    pick: |settings_content| {
+                        language_settings_field(settings_content, |language| {
+                            language
+                                .indent_guides
+                                .as_ref()
+                                .and_then(|indent_guides| indent_guides.background_opacity.as_ref())
+                        })
+                    },
+                    write: |settings_content, value, _| {
+                        language_settings_field_mut(settings_content, value, |language, value| {
+                            language
+                                .indent_guides
+                                .get_or_insert_default()
+                                .background_opacity = value;
+                        })
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Background Colors",
+                description: "The colors of the indent backgrounds by level. An empty list uses the first six accents of the theme.",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("languages.$(language).indent_guides.background_colors"),
+                        pick: |settings_content| {
+                            language_settings_field(settings_content, |language| {
+                                language.indent_guides.as_ref().and_then(|indent_guides| {
+                                    indent_guides.background_colors.as_ref()
+                                })
+                            })
+                        },
+                        write: |settings_content, value, _| {
+                            language_settings_field_mut(
+                                settings_content,
+                                value,
+                                |language, value| {
+                                    language
+                                        .indent_guides
+                                        .get_or_insert_default()
+                                        .background_colors = value;
+                                },
+                            )
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Wrong Indent Background",
+                description: "The background of a row whose indentation is not a multiple of the tab size or mixes tabs and spaces. Without a color it is the error color of the theme.",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some(
+                            "languages.$(language).indent_guides.wrong_indent_background",
+                        ),
+                        pick: |settings_content| {
+                            language_settings_field(settings_content, |language| {
+                                language.indent_guides.as_ref().and_then(|indent_guides| {
+                                    indent_guides.wrong_indent_background.as_ref()
+                                })
+                            })
+                        },
+                        write: |settings_content, value, _| {
+                            language_settings_field_mut(
+                                settings_content,
+                                value,
+                                |language, value| {
+                                    language
+                                        .indent_guides
+                                        .get_or_insert_default()
+                                        .wrong_indent_background = value;
+                                },
+                            )
+                        },
+                    }
+                    .unimplemented(),
+                ),
                 metadata: None,
                 files: USER | PROJECT,
             }),
@@ -11021,7 +11129,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn miscellaneous_section() -> [SettingsPageItem; 8] {
+    fn miscellaneous_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Miscellaneous"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -11037,6 +11145,26 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                 }),
                 metadata: None,
                 files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Colorize Brackets",
+                description: "Give each bracket pair the color of its nesting depth. The colors are the accents of the theme.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("languages.$(language).colorize_brackets"),
+                    pick: |settings_content| {
+                        language_settings_field(settings_content, |language| {
+                            language.colorize_brackets.as_ref()
+                        })
+                    },
+                    write: |settings_content, value, _| {
+                        language_settings_field_mut(settings_content, value, |language, value| {
+                            language.colorize_brackets = value;
+                        })
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Word Diff Enabled",

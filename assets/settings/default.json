@@ -400,7 +400,11 @@
   //
   // The colors that are used for different indentation levels are defined in the theme (theme key: `accents`).
   // They can be customized by using theme overrides.
-  "colorize_brackets": false,
+  "colorize_brackets": true,
+  // Whether Ctrl+right-click tints the innermost bracket pair around the click
+  // and Alt+right-click fades everything outside it. Esc ends the highlight.
+  // When this is off, both clicks open the context menu.
+  "bracket_scope_highlight": true,
   // When to show the scrollbar in the completion menu.
   // This setting can take four values:
   //
@@ -802,7 +806,19 @@
     //
     // 1. "disabled"
     // 2. "indent_aware"
-    "background_coloring": "disabled",
+    "background_coloring": "indent_aware",
+    // The opacity of the indent backgrounds, between 0 and 1. The active block is drawn
+    // at twice this opacity.
+    "background_opacity": 0.1,
+    // The colors of the indent backgrounds, one for each level and then from the start
+    // again, for example ["#ff000080", "#00ff00"]. An empty list uses the first six
+    // accents of the theme.
+    "background_colors": [],
+    // The background of a row whose indentation is not a multiple of the tab size or
+    // mixes tabs and spaces, drawn at `background_opacity`. Blank rows, comments and
+    // strings are never marked. null uses the error color of the theme, and a
+    // transparent color such as "#00000000" turns the mark off.
+    "wrong_indent_background": null,
   },
   // Whether the editor will scroll beyond the last line.
   "scroll_beyond_last_line": "one_page",
@@ -2646,6 +2662,10 @@
     },
     "Markdown": {
       "use_on_type_format": false,
+      // The indentation of a nested list follows the text above it, not the tab size.
+      "indent_guides": {
+        "wrong_indent_background": "#00000000",
+      },
       "remove_trailing_whitespace_on_save": false,
       "allow_rewrap": "anywhere",
       "soft_wrap": "editor_width",

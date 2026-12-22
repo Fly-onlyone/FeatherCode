@@ -34193,7 +34193,14 @@ async fn setup_indent_guides_editor(
     text: &str,
     cx: &mut TestAppContext,
 ) -> (BufferId, EditorTestContext) {
-    init_test(cx, |_| {});
+    // Feather: indent backgrounds are on by default here; these tests expect them off.
+    init_test(cx, |settings| {
+        settings
+            .defaults
+            .indent_guides
+            .get_or_insert_default()
+            .background_coloring = Some(IndentGuideBackgroundColoring::Disabled);
+    });
 
     let mut cx = EditorTestContext::new(cx).await;
 
@@ -34266,6 +34273,9 @@ fn indent_guide(buffer_id: BufferId, start_row: u32, end_row: u32, depth: u32) -
             active_line_width: 1,
             coloring: IndentGuideColoring::default(),
             background_coloring: IndentGuideBackgroundColoring::default(),
+            background_opacity: 0.1,
+            background_colors: Vec::new().into(),
+            wrong_indent_background: None,
         },
     }
 }
