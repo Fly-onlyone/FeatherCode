@@ -512,6 +512,43 @@ async fn test_realfs_atomic_write_non_existing_file(executor: BackgroundExecutor
 
 #[gpui::test]
 #[cfg(target_os = "windows")]
+async fn test_realfs_atomic_write_waits_for_a_program_that_holds_the_file(
+    executor: BackgroundExecutor,
+) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("file.txt");
+    std::fs::write(&path, "Hello").unwrap();
+    let hold = |path: &Path| {
+        // Others may read the file and not delete it, as while a scanner looks at it.
+        const FILE_SHARE_READ: u32 = 1;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    };
+
+    let held = hold(&path);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(held);
+    });
+    gpui::block_on(fs.atomic_write(path.clone(), "World".into())).unwrap();
+    release.join().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "World");
+
+    let held = hold(&path);
+    gpui::block_on(fs.atomic_write(path.clone(), "Never".into())).unwrap_err();
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "World");
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 1);
+}
+
+#[gpui::test]
+#[cfg(target_os = "windows")]
 async fn test_realfs_canonicalize(executor: BackgroundExecutor) {
     use util::paths::SanitizedPath;
 

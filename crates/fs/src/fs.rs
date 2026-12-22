@@ -3997,23 +3997,61 @@ async fn file_id(path: impl AsRef<Path>) -> Result<u64> {
     .await
 }
 
+/// Feather: a virus scanner or the search index can hold a file for a moment after it was written, and
+/// Windows refuses to replace it then. The user would see an error and could lose the content.
 #[cfg(target_os = "windows")]
-fn atomic_replace<P: AsRef<Path>>(
-    replaced_file: P,
-    replacement_file: P,
-) -> windows::core::Result<()> {
+fn atomic_replace(replaced_file: &Path, replacement_file: &Path) -> windows::core::Result<()> {
+    use windows::{
+        Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED,
+        },
+        core::HRESULT,
+    };
+
+    const ATTEMPTS: u32 = 10;
+    const FIRST_DELAY: Duration = Duration::from_millis(20);
+
+    let mut attempt = 1;
+    loop {
+        // An empty file in its place, for `ReplaceFileW`, would stay when the replacement fails.
+        // `ReplaceFileW` can also fail after it has removed the old file.
+        let result = if replaced_file.exists() {
+            replace_file(replaced_file, replacement_file)
+        } else {
+            std::fs::rename(replacement_file, replaced_file).map_err(windows::core::Error::from)
+        };
+        let Err(error) = result else {
+            return Ok(());
+        };
+        let is_held = [
+            ERROR_ACCESS_DENIED,
+            ERROR_SHARING_VIOLATION,
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+            ERROR_UNABLE_TO_REMOVE_REPLACED,
+        ]
+        .iter()
+        .any(|held| error.code() == HRESULT::from_win32(held.0));
+        if !is_held || attempt == ATTEMPTS {
+            return Err(error);
+        }
+        std::thread::sleep(FIRST_DELAY * attempt);
+        attempt += 1;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file(replaced_file: &Path, replacement_file: &Path) -> windows::core::Result<()> {
     use windows::{
         Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW},
         core::HSTRING,
     };
 
-    // If the file does not exist, create it.
-    let _ = std::fs::File::create_new(replaced_file.as_ref());
-
     unsafe {
         ReplaceFileW(
-            &HSTRING::from(replaced_file.as_ref().to_string_lossy().into_owned()),
-            &HSTRING::from(replacement_file.as_ref().to_string_lossy().into_owned()),
+            &HSTRING::from(replaced_file),
+            &HSTRING::from(replacement_file),
             None,
             REPLACE_FILE_FLAGS::default(),
             None,
