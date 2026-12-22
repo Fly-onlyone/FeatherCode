@@ -7,14 +7,13 @@ use crate::{
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use feather_idea::{
-    ElementPath, IdeaDocument, NewElement,
+    ElementPath, IdeaDocument, NEW_FOLDER_GITIGNORE, NewElement,
     document::{element_children, find_component},
     paths::PathMacros,
     roxmltree::Node,
 };
 use fs::{Fs, RemoveOptions};
 use futures::StreamExt as _;
-use project::feather_file::GITIGNORE;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -320,8 +319,11 @@ impl Shelf {
         if self.folder.starts_with(&idea_folder) && !fs.is_dir(&idea_folder).await {
             fs.create_dir(&idea_folder).await?;
             // Otherwise Git would show the shelf as new files.
-            fs.write(&idea_folder.join(".gitignore"), GITIGNORE.as_bytes())
-                .await?;
+            fs.write(
+                &idea_folder.join(".gitignore"),
+                NEW_FOLDER_GITIGNORE.as_bytes(),
+            )
+            .await?;
         }
         let (name, folder) = self.free_name(fs, description).await?;
         fs.create_dir(&folder)

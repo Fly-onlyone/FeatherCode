@@ -2,10 +2,10 @@
 //! They rewrite it all the time, so nothing here is remembered: each change starts from the file as
 //! it is on disk. The files with run configurations are changed in the same way.
 
-use crate::{feather_file::GITIGNORE, idea::IDEA_FOLDER};
+use crate::idea::IDEA_FOLDER;
 use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashMap;
-use feather_idea::IdeaDocument;
+use feather_idea::{IdeaDocument, NEW_FOLDER_GITIGNORE};
 use fs::Fs;
 use parking_lot::Mutex;
 use std::{
@@ -130,9 +130,12 @@ async fn create_folder(fs: &dyn Fs, project_root: &Path, file: &str) -> Result<(
         .await
         .with_context(|| format!("Failed to create the folder {folder}"))?;
     if is_new {
-        fs.atomic_write(idea_folder.join(".gitignore"), GITIGNORE.to_string())
-            .await
-            .context("Failed to create .idea/.gitignore")?;
+        fs.atomic_write(
+            idea_folder.join(".gitignore"),
+            NEW_FOLDER_GITIGNORE.to_string(),
+        )
+        .await
+        .context("Failed to create .idea/.gitignore")?;
     }
     Ok(())
 }

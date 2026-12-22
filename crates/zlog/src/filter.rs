@@ -44,6 +44,8 @@ const DEFAULT_FILTERS: &[(&str, log::LevelFilter)] = &[
     ("usvg::parser", log::LevelFilter::Error),
     ("simplecss::selector", log::LevelFilter::Error),
     ("pet", log::LevelFilter::Warn),
+    // Feather: below this level the driver logs each statement with its values.
+    ("tokio_postgres", log::LevelFilter::Info),
 ];
 
 pub fn init_env_filter(filter: env_config::EnvFilter) {

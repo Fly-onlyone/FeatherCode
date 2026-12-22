@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use collections::HashSet;
 pub use feather_idea::feather::FeatherComponent;
-use feather_idea::{IdeaDocument, feather};
+use feather_idea::{IdeaDocument, NEW_FOLDER_GITIGNORE, feather};
 use fs::RemoveOptions;
 use futures::StreamExt as _;
 use gpui::{AsyncApp, Entity};
@@ -19,18 +19,6 @@ use util::rel_path::RelPath;
 use worktree::Worktree;
 
 const GITIGNORE_FILE: &str = ".gitignore";
-/// What a JetBrains IDE writes into a new `.idea` folder.
-pub const GITIGNORE: &str = "# Default ignored files
-/shelf/
-/workspace.xml
-# Editor-based HTTP Client requests
-/httpRequests/
-# Ignored default folder with query files
-/queries/
-# Datasource local storage ignored files
-/dataSources/
-/dataSources.local.xml
-";
 
 pub fn path() -> Arc<RelPath> {
     feather_file_path()
@@ -250,7 +238,12 @@ impl FeatherFile {
         }
         self.worktree
             .update(cx, |worktree, cx| {
-                worktree.create_entry(gitignore, false, Some(GITIGNORE.as_bytes().to_vec()), cx)
+                worktree.create_entry(
+                    gitignore,
+                    false,
+                    Some(NEW_FOLDER_GITIGNORE.as_bytes().to_vec()),
+                    cx,
+                )
             })
             .await
             .context("Failed to create the .idea folder")?;
@@ -276,7 +269,7 @@ pub async fn remove_created_gitignore(
             return Ok(());
         }
     }
-    if fs.is_file(&gitignore).await && fs.load(&gitignore).await? == GITIGNORE {
+    if fs.is_file(&gitignore).await && fs.load(&gitignore).await? == NEW_FOLDER_GITIGNORE {
         let options = RemoveOptions {
             recursive: false,
             ignore_if_not_exists: true,
