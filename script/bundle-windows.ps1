@@ -201,6 +201,70 @@ function CollectFiles {
     }
 }
 
+# Feather: the preinstalled language support goes beside the program, so that a first start without a
+# network has it. It comes from the release that feather_extensions.yml publishes.
+function DownloadLanguageExtensions {
+    $repository = "https://github.com/Fly-onlyone/FeatherCode"
+    $assets = "$repository/releases/download/extensions-v1/"
+    $folder = "$innoDir\extensions"
+    New-Item -Path $folder -ItemType Directory -Force | Out-Null
+    $ProgressPreference = 'SilentlyContinue'
+
+    function Save-File([string]$Url, [string]$Path) {
+        Invoke-WebRequest -Uri $Url -OutFile $Path -MaximumRetryCount 3 -RetryIntervalSec 5
+    }
+
+    function Test-Missing([string]$Url) {
+        $response = Invoke-WebRequest -Uri $Url -Method Head -SkipHttpErrorCheck
+        return [int]$response.StatusCode -eq 404
+    }
+
+    $indexPath = "$folder\index.json"
+    try {
+        Save-File "${assets}index.json" $indexPath
+    }
+    catch {
+        # Only a release that does not exist yet may be passed over.
+        if (-not (Test-Missing "$repository/releases/tag/extensions-v1")) {
+            throw
+        }
+        Remove-Item -Path $folder -Recurse -Force
+        $message = "There is no extensions-v1 release yet: this installer holds no language support."
+        Write-Warning $message
+        if ($env:GITHUB_ACTIONS) {
+            Write-Host "::warning::$message"
+        }
+        return
+    }
+
+    $index = Get-Content -Raw $indexPath | ConvertFrom-Json
+    if ($index.format -ne 1) {
+        throw "Unknown format of the extension index: $($index.format)"
+    }
+    $preinstalled = @($index.extensions | Where-Object { $_.preinstalled })
+    if ($preinstalled.Count -eq 0) {
+        throw "The extension index lists no preinstalled extension."
+    }
+    foreach ($extension in $preinstalled) {
+        $url = [string]$extension.archive.url
+        $name = $url.Substring($url.LastIndexOf('/') + 1)
+        if ($url -cne "$assets$name" -or $name -notmatch '^[A-Za-z0-9_][A-Za-z0-9._+-]*$') {
+            throw "$($extension.id): the archive is not an asset of the release: $url"
+        }
+        $path = "$folder\$name"
+        Save-File $url $path
+        $size = (Get-Item $path).Length
+        if ($size -ne $extension.archive.size) {
+            throw "$($extension.id): $name has $size bytes, the index says $($extension.archive.size)"
+        }
+        $digest = (Get-FileHash -Path $path -Algorithm SHA256).Hash
+        if ($digest -ne $extension.archive.sha256) {
+            throw "$($extension.id): $name does not match the SHA-256 of the index"
+        }
+    }
+    Write-Host "Bundled $($preinstalled.Count) language extensions"
+}
+
 function Get-AppIdentifier {
     # The installer mutex must equal release_channel::app_identifier(), which windows_only_instance.rs
     # turns into "<identifier>-Instance-Mutex". Read it from the source so the two cannot drift.
@@ -327,6 +391,7 @@ SignZedAndItsFriends
 ZipZedAndItsFriendsDebug
 DownloadConpty
 CollectFiles
+DownloadLanguageExtensions
 BuildInstaller
 
 if ($buildSuccess) {
