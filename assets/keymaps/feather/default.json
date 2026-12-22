@@ -1,0 +1,48 @@
+// Feather: the keys inside Feather's own popups. Unlike the chords that open them, these are loaded
+// for every base keymap, so that a popup opened from a button or the command palette can be driven.
+[
+  {
+    "context": "FeatherSearchEverywhere > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "feather_search::SelectNextTab",
+      "shift-tab": "feather_search::SelectPreviousTab",
+    },
+  },
+  {
+    "context": "FeatherRecentFiles > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "left": "feather_search::SelectLeftColumn",
+      "right": "feather_search::SelectRightColumn",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+    },
+  },
+  {
+    // Ctrl is still held while the Switcher is open, so each key is bound with it as well.
+    "context": "FeatherSwitcher",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious",
+      // The default keymap's own tab switcher has these chords and would replace this popup.
+      "ctrl-tab": "menu::SelectNext",
+      "ctrl-shift-tab": "menu::SelectPrevious",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "ctrl-up": "menu::SelectPrevious",
+      "ctrl-down": "menu::SelectNext",
+      "left": "feather_search::SelectLeftColumn",
+      "right": "feather_search::SelectRightColumn",
+      "ctrl-left": "feather_search::SelectLeftColumn",
+      "ctrl-right": "feather_search::SelectRightColumn",
+      "enter": "menu::Confirm",
+      "ctrl-enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "ctrl-escape": "menu::Cancel",
+    },
+  },
+]

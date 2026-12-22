@@ -31,6 +31,8 @@
     "bindings": {
       "f11": "editor::ToggleBookmark",
       "ctrl-f11": "editor::ToggleBookmarkWithLabel",
+      // The JetBrains keymap binds it here too, which would win over the `Workspace` binding.
+      "ctrl-e": "feather_search::ToggleRecentFiles",
     },
   },
   {
@@ -48,6 +50,11 @@
       "alt-3": "pane::DeploySearch",
       "alt-4": "task::Spawn",
       "alt-9": "git_graph::Open",
+      "shift shift": "feather_search::ToggleSearchEverywhere",
+      "ctrl-e": "feather_search::ToggleRecentFiles",
+      "ctrl-tab": "feather_search::ToggleSwitcher",
+      "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",
+      "ctrl-shift-f": "text_finder::Toggle",
     },
   },
   {
@@ -59,6 +66,24 @@
       "alt-3": "pane::DeploySearch",
       "alt-4": "task::Spawn",
       "alt-9": "git_graph::Open",
+      // The default keymap opens the project search tab from a pane.
+      "ctrl-shift-f": "text_finder::Toggle",
+    },
+  },
+  {
+    "context": "ProjectSearchBar",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-f": "text_finder::Toggle",
+    },
+  },
+  {
+    // The default keymap gives these chords to the agent thread switcher here.
+    "context": "AgentPanel || ThreadsSidebar",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-tab": "feather_search::ToggleSwitcher",
+      "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",
     },
   },
 ]

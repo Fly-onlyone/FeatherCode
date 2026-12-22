@@ -2388,6 +2388,17 @@ pub fn load_default_keymap(cx: &mut App) {
         ));
     }
 
+    // Feather: the keys inside Feather's popups, which no base keymap knows.
+    if let Some(key_bindings) = KeymapFile::load_asset(
+        "keymaps/feather/default.json",
+        Some(KeybindSource::Default),
+        cx,
+    )
+    .log_err()
+    {
+        cx.bind_keys(key_bindings);
+    }
+
     // Feather: the IntelliJ shortcuts missing from the upstream JetBrains keymap live in their own
     // file, which has to load after that keymap to win over it. Its chords are the Windows and
     // Linux ones, so macOS, whose JetBrains keymap is a different file, does not load it.
@@ -6363,6 +6374,7 @@ mod tests {
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
+                "feather_search",
                 "feedback",
                 "file_finder",
                 "git",

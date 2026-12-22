@@ -6296,9 +6296,24 @@ dependencies = [
 name = "feather_search"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "command_palette",
+ "command_palette_hooks",
+ "editor",
+ "file_icons",
+ "futures 0.3.34",
+ "fuzzy_nucleo",
  "gpui",
+ "language",
+ "menu",
+ "picker",
+ "project",
+ "serde_json",
+ "settings",
  "ui",
+ "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
