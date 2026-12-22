@@ -277,9 +277,7 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
     let auto_updater = cx.new(|cx| {
         let updater = AutoUpdater::new(version, client, cx);
 
-        let poll_for_updates = ReleaseChannel::try_global(cx)
-            .map(|channel| channel.poll_for_updates())
-            .unwrap_or(false);
+        let poll_for_updates = updates_itself(cx);
 
         if option_env!("ZED_UPDATE_EXPLANATION").is_none()
             && env::var("ZED_UPDATE_EXPLANATION").is_err()
@@ -306,6 +304,14 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
     cx.set_global(GlobalAutoUpdate(Some(auto_updater)));
 }
 
+// Feather: every build is on the stable channel, also one started from the source folder. Its
+// update would run the installer of the newest release on the developer's computer, so a debug
+// build never updates. The tests of the updater are debug builds too.
+fn updates_itself(cx: &App) -> bool {
+    (cfg!(test) || !cfg!(debug_assertions))
+        && ReleaseChannel::try_global(cx).is_some_and(|channel| channel.poll_for_updates())
+}
+
 pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
     if let Some(message) = option_env!("ZED_UPDATE_EXPLANATION")
         .map(ToOwned::to_owned)
@@ -321,10 +327,7 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
         return;
     }
 
-    if !ReleaseChannel::try_global(cx)
-        .map(|channel| channel.poll_for_updates())
-        .unwrap_or(false)
-    {
+    if !updates_itself(cx) {
         return;
     }
 
