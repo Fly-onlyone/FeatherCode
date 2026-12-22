@@ -297,3 +297,5 @@ mod tests {
         assert!(result.is_err());
     }
 }
+
+fn   badly_formatted( ) { }
