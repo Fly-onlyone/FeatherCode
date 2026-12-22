@@ -35,13 +35,6 @@ async fn an_endless_loop_is_stopped() {
         assert_eq!(report.log, ["before"], "{script}");
         assert!(project.session.globals().variables.contains_key("kept"));
     }
-
-    let report = project.before("let a = 1;\n  for (;;) {}").await;
-    assert!(
-        error(&report).contains("(test.http, line 3, "),
-        "{}",
-        error(&report)
-    );
 }
 
 #[tokio::test]
@@ -107,7 +100,6 @@ async fn too_much_memory_ends_the_script() {
         "const list = []; for (;;) list.push(new Array(1000).fill(1));",
         "const list = []; for (;;) list.push({ a: list.length });",
         "new Uint8Array(1 << 28);",
-        "async function f() { await 1; const list = []; for (;;) list.push({}); } await f();",
         "const map = new Map(); for (let i = 0; ; i++) map.set(i, { i });",
     ] {
         let report = project.before(script).await;

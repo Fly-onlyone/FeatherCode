@@ -34,8 +34,14 @@ impl ModuleResolver {
     fn find(&mut self, base: &str, name: &str) -> Result<String, String> {
         let path = {
             let sources = self.host.sources.borrow();
-            let importer = sources
-                .path(base)
+            // A script runs together with the common scripts of the request file, and an import
+            // belongs to the file it is written in.
+            let written_in = sources
+                .find_import(base, name)
+                .map(|location| location.place.path);
+            let importer = written_in
+                .as_deref()
+                .or_else(|| sources.path(base))
                 .ok_or_else(|| format!("\"{name}\" can't be imported here."))?;
             find_file(importer, &self.host.run.project_root, name)?
         };

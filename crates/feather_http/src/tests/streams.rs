@@ -93,6 +93,7 @@ impl SocketServer {
     }
 
     /// Answers with the subprotocol, unless it is empty.
+    #[expect(clippy::result_large_err, reason = "tungstenite wants this type")]
     async fn start_with(
         tls: Option<rustls::ServerConfig>,
         protocol: &'static str,
