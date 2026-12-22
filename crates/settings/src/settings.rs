@@ -48,6 +48,8 @@ pub use settings_store::{
     LocalSettingsKind, LocalSettingsPath, MigrationStatus, Settings, SettingsFile,
     SettingsJsonSchemaParams, SettingsLocation, SettingsParseResult, SettingsStore,
 };
+// Feather: the settings dialog records the writes it may have to undo.
+pub use settings_store::SettingsFileWriteObserver;
 
 pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 

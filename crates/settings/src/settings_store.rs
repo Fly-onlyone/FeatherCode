@@ -142,6 +142,13 @@ pub struct SettingsLocation<'a> {
     pub path: &'a RelPath,
 }
 
+/// Feather: told of each write of the user settings file made through the store, with
+/// the text it replaced (`None` when there was no file) and the new text. The settings
+/// dialog needs both to undo its writes.
+pub struct SettingsFileWriteObserver(pub Rc<dyn Fn(Option<&str>, &str, &mut App)>);
+
+impl Global for SettingsFileWriteObserver {}
+
 pub struct SettingsStore {
     setting_values: TypeIdHashMap<Box<dyn AnySettingValue>>,
     default_settings: Rc<SettingsContent>,
@@ -570,10 +577,13 @@ impl SettingsStore {
                 async move {
                     let res = async move {
                         let old_text = Self::load_settings(&fs).await?;
+                        // Feather: for the write observer.
+                        let previous_text = old_text.clone();
                         let new_text = update(old_text, cx.clone())?;
 
                         let settings_path = paths::settings_file().as_path();
-                        if fs.is_file(settings_path).await {
+                        let existed = fs.is_file(settings_path).await;
+                        if existed {
                             let resolved_path =
                                 fs.canonicalize(settings_path).await.with_context(|| {
                                     format!(
@@ -596,6 +606,15 @@ impl SettingsStore {
                         }
 
                         cx.update_global(|store: &mut SettingsStore, cx| {
+                            // Feather: told before the store changes, so that whoever
+                            // observes the store sees an up to date record.
+                            if !server_settings
+                                && let Some(observer) = cx.try_global::<SettingsFileWriteObserver>()
+                            {
+                                let observer = observer.0.clone();
+                                observer(existed.then_some(previous_text.as_str()), &new_text, cx);
+                            }
+
                             if server_settings {
                                 store.set_server_settings(&new_text, cx)
                             } else {
@@ -618,6 +637,18 @@ impl SettingsStore {
             .map_err(|err| anyhow::format_err!("Failed to update settings file: {}", err))
             .log_with_level(log::Level::Warn);
         return rx;
+    }
+
+    /// Feather: runs `job` after the settings file writes that are already queued, so
+    /// that no pending write can overtake it.
+    pub fn run_in_settings_file_queue(
+        &self,
+        job: impl 'static + FnOnce(AsyncApp) -> LocalBoxFuture<'static, Result<()>>,
+    ) {
+        self.setting_file_updates_tx
+            .unbounded_send(Box::new(job))
+            .map_err(|error| anyhow::format_err!("Failed to queue a settings file job: {error}"))
+            .log_err();
     }
 
     pub fn update_settings_file(

@@ -1,12 +1,14 @@
 mod components;
 mod page_data;
 pub mod pages;
+// Feather: the category tree and OK / Cancel / Apply.
+mod settings_dialog;
 
 use agent_skills::SkillIndex;
 use anyhow::{Context as _, Result};
 use cloud_api_types::OrganizationConfiguration;
 use editor::{Editor, EditorEvent};
-use futures::{StreamExt, channel::mpsc};
+use futures::{FutureExt as _, StreamExt, channel::mpsc, future::LocalBoxFuture};
 use fuzzy::StringMatchCandidate;
 use gpui::{
     Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
@@ -1066,6 +1068,8 @@ pub struct SettingsWindow {
     /// mouse, where `focus_visible` styling would otherwise be suppressed).
     pub(crate) external_agent_add_focus_handle: FocusHandle,
     skill_creator_page: Option<(Entity<pages::SkillCreatorPage>, Subscription)>,
+    // Feather: state of the category tree and of the dialog buttons.
+    dialog: settings_dialog::DialogState,
 }
 
 struct SearchDocument {
@@ -2110,7 +2114,11 @@ impl SettingsWindow {
             custom_agent_form: None,
             external_agent_add_focus_handle: cx.focus_handle(),
             skill_creator_page: None,
+            dialog: Default::default(),
         };
+
+        // Feather: Cancel needs to know what the writes of this window replaced.
+        this.dialog.observe_user_writes(window, cx);
 
         this.fetch_files(window, cx);
         this.build_ui(window, cx);
@@ -2251,6 +2259,8 @@ impl SettingsWindow {
         let entries = &self.navbar_entries;
         let search_matches = &self.filter_table;
         let has_query = self.has_query;
+        let pages = &self.pages;
+        let dialog = &self.dialog;
         std::iter::from_fn(move || {
             while index < entries.len() {
                 let entry = &entries[index];
@@ -2260,7 +2270,12 @@ impl SettingsWindow {
                     search_matches[entry.page_index].iter().any(|b| *b)
                         || search_matches[entry.page_index].is_empty()
                 };
-                if included_in_search {
+                // Feather: a collapsed category hides its pages, except during a search.
+                let collapsed = !has_query
+                    && pages
+                        .get(entry.page_index)
+                        .is_some_and(|page| dialog.hides_page(page.title));
+                if included_in_search && !collapsed {
                     break;
                 }
                 index += 1;
@@ -2615,7 +2630,8 @@ impl SettingsWindow {
 
     fn build_ui(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         if self.pages.is_empty() {
-            self.pages = page_data::settings_data(cx);
+            // Feather: pages follow the category tree.
+            self.pages = settings_dialog::arrange_pages(page_data::settings_data(cx));
             self.build_navbar(cx);
             self.setup_navbar_focus_subscriptions(window, cx);
             self.build_content_handles(window, cx);
@@ -2733,6 +2749,13 @@ impl SettingsWindow {
         // link" checkmark shown on a Skills page row.
         self.last_copied_skill_directory_path = None;
 
+        // Feather: a link or a search can lead into a collapsed category.
+        if let Some(entry) = self.navbar_entries.get(navbar_entry)
+            && let Some(page) = self.pages.get(entry.page_index)
+        {
+            self.dialog.reveal_page(page.title);
+        }
+
         if !self.is_nav_entry_visible(navbar_entry) {
             self.open_first_nav_page();
         }
@@ -2774,8 +2797,10 @@ impl SettingsWindow {
             .map(|(logical_index, index, _)| (logical_index, index));
         if let Some((logical_index, navbar_entry_index)) = best_match.or(first_entry) {
             self.open_navbar_entry_page(navbar_entry_index);
+            // Feather: category headings are rows too.
+            let row = self.nav_row_of(navbar_entry_index).unwrap_or(logical_index);
             self.navbar_scroll_handle
-                .scroll_to_item(logical_index + 1, gpui::ScrollStrategy::Top);
+                .scroll_to_item(row + 1, gpui::ScrollStrategy::Top);
         }
     }
 
@@ -3137,7 +3162,8 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement {
-        let visible_count = self.visible_navbar_entries().count();
+        // Feather: category headings are rows too.
+        let visible_count = self.nav_rows().len();
 
         let focus_keybind_label = if self
             .navbar_focus_handle
@@ -3302,13 +3328,26 @@ impl SettingsWindow {
                             "settings-ui-nav-bar",
                             visible_count + 1,
                             cx.processor(move |this, range: Range<usize>, _, cx| {
-                                this.visible_navbar_entries()
+                                // Feather: rows are category headings and entries.
+                                this.nav_rows()
+                                    .into_iter()
                                     .skip(range.start.saturating_sub(1))
                                     .take(range.len())
-                                    .map(|(entry_index, entry)| {
-                                        TreeViewItem::new(
+                                    .map(|row| {
+                                        let entry_index = match row {
+                                            settings_dialog::NavRow::Category(index) => {
+                                                return this.render_category_row(index, cx);
+                                            }
+                                            settings_dialog::NavRow::Entry(index) => index,
+                                        };
+                                        let entry = &this.navbar_entries[entry_index];
+                                        let item = TreeViewItem::new(
                                             ("settings-ui-navbar-entry", entry_index),
-                                            entry.title,
+                                            if entry.is_root {
+                                                settings_dialog::page_label(entry.title)
+                                            } else {
+                                                entry.title
+                                            },
                                         )
                                         .track_focus(&entry.focus_handle)
                                         .root_item(entry.is_root)
@@ -3355,7 +3394,8 @@ impl SettingsWindow {
                                                     cx,
                                                 );
                                             })
-                                        })
+                                        });
+                                        this.indent_nav_row(entry.page_index, item)
                                     })
                                     .collect()
                             }),
@@ -3440,13 +3480,11 @@ impl SettingsWindow {
         }
 
         if let Some(scroll_strategy) = scroll_strategy
-            && let Some(logical_entry_index) = self
-                .visible_navbar_entries()
-                .into_iter()
-                .position(|(index, _)| index == navbar_entry_index)
+            // Feather: category headings are rows too.
+            && let Some(row) = self.nav_row_of(navbar_entry_index)
         {
             self.navbar_scroll_handle
-                .scroll_to_item(logical_entry_index + 1, scroll_strategy);
+                .scroll_to_item(row + 1, scroll_strategy);
         }
 
         // Page scroll handle updates the active item index
@@ -3514,10 +3552,8 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(position) = self
-            .visible_navbar_entries()
-            .position(|(index, _)| index == nav_entry_index)
-        else {
+        // Feather: category headings are rows too.
+        let Some(position) = self.nav_row_of(nav_entry_index) else {
             return;
         };
         self.navbar_scroll_handle
@@ -4749,6 +4785,8 @@ impl Render for SettingsWindow {
                         .on_action(|_: &menu::SelectPrevious, window, cx| {
                             window.focus_prev(cx);
                         })
+                        // Feather: Escape cancels the dialog instead of closing it as it is.
+                        .on_action(cx.listener(Self::escape_dialog))
                         .flex()
                         .flex_row()
                         .flex_1()
@@ -4761,7 +4799,9 @@ impl Render for SettingsWindow {
                         })
                         .child(self.render_nav(window, cx))
                         .child(self.render_page(window, cx)),
-                ),
+                )
+                // Feather: OK, Cancel and Apply.
+                .child(self.render_dialog_footer(cx)),
             window,
             cx,
         )
@@ -4889,8 +4929,11 @@ struct ProjectSettingsUpdateEntry {
     update: Box<dyn FnOnce(&mut SettingsContent, &App)>,
 }
 
+// Feather: the dialog queues its Cancel and Apply behind the pending updates.
+type ProjectSettingsJob = Box<dyn FnOnce(AsyncApp) -> LocalBoxFuture<'static, ()>>;
+
 struct ProjectSettingsUpdateQueue {
-    tx: mpsc::UnboundedSender<ProjectSettingsUpdateEntry>,
+    tx: mpsc::UnboundedSender<ProjectSettingsJob>,
     _task: Task<()>,
 }
 
@@ -4898,20 +4941,29 @@ impl Global for ProjectSettingsUpdateQueue {}
 
 impl ProjectSettingsUpdateQueue {
     fn new(cx: &mut App) -> Self {
-        let (tx, mut rx) = mpsc::unbounded();
-        let task = cx.spawn(async move |mut cx| {
-            while let Some(entry) = rx.next().await {
-                if let Err(err) = Self::process_entry(entry, &mut cx).await {
-                    log::error!("Failed to update project settings: {err:?}");
-                }
+        let (tx, mut rx) = mpsc::unbounded::<ProjectSettingsJob>();
+        let task = cx.spawn(async move |cx| {
+            while let Some(job) = rx.next().await {
+                job(cx.clone()).await;
             }
         });
         Self { tx, _task: task }
     }
 
     fn enqueue(cx: &mut App, entry: ProjectSettingsUpdateEntry) {
+        Self::run(cx, move |mut cx| {
+            async move {
+                if let Err(err) = Self::process_entry(entry, &mut cx).await {
+                    log::error!("Failed to update project settings: {err:?}");
+                }
+            }
+            .boxed_local()
+        });
+    }
+
+    fn run(cx: &mut App, job: impl 'static + FnOnce(AsyncApp) -> LocalBoxFuture<'static, ()>) {
         cx.update_global::<Self, _>(|queue, _cx| {
-            if let Err(err) = queue.tx.unbounded_send(entry) {
+            if let Err(err) = queue.tx.unbounded_send(Box::new(job)) {
                 log::error!("Failed to enqueue project settings update: {err}");
             }
         });
@@ -4934,6 +4986,13 @@ impl ProjectSettingsUpdateQueue {
 
         let needs_creation = worktree.read_with(cx, |worktree, _| {
             worktree.entry_for_path(&rel_path).is_none()
+        })?;
+
+        // Feather: Cancel removes a directory only when this update created it.
+        let needs_directory = worktree.read_with(cx, |worktree, _| {
+            rel_path
+                .parent()
+                .is_some_and(|directory| worktree.entry_for_path(directory).is_none())
         })?;
 
         if needs_creation {
@@ -4972,11 +5031,14 @@ impl ProjectSettingsUpdateQueue {
 
             let _ = settings_window.update(cx, |this, _cx| {
                 this.project_setting_file_buffers
-                    .insert(project_path, buffer.clone());
+                    .insert(project_path.clone(), buffer.clone());
             });
 
             buffer
         };
+
+        // Feather: what Cancel restores.
+        let previous_text = buffer.read_with(cx, |buffer, _| buffer.text());
 
         buffer.update(cx, |buffer, cx| {
             let current_text = buffer.text();
@@ -4990,9 +5052,28 @@ impl ProjectSettingsUpdateQueue {
         });
 
         buffer_store
-            .update(cx, |store, cx| store.save_buffer(buffer, cx))
+            .update(cx, |store, cx| store.save_buffer(buffer.clone(), cx))
             .await
             .context("Failed to save settings file")?;
+
+        // Feather: remember the write for Cancel. A closed window needs no record.
+        if settings_window.upgrade().is_some() {
+            let new_text = buffer.read_with(cx, |buffer, _| buffer.text());
+            settings_window.update(cx, |settings_window, cx| {
+                settings_window
+                    .dialog
+                    .writes
+                    .record_project(settings_dialog::ProjectWrite {
+                        project_path,
+                        previous_text: (!needs_creation).then_some(previous_text.as_str()),
+                        new_text: &new_text,
+                        created_directory: needs_directory,
+                        project,
+                        worktree,
+                    });
+                cx.notify();
+            })?;
+        }
 
         Ok(())
     }
@@ -5543,6 +5624,7 @@ pub mod test {
                 custom_agent_form: None,
                 external_agent_add_focus_handle: cx.focus_handle(),
                 skill_creator_page: None,
+                dialog: Default::default(),
             }
         }
     }
@@ -5683,6 +5765,7 @@ pub mod test {
             custom_agent_form: None,
             external_agent_add_focus_handle: cx.focus_handle(),
             skill_creator_page: None,
+            dialog: Default::default(),
         };
 
         settings_window.build_filter_table();

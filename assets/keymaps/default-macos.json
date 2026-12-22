@@ -1621,7 +1621,8 @@
     "use_key_equivalents": true,
     "bindings": {
       "cmd-w": "workspace::CloseWindow",
-      "escape": "workspace::CloseWindow",
+      // Feather: the settings dialog takes Escape as Cancel.
+      "escape": "menu::Cancel",
       "cmd-m": "settings_editor::Minimize",
       "cmd-f": "search::FocusSearch",
       "cmd-,": "settings_editor::OpenCurrentFile",
