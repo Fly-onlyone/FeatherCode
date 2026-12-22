@@ -1718,6 +1718,9 @@ pub struct Workspace {
     toast_layer: Entity<ToastLayer>,
     titlebar_item: Option<AnyView>,
     window_tabs_item: Option<AnyView>,
+    // Feather: the tool window stripes at the two window edges, which `feather_shell` owns.
+    left_stripe: Option<AnyView>,
+    right_stripe: Option<AnyView>,
     titlebar_focus_handle: FocusHandle,
     region_focus_handles: RegionFocusHandles,
     notifications: Notifications,
@@ -2236,6 +2239,8 @@ impl Workspace {
             toast_layer,
             titlebar_item: None,
             window_tabs_item: None,
+            left_stripe: None,
+            right_stripe: None,
             titlebar_focus_handle: cx.focus_handle(),
             region_focus_handles: RegionFocusHandles::new(cx),
             notifications: Notifications::default(),
@@ -3566,6 +3571,31 @@ impl Workspace {
     pub fn set_window_tabs_item(&mut self, item: AnyView, cx: &mut Context<Self>) {
         self.window_tabs_item = Some(item);
         cx.notify();
+    }
+
+    // Feather: the slots for the tool window stripes.
+    pub fn set_left_stripe(&mut self, stripe: AnyView, cx: &mut Context<Self>) {
+        self.left_stripe = Some(stripe);
+        cx.notify();
+    }
+
+    pub fn set_right_stripe(&mut self, stripe: AnyView, cx: &mut Context<Self>) {
+        self.right_stripe = Some(stripe);
+        cx.notify();
+    }
+
+    // Feather: the stripes sit beside `#workspace` and not inside it, because that div's bounds
+    // size the docks.
+    fn beside_stripes(&self, workspace_area: impl IntoElement) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .children(self.left_stripe.clone())
+            .child(workspace_area)
+            .children(self.right_stripe.clone())
     }
 
     pub fn set_prompt_for_new_path(&mut self, prompt: PromptForNewPath) {
@@ -10749,7 +10779,9 @@ impl Render for Workspace {
                                     }
                                 })
                             }))
-                            .children(self.render_notifications(window, cx)),
+                            .children(self.render_notifications(window, cx))
+                            // Feather: put the tool window stripes left and right of this div.
+                            .map(|workspace_area| self.beside_stripes(workspace_area)),
                     )
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
@@ -22145,6 +22177,12 @@ mod tests {
     #[gpui::test]
     async fn test_panel_buttons_work_while_dock_is_zoomed(cx: &mut gpui::TestAppContext) {
         init_test(cx);
+        // Feather: the status bar has the panel buttons this test clicks only without stripes.
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.tool_window_stripes = Some(false);
+            });
+        });
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
         // Workspace actions are registered on the `MultiWorkspace` root, so a bare `Workspace`

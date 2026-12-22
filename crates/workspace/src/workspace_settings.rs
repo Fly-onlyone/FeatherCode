@@ -38,6 +38,8 @@ pub struct WorkspaceSettings {
     pub text_rendering_mode: settings::TextRenderingMode,
     pub use_display_p3: bool,
     pub resize_all_panels_in_dock: Vec<DockPosition>,
+    // Feather: panel buttons in stripes at the window edges instead of in the status bar.
+    pub tool_window_stripes: bool,
     pub close_on_file_delete: bool,
     pub close_panel_on_toggle: bool,
     pub window_title_format: String,
@@ -144,6 +146,7 @@ impl Settings for WorkspaceSettings {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
+            tool_window_stripes: workspace.tool_window_stripes.unwrap_or(true),
             close_on_file_delete: workspace.close_on_file_delete.unwrap(),
             close_panel_on_toggle: workspace.close_panel_on_toggle.unwrap(),
             window_title_format: workspace.window_title_format.clone().unwrap(),

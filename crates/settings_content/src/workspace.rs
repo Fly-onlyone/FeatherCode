@@ -125,6 +125,12 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: ["left"]
     pub resize_all_panels_in_dock: Option<Vec<DockPosition>>,
+    // Feather: JetBrains-style tool window stripes.
+    /// Whether to show the panel buttons in stripes at the left and right window edges,
+    /// instead of in the status bar.
+    ///
+    /// Default: true
+    pub tool_window_stripes: Option<bool>,
     /// Whether to automatically close files that have been deleted on disk.
     ///
     /// Default: false

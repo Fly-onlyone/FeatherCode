@@ -5153,9 +5153,26 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn layout_section() -> [SettingsPageItem; 6] {
+    fn layout_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Layout"),
+            // Feather: the tool window stripes.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Tool Window Stripes",
+                description: "Show the panel buttons in stripes at the left and right window edges, instead of in the status bar.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("tool_window_stripes"),
+                    pick: |settings_content| {
+                        settings_content.workspace.tool_window_stripes.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.tool_window_stripes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Bottom Dock Layout",
                 description: "Layout mode for the bottom dock.",

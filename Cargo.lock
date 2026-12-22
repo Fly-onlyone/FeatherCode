@@ -6305,7 +6305,14 @@ dependencies = [
 name = "feather_shell"
 version = "0.1.0"
 dependencies = [
+ "db",
+ "fs",
  "gpui",
+ "log",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
  "ui",
  "workspace",
 ]

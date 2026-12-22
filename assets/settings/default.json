@@ -890,6 +890,9 @@
   // Whether to resize all the panels in a dock when resizing the dock.
   // Can be a combination of "left", "right" and "bottom".
   "resize_all_panels_in_dock": ["left"],
+  // Feather: whether to show the panel buttons in stripes at the left and right window edges,
+  // instead of in the status bar.
+  "tool_window_stripes": true,
   "project_panel": {
     // Whether to show the project panel button in the status bar
     "button": true,

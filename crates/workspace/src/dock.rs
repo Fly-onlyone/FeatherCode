@@ -1387,6 +1387,11 @@ impl PanelButtons {
 
 impl Render for PanelButtons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Feather: the tool window stripes take over these buttons.
+        if WorkspaceSettings::get_global(cx).tool_window_stripes {
+            return h_flex();
+        }
+
         let dock = self.dock.read(cx);
         let active_index = dock.active_panel_index;
         let is_open = dock.is_open;
