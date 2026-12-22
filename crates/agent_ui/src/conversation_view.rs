@@ -5,7 +5,8 @@ use acp_thread::{
     PermissionPattern, PermissionRequest, PermissionRequestId, ProtocolErrorInfo, RetryStatus,
     SelectedPermissionOutcome, ThreadStatus, ToolCall, ToolCallContent, ToolCallStatus,
 };
-use acp_thread::{AgentConnection, Plan, PlanContent};
+// Feather: `ElicitationStoreEvent` is for the sign-in question notification.
+use acp_thread::{AgentConnection, ElicitationStoreEvent, Plan, PlanContent};
 use action_log::{ActionLog, ActionLogTelemetry, DiffStats};
 use agent::{NativeAgentServer, NoModelConfiguredError, ThreadStore};
 use agent_client_protocol::{schema::ProtocolVersion, v2::schema as acp_v2};
@@ -842,6 +843,8 @@ pub struct ConversationView {
     notification_tag: Option<NotificationTag>,
     notification_for_action: bool,
     notification_subscriptions: Vec<Subscription>,
+    // Feather: one failure reaches this view through several paths and must notify only once.
+    error_notified: bool,
     auth_task: Option<Task<()>>,
     loading_status: Option<SharedString>,
     /// When settings change, use this to see if the theme has changed (which
@@ -1193,6 +1196,8 @@ impl ConversationView {
             notification_tag: None,
             notification_for_action: false,
             notification_subscriptions: Vec::new(),
+            // Feather: see the field.
+            error_notified: false,
             auth_task: None,
             loading_status: None,
             last_theme_id: Some(cx.theme().id.clone()),
@@ -1239,15 +1244,31 @@ impl ConversationView {
 
     fn request_elicitation_subscription(
         connection: &Rc<dyn AgentConnection>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Subscription> {
         let store = connection.request_elicitations()?;
-        Some(cx.observe(&store, |this, _store, cx| {
+        // Feather: a sign-in or setup question waits for the user like a thread's question does.
+        // Only a view that is still starting or signing in notifies, so that the other
+        // conversations sharing this connection do not repeat the toast.
+        let question_notification = cx.subscribe_in(
+            &store,
+            window,
+            |this, _store, event: &ElicitationStoreEvent, window, cx| {
+                if matches!(event, ElicitationStoreEvent::ElicitationRequested(_))
+                    && !this.active_thread_renders_request_elicitations()
+                {
+                    this.notify_for_action("Waiting for input", window, cx);
+                }
+            },
+        );
+        let redraw = cx.observe(&store, |this, _store, cx| {
             if let Some(active_thread) = this.active_thread().cloned() {
                 active_thread.update(cx, |_thread, cx| cx.notify());
             }
             cx.notify();
-        }))
+        });
+        Some(Subscription::join(question_notification, redraw))
     }
 
     fn request_elicitation_connection(&self) -> Option<Rc<dyn AgentConnection>> {
@@ -1290,6 +1311,8 @@ impl ConversationView {
         self.connection_store.update(cx, |store, cx| {
             store.restart_connection(self.connection_key.clone(), self.agent.clone(), cx);
         });
+        // Feather: a retry is a new attempt, so its failure notifies again.
+        self.error_notified = false;
         self.reset(window, cx);
     }
 
@@ -1413,6 +1436,8 @@ impl ConversationView {
                 Err(err) => {
                     this.update_in(cx, |this, window, cx| {
                         this.handle_load_error(err, window, cx);
+                        // Feather: the user may have left while the agent was starting.
+                        this.notify_failure_once("Agent failed to start", window, cx);
                         cx.notify();
                     })
                     .log_err();
@@ -1420,9 +1445,10 @@ impl ConversationView {
                 }
             };
 
-            this.update_in(cx, |this, _window, cx| {
+            // Feather: the question notification needs the window.
+            this.update_in(cx, |this, window, cx| {
                 let request_elicitation_subscription =
-                    Self::request_elicitation_subscription(&connection, cx);
+                    Self::request_elicitation_subscription(&connection, window, cx);
                 if let ServerState::Loading {
                     connection: loading_connection,
                     _request_elicitation_subscription,
@@ -1574,8 +1600,9 @@ impl ConversationView {
                         }
 
                         this.root_session_id = Some(root_session_id.clone());
+                        // Feather: the question notification needs the window.
                         let request_elicitation_subscription =
-                            Self::request_elicitation_subscription(&connection, cx);
+                            Self::request_elicitation_subscription(&connection, window, cx);
                         this.set_server_state(
                             ServerState::Connected(ConnectedServerState {
                                 connection,
@@ -1599,6 +1626,8 @@ impl ConversationView {
                             window,
                             cx,
                         );
+                        // Feather: the user may have left while the session was starting.
+                        this.notify_failure_once("Agent failed to start", window, cx);
                     }
                 };
             })
@@ -1677,12 +1706,13 @@ impl ConversationView {
             }
         }
 
-        this.update(cx, |view, cx| -> Result<()> {
+        // Feather: the question notification needs the window.
+        this.update_in(cx, |view, window, cx| -> Result<()> {
             let deferred = view
                 .as_connected_mut()
                 .and_then(|s| s.deferred_start.take())
                 .context("Session startup was replaced")?;
-            let subscription = Self::request_elicitation_subscription(connection, cx);
+            let subscription = Self::request_elicitation_subscription(connection, window, cx);
             view.set_server_state(
                 ServerState::Loading {
                     _loading: deferred.loading,
@@ -1863,7 +1893,7 @@ impl ConversationView {
             });
 
         let weak = cx.weak_entity();
-        cx.new(|cx| {
+        let thread_view = cx.new(|cx| {
             ThreadView::new(
                 self.thread_id,
                 thread,
@@ -1890,7 +1920,25 @@ impl ConversationView {
                 window,
                 cx,
             )
-        })
+        });
+        // Feather: errors set straight on the thread view (a rejected prompt, a failed send)
+        // never pass `handle_thread_event`.
+        cx.subscribe_in(
+            &thread_view,
+            window,
+            |this, view, event: &AcpThreadViewEvent, window, cx| match event {
+                AcpThreadViewEvent::Interacted => this.error_notified = false,
+                AcpThreadViewEvent::Failed => {
+                    if view.read(cx).thread.read(cx).parent_session_id().is_none()
+                        && !this.agent_status_visible(window, cx)
+                    {
+                        this.notify_failure_once("Agent stopped due to an error", window, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        thread_view
     }
 
     fn handle_auth_required(
@@ -1928,8 +1976,9 @@ impl ConversationView {
                     this.focus_handle.focus(window, cx)
                 }
             } else {
+                // Feather: the question notification needs the window.
                 let request_elicitation_subscription =
-                    Self::request_elicitation_subscription(&connection, cx);
+                    Self::request_elicitation_subscription(&connection, window, cx);
                 let deferred_start = match (&this.server_state, resume_start) {
                     (ServerState::Loading { _loading, .. }, Some(signed_in)) => {
                         Some(DeferredSessionStart {
@@ -2115,6 +2164,24 @@ impl ConversationView {
                     });
                 }
                 self.dismiss_notification_if_resumed(false, cx);
+                // Feather: a new run can fail anew, and an agent can report that it waits
+                // for the user without sending a request.
+                if !is_subagent
+                    && thread.read(cx).foreground_activity() == ForegroundActivity::Running
+                {
+                    self.error_notified = false;
+                }
+                if !self.notification_for_action
+                    && thread.read(cx).uses_reported_activity()
+                    && thread.read(cx).foreground_activity() == ForegroundActivity::RequiresAction
+                    && thread
+                        .read(cx)
+                        .pending_permission_requests()
+                        .next()
+                        .is_none()
+                {
+                    self.notify_for_action("Waiting for input", window, cx);
+                }
             }
             AcpThreadEvent::SubmissionUpdated(submission_id) => {
                 if let Some(active) = self.thread_view(&session_id) {
@@ -2263,11 +2330,8 @@ impl ConversationView {
                         });
                     }
                     if !is_subagent {
-                        self.notify_with_sound(
-                            "Agent stopped at the output token limit",
-                            window,
-                            cx,
-                        );
+                        // Feather: `notify_failure` keeps the same failure from notifying twice.
+                        self.notify_failure("Agent stopped at the output token limit", window, cx);
                     }
                     return;
                 }
@@ -2281,11 +2345,8 @@ impl ConversationView {
                         });
                     }
                     if !is_subagent {
-                        self.notify_with_sound(
-                            "Agent refused to respond to this request",
-                            window,
-                            cx,
-                        );
+                        // Feather: `notify_failure` keeps the same failure from notifying twice.
+                        self.notify_failure("Agent refused to respond to this request", window, cx);
                     }
                     return;
                 }
@@ -2313,7 +2374,8 @@ impl ConversationView {
                         });
                     }
                     if !is_subagent {
-                        self.notify_with_sound("Agent stopped because of an error", window, cx);
+                        // Feather: `notify_failure` keeps the same failure from notifying twice.
+                        self.notify_failure("Agent stopped because of an error", window, cx);
                     }
                     return;
                 }
@@ -2326,7 +2388,8 @@ impl ConversationView {
                 // Skip notifying when a queued message was just auto-sent: the agent
                 // is not actually idle and a notification here would fire just before the
                 // next turn starts.
-                if !sent_queued_message {
+                // Feather: a turn that the user stopped is not news to them.
+                if !sent_queued_message && *stop_reason != Some(acp_v2::StopReason::Cancelled) {
                     let used_tools = thread.read(cx).used_tools_since_last_user_message();
                     self.notify_with_sound(
                         if used_tools {
@@ -2351,7 +2414,8 @@ impl ConversationView {
                     let model_or_agent_name = self.current_model_name(cx);
                     let notification_message =
                         format!("{} refused to respond to this request", model_or_agent_name);
-                    self.notify_with_sound(&notification_message, window, cx);
+                    // Feather: `notify_failure` keeps the same failure from notifying twice.
+                    self.notify_failure(&notification_message, window, cx);
                 }
             }
             AcpThreadEvent::Error => {
@@ -2369,10 +2433,13 @@ impl ConversationView {
                     });
                 }
                 if !is_subagent {
-                    self.notify_with_sound("Agent stopped due to an error", window, cx);
+                    // Feather: `notify_failure` keeps the same failure from notifying twice.
+                    self.notify_failure("Agent stopped due to an error", window, cx);
                 }
             }
             AcpThreadEvent::ConnectionLost => {
+                // Feather: notify before the state change, while the thread title is readable.
+                self.notify_failure_once("Agent connection lost", window, cx);
                 self.handle_load_error(
                     LoadError::Other(
                         "Agent connection lost. Reconnect to restore the conversation.".into(),
@@ -2382,6 +2449,8 @@ impl ConversationView {
                 );
             }
             AcpThreadEvent::LoadError(error) => {
+                // Feather: notify before the state change, while the thread title is readable.
+                self.notify_failure_once("Agent connection lost", window, cx);
                 thread.update(cx, |thread, cx| thread.handle_connection_lost(cx));
                 if let Some(view) = self.root_thread_view() {
                     if view
@@ -3548,11 +3617,50 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_notification = self.notification_tag.is_some();
         self.notify_with_sound(caption, window, cx);
-        if !had_notification && self.notification_tag.is_some() {
+        // Feather: this toast replaced any older one, so the toast on screen is the request.
+        if self.notification_tag.is_some() {
             self.notification_for_action = true;
         }
+    }
+
+    // Feather: records the failure so that its other paths stay silent.
+    fn notify_failure(
+        &mut self,
+        caption: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error_notified = true;
+        self.notify_with_sound(caption, window, cx);
+    }
+
+    // Feather: for the paths that can report a failure which was already announced.
+    fn notify_failure_once(
+        &mut self,
+        caption: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.error_notified {
+            self.notify_failure(caption, window, cx);
+        }
+    }
+
+    // Feather: toasts name their agent. The built-in agent's id still reads "Zed Agent",
+    // so its label is used instead.
+    fn notification_agent_name(&self, cx: &App) -> SharedString {
+        if self.connection_key.is_native() {
+            return self.connection_key.label();
+        }
+        if let Some(connected) = self.as_connected() {
+            return self.agent_display_name(connected.connection.as_ref(), cx);
+        }
+        let id = self.agent.agent_id();
+        self.agent_server_store
+            .read(cx)
+            .agent_display_name(&id)
+            .unwrap_or(id.0)
     }
 
     fn is_visible(&self, multi_workspace: &Entity<MultiWorkspace>, cx: &Context<Self>) -> bool {
@@ -3616,10 +3724,6 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.notification_tag.is_some() {
-            return;
-        }
-
         let settings = AgentSettings::get_global(cx);
 
         let should_notify = !self.agent_status_visible(window, cx);
@@ -3628,19 +3732,25 @@ impl ConversationView {
             return;
         }
 
-        let Some(root_thread) = self.root_thread_view() else {
-            return;
-        };
-        let root_thread = root_thread.read(cx).thread.read(cx);
+        // Feather: an agent that fails to start has no thread, and that failure still notifies.
+        let root_thread = self
+            .root_thread_view()
+            .map(|view| view.read(cx).thread.clone());
         let root_thread_id = self.thread_id;
-        let root_work_dirs = root_thread.work_dirs().cloned();
-        let root_title = self.title_override(cx).or_else(|| root_thread.title());
+        let root_work_dirs = root_thread
+            .as_ref()
+            .and_then(|thread| thread.read(cx).work_dirs().cloned());
+        let root_title = self
+            .title_override(cx)
+            .or_else(|| root_thread.and_then(|thread| thread.read(cx).title()));
 
         let title = root_title
             .clone()
-            .unwrap_or_else(|| self.agent.agent_id().0);
+            .unwrap_or_else(|| self.notification_agent_name(cx));
 
         if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never {
+            // Feather: a newer state replaces an undismissed toast, one per thread at a time.
+            self.dismiss_notifications(cx);
             window.request_attention();
             self.post_system_notification(
                 caption.into(),
@@ -3727,10 +3837,18 @@ impl ConversationView {
                 .next()
                 .map(|worktree| worktree.read(cx).root_name_str().to_string())
         });
-        let body = match project_name {
-            Some(project_name) => format!("{caption} · {project_name}").into(),
-            None => caption,
-        };
+        // Feather: name the agent, so that toasts from parallel agents can be told apart.
+        let agent_name = self.notification_agent_name(cx);
+        let body: SharedString = [
+            &*agent_name,
+            &*caption,
+            project_name.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into();
         super::system_notifications::show(cx, tag.clone(), title, body, move |cx| {
             if let Some(view) = view.upgrade() {
                 view.update(cx, |view, cx| {
@@ -4008,7 +4126,8 @@ fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
     if agent_name == agent::ZED_AGENT_ID.as_ref() {
         format!(
             "Message the {}, @ to include context, / for commands",
-            agent_name
+            // Feather: the id is still "Zed Agent", which is not the name users see.
+            Agent::NativeAgent.label()
         )
     } else if has_commands {
         format!(
@@ -5761,6 +5880,119 @@ pub(crate) mod tests {
         cx.run_until_parked();
 
         assert!(!cx.delivered_system_notifications().is_empty());
+        // Feather: the body starts with the agent's name.
+        assert!(
+            cx.delivered_system_notifications()[0]
+                .body
+                .starts_with("Test · ")
+        );
+    }
+
+    // Feather: the user stopped the turn, so there is nothing to announce.
+    #[gpui::test]
+    async fn test_no_notification_when_user_cancels_turn(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let connection = StubAgentConnection::new();
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("Hello", window, cx);
+        });
+        active_thread(&conversation_view, cx)
+            .update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+        cx.deactivate_window();
+
+        conversation_view.update(cx, |view, cx| view.cancel_generation(cx));
+        cx.run_until_parked();
+
+        assert!(cx.delivered_system_notifications().is_empty());
+    }
+
+    // Feather: a lost connection notifies.
+    #[gpui::test]
+    async fn test_notification_for_lost_connection(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        cx.deactivate_window();
+
+        thread.update(cx, |thread, cx| thread.handle_connection_lost(cx));
+        cx.run_until_parked();
+
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        assert!(
+            cx.delivered_system_notifications()[0]
+                .body
+                .contains("Agent connection lost")
+        );
+    }
+
+    // Feather: the connection loss that follows a turn error is the same failure.
+    #[gpui::test]
+    async fn test_lost_connection_after_turn_error_keeps_error_notification(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        let thread =
+            active_thread(&conversation_view, cx).read_with(cx, |view, _| view.thread.clone());
+        cx.deactivate_window();
+
+        thread.update(cx, |_, cx| cx.emit(AcpThreadEvent::Error));
+        cx.run_until_parked();
+        thread.update(cx, |thread, cx| thread.handle_connection_lost(cx));
+        cx.run_until_parked();
+
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        assert!(
+            cx.delivered_system_notifications()[0]
+                .body
+                .contains("Agent stopped due to an error")
+        );
+    }
+
+    // Feather: a start failure has no thread to take a title from, and still notifies.
+    #[gpui::test]
+    async fn test_notification_when_agent_fails_to_start(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (_conversation_view, cx) = setup_conversation_view(FailingAgentServer, cx).await;
+
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        assert!(
+            cx.delivered_system_notifications()[0]
+                .body
+                .contains("Agent failed to start")
+        );
+    }
+
+    // Feather: an error set on the thread view, with no thread event, notifies.
+    #[gpui::test]
+    async fn test_notification_for_error_set_on_thread_view(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(StubAgentConnection::new()), cx).await;
+        cx.deactivate_window();
+
+        active_thread(&conversation_view, cx).update(cx, |view, cx| {
+            view.handle_thread_error(anyhow!("prompt rejected"), cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        assert!(
+            cx.delivered_system_notifications()[0]
+                .body
+                .contains("Agent stopped due to an error")
+        );
     }
 
     #[gpui::test]
@@ -5792,11 +6024,13 @@ pub(crate) mod tests {
             view.show_notification("Duplicate completion", window, cx);
         });
         assert_eq!(cx.delivered_system_notifications().len(), 1);
+        // Feather: the newer state replaces the toast; there is still only one per thread.
         assert!(
-            !cx.delivered_system_notifications()[0]
+            cx.delivered_system_notifications()[0]
                 .body
                 .contains("Duplicate completion")
         );
+        assert_eq!(cx.delivered_system_notifications()[0].tag, first_tag);
 
         message_editor.update_in(cx, |editor, window, cx| {
             editor.set_text("Second", window, cx);
@@ -5861,9 +6095,8 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    async fn test_child_request_cleanup_preserves_root_completion_notification(
-        cx: &mut TestAppContext,
-    ) {
+    // Feather: a child's request is newer than the root's completion and replaces its toast.
+    async fn test_child_request_replaces_root_completion_notification(cx: &mut TestAppContext) {
         init_test(cx);
 
         let connection = StubAgentConnection::new();
@@ -5915,14 +6148,18 @@ pub(crate) mod tests {
             id
         });
         cx.run_until_parked();
-        assert_eq!(cx.delivered_system_notifications()[0].body, completion);
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        assert!(
+            cx.delivered_system_notifications()[0]
+                .body
+                .contains("Waiting for input")
+        );
 
         child.update(cx, |thread, cx| {
             thread.cancel_elicitation(&elicitation_id, cx);
         });
         cx.run_until_parked();
-        assert_eq!(cx.delivered_system_notifications().len(), 1);
-        assert_eq!(cx.delivered_system_notifications()[0].body, completion);
+        assert!(cx.delivered_system_notifications().is_empty());
     }
 
     #[gpui::test]

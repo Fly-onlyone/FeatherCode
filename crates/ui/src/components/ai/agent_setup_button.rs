@@ -68,7 +68,8 @@ impl Component for AgentSetupButton {
             "Default",
             AgentSetupButton::new("preview")
                 .icon(Icon::new(IconName::ZedAgent))
-                .name("Zed Agent")
+                // Feather: the built-in agent's user-visible name.
+                .name("Feather Agent")
                 .into_any_element(),
         )
         .into_any_element()

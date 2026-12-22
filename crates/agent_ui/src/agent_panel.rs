@@ -4527,6 +4527,8 @@ impl AgentPanel {
                         this.remove_retained_thread(&thread_id);
                         cx.emit(AgentPanelEvent::ThreadInteracted { thread_id });
                     }
+                    // Feather: the conversation view notifies about failures.
+                    AcpThreadViewEvent::Failed => {}
                 },
             )
         })
@@ -6009,7 +6011,8 @@ impl AgentPanel {
                 Some(ContextMenu::build(window, cx, |menu, _window, cx| {
                     menu.context(focus_handle.clone())
                         .item(
-                            ContextMenuEntry::new("Zed Agent")
+                            // Feather: the built-in agent's user-visible name.
+                            ContextMenuEntry::new("Feather Agent")
                                 .when(
                                     !showing_terminal && is_agent_selected(Agent::NativeAgent),
                                     |this| this.action(Box::new(NewThread)),

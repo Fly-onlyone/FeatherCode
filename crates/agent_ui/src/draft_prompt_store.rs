@@ -172,7 +172,8 @@ pub fn empty_draft_placeholder_label(
     cx: &App,
 ) -> SharedString {
     let agent_name = if agent_id.as_ref() == ZED_AGENT_ID.as_ref() {
-        SharedString::from(ZED_AGENT_ID.to_string())
+        // Feather: the id is still "Zed Agent", which is not the name users see.
+        crate::Agent::NativeAgent.label()
     } else {
         workspace
             .map(|ws| ws.read(cx).project().read(cx).agent_server_store().clone())

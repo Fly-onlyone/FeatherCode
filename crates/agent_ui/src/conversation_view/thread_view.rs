@@ -324,6 +324,8 @@ impl RenderOnce for GeneratingSpinnerElement {
 
 pub enum AcpThreadViewEvent {
     Interacted,
+    // Feather: lets the conversation view notify about errors that have no thread event.
+    Failed,
 }
 
 impl EventEmitter<AcpThreadViewEvent> for ThreadView {}
@@ -2762,6 +2764,8 @@ impl ThreadView {
         self.emit_thread_error_telemetry(&error, cx);
         self.thread_error = Some(error);
         self.thread_error_markdown = None;
+        // Feather: see `AcpThreadViewEvent::Failed`.
+        cx.emit(AcpThreadViewEvent::Failed);
         cx.notify();
     }
 
