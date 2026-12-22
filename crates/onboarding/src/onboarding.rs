@@ -175,6 +175,8 @@ pub fn init(cx: &mut App) {
     .detach();
 
     base_keymap_picker::init(cx);
+    // Feather: the import from JetBrains IDEs, offered beside the other imports.
+    feather_import::init(cx);
 
     register_serializable_item::<Onboarding>(cx);
     register_serializable_item::<WelcomePage>(cx);

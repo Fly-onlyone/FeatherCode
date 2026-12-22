@@ -6331,6 +6331,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_import"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "feather_idea",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "log",
+ "menu",
+ "notifications",
+ "paths",
+ "serde",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "feather_material"
 version = "0.1.0"
 dependencies = [
@@ -12843,6 +12866,7 @@ dependencies = [
  "component",
  "db",
  "documented",
+ "feather_import",
  "fs",
  "fuzzy",
  "gpui",
@@ -17270,6 +17294,7 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
+ "feather_import",
  "feather_sync",
  "feature_flags",
  "fs",

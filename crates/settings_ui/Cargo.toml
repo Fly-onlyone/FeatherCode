@@ -38,6 +38,7 @@ extension.workspace = true
 extension_host.workspace = true
 fs.workspace = true
 feather_sync.workspace = true
+feather_import.workspace = true
 feature_flags.workspace = true
 futures.workspace = true
 fuzzy.workspace = true

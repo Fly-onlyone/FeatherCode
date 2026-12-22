@@ -24,6 +24,7 @@ collections.workspace = true
 component.workspace = true
 db.workspace = true
 documented.workspace = true
+feather_import.workspace = true
 fs.workspace = true
 fuzzy.workspace = true
 gpui.workspace = true

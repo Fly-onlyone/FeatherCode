@@ -24,8 +24,11 @@ Feather is in early development and runs on Windows 11 only for now. It is not a
 
 Available in the current test builds:
 
-- **Every language through language servers.** Highlighting, completion, navigation, diagnostics and formatting come from the Language Server Protocol, so no language needs its own edition of the IDE.
+- **Every language through language servers.** Highlighting, completion, navigation, diagnostics and formatting come from the Language Server Protocol, so no language needs its own edition of the IDE. Support for twenty more languages, from Java and C# to Vue and Terraform, installs itself when you open a file.
 - **IntelliJ keymap by default.** The shortcuts of the default JetBrains Windows keymap work out of the box; other base keymaps stay selectable.
+- **The window layout of JetBrains IDEs.** Tool-window stripes, a main toolbar, Search Everywhere, Recent Files, Find in Files and a Settings dialog, built from Material components.
+- **`.idea` is the project format.** Modules, excluded folders, code styles, interpreters and Git roots come from the files your JetBrains IDE wrote. Feather keeps its own project settings in `.idea/feather.xml` and leaves every byte it does not own as it is.
+- **Your JetBrains keys and colors.** "Import JetBrains Settings" (welcome page, Settings dialog or command palette) takes over the keymap and editor color scheme of an IDE installed on the computer, shows what has no counterpart before anything changes, and keeps your own keymap entries.
 - **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
 - **Colors that show the structure.** Brackets and indentation levels have colors of their own, wrong indentation is marked, and Ctrl+right-click or Alt+right-click highlights the scope around the click.
 - **Material themes.** Dark and light Material themes and a few other free palettes, each with a normal and a contrast variant where they differ. The `accent_color` setting recolors the accent of any theme. File and folder icons stay legible in one color; languages and tools get a letter badge instead of a logo.
@@ -39,12 +42,8 @@ Available in the current test builds:
 
 Planned for version 1, not built yet:
 
-- The JetBrains window layout: tool-window stripes, main toolbar, navigation bar, Search Everywhere and a Settings dialog, built from Material components.
-- `.idea` as the native project format, readable and writable alongside JetBrains IDEs.
-- Run configurations, the commit tool window with log and shelf, local history.
+- Run configurations shared with JetBrains IDEs, the commit tool window with log and shelf, local history.
 - Database tools and an HTTP client.
-- Settings backup to a local file.
-- A tray application for updates and recent projects.
 
 ## Performance
 

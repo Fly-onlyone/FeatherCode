@@ -19,6 +19,7 @@ Assets added on top of the upstream Zed code. Upstream Zed notices stay in the e
 | Material theme colours and editor schemes (converted by `script/feather/themes/generate_themes.py`) | https://github.com/AtomMaterialUI/material-theme-ui-lite, commit 177403842fdea09d38e0c30a9f2d4e655456ef3d (`themes.yml`, `themes/regular`, `themes/contrast`, `colors/*.xml`) | MIT, Copyright (c) 2015-2022 Elior Boukhobza; the palettes under it are listed in Theme families | `assets/themes/material/material.json` (licences: `LICENSE`, also in `assets/themes/LICENSES`) |
 | Material file icons for generic file types and the closed folder (verbatim SVGs, copied by `script/feather/themes/generate_icons.py`) | https://github.com/material-extensions/vscode-material-icon-theme, tag v5.41.0 (commit fc676cab6b20), `icons/` | MIT, Copyright (c) 2025 Material Extensions | `assets/icons/material_file_icons/` (licence: `LICENSE`, also in `assets/icons/LICENSES`) |
 | Letter badges for languages, tools and companies, named folders in closed and open form, the open folder and the version-control icon | Drawn for Feather; not taken from any third party, to avoid logos | GPL-3.0-or-later (same as Feather) | `assets/icons/feather_file_icons/` |
+| IntelliJ action ids and default shortcuts, the names of editor colour keys, and the keymap and colour scheme file formats | https://github.com/JetBrains/intellij-community (commit e9f89f829bd3) | Apache-2.0, Copyright JetBrains s.r.o. and contributors | `crates/feather_import/src/` (the import from JetBrains IDEs) |
 
 The icon theme `Material File Icons` is defined in `assets/icons/material_file_icons/material_file_icons.json`, which `script/feather/themes/generate_icons.py` writes. It has an icon for every file type of Zed's default icon theme; the chevrons are Zed's.
 
@@ -41,3 +42,5 @@ The themes come from what Material Theme UI Lite ships under MIT. A family is in
 | Atom One Dark, Atom One Light | no | atom/one-dark-syntax and one-light-syntax | MIT, but the name carries GitHub's product name; the palettes already ship as One Dark and One Light | https://github.com/atom/one-dark-syntax/blob/master/LICENSE.md |
 
 Light Owl has no contrast theme: its contrast colour is its background colour, so the two would be the same.
+
+The icon theme `Material File Icons` is defined in `assets/icons/material_file_icons/material_file_icons.json`. Icons it does not define fall back to Zed's default file icons.

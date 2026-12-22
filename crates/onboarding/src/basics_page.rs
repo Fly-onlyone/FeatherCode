@@ -4,6 +4,7 @@ use std::time::Duration;
 use client::{Client, TelemetrySettings, UserStore, zed_urls};
 use cloud_api_types::Plan;
 use collections::HashMap;
+use feather_import::{ImportJetbrainsSettings, JetbrainsImportState};
 use fs::Fs;
 use gpui::{Action, Animation, AnimationExt, App, Entity, IntoElement, pulsating_between};
 use project::agent_server_store::AllAgentServersSettings;
@@ -541,7 +542,7 @@ fn render_setting_import_button(
 
 fn render_import_settings_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement {
     let import_state = SettingsImportState::global(cx);
-    let imports: [(SharedString, &dyn Action, bool); 2] = [
+    let imports: [(SharedString, &dyn Action, bool); 3] = [
         (
             "VS Code".into(),
             &ImportVsCodeSettings { skip_prompt: false },
@@ -552,9 +553,15 @@ fn render_import_settings_section(tab_index: &mut isize, cx: &mut App) -> impl I
             &ImportCursorSettings { skip_prompt: false },
             import_state.cursor,
         ),
+        // Feather: the IDEs whose settings Feather's look and keys follow.
+        (
+            "JetBrains".into(),
+            &ImportJetbrainsSettings,
+            JetbrainsImportState::global(cx).imported,
+        ),
     ];
 
-    let [vscode, cursor] = imports.map(|(label, action, imported)| {
+    let [vscode, cursor, jetbrains] = imports.map(|(label, action, imported)| {
         *tab_index += 1;
         render_setting_import_button(*tab_index - 1, label, action, imported)
     });
@@ -573,7 +580,13 @@ fn render_import_settings_section(tab_index: &mut isize, cx: &mut App) -> impl I
                         .color(Color::Muted),
                 ),
         )
-        .child(h_flex().gap_1().child(vscode).child(cursor))
+        .child(
+            h_flex()
+                .gap_1()
+                .child(vscode)
+                .child(cursor)
+                .child(jetbrains),
+        )
 }
 
 pub(crate) const FEATURED_AGENT_IDS: &[&str] =

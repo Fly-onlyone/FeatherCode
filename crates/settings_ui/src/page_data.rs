@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
 use ui::IntoElement;
+use util::ResultExt as _;
 
 use crate::{
     ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
@@ -1716,7 +1717,7 @@ fn appearance_page() -> SettingsPage {
 }
 
 fn keymap_page() -> SettingsPage {
-    fn keybindings_section() -> [SettingsPageItem; 2] {
+    fn keybindings_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Keybindings"),
             SettingsPageItem::ActionLink(ActionLink {
@@ -1734,6 +1735,30 @@ fn keymap_page() -> SettingsPage {
                             original_window.activate_window();
                         })
                         .ok();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            // Feather: the import dialog of `feather_import`.
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Import JetBrains Settings".into(),
+                description: Some(
+                    "Take over the keymap and editor colours of a JetBrains IDE.".into(),
+                ),
+                button_text: "Import".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            original_window.dispatch_action(
+                                feather_import::ImportJetbrainsSettings.boxed_clone(),
+                                cx,
+                            );
+                            original_window.activate_window();
+                        })
+                        .log_err();
                     window.remove_window();
                 }),
                 files: USER,
