@@ -209,7 +209,7 @@ impl Render for HttpToolbar {
                     Self::dispatch(&editor, action.boxed_clone(), window, cx)
                 })
         };
-        let environments = (weak_document.clone(), editor);
+        let environments = (weak_document, editor.clone());
         let requests = environments.clone();
         let more = environments.clone();
         h_flex()

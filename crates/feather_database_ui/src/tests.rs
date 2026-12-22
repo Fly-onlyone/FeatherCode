@@ -885,6 +885,8 @@ async fn test_closing_a_console_with_an_open_transaction_asks(cx: &mut TestAppCo
             .workspace
             .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
     });
+    // The window keeps what it has drawn until it draws again.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     wait_until(cx, "the console is closed", |cx| !fixture.has_console(cx));
 }
 
