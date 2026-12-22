@@ -8,7 +8,8 @@
 # from FEATHER_VM_USER and FEATHER_VM_PASSWORD. Leave the password variable
 # unset for an account without one.
 #
-# Every run restores the checkpoint "Clean" (with -Gpu "Clean GPU"). Results go
+# Every run restores the checkpoint "Clean" (with -Gpu "Clean GPU"), and a
+# second time for the update cases of -UpdateFrom. Results go
 # to target\vm-reports\<date>[-gpu]\: screenshots\, recording\session.mp4,
 # logs\results.json, logs\facts-*.json, logs\timing.md, logs\run.log and the
 # app's own log. The script decides only what a program can decide; whether a
@@ -21,7 +22,9 @@ param(
     # Run only these cases (their IDs), after the usual setup of the guest. Most
     # cases build on the install and first-start cases before them.
     [string[]]$Only,
-    # An older installer, for the in-app update test. Not implemented yet.
+    # An older installer. After the normal cases, on a fresh checkpoint, cases
+    # UP1 to UP10 install it and let the app update itself to the newest GitHub
+    # release.
     [string]$UpdateFrom,
     # Leave these cases out (their IDs; wildcards allowed, as "PG*").
     [string[]]$Skip,
@@ -61,11 +64,11 @@ if ((Get-VmState) -ne "Off") {
 
 # ---------------------------------------------------------------- settings
 function New-AppSettings {
-    param([string]$ProfileFolder)
+    param([string]$ProfileFolder, [string]$Name = "Feather")
     @{
-        Name           = "Feather"
+        Name           = $Name
         Process        = "feathercode"
-        Target         = "$ProfileFolder\AppData\Local\Programs\Feather"
+        Target         = "$ProfileFolder\AppData\Local\Programs\$Name"
         Log            = "$ProfileFolder\AppData\Local\FeatherCode\logs\FeatherCode.log"
         # A line is "<time> ERROR [module] message".
         ErrorPattern   = '^\S+ ERROR |panicked at|\bPANIC\b|Unhandled exception'
@@ -112,7 +115,7 @@ function Shot {
 function Add-Result {
     param(
         [string]$Id, [string]$Title, [string]$Expect,
-        [ValidateSet("pass", "fail", "note", "error")][string]$Status,
+        [ValidateSet("pass", "fail", "note", "error", "inconclusive")][string]$Status,
         [string]$Observed, [string[]]$Shots = @(), [string]$Output = ""
     )
     $results.Add([pscustomobject]@{
@@ -191,7 +194,7 @@ $system32 = Join-Path $env:WINDIR 'System32'
 $userPath = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue |
-        Where-Object { $_.BaseName -eq 'Feather' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
+        Where-Object { $_.BaseName -in 'Feather', 'Feather IDE' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
 $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'feathercode.exe' -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($target + '\', [System.StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object {
         $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
         [ordered]@{ name = $_.Name; id = $_.ProcessId; path = $_.ExecutablePath
@@ -216,6 +219,10 @@ $data = @("$env:LOCALAPPDATA\FeatherCode", "$env:APPDATA\FeatherCode" | Where-Ob
     shortcuts    = $shortcuts
     uninstall    = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Get-ItemProperty |
             Where-Object { $_.DisplayName -like 'Feather*' } | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" })
+    entries      = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Get-ItemProperty |
+            Where-Object { $_.DisplayName -like 'Feather*' } | ForEach-Object { [ordered]@{ name = "$($_.DisplayName)"; version = "$($_.DisplayVersion)"; publisher = "$($_.Publisher)" } })
+    oldGroup     = Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Feather IDE"
+    programs     = @('Feather', 'Feather IDE' | Where-Object { Test-Path "$env:LOCALAPPDATA\Programs\$_" })
     urlCommand   = "$((Get-ItemProperty 'HKCU:\Software\Classes\feathercode\shell\open\command' -ErrorAction SilentlyContinue).'(default)')"
     classes      = @(Get-ChildItem 'HKCU:\Software\Classes' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'FeatherCode*' } | ForEach-Object { $_.PSChildName })
     appx         = @(Get-AppxPackage -Name 'FeatherCode*' -ErrorAction SilentlyContinue | ForEach-Object { $_.PackageFullName })
@@ -364,14 +371,61 @@ Test-Case "A1" "The installer file" "a Feather setup program; README: unsigned u
         -Observed "$($file.Name), $([math]::Round($file.Length / 1MB, 1)) MB, product '$("$($version.ProductName)".Trim())' $("$($version.ProductVersion)".Trim()), signature $signature, SHA256 $((Get-FileHash $Installer).Hash)"
 }
 
+# ---------------------------------------------------------------- update, host
+# The app's update feed is the repository's GitHub releases, so the update cases
+# need a published release newer than the older installer. Asked of GitHub from
+# the host, so that a missing release is not read as a broken updater.
+function Find-NewerRelease {
+    param([semver]$Than)
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { return @{ Why = "gh is not installed, so GitHub could not be asked" } }
+    $listed = & gh release list --repo Fly-onlyone/FeatherCode --limit 100 --json "tagName,isDraft" 2>&1 | Out-String
+    if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; return @{ Why = "gh release list failed: $($listed.Trim())" } }
+    $newer = @($listed | ConvertFrom-Json | Where-Object { -not $_.isDraft } | ForEach-Object {
+            $version = $null
+            if ([semver]::TryParse($_.tagName.TrimStart('v', 'V'), [ref]$version) -and $version -gt $Than) { @{ Tag = $_.tagName; Version = $version } }
+        } | Sort-Object { $_.Version } -Descending)
+    # The newest one that carries an installer, as the app picks it.
+    foreach ($release in $newer) {
+        $assets = & gh release view $release.Tag --repo Fly-onlyone/FeatherCode --json assets --jq '.assets[].name' 2>&1
+        if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; return @{ Why = "gh release view $($release.Tag) failed: $assets" } }
+        if ($assets | Where-Object { $_ -match '^feathercode.*\.exe$' -and $_ -notmatch 'arm64|aarch64' }) { return $release }
+    }
+    @{ Why = "no newer release published" }
+}
+
+$updateCases = [ordered]@{
+    UP1  = "Install the older version", "it installs under the old names"
+    UP2  = "Older version starts from its shortcut", "a window opens and reports the older version"
+    UP3  = "The update is downloaded and staged", "the log shows the check and the download, the new setup has run, no failure"
+    UP4  = "Restarting applies the update", "'workspace: reload' (the 'Restart to Update' button) replaces the program and starts it again"
+    UP5  = "The new version runs", "feathercode --version and the program's version resource name the new release"
+    UP6  = "One uninstall entry", "exactly one, named Feather, publisher Fly, at the new version"
+    UP7  = "Start menu shortcut renamed", "the Feather IDE shortcut and group are gone; a Feather shortcut starts the app"
+    UP8  = "Install folder", "the old folder is kept, with no temporary or stale files"
+    UP9  = "User data survived", "the settings and the open file from before the update are still there"
+    UP10 = "No updater error or crash", "no error from the updater in either log, no crash in the event log"
+}
+$updateRelease = $null
 if ($UpdateFrom) {
-    Add-Result -Id "UP1" -Title "In-app update from an older version" -Expect "not tested yet" -Status note `
-        -Observed "not implemented, skipped (-UpdateFrom $UpdateFrom)"
+    if (-not (Test-Path $UpdateFrom -PathType Leaf)) { throw "no older installer at $UpdateFrom" }
+    $UpdateFrom = (Resolve-Path $UpdateFrom).Path
+    $oldVersion = [semver]"$((Get-Item $UpdateFrom).VersionInfo.ProductVersion)".Trim()
+    $updateRelease = Find-NewerRelease -Than $oldVersion
+    if ($updateRelease.Why) {
+        foreach ($id in $updateCases.Keys) {
+            Test-Case $id $updateCases[$id][0] $updateCases[$id][1] {
+                Add-Result -Id $id -Title $updateCases[$id][0] -Expect $updateCases[$id][1] -Status inconclusive `
+                    -Observed "inconclusive: $($updateRelease.Why) (older installer: $oldVersion)"
+            }
+        }
+        $updateRelease = $null
+    }
 }
 
 # ---------------------------------------------------------------- guest up
-"restoring checkpoint '$Snapshot'"
-try {
+# Restore the checkpoint and wait for the desktop.
+function Start-FreshGuest {
+    "restoring checkpoint '$Snapshot'"
     Measure-Step "restore checkpoint" { Restore-Guest -Snapshot $Snapshot }
     # A checkpoint does not keep the card, so it is attached after every restore.
     # A restore without -Gpu leaves none attached.
@@ -393,12 +447,75 @@ try {
     }
     $profileRun = Invoke-GuestScript -TimeoutSec 120 -Script '$env:USERPROFILE'
     if (-not $profileRun.Output.Trim()) { throw "the guest did not give the account's profile folder: $($profileRun.Stderr)" }
-    $guestHome = $profileRun.Output.Trim()
-    $app = New-AppSettings $guestHome
+    $script:guestHome = $profileRun.Output.Trim()
     Measure-Step "wait for the guest to be quiet" {
         $quiet = Wait-GuestIdle -BelowPercent 20 -TimeoutSec (30 * $Pace)
         Write-Timing -Kind wait -What "the guest's processors are quiet before the film" -Sec 0 -Deadline (30 * $Pace) -Met ($quiet -lt 20)
     }
+}
+
+# Keep the guest's logs: the next restore throws them away.
+function Copy-GuestLogs {
+    param([string]$Destination)
+    if ((Get-VmState) -ne "Running") { return }
+    New-Item -ItemType Directory -Force $Destination | Out-Null
+    foreach ($guestFile in $app.Log, "C:\vmtest\setup-*.log", "C:\vmtest\uninstall*.log", "$($app.Target)\tools\auto_update_helper.log") {
+        try { Copy-FromGuest -GuestPath $guestFile -Destination $Destination } catch { "not copied from the guest: ${guestFile}: $($_.Exception.Message)" }
+    }
+}
+
+# What the updater has got to, read in one call.
+function Get-UpdateState {
+    $code = @'
+$target = '__TARGET__'
+$flag = "$target\updates\versions.txt"
+if (Test-Path $flag) { "staged=$(@(Get-Content $flag | Where-Object { $_.Trim() })[-1])" }
+$updaters = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'auto_update_helper.exe' -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith("$target\updates\", [System.StringComparison]::OrdinalIgnoreCase)) })
+"updaters=$($updaters.Count)"
+Get-CimInstance Win32_Process -Filter "Name='feathercode.exe'" | Where-Object { $_.ExecutablePath -eq "$target\feathercode.exe" -and "$($_.CommandLine)" -notmatch '--crash-handler' } | ForEach-Object { "main=$($_.ProcessId)" }
+"done"
+'@.Replace('__TARGET__', $app.Target)
+    $run = Invoke-GuestScript -InProcess -TimeoutSec 60 -Script $code
+    if ($run.Output -notmatch '(?m)^done') { throw "the guest did not give the updater's state: $($run.Output) $($run.Stderr)" }
+    [pscustomobject]@{
+        Staged   = if ($run.Output -match '(?m)^staged=(\S+)') { $Matches[1] } else { "" }
+        Updaters = if ($run.Output -match '(?m)^updaters=(\d+)') { [int]$Matches[1] } else { 0 }
+        Main     = @([regex]::Matches($run.Output, '(?m)^main=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+    }
+}
+
+# Alt+F4 on every window, then wait for the processes to end.
+function Close-AllWindows {
+    for ($attempt = 0; $attempt -lt 5 -and @(Get-AppWindows).Count; $attempt++) {
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Close-AppByKeyboard
+    }
+    [void](Wait-GuestProcessGone -Name $app.Process -TimeoutSec 20 -What "the closed app's processes end")
+}
+
+# An update case that only means something after the update was applied.
+function Test-Updated {
+    param([string]$Id, [scriptblock]$Checks)
+    Test-Case $Id $updateCases[$Id][0] $updateCases[$Id][1] {
+        if (-not $script:updated) {
+            Add-Result -Id $Id -Title $updateCases[$Id][0] -Expect $updateCases[$Id][1] -Status inconclusive `
+                -Observed "inconclusive: the update was not applied (see UP3 and UP4)"
+            return
+        }
+        & $Checks
+    }
+}
+
+function Add-UpdateResult {
+    param([string]$Id, [string]$Status, [string]$Observed, [string[]]$Shots = @(), [string]$Output = "")
+    Add-Result -Id $Id -Title $updateCases[$Id][0] -Expect $updateCases[$Id][1] -Status $Status -Observed $Observed -Shots $Shots -Output $Output
+}
+
+$freshFiles = $null
+$updateLogs = $null
+try {
+    Start-FreshGuest
+    $app = New-AppSettings $guestHome
     Start-Recording -Path (Join-Path $Report "recording\session.mp4") | Out-Null
     Measure-Step "copy the installer" { Copy-ToGuest -Path $Installer -GuestDirectory "$guestHome\Downloads" -MarkDownloaded }
     $guestSetup = "$guestHome\Downloads\$(Split-Path -Leaf $Installer)"
@@ -499,6 +616,8 @@ if ((Test-Path '__TARGET__\unins000.dat') -and $shortcut -and -not $busy) { 'set
 
     Test-Case "C3" "Installed files and registrations" "program, command-line program, PATH entry, shortcut and feathercode:// as promised" {
         $facts = Get-Facts "installed"
+        # What the release under test ships, for UP8.
+        $script:freshFiles = @($facts.files)
         $problems = @()
         foreach ($file in "feathercode.exe", "bin\feathercode.exe", "bin\feathercode", "conpty.dll", "unins000.exe") {
             if ($facts.files -notcontains $file) { $problems += "no $file" }
@@ -782,13 +901,189 @@ $global:LASTEXITCODE = 0
             -Status $(if ($count) { "fail" } else { "pass" }) -Shots @(Shot "final") `
             -Observed "$(@($facts.crashes).Count) crash entries name the app, $(@($facts.dumps).Count) dump files" -Output ((@($facts.crashes) + @($facts.dumps)) -join "`n`n")
     }
-} finally {
-    # ------------------------------------------------------------ wrap up
-    if ((Get-VmState) -eq "Running") {
-        foreach ($guestFile in $app.Log, "C:\vmtest\setup-*.log", "C:\vmtest\uninstall*.log") {
-            try { Copy-FromGuest -GuestPath $guestFile -Destination $logs } catch { "not copied from the guest: ${guestFile}: $($_.Exception.Message)" }
+
+    # ---------------------------------------------------------------- UP, update
+    if ($updateRelease -and (-not $Only -or ($Only -match '^UP'))) {
+        Copy-GuestLogs $logs
+        $updateLogs = Join-Path $logs "update"
+        $script:starved = $false
+        $script:errorMark = $null
+        Start-FreshGuest
+        $app = New-AppSettings $guestHome "Feather IDE"
+        $newVersion = "$($updateRelease.Version)"
+        $guestOld = "$guestHome\Downloads\older\$(Split-Path -Leaf $UpdateFrom)"
+        $marker = "$guestHome\Documents\Feather update\marker.txt"
+        $settingsFile = "$guestHome\AppData\Roaming\FeatherCode\settings.json"
+        Measure-Step "copy the older installer" { Copy-ToGuest -Path $UpdateFrom -GuestDirectory "$guestHome\Downloads\older" -MarkDownloaded }
+        Add-ErrorCheck "setup-update"
+        $script:oldFiles = @()
+        $script:staged = $false
+        $script:updated = $false
+        $script:titlesAfter = @()
+
+        Test-Case "UP1" $updateCases.UP1[0] $updateCases.UP1[1] {
+            # Silently: C1 tests the documented path, with the release under test.
+            $run = Invoke-GuestSetup -Exe $guestOld -LogName "setup-old"
+            $facts = Get-Facts "up-old-installed"
+            $script:oldFiles = @($facts.files)
+            # A setting and a file of the user's, to find again after the update.
+            $fixture = @'
+New-Item -ItemType Directory -Force (Split-Path -Parent '__MARKER__'), (Split-Path -Parent '__SETTINGS__') | Out-Null
+[IO.File]::WriteAllText('__MARKER__', "kept across the update`r`n")
+[IO.File]::WriteAllText('__SETTINGS__', "{`r`n  `"buffer_font_size`": 22`r`n}`r`n")
+'@.Replace('__MARKER__', $marker).Replace('__SETTINGS__', $settingsFile)
+            $written = Invoke-GuestScript -TimeoutSec 120 -Script $fixture
+            if (-not $written.Completed -or $written.ExitCode -ne 0) { throw "could not write the user's files: $($written.Output) $($written.Stderr)" }
+            $entries = @($facts.entries)
+            $ok = $facts.files -contains "feathercode.exe" -and @($facts.shortcuts | Where-Object { $_.path -like "*\Feather IDE.lnk" }).Count -eq 1 -and $entries.Count -eq 1
+            Add-UpdateResult "UP1" $(if ($ok) { "pass" } else { "fail" }) `
+                "files: $(@($facts.files).Count); shortcuts: $(@($facts.shortcuts.path) -join ', '); uninstall entry: $(($entries | ForEach-Object { "$($_.name) $($_.version), $($_.publisher)" }) -join '; ')" `
+                -Output "$($run.Output)`n$(@($facts.files) -join "`n")"
+        }
+
+        Test-Case "UP2" $updateCases.UP2[0] $updateCases.UP2[1] {
+            $search = Start-FromStartMenu
+            $shot = Shot "update-before"
+            # The update check starts with the app, and runs beside what follows.
+            Open-InApp $marker
+            Send-Keys "enter"
+            Wait-ScreenSettled -TimeoutSec 5 -What "the trust question is answered"
+            Send-Keys "ctrl+z"
+            $printed = (Invoke-GuestScript -TimeoutSec 120 -Script "& feathercode --version; `$global:LASTEXITCODE = 0").Output
+            $running = @((Get-UpdateState).Main).Count
+            $ok = $running -ge 1 -and $printed -match [regex]::Escape(" $oldVersion ")
+            Add-UpdateResult "UP2" $(if ($ok) { "pass" } else { "fail" }) "main processes: $running; $printed" -Shots @($search, $shot)
+        }
+
+        Test-Case "UP3" $updateCases.UP3[0] $updateCases.UP3[1] {
+            $done = Wait-Until -What "the update is downloaded and its setup has run" -TimeoutSec 900 -IntervalMs 3000 {
+                if ((Get-GuestText $app.Log) -match 'auto-update check failed|auto-update failed') { return "failed" }
+                $state = Get-UpdateState
+                if ($state.Staged -and -not $state.Updaters) { "staged" }
+            }
+            Wait-ScreenStill -TimeoutSec 20 -MinSec 3 -QuietMs 2000 -What "the 'Restart to Update' button is drawn"
+            $state = Get-UpdateState
+            $text = Get-GuestText $app.Log
+            $lines = @($text -split "`r?`n" | Where-Object { $_ -match 'auto.?update|downloaded update' })
+            $downloaded = $text -match 'downloaded update\. path:'
+            $script:staged = $done -eq "staged"
+            $status = if ($script:staged -and $downloaded -and $state.Staged -eq $newVersion) { "pass" } elseif ($text -match 'rate limit') { "inconclusive" } else { "fail" }
+            Add-UpdateResult "UP3" $status "outcome: $(if ($done) { $done } else { 'timed out' }); download logged: $downloaded; staged version '$($state.Staged)', expected $newVersion; main processes still running: $(@($state.Main).Count)" `
+                -Shots @(Shot "update-downloaded") -Output ($lines -join "`n")
+        }
+
+        Test-Case "UP4" $updateCases.UP4[0] $updateCases.UP4[1] {
+            if (-not $script:staged) {
+                Add-UpdateResult "UP4" "inconclusive" "inconclusive: nothing was staged (see UP3)"
+                return
+            }
+            $helperLog = "$($app.Target)\tools\auto_update_helper.log"
+            $before = @((Get-UpdateState).Main)
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Send-Keys "ctrl+shift+a"
+            Wait-ScreenSettled -TimeoutSec 4 -What "the command palette opens"
+            Send-Text "workspace: reload"
+            Wait-ScreenSettled -TimeoutSec 3 -What "the command is listed"
+            $command = Shot "update-restart-command"
+            Send-Keys "enter"
+            $route = "'workspace: reload'"
+            $outcome = Wait-Until -What "the helper has applied the update and the app runs again" -TimeoutSec 180 -IntervalMs 3000 {
+                $log = Get-GuestText $helperLog
+                if ($log -match '\[ERROR\]') { return "failed" }
+                if ($log -match 'Update completed successfully' -and @((Get-UpdateState).Main | Where-Object { $before -notcontains $_ }).Count) { "applied" }
+            }
+            if (-not $outcome -and (Get-GuestText $helperLog) -notmatch 'Starting Feather update') {
+                # The command did nothing: the other way a user has is to quit,
+                # which applies a staged update, and to start the app again.
+                $route = "closing the app and starting it from the Start menu"
+                Close-AllWindows
+                [void](Wait-Until -What "the helper has applied the update on quit" -TimeoutSec 180 -IntervalMs 3000 {
+                        (Get-GuestText $helperLog) -match 'Update completed successfully' -and -not (Get-UpdateState).Updaters
+                    })
+                $app.Name = "Feather"
+                Start-FromStartMenu | Out-Null
+                if ((Get-GuestText $helperLog) -match 'Update completed successfully') { $outcome = "applied" }
+            }
+            $app.Name = "Feather"
+            Wait-ScreenStill -TimeoutSec 30 -MinSec 5 -QuietMs 3000 -What "the updated app's window is drawn"
+            $script:updated = $outcome -eq "applied"
+            $script:titlesAfter = @(Get-AppWindows)
+            $status = if (-not $script:updated) { "fail" } elseif ($route -like "'workspace*") { "pass" } else { "note" }
+            Add-UpdateResult "UP4" $status "restart by $route; outcome: $(if ($outcome) { $outcome } else { 'not applied' }); main processes now: $(@((Get-UpdateState).Main).Count)" `
+                -Shots @($command, (Shot "update-after-restart")) -Output (Get-GuestText $helperLog)
+        }
+
+        Test-Updated "UP5" {
+            $code = @'
+"printed=$(& feathercode --version)"
+"resource=$((Get-Item '__TARGET__\feathercode.exe').VersionInfo.ProductVersion)"
+$global:LASTEXITCODE = 0
+'@.Replace('__TARGET__', $app.Target)
+            $run = Invoke-GuestScript -TimeoutSec 120 -Script $code
+            $running = @((Get-UpdateState).Main).Count
+            $version = [regex]::Escape($newVersion)
+            $ok = $run.Output -match "(?m)^printed=Feather $version " -and $run.Output -match "(?m)^resource=$version(\+|\s*$)" -and $running -ge 1
+            Add-UpdateResult "UP5" $(if ($ok) { "pass" } else { "fail" }) "main processes: $running; $(($run.Output -split "`r?`n") -join '; ')"
+        }
+
+        Test-Updated "UP6" {
+            $entries = @((Get-Facts "up-updated").entries)
+            $ok = $entries.Count -eq 1 -and $entries[0].name -ceq "Feather" -and $entries[0].publisher -ceq "Fly" -and $entries[0].version -eq $newVersion
+            Add-UpdateResult "UP6" $(if ($ok) { "pass" } else { "fail" }) "entries: $($entries.Count): $(($entries | ForEach-Object { "$($_.name) $($_.version), $($_.publisher)" }) -join '; ')"
+        }
+
+        Test-Updated "UP7" {
+            $facts = Get-Facts "up-shortcuts"
+            $shortcuts = @($facts.shortcuts)
+            Close-AllWindows
+            $search = Start-FromStartMenu
+            $shot = Shot "update-started-by-shortcut"
+            $running = @(Get-AppWindows).Count
+            $ok = $shortcuts.Count -eq 1 -and $shortcuts[0].path -like "*\Feather.lnk" -and $shortcuts[0].target -eq "$($app.Target)\feathercode.exe" -and -not $facts.oldGroup -and $running -ge 1
+            Add-UpdateResult "UP7" $(if ($ok) { "pass" } else { "fail" }) "shortcuts: $(($shortcuts | ForEach-Object { "$($_.path) -> $($_.target)" }) -join '; '); old group folder present: $($facts.oldGroup); windows after starting it: $running" `
+                -Shots @($search, $shot)
+        }
+
+        Test-Updated "UP8" {
+            $facts = Get-Facts "up-folder"
+            $files = @($facts.files)
+            $temporary = @($files | Where-Object { $_ -match '^(install|updates|old)\\' })
+            # Stale: from the old version, still there, and not in a fresh install
+            # of the release under test (-Installer).
+            $stale = @()
+            if ($freshFiles) {
+                $stale = @($files | Where-Object { $oldFiles -contains $_ -and $freshFiles -notcontains $_ -and $_ -notlike "unins*" })
+            }
+            $kept = $files -contains "feathercode.exe" -and @($facts.programs) -notcontains "Feather"
+            $status = if (-not $kept -or $temporary -or $stale) { "fail" } elseif (-not $freshFiles) { "note" } else { "pass" }
+            Add-UpdateResult "UP8" $status "folders under Programs: $(@($facts.programs) -join ', '); temporary files left: $($temporary.Count); stale files: $(if ($freshFiles) { $stale.Count } else { 'not compared, C3 did not run' })" `
+                -Output (@($temporary) + @($stale) -join "`n")
+        }
+
+        Test-Updated "UP9" {
+            $settings = Get-GuestText $settingsFile
+            $kept = $settings -match '"buffer_font_size"\s*:\s*22'
+            $reopened = @($script:titlesAfter | Where-Object { $_ -match 'marker\.txt' }).Count -ge 1
+            $text = Get-GuestText $marker
+            $status = if (-not $kept -or $text -notmatch 'kept across the update') { "fail" } elseif ($reopened) { "pass" } else { "note" }
+            Add-UpdateResult "UP9" $status "setting kept: $kept; titles right after the restart: '$($script:titlesAfter -join "', '")'; read update-after-restart for the open file and the larger editor font" `
+                -Output $settings
+        }
+
+        Test-Case "UP10" $updateCases.UP10[0] $updateCases.UP10[1] {
+            $facts = Get-Facts "up-final"
+            $appLines = @((Get-GuestText $app.Log) -split "`r?`n" | Where-Object { $_ -match 'auto-update check failed|auto-update failed|auto-update: |^\S+ ERROR .*(update|Failed to (download|install))' })
+            $helperLines = @((Get-GuestText "$($app.Target)\tools\auto_update_helper.log") -split "`r?`n" | Where-Object { $_ -match '\[ERROR\]' })
+            $crashes = @($facts.crashes) + @($facts.dumps)
+            $count = $appLines.Count + $helperLines.Count + $crashes.Count
+            Add-UpdateResult "UP10" $(if (-not $script:updated -and -not $count) { "inconclusive" } elseif ($count) { "fail" } else { "pass" }) `
+                "updater error lines: app $($appLines.Count), helper $($helperLines.Count); crash entries and dumps: $($crashes.Count); update applied: $($script:updated)" `
+                -Shots @(Shot "update-final") -Output ((@($appLines) + @($helperLines) + $crashes) -join "`n")
         }
     }
+} finally {
+    # ------------------------------------------------------------ wrap up
+    Copy-GuestLogs $(if ($updateLogs) { $updateLogs } else { $logs })
     Stop-Recording
     if (-not $KeepRunning) { Stop-Guest } else { Stop-GuestAgent }
 }
