@@ -2,7 +2,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 /// Joins a path of a request file to the directory of that file and removes `.` and `..`.
-pub(crate) fn resolve(directory: &Path, path: &str) -> PathBuf {
+pub fn resolve(directory: &Path, path: &str) -> PathBuf {
     let mut resolved = PathBuf::new();
     for component in directory.join(path.trim()).components() {
         match component {
@@ -18,7 +18,7 @@ pub(crate) fn resolve(directory: &Path, path: &str) -> PathBuf {
 
 /// Whether a file at `path` lies in the folder, with links on the way taken into account. The
 /// file does not have to exist.
-pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
+pub fn is_inside(path: &Path, folder: &Path) -> bool {
     match (real_path(path), real_path(folder)) {
         (Some(path), Some(folder)) => path.starts_with(folder),
         _ => false,

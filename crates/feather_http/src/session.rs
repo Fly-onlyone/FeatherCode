@@ -166,6 +166,7 @@ impl RequestResult {
 
 struct LoadedFile {
     path: PathBuf,
+    text: String,
     parsed: HttpFile,
 }
 
@@ -181,6 +182,7 @@ impl LoadedFile {
         Ok(Self {
             path: path.to_path_buf(),
             parsed: parse(&text),
+            text,
         })
     }
 
@@ -345,7 +347,6 @@ struct Flow {
     index: usize,
     scopes: Scopes,
     context: ResolveContext,
-    report: ScriptReport,
 }
 
 impl Flow {
@@ -591,10 +592,12 @@ impl HttpSession {
             index,
             iteration,
         });
-        let mut flow = match self.prepare_flow(planned, run).await {
+        let mut report = ScriptReport::default();
+        let mut flow = match self.prepare_flow(planned, run, &mut report).await {
             Ok(flow) => flow,
             Err(error) => {
-                let result = new_result(iteration, Err(error));
+                let mut result = new_result(iteration, Err(error));
+                result.scripts = report;
                 interaction.event(RunEvent::Finished(&result));
                 results.push(result);
                 return true;
@@ -603,7 +606,7 @@ impl HttpSession {
         loop {
             // The report of the script before the request belongs to its first result.
             let mut result = new_result(iteration, Err(HttpError::Request(String::new())));
-            result.scripts = std::mem::take(&mut flow.report);
+            result.scripts = std::mem::take(&mut report);
             result.response = self
                 .send_iteration(&mut flow, iteration, &mut count, interaction, &mut result)
                 .await;
@@ -675,7 +678,6 @@ impl HttpSession {
             index: planned.index,
             scopes,
             context,
-            report: ScriptReport::default(),
         })
     }
 
@@ -684,6 +686,7 @@ impl HttpSession {
         &self,
         planned: PlannedRequest,
         run: &RunRequest,
+        report: &mut ScriptReport,
     ) -> Result<Flow, HttpError> {
         let mut flow = self.start_flow(planned, run)?;
         let request = flow.request()?;
@@ -713,7 +716,7 @@ impl HttpSession {
             })
             .await?;
         self.take_globals(&outcome);
-        flow.report.add(&outcome);
+        report.add(&outcome);
         if let Some(error) = outcome.error {
             return Err(HttpError::Script(error));
         }
@@ -1115,6 +1118,7 @@ fn plan(request: &RunRequest) -> Result<Vec<PlannedRequest>, HttpError> {
         Some(text) => LoadedFile {
             path: request.file.clone(),
             parsed: parse(text),
+            text: text.clone(),
         },
         None => LoadedFile::read(&request.file)?,
     };
@@ -1167,11 +1171,18 @@ fn load_scripts(
     let mut sources = Vec::new();
     for script in scripts {
         sources.push(match &script.content {
-            ScriptContent::Inline(code) => ScriptSource {
-                code: code.as_str().to_string(),
-                path: file.path.clone(),
-                offset: code.position(0),
-            },
+            ScriptContent::Inline(code) => {
+                let offset = code.position(0);
+                let before = file.text.get(..offset).unwrap_or_default();
+                let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+                ScriptSource {
+                    code: code.as_str().to_string(),
+                    path: file.path.clone(),
+                    offset,
+                    line: before.matches('\n').count() + 1,
+                    column: before[line_start..].chars().count() + 1,
+                }
+            }
             ScriptContent::File(path) => {
                 let rendered = resolver.render(path, &file.path);
                 let path = paths::resolve(file.directory(), &rendered.text);
@@ -1182,6 +1193,8 @@ fn load_scripts(
                     code,
                     path,
                     offset: 0,
+                    line: 1,
+                    column: 1,
                 }
             }
         });

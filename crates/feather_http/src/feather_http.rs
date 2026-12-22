@@ -52,6 +52,7 @@ pub use parser::{
     ImportDirective, InPlaceVariable, OutputFile, RequestKind, RunDirective, RunTarget, Script,
     ScriptContent, Severity, Spanned, Step, Tag, Tags, parse,
 };
+pub use paths::{is_inside, resolve as resolve_path};
 pub use proto::{GrpcMethod, GrpcService};
 pub use script::{
     ScriptEngine, ScriptOutcome, ScriptPhase, ScriptReport, ScriptRequest, ScriptRun, ScriptSource,

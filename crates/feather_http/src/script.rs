@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::client::Response;
 use crate::error::HttpError;
-use crate::source::SourceText;
+use crate::source::{Place, SourceText};
 use crate::variables::{Globals, ResolveContext, Resolver, Scopes, VariableMap};
 
 /// Runs the scripts of request files. The session calls it from Tokio, and drops the future when
@@ -48,6 +48,10 @@ pub struct ScriptSource {
     pub path: PathBuf,
     /// Where the code starts in that file.
     pub offset: usize,
+    /// The line of the offset, from 1.
+    pub line: usize,
+    /// The characters before the offset in its line, plus 1.
+    pub column: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,6 +86,8 @@ pub struct ScriptOutcome {
     /// Whether the script ended itself with `client.exit()`.
     pub has_exited: bool,
     pub error: Option<String>,
+    /// Where the error is, in the request file or in a script file.
+    pub error_place: Option<Place>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +103,8 @@ pub struct ScriptReport {
     pub tests: Vec<TestResult>,
     pub log: Vec<String>,
     pub error: Option<String>,
+    /// Where the error is, in the request file or in a script file.
+    pub error_place: Option<Place>,
     pub has_exited: bool,
     /// The request has scripts, and there is no engine to run them.
     pub is_unavailable: bool,
@@ -109,6 +117,7 @@ impl ScriptReport {
         self.has_exited |= outcome.has_exited;
         if self.error.is_none() {
             self.error = outcome.error.clone();
+            self.error_place = outcome.error_place.clone();
         }
     }
 }
