@@ -42,5 +42,3 @@ The themes come from what Material Theme UI Lite ships under MIT. A family is in
 | Atom One Dark, Atom One Light | no | atom/one-dark-syntax and one-light-syntax | MIT, but the name carries GitHub's product name; the palettes already ship as One Dark and One Light | https://github.com/atom/one-dark-syntax/blob/master/LICENSE.md |
 
 Light Owl has no contrast theme: its contrast colour is its background colour, so the two would be the same.
-
-The icon theme `Material File Icons` is defined in `assets/icons/material_file_icons/material_file_icons.json`. Icons it does not define fall back to Zed's default file icons.
