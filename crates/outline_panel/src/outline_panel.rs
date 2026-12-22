@@ -5292,7 +5292,8 @@ impl OutlinePanel {
             let header = if query.is_some() {
                 "No matches for query"
             } else {
-                "No outlines available"
+                // Feather: says what fills the panel.
+                "Open a file with symbols to see its structure."
             };
 
             v_flex()
@@ -5657,6 +5658,7 @@ impl Panel for OutlinePanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _: &App) -> Option<&'static str> {
+        // Feather: the JetBrains name. `persistent_name` stays, because saved layouts use it.
         Some("Structure")
     }
 

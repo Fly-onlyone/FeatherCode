@@ -776,6 +776,10 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
     cx.spawn_in(window, async move |workspace_handle, cx| {
         let project_panel = ProjectPanel::load(workspace_handle.clone(), cx.clone());
         let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: the TODO and Bookmarks tool windows.
+        let todo_panel = feather_todo::TodoPanel::load(workspace_handle.clone(), cx.clone());
+        let bookmarks_panel =
+            feather_bookmarks::BookmarksPanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the collaboration panel is only loaded and docked when collaboration is enabled.
@@ -802,6 +806,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         futures::join!(
             add_panel_when_ready(project_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(bookmarks_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             futures::future::OptionFuture::from(channels_panel.map(|panel_task| {
@@ -2403,6 +2409,17 @@ pub fn load_default_keymap(cx: &mut App) {
         cx.bind_keys(key_bindings);
     }
 
+    // Feather: the keys inside the Feather tool windows.
+    if let Some(key_bindings) = KeymapFile::load_asset(
+        "keymaps/feather/tool_windows.json",
+        Some(KeybindSource::Default),
+        cx,
+    )
+    .log_err()
+    {
+        cx.bind_keys(key_bindings);
+    }
+
     // Feather: the IntelliJ shortcuts missing from the upstream JetBrains keymap live in their own
     // file, which has to load after that keymap to win over it. Its chords are the Windows and
     // Linux ones, so macOS, whose JetBrains keymap is a different file, does not load it.
@@ -3869,6 +3886,54 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_tool_windows_have_their_own_priorities(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        let panels = multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                let cx: &App = cx;
+                let workspace = multi_workspace.workspace().read(cx);
+                workspace
+                    .all_docks()
+                    .into_iter()
+                    .flat_map(|dock| {
+                        dock.read(cx)
+                            .panels()
+                            .map(move |panel| (panel.activation_priority(cx), panel.panel_key()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+
+        for key in [
+            "BookmarksPanel",
+            "DebugPanel",
+            "GitPanel",
+            "OutlinePanel",
+            "ProjectPanel",
+            "TerminalPanel",
+            "TodoPanel",
+        ] {
+            assert!(
+                panels.iter().any(|(_, loaded)| *loaded == key),
+                "{key} is not loaded: {panels:?}"
+            );
+        }
+        let priorities = panels
+            .iter()
+            .map(|(priority, _)| *priority)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(priorities.len(), panels.len(), "{panels:?}");
     }
 
     #[gpui::test]
@@ -6416,8 +6481,11 @@ mod tests {
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
+                "feather_bookmarks",
                 "feather_editor",
                 "feather_search",
+                "feather_todo",
+                "feather_tool_window",
                 "feedback",
                 "file_finder",
                 "git",

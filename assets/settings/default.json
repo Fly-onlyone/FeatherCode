@@ -1050,6 +1050,35 @@
       "on_drop": true,
     },
   },
+  // Feather: the TODO tool window, which lists the comments that match a pattern.
+  "todo": {
+    // Whether to show the button of the TODO tool window.
+    "button": true,
+    // Where to dock it. Can be 'left', 'right' or 'bottom'.
+    "dock": "bottom",
+    // Default width when docked to the left or right.
+    "default_width": 300,
+    // Default height when docked to the bottom.
+    "default_height": 300,
+    // Regular expressions that are matched against one line at a time, inside comments. A file
+    // whose language has no grammar is searched in all of its lines. Each pattern has its own
+    // "case_sensitive", which is off unless it is set.
+    "patterns": [
+      { "pattern": "\\bTODO\\b", "case_sensitive": false },
+      { "pattern": "\\bFIXME\\b", "case_sensitive": false },
+    ],
+  },
+  // Feather: the Bookmarks tool window.
+  "bookmarks_panel": {
+    // Whether to show the button of the Bookmarks tool window.
+    "button": true,
+    // Where to dock it. Can be 'left', 'right' or 'bottom'.
+    "dock": "left",
+    // Default width when docked to the left or right.
+    "default_width": 300,
+    // Default height when docked to the bottom.
+    "default_height": 300,
+  },
   "outline_panel": {
     // Whether to show the outline panel button in the status bar
     "button": true,

@@ -40,7 +40,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         }),
         MenuItem::separator(),
         MenuItem::action("Project Panel", project_panel::ToggleFocus),
-        MenuItem::action("Outline Panel", outline_panel::ToggleFocus),
+        // Feather: the JetBrains names of the tool windows.
+        MenuItem::action("Structure", outline_panel::ToggleFocus),
+        MenuItem::action("Bookmarks", feather_bookmarks::ToggleFocus),
+        MenuItem::action("TODO", feather_todo::ToggleFocus),
         // Feather: no Collab Panel entry, collaboration is not initialised.
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),

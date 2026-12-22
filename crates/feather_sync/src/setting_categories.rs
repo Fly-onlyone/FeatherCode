@@ -124,6 +124,8 @@ const UI: &[&str] = &[
     "hide_mouse",
     "line_indicator_format",
     "outline_panel",
+    "todo",
+    "bookmarks_panel",
     "project_panel",
     "reduce_motion",
     "title_bar",

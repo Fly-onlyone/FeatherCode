@@ -6421,10 +6421,10 @@ fn panels_page() -> SettingsPage {
 
     fn outline_panel_section() -> [SettingsPageItem; 12] {
         [
-            SettingsPageItem::SectionHeader("Outline Panel"),
+            SettingsPageItem::SectionHeader("Structure"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Outline Panel Button",
-                description: "Show the outline panel button in the status bar.",
+                title: "Structure Button",
+                description: "Show the Structure button in the status bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.button"),
@@ -6442,8 +6442,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Outline Panel Dock",
-                description: "Where to dock the outline panel.",
+                title: "Structure Dock",
+                description: "Where to dock the Structure tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.dock"),
@@ -6456,8 +6456,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Outline Panel Default Width",
-                description: "Default width of the outline panel in pixels.",
+                title: "Structure Default Width",
+                description: "Default width of the Structure tool window in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.default_width"),
@@ -6480,7 +6480,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Icons",
-                description: "Show file icons in the outline panel.",
+                description: "Show file icons in the Structure tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.file_icons"),
@@ -6499,7 +6499,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Folder Indicator",
-                description: "What to show for directories in the outline panel.",
+                description: "What to show for directories in the Structure tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.folder_indicator"),
@@ -6522,7 +6522,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Git Status",
-                description: "Show the Git status in the outline panel.",
+                description: "Show the Git status in the Structure tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.git_status"),
@@ -6611,7 +6611,7 @@ fn panels_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Show Indent Guides",
-                description: "When to show indent guides in the outline panel.",
+                description: "When to show indent guides in the Structure tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.indent_guides.show"),
@@ -6637,7 +6637,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hide Symbols in Multi-Buffers",
-                description: "Whether to hide symbols, excerpts and search matches in the outline panel when a multi-buffer view is active.",
+                description: "Whether to hide symbols, excerpts and search matches in the Structure tool window when a multi-buffer view is active.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.multi_buffer_hide_symbols"),
@@ -6653,6 +6653,177 @@ fn panels_page() -> SettingsPage {
                             .outline_panel
                             .get_or_insert_default()
                             .multi_buffer_hide_symbols = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn todo_section() -> [SettingsPageItem; 6] {
+        [
+            SettingsPageItem::SectionHeader("TODO"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "TODO Button",
+                description: "Show the TODO button in the status bar.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("todo.button"),
+                    pick: |settings_content| settings_content.todo.as_ref()?.button.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.todo.get_or_insert_default().button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "TODO Dock",
+                description: "Where to dock the TODO tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("todo.dock"),
+                    pick: |settings_content| settings_content.todo.as_ref()?.dock.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.todo.get_or_insert_default().dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "TODO Default Width",
+                description: "Default width of the TODO tool window in pixels when docked to the left or right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("todo.default_width"),
+                    pick: |settings_content| settings_content.todo.as_ref()?.default_width.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.todo.get_or_insert_default().default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "TODO Default Height",
+                description: "Default height of the TODO tool window in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("todo.default_height"),
+                    pick: |settings_content| {
+                        settings_content.todo.as_ref()?.default_height.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.todo.get_or_insert_default().default_height = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "TODO Patterns",
+                description: "Regular expressions that make a comment a TODO item.",
+                field: Box::new(
+                    SettingField {
+                        organization_override: None,
+                        json_path: Some("todo.patterns"),
+                        pick: |settings_content| settings_content.todo.as_ref()?.patterns.as_ref(),
+                        write: |settings_content, value, _| {
+                            settings_content.todo.get_or_insert_default().patterns = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn bookmarks_panel_section() -> [SettingsPageItem; 5] {
+        [
+            SettingsPageItem::SectionHeader("Bookmarks"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Bookmarks Button",
+                description: "Show the Bookmarks button in the status bar.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bookmarks_panel.button"),
+                    pick: |settings_content| {
+                        settings_content.bookmarks_panel.as_ref()?.button.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .bookmarks_panel
+                            .get_or_insert_default()
+                            .button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Bookmarks Dock",
+                description: "Where to dock the Bookmarks tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bookmarks_panel.dock"),
+                    pick: |settings_content| {
+                        settings_content.bookmarks_panel.as_ref()?.dock.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .bookmarks_panel
+                            .get_or_insert_default()
+                            .dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Bookmarks Default Width",
+                description: "Default width of the Bookmarks tool window in pixels when docked to the left or right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bookmarks_panel.default_width"),
+                    pick: |settings_content| {
+                        settings_content
+                            .bookmarks_panel
+                            .as_ref()?
+                            .default_width
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .bookmarks_panel
+                            .get_or_insert_default()
+                            .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Bookmarks Default Height",
+                description: "Default height of the Bookmarks tool window in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bookmarks_panel.default_height"),
+                    pick: |settings_content| {
+                        settings_content
+                            .bookmarks_panel
+                            .as_ref()?
+                            .default_height
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .bookmarks_panel
+                            .get_or_insert_default()
+                            .default_height = value;
                     },
                 }),
                 metadata: None,
@@ -7307,6 +7478,8 @@ fn panels_page() -> SettingsPage {
             project_panel_section(),
             terminal_panel_section(),
             outline_panel_section(),
+            todo_section(),
+            bookmarks_panel_section(),
             git_panel_section(),
             debugger_panel_section(),
             collaboration_panel_section(),

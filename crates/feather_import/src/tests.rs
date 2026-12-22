@@ -160,7 +160,7 @@ fn test_removed_shortcuts_are_unbound() {
     assert_eq!(plan.unbindings[0].keys, "alt-2");
     assert_eq!(
         plan.unbindings[0].action,
-        json!("project_bookmarks::Toggle")
+        json!("feather_bookmarks::ToggleFocus")
     );
 }
 
@@ -596,7 +596,7 @@ async fn test_import_and_import_again(cx: &mut TestAppContext) {
         .expect("the keymap file");
     assert!(keymap.contains("zed::Quit"));
     assert!(keymap.contains("ctrl-alt-shift-k"));
-    assert!(keymap.contains("project_bookmarks::Toggle"));
+    assert!(keymap.contains("feather_bookmarks::ToggleFocus"));
     let backup = fs.load(&places().keymap_backup).await.expect("a backup");
     assert_eq!(backup, user);
     let theme_file = places().themes_dir.join("jetbrains-night.json");

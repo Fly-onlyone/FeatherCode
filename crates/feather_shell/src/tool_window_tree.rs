@@ -1,0 +1,347 @@
+//! What the TODO and Bookmarks tool windows share: a list of files that open and close, with
+//! their rows and the selection, and the parts around it.
+
+use std::{collections::HashSet, hash::Hash, path::Path};
+
+use editor::Editor;
+use file_icons::FileIcons;
+use gpui::{App, Entity, ScrollStrategy, SharedString, UniformListScrollHandle, actions};
+use project::{Project, ProjectPath};
+use ui::{ListItem, ListItemSpacing, field_shape, prelude::*};
+
+actions!(
+    feather_tool_window,
+    [
+        /// Shows the selected row in the editor and keeps the focus in the tool window.
+        PreviewSelectedEntry,
+        /// Moves the focus to the filter field of the tool window.
+        FocusFilter,
+    ]
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Row {
+    file: usize,
+    item: Option<usize>,
+}
+
+pub struct FileTree<K> {
+    files: Vec<(K, Vec<usize>)>,
+    rows: Vec<Row>,
+    selected: Option<usize>,
+    collapsed: HashSet<K>,
+    pub scroll_handle: UniformListScrollHandle,
+}
+
+impl<K: Clone + Eq + Hash> Default for FileTree<K> {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            rows: Vec::new(),
+            selected: None,
+            collapsed: HashSet::new(),
+            scroll_handle: UniformListScrollHandle::new(),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash> FileTree<K> {
+    /// Each file comes with the indices of its items that are to be shown. The selected row stays
+    /// selected for as long as it is shown.
+    pub fn set_files(&mut self, files: Vec<(K, Vec<usize>)>) {
+        let selected = self.selected_row().map(|(key, item)| (key.clone(), item));
+        self.files = files;
+        self.rebuild(selected);
+    }
+
+    fn rebuild(&mut self, selected: Option<(K, Option<usize>)>) {
+        self.rows.clear();
+        for (file, (key, items)) in self.files.iter().enumerate() {
+            self.rows.push(Row { file, item: None });
+            if !self.collapsed.contains(key) {
+                self.rows.extend(items.iter().map(|item| Row {
+                    file,
+                    item: Some(*item),
+                }));
+            }
+        }
+
+        let previous = self.selected;
+        self.selected = selected.and_then(|(key, item)| {
+            self.position(&key, item)
+                .or_else(|| self.position(&key, None))
+                .or_else(|| previous.map(|index| index.min(self.rows.len().saturating_sub(1))))
+        });
+        if self.rows.is_empty() {
+            self.selected = None;
+        }
+    }
+
+    fn position(&self, key: &K, item: Option<usize>) -> Option<usize> {
+        self.rows.iter().position(|row| {
+            row.item == item && self.files.get(row.file).is_some_and(|file| &file.0 == key)
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The file of a row and, for a row below a file, which of its items it shows.
+    pub fn row(&self, index: usize) -> Option<(&K, Option<usize>)> {
+        let row = self.rows.get(index)?;
+        let (key, _) = self.files.get(row.file)?;
+        Some((key, row.item))
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub fn selected_row(&self) -> Option<(&K, Option<usize>)> {
+        self.row(self.selected?)
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.rows.len() {
+            self.selected = Some(index);
+            self.scroll_handle
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub fn select_next(&mut self) {
+        let next = match self.selected {
+            Some(index) if index + 1 < self.rows.len() => index + 1,
+            _ => 0,
+        };
+        self.select(next);
+    }
+
+    pub fn select_previous(&mut self) {
+        let previous = match self.selected {
+            Some(index) if index > 0 => index - 1,
+            _ => self.rows.len().saturating_sub(1),
+        };
+        self.select(previous);
+    }
+
+    pub fn select_first(&mut self) {
+        self.select(0);
+    }
+
+    pub fn select_last(&mut self) {
+        self.select(self.rows.len().saturating_sub(1));
+    }
+
+    pub fn is_expanded(&self, key: &K) -> bool {
+        !self.collapsed.contains(key)
+    }
+
+    pub fn toggle(&mut self, key: &K) {
+        let selected = self.selected_row().map(|(key, item)| (key.clone(), item));
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.clone());
+        }
+        self.rebuild(selected);
+    }
+
+    /// Opens the selected file, or moves into it when it is open already.
+    pub fn expand_selected(&mut self) {
+        let Some((key, None)) = self.selected_row() else {
+            return;
+        };
+        let key = key.clone();
+        if self.is_expanded(&key) {
+            self.select_next();
+        } else {
+            self.toggle(&key);
+        }
+    }
+
+    /// Closes the selected file, or moves to the file of the selected row.
+    pub fn collapse_selected(&mut self) {
+        let Some((key, item)) = self.selected_row() else {
+            return;
+        };
+        let key = key.clone();
+        if item.is_some() {
+            if let Some(index) = self.position(&key, None) {
+                self.select(index);
+            }
+        } else if self.is_expanded(&key) {
+            self.toggle(&key);
+        }
+    }
+}
+
+/// The name of a file and the folder it is in, as a tool window shows them.
+pub fn file_label(project: &Project, path: &ProjectPath, cx: &App) -> (SharedString, SharedString) {
+    let path_style = project.path_style(cx);
+    let parent = path
+        .path
+        .parent()
+        .map(|parent| parent.display(path_style).into_owned())
+        .unwrap_or_default();
+    let Some(worktree) = project.worktree_for_id(path.worktree_id, cx) else {
+        let name = path.path.file_name().unwrap_or_default().to_string();
+        return (name.into(), parent.into());
+    };
+    let worktree = worktree.read(cx);
+    let name = path
+        .path
+        .file_name()
+        .unwrap_or_else(|| worktree.root_name_str())
+        .to_string();
+    let directory = if !worktree.is_visible() {
+        worktree
+            .absolutize(&path.path)
+            .parent()
+            .map(|directory| directory.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else if !path.path.is_empty() && project.visible_worktrees(cx).count() > 1 {
+        let root = worktree.root_name_str();
+        if parent.is_empty() {
+            root.to_string()
+        } else {
+            format!("{root}{}{parent}", path_style.primary_separator())
+        }
+    } else {
+        parent
+    };
+    (name.into(), directory.into())
+}
+
+/// The row of a file, above the rows of its items.
+pub fn file_row(
+    index: usize,
+    name: SharedString,
+    directory: SharedString,
+    count: usize,
+    expanded: bool,
+    selected: bool,
+    cx: &App,
+) -> ListItem {
+    let icon = FileIcons::get_icon(Path::new(name.as_ref()), cx)
+        .map(Icon::from_path)
+        .unwrap_or_else(|| Icon::new(IconName::File))
+        .size(IconSize::Small)
+        .color(Color::Muted);
+    ListItem::new(("tool-window-row", index))
+        .spacing(ListItemSpacing::Dense)
+        .toggle_state(selected)
+        .toggle(Some(expanded))
+        .start_slot(icon)
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(Label::new(name).single_line())
+                .child(
+                    Label::new(directory)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .single_line()
+                        .truncate(),
+                )
+                .child(
+                    Label::new(count.to_string())
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                ),
+        )
+}
+
+/// The filter field of a tool window.
+pub fn filter_field(editor: &Entity<Editor>, is_focused: bool, cx: &App) -> impl IntoElement {
+    field_shape(h_flex(), is_focused, cx)
+        .flex_1()
+        .min_w_0()
+        .px_1p5()
+        .py_0p5()
+        .gap_1p5()
+        .child(
+            Icon::new(IconName::MagnifyingGlass)
+                .size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(div().flex_1().min_w_0().child(editor.clone()))
+}
+
+/// The one sentence a tool window shows when it has no rows.
+pub fn empty_state(sentence: impl Into<SharedString>) -> impl IntoElement {
+    v_flex()
+        .flex_1()
+        .size_full()
+        .p_4()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .text_center()
+                .child(Label::new(sentence).color(Color::Muted)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(tree: &FileTree<&'static str>) -> Vec<(&'static str, Option<usize>)> {
+        (0..tree.len())
+            .filter_map(|index| tree.row(index))
+            .map(|(key, item)| (*key, item))
+            .collect()
+    }
+
+    #[test]
+    fn the_selection_follows_its_row() {
+        let mut tree = FileTree::default();
+        tree.set_files(vec![("b", vec![0, 1])]);
+        tree.select(2);
+
+        tree.set_files(vec![("a", vec![0]), ("b", vec![0, 1])]);
+        assert_eq!(tree.selected_row(), Some((&"b", Some(1))));
+
+        tree.set_files(vec![("a", vec![0]), ("b", vec![0])]);
+        assert_eq!(tree.selected_row(), Some((&"b", None)));
+
+        tree.set_files(Vec::new());
+        assert_eq!(tree.selected(), None);
+    }
+
+    #[test]
+    fn a_collapsed_file_keeps_only_its_own_row() {
+        let mut tree = FileTree::default();
+        tree.set_files(vec![("a", vec![0, 1]), ("b", vec![0])]);
+        tree.select(2);
+
+        tree.collapse_selected();
+        assert_eq!(tree.selected_row(), Some((&"a", None)));
+        tree.collapse_selected();
+        assert_eq!(shown(&tree), [("a", None), ("b", None), ("b", Some(0))]);
+
+        tree.expand_selected();
+        assert_eq!(tree.len(), 5);
+        tree.expand_selected();
+        assert_eq!(tree.selected_row(), Some((&"a", Some(0))));
+    }
+
+    #[test]
+    fn the_selection_wraps_at_both_ends() {
+        let mut tree = FileTree::default();
+        tree.select_next();
+        tree.select_previous();
+        assert_eq!(tree.selected(), None);
+
+        tree.set_files(vec![("a", vec![0])]);
+        tree.select_previous();
+        assert_eq!(tree.selected(), Some(1));
+        tree.select_next();
+        assert_eq!(tree.selected(), Some(0));
+    }
+}

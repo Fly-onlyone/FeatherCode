@@ -32,6 +32,7 @@ Available in the current test builds:
 - **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
 - **Colors that show the structure.** Brackets and indentation levels have colors of their own, wrong indentation is marked, and Ctrl+right-click or Alt+right-click highlights the scope around the click.
 - **Material themes.** Dark and light Material themes and a few other free palettes, each with a normal and a contrast variant where they differ. The `accent_color` setting recolors the accent of any theme. File and folder icons stay legible in one color; languages and tools get a letter badge instead of a logo.
+- **Structure, TODO and Bookmarks tool windows.** Structure (Alt+7) shows the symbols of the current file. TODO lists the comments that contain TODO or FIXME, or the patterns you set, for the project or the current file. Bookmarks (Alt+2) lists your bookmarks by file, with descriptions you can edit.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.

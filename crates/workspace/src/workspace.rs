@@ -2014,6 +2014,16 @@ impl Workspace {
             },
         )
         .detach();
+        // Feather: a description edited or a bookmark removed in the Bookmarks tool window is
+        // written at once, without waiting for another change of the workspace.
+        cx.subscribe_in(
+            &project.read(cx).bookmark_store(),
+            window,
+            |workspace, _, _: &project::bookmark_store::BookmarkStoreEvent, window, cx| {
+                workspace.serialize_workspace(window, cx);
+            },
+        )
+        .detach();
         if let Some(toolchain_store) = project.read(cx).toolchain_store() {
             cx.subscribe_in(
                 &toolchain_store,

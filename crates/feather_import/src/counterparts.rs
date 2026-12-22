@@ -767,7 +767,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ActivateBookmarksToolWindow",
         &["alt 2"],
-        &[target(TOOL_WINDOW, "project_bookmarks::Toggle")],
+        &[target(TOOL_WINDOW, "feather_bookmarks::ToggleFocus")],
     ),
     entry(
         "ActivateFindToolWindow",

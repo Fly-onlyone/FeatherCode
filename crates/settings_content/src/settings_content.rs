@@ -441,6 +441,12 @@ pub struct SettingsContent {
 
     pub outline_panel: Option<OutlinePanelSettingsContent>,
 
+    /// The TODO tool window, which lists the comments that match a pattern.
+    pub todo: Option<TodoSettingsContent>,
+
+    /// The Bookmarks tool window.
+    pub bookmarks_panel: Option<BookmarksPanelSettingsContent>,
+
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     /// Configuration for Node-related features
@@ -588,7 +594,8 @@ fallible_options::flattened_deserialize!(SettingsContent {
         agent_servers, audio, auto_update, base_keymap, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
-        journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
+        journal, log, line_indicator_format, language_models, copilot, outline_panel, todo,
+        bookmarks_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
         which_key, vim, modeline_lines, feature_flags, instrumentation,
@@ -1602,6 +1609,64 @@ pub struct OutlinePanelSettingsContent {
     ///
     /// Default: false
     pub multi_buffer_hide_symbols: Option<bool>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TodoSettingsContent {
+    /// Whether to show the button of the TODO tool window.
+    ///
+    /// Default: true
+    pub button: Option<bool>,
+    /// Where to dock the TODO tool window.
+    ///
+    /// Default: bottom
+    pub dock: Option<DockPosition>,
+    /// Default width of the TODO tool window in pixels when docked to the left or right.
+    ///
+    /// Default: 300
+    pub default_width: Option<PixelSetting>,
+    /// Default height of the TODO tool window in pixels when docked to the bottom.
+    ///
+    /// Default: 300
+    pub default_height: Option<PixelSetting>,
+    /// The regular expressions that make a comment a TODO item. A file whose language has no
+    /// grammar is searched in all of its lines.
+    ///
+    /// Default: TODO and FIXME as whole words, not case sensitive
+    pub patterns: Option<Vec<TodoPatternContent>>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TodoPatternContent {
+    /// A regular expression that is matched against one line at a time.
+    pub pattern: String,
+    /// Whether upper and lower case must match.
+    ///
+    /// Default: false
+    pub case_sensitive: Option<bool>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct BookmarksPanelSettingsContent {
+    /// Whether to show the button of the Bookmarks tool window.
+    ///
+    /// Default: true
+    pub button: Option<bool>,
+    /// Where to dock the Bookmarks tool window.
+    ///
+    /// Default: left
+    pub dock: Option<DockPosition>,
+    /// Default width of the Bookmarks tool window in pixels when docked to the left or right.
+    ///
+    /// Default: 300
+    pub default_width: Option<PixelSetting>,
+    /// Default height of the Bookmarks tool window in pixels when docked to the bottom.
+    ///
+    /// Default: 300
+    pub default_height: Option<PixelSetting>,
 }
 
 #[derive(

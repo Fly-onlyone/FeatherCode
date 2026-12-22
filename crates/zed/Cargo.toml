@@ -111,6 +111,7 @@ env_logger = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
 extensions_ui.workspace = true
+feather_bookmarks.workspace = true
 feather_editor.workspace = true
 feather_efficiency.workspace = true
 feather_local_history.workspace = true
@@ -118,6 +119,7 @@ feather_material.workspace = true
 feather_search.workspace = true
 feather_shell.workspace = true
 feather_sync.workspace = true
+feather_todo.workspace = true
 feature_flags.workspace = true
 feedback.workspace = true
 file_finder.workspace = true

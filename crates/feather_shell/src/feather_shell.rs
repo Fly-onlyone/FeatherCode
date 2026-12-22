@@ -4,6 +4,7 @@ mod indent_indicator;
 mod main_toolbar;
 mod navigation_bar;
 mod tool_window_stripe;
+mod tool_window_tree;
 mod zed_import;
 
 use gpui::{App, AppContext as _};
@@ -14,6 +15,9 @@ pub use indent_indicator::IndentIndicator;
 pub use main_toolbar::MainToolbar;
 pub use navigation_bar::NavigationBar;
 pub use tool_window_stripe::{StripeSide, ToolWindowStripe};
+pub use tool_window_tree::{
+    FileTree, FocusFilter, PreviewSelectedEntry, empty_state, file_label, file_row, filter_field,
+};
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {

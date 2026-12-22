@@ -6269,6 +6269,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
+name = "feather_bookmarks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editor",
+ "feather_shell",
+ "gpui",
+ "language",
+ "menu",
+ "project",
+ "serde_json",
+ "settings",
+ "text",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "feather_editor"
 version = "0.1.0"
 dependencies = [
@@ -6480,6 +6501,33 @@ dependencies = [
  "uuid",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "feather_todo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "fancy-regex",
+ "feather_shell",
+ "fs",
+ "gpui",
+ "grammars",
+ "language",
+ "log",
+ "menu",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "tree-sitter-python",
+ "tree-sitter-typescript",
+ "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]
@@ -23425,6 +23473,7 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
+ "feather_bookmarks",
  "feather_editor",
  "feather_efficiency",
  "feather_local_history",
@@ -23432,6 +23481,7 @@ dependencies = [
  "feather_search",
  "feather_shell",
  "feather_sync",
+ "feather_todo",
  "feature_flags",
  "feedback",
  "file_finder",
