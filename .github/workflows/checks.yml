@@ -79,7 +79,7 @@ jobs:
   tests:
     name: Feather tests
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 200
     env:
       CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
@@ -99,7 +99,7 @@ jobs:
 
       # Only the crates Feather adds or changes; upstream tests the others.
       - name: Test the crates Feather changes
-        run: cargo test -p crashes -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings
+        run: cargo test --no-fail-fast -p crashes -p feather_editor -p feather_search -p feather_shell -p onboarding -p settings_ui -p agent_settings -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings
 
   more-tests:
     name: More tests
