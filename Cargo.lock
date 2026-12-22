@@ -6280,6 +6280,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_material"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
+name = "feather_search"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "ui",
+ "workspace",
+]
+
+[[package]]
+name = "feather_shell"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "feather_update"
 version = "0.1.0"
 dependencies = [
@@ -23159,6 +23184,9 @@ dependencies = [
  "extension_host",
  "extensions_ui",
  "feather_efficiency",
+ "feather_material",
+ "feather_search",
+ "feather_shell",
  "feature_flags",
  "feedback",
  "file_finder",

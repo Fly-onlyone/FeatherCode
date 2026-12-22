@@ -77,6 +77,9 @@ members = [
     "crates/extension_suggest",
     "crates/extensions_ui",
     "crates/feather_efficiency",
+    "crates/feather_material",
+    "crates/feather_search",
+    "crates/feather_shell",
     "crates/feather_update",
     "crates/feature_flags",
     "crates/feature_flags_macros",
@@ -341,6 +344,9 @@ extension_host = { path = "crates/extension_host" }
 extension_suggest = { path = "crates/extension_suggest" }
 extensions_ui = { path = "crates/extensions_ui" }
 feather_efficiency = { path = "crates/feather_efficiency" }
+feather_material = { path = "crates/feather_material" }
+feather_search = { path = "crates/feather_search" }
+feather_shell = { path = "crates/feather_shell" }
 feather_update = { path = "crates/feather_update" }
 feature_flags = { path = "crates/feature_flags" }
 feature_flags_macros = { path = "crates/feature_flags_macros" }

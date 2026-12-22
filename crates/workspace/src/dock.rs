@@ -956,6 +956,12 @@ impl Dock {
         Some(&panel_entry.panel)
     }
 
+    // Feather: the Feather crates list a dock's panels, and only the active and visible ones
+    // were public.
+    pub fn panels(&self) -> impl Iterator<Item = &Arc<dyn PanelHandle>> {
+        self.panel_entries.iter().map(|entry| &entry.panel)
+    }
+
     fn visible_entry(&self) -> Option<&PanelEntry> {
         if self.is_open {
             self.active_panel_entry()

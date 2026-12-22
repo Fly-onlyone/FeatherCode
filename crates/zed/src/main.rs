@@ -730,6 +730,10 @@ fn main() {
         audio::init(cx);
         workspace::init(app_state.clone(), cx);
         zed::feather_efficiency_signals::init(cx);
+        // Feather: the Feather crates' own startup. Material is first for the other two to draw with.
+        feather_material::init(cx);
+        feather_shell::init(cx);
+        feather_search::init(cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);
