@@ -10,7 +10,8 @@ use project::agent_server_store::AllAgentServersSettings;
 use project::project_settings::ProjectSettings;
 use project::{AgentRegistryStore, RegistryAgent};
 use settings::{
-    BaseKeymap, CustomAgentServerSettings, Settings, SettingsStore, update_settings_file,
+    BaseKeymap, CustomAgentServerSettings, Settings, SettingsContent, SettingsStore,
+    update_settings_file,
 };
 use theme::{Appearance, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeAppearanceMode, ThemeName, ThemeSelection, ThemeSettings};
@@ -25,13 +26,41 @@ use crate::{
     theme_preview::{ThemePreviewStyle, ThemePreviewTile},
 };
 
-const LIGHT_THEMES: [&str; 3] = ["One Light", "Ayu Light", "Gruvbox Light"];
-const DARK_THEMES: [&str; 3] = ["One Dark", "Ayu Dark", "Gruvbox Dark"];
+// Feather: Material, the default theme, comes first. It has no light variant, so Gruvbox Light
+// takes its place among the light themes.
+const LIGHT_THEMES: [&str; 3] = ["Gruvbox Light", "One Light", "Ayu Light"];
+const DARK_THEMES: [&str; 3] = ["Material Oceanic Contrast", "One Dark", "Ayu Dark"];
 const FAMILY_NAMES: [SharedString; 3] = [
+    SharedString::new_static("Material"),
     SharedString::new_static("One"),
     SharedString::new_static("Ayu"),
-    SharedString::new_static("Gruvbox"),
 ];
+
+// Feather: the tile must not be called Material while it shows a Gruvbox theme.
+fn family_name(index: usize, theme_mode: ThemeAppearanceMode) -> Option<SharedString> {
+    if index == 0 && theme_mode == ThemeAppearanceMode::Light {
+        Some(SharedString::new_static("Gruvbox"))
+    } else {
+        FAMILY_NAMES.get(index).cloned()
+    }
+}
+
+// Feather: without a theme in the user's settings, changing the mode or one theme would fill the
+// other names with One, not with the themes Feather shows by default.
+fn keep_current_themes(
+    settings: &mut SettingsContent,
+    current: &ThemeSelection,
+    mode: ThemeAppearanceMode,
+) {
+    if settings.theme.theme.is_none() {
+        // `ThemeSelection::name` follows the selected mode, so it cannot give both names.
+        let (light, dark) = match current {
+            ThemeSelection::Static(theme) => (theme.clone(), theme.clone()),
+            ThemeSelection::Dynamic { light, dark, .. } => (light.clone(), dark.clone()),
+        };
+        settings.theme.theme = Some(settings::ThemeSelection::Dynamic { mode, light, dark });
+    }
+}
 
 fn get_theme_family_themes(theme_name: &str) -> Option<(&'static str, &'static str)> {
     for i in 0..LIGHT_THEMES.len() {
@@ -192,7 +221,7 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
                         }),
                 )
                 .child(
-                    Label::new(FAMILY_NAMES[index].clone())
+                    Label::new(family_name(index, theme_mode).unwrap_or_default())
                         .color(Color::Muted)
                         .size(LabelSize::Small),
                 )
@@ -201,7 +230,9 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
 
     fn write_mode_change(mode: ThemeAppearanceMode, cx: &mut App) {
         let fs = <dyn Fs>::global(cx);
+        let current = ThemeSettings::get_global(cx).theme.clone();
         update_settings_file(fs, cx, move |settings, _cx| {
+            keep_current_themes(settings, &current, mode);
             theme_settings::set_mode(settings, mode);
         });
     }
@@ -213,6 +244,7 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
     ) {
         let fs = <dyn Fs>::global(cx);
         let theme = theme.into();
+        let current = ThemeSettings::get_global(cx).theme.clone();
         update_settings_file(fs, cx, move |settings, cx| match theme_mode {
             ThemeAppearanceMode::System => {
                 let (light_theme, dark_theme) =
@@ -224,18 +256,24 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
                     dark: ThemeName(dark_theme.into()),
                 });
             }
-            ThemeAppearanceMode::Light => theme_settings::set_theme(
-                settings,
-                theme,
-                Appearance::Light,
-                *SystemAppearance::global(cx),
-            ),
-            ThemeAppearanceMode::Dark => theme_settings::set_theme(
-                settings,
-                theme,
-                Appearance::Dark,
-                *SystemAppearance::global(cx),
-            ),
+            ThemeAppearanceMode::Light => {
+                keep_current_themes(settings, &current, theme_mode);
+                theme_settings::set_theme(
+                    settings,
+                    theme,
+                    Appearance::Light,
+                    *SystemAppearance::global(cx),
+                )
+            }
+            ThemeAppearanceMode::Dark => {
+                keep_current_themes(settings, &current, theme_mode);
+                theme_settings::set_theme(
+                    settings,
+                    theme,
+                    Appearance::Dark,
+                    *SystemAppearance::global(cx),
+                )
+            }
         });
     }
 }
@@ -729,4 +767,52 @@ pub(crate) fn render_basics_page(user_store: &Entity<UserStore>, cx: &mut App) -
         .child(render_vim_mode_switch(&mut tab_index, cx))
         .child(render_worktree_auto_trust_switch(&mut tab_index, cx))
         .children(render_telemetry_section(&mut tab_index, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use settings::RootUserSettings as _;
+
+    fn default_selection() -> Option<settings::ThemeSelection> {
+        SettingsContent::parse_json_with_comments(&settings::default_settings())
+            .ok()
+            .and_then(|content| content.theme.theme.clone())
+    }
+
+    #[test]
+    fn test_first_tile_is_the_default_theme() {
+        let Some(settings::ThemeSelection::Dynamic { mode, dark, .. }) = default_selection() else {
+            panic!("the default theme should name a light and a dark theme");
+        };
+        assert_eq!(mode, ThemeAppearanceMode::Dark);
+        assert_eq!(DARK_THEMES.first(), Some(&dark.0.as_ref()));
+        assert_eq!(family_name(0, mode), Some("Material".into()));
+        assert_eq!(
+            family_name(0, ThemeAppearanceMode::Light),
+            Some("Gruvbox".into())
+        );
+    }
+
+    #[test]
+    fn test_mode_change_keeps_the_current_themes() {
+        let current = ThemeSelection::Dynamic {
+            mode: ThemeAppearanceMode::Dark,
+            light: ThemeName("One Light".into()),
+            dark: ThemeName("Material Oceanic Contrast".into()),
+        };
+        let mut content = SettingsContent::default();
+
+        keep_current_themes(&mut content, &current, ThemeAppearanceMode::Light);
+        theme_settings::set_mode(&mut content, ThemeAppearanceMode::Light);
+
+        assert_eq!(
+            content.theme.theme,
+            Some(settings::ThemeSelection::Dynamic {
+                mode: ThemeAppearanceMode::Light,
+                light: ThemeName("One Light".into()),
+                dark: ThemeName("Material Oceanic Contrast".into()),
+            })
+        );
+    }
 }

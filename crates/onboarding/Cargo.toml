@@ -10,7 +10,7 @@ workspace = true
 
 [lib]
 path = "src/onboarding.rs"
-test = false
+# Feather: the theme tiles have tests.
 doctest = false
 
 [features]

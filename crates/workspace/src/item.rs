@@ -261,6 +261,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
 
     fn set_nav_history(&mut self, _: ItemNavHistory, _window: &mut Window, _: &mut Context<Self>) {}
 
+    // Feather: an item that holds a running program must not close by itself at the tab limit,
+    // because closing it ends the program.
+    fn closes_at_tab_limit(&self) -> bool {
+        true
+    }
+
     fn can_split(&self) -> bool {
         false
     }
@@ -507,6 +513,8 @@ pub trait ItemHandle: 'static + Send {
     );
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind;
     fn boxed_clone(&self) -> Box<dyn ItemHandle>;
+    // Feather: the pane asks before it closes items over the tab limit.
+    fn closes_at_tab_limit(&self, cx: &App) -> bool;
     fn can_split(&self, cx: &App) -> bool;
     fn clone_on_split(
         &self,
@@ -739,6 +747,11 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn boxed_clone(&self) -> Box<dyn ItemHandle> {
         Box::new(self.clone())
+    }
+
+    // Feather: see `Item::closes_at_tab_limit`.
+    fn closes_at_tab_limit(&self, cx: &App) -> bool {
+        self.read(cx).closes_at_tab_limit()
     }
 
     fn can_split(&self, cx: &App) -> bool {
@@ -1479,6 +1492,8 @@ pub mod test {
         pub workspace_id: Option<WorkspaceId>,
         pub state: String,
         pub label: String,
+        // Feather: stands for an item with a running program.
+        pub closes_at_tab_limit: bool,
         pub save_count: usize,
         pub save_as_count: usize,
         pub reload_count: usize,
@@ -1568,6 +1583,7 @@ pub mod test {
             Self {
                 state: String::new(),
                 label: String::new(),
+                closes_at_tab_limit: true,
                 save_count: 0,
                 save_as_count: 0,
                 reload_count: 0,
@@ -1751,6 +1767,11 @@ pub mod test {
             self.push_to_nav_history(cx);
         }
 
+        // Feather: lets a test opt an item out of the tab limit.
+        fn closes_at_tab_limit(&self) -> bool {
+            self.closes_at_tab_limit
+        }
+
         fn can_split(&self) -> bool {
             true
         }
@@ -1768,6 +1789,7 @@ pub mod test {
                 Self {
                     state: self.state.clone(),
                     label: self.label.clone(),
+                    closes_at_tab_limit: self.closes_at_tab_limit,
                     save_count: self.save_count,
                     save_as_count: self.save_as_count,
                     reload_count: self.reload_count,

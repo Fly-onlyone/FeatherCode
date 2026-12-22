@@ -1516,7 +1516,8 @@
   //     "autosave": { "after_delay": {"milliseconds": 500} },
   "autosave": "off",
   // Maximum number of tabs per pane. Unset for unlimited.
-  "max_tabs": null,
+  // Feather: 30 open tabs, as in JetBrains IDEs, so the least recently used ones close by themselves.
+  "max_tabs": 30,
   // Settings related to the editor's tab bar.
   "tab_bar": {
     // Whether or not to show the tab bar in the editor
@@ -1545,7 +1546,8 @@
     // One of: ["right", "left"]
     "close_position": "right",
     // Whether to show the file icon for a tab.
-    "file_icons": false,
+    // Feather: on, as in JetBrains IDEs.
+    "file_icons": true,
     // Controls the appearance behavior of the tab's close button.
     //
     // 1. Show it just upon hovering the tab. (default)

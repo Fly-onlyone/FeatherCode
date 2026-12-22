@@ -109,9 +109,10 @@ pub struct WorkspaceSettingsContent {
     #[serde(default)]
     pub command_aliases: HashMap<String, CommandAliasTarget>,
     /// Maximum open tabs in a pane. Will not close an unsaved
-    /// tab. Set to `None` for unlimited tabs.
+    /// tab.
     ///
-    /// Default: none
+    /// Default: 30
+    // Feather: the default is 30, as in JetBrains IDEs.
     pub max_tabs: Option<NonZeroUsize>,
     /// What to show when opening a new window.
     /// Values: empty_tab, launchpad, readme

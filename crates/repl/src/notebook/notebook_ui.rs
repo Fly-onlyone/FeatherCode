@@ -1811,6 +1811,11 @@ impl EventEmitter<()> for NotebookEditor {}
 impl Item for NotebookEditor {
     type Event = ();
 
+    // Feather: closing the tab would end the kernel and lose what it holds in memory.
+    fn closes_at_tab_limit(&self) -> bool {
+        matches!(self.kernel, Kernel::Shutdown | Kernel::ErroredLaunch(_))
+    }
+
     fn can_split(&self) -> bool {
         true
     }

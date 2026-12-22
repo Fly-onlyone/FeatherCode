@@ -1879,6 +1879,15 @@ impl Pane {
                 continue;
             }
 
+            // Feather: closing a terminal or a running kernel would end its program.
+            if self
+                .items
+                .get(index)
+                .is_some_and(|item| !item.closes_at_tab_limit(cx))
+            {
+                continue;
+            }
+
             index_list.push(index);
             items_len -= 1;
         }
@@ -3033,6 +3042,10 @@ impl Pane {
                     end_slot_tooltip_text = "Close Tab";
                     match show_close_button {
                         ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
+                        // Feather: the active tab keeps its close button, as in JetBrains IDEs.
+                        ShowCloseButton::Hover if is_active => {
+                            IconButton::new("close tab", IconName::Close)
+                        }
                         ShowCloseButton::Hover => {
                             IconButton::new("close tab", IconName::Close).visible_on_hover("")
                         }
@@ -3107,6 +3120,8 @@ impl Pane {
         let has_items_to_right = ix < total_items - 1;
         let is_pinned = self.is_tab_pinned(ix);
 
+        // Feather: the context menu can split a tab, so it needs to know whether the item allows it.
+        let can_split = item.can_split(cx);
         let pane = cx.entity().downgrade();
         let menu_context = item.item_focus_handle(cx);
         let item_handle = item.boxed_clone();
@@ -3241,6 +3256,33 @@ impl Pane {
                                         .detach_and_log_err(cx)
                                 }),
                             );
+
+                        // Feather: JetBrains IDEs offer splitting in the tab's own menu.
+                        menu = menu.separator();
+                        for (label, direction, action) in [
+                            (
+                                "Split Right",
+                                SplitDirection::Right,
+                                SplitRight::default().boxed_clone(),
+                            ),
+                            (
+                                "Split Down",
+                                SplitDirection::Down,
+                                SplitDown::default().boxed_clone(),
+                            ),
+                        ] {
+                            menu = menu.item(ContextMenuItem::Entry(
+                                ContextMenuEntry::new(label)
+                                    .action(action)
+                                    .disabled(!can_split)
+                                    .handler(window.handler_for(&pane, move |pane, window, cx| {
+                                        if let Some(index) = pane.index_for_item_id(item_id) {
+                                            pane.activate_item(index, true, true, window, cx);
+                                            pane.split(direction, SplitMode::ClonePane, window, cx);
+                                        }
+                                    })),
+                            ));
+                        }
 
                         let pin_tab_entries = |menu: ContextMenu| {
                             menu.separator().map(|this| {
@@ -5339,6 +5381,99 @@ mod tests {
                     .item
                     .id(),
                 retained.entity_id()
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_default_tab_limit_closes_least_recently_used(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        assert!(cx.read(|cx| ItemSettings::get_global(cx).file_icons));
+
+        let oldest = add_labeled_item(&pane, "oldest", false, cx);
+        let dirty = add_labeled_item(&pane, "dirty", true, cx);
+        let second_oldest = add_labeled_item(&pane, "second", false, cx);
+        for index in 0..28 {
+            add_labeled_item(&pane, &index.to_string(), false, cx);
+        }
+
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.items_len(), 30);
+            assert_eq!(pane.index_for_item_id(oldest.item_id()), None);
+            assert!(pane.index_for_item_id(dirty.item_id()).is_some());
+            assert!(pane.index_for_item_id(second_oldest.item_id()).is_some());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_tab_limit_keeps_items_that_opt_out(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        set_max_tabs(cx, Some(2));
+
+        let terminal = add_labeled_item(&pane, "terminal", false, cx);
+        terminal.update(cx, |item, _| item.closes_at_tab_limit = false);
+        add_labeled_item(&pane, "A", false, cx);
+        add_labeled_item(&pane, "B", false, cx);
+
+        assert_item_labels(&pane, ["terminal", "B*"], cx);
+    }
+
+    #[gpui::test]
+    async fn test_tab_context_menu_splits_clicked_tab(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        add_labeled_item(&pane, "A", false, cx);
+        add_labeled_item(&pane, "B", false, cx);
+        cx.run_until_parked();
+
+        let tab_bounds = cx.debug_bounds("TAB-0").expect("first tab should be drawn");
+        cx.simulate_mouse_down(
+            tab_bounds.center(),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            tab_bounds.center(),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+
+        let entry_bounds = cx
+            .debug_bounds("MENU_ITEM-Split Right")
+            .expect("the tab menu should offer a split");
+        cx.simulate_click(entry_bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        assert_item_labels(&pane, ["A*", "B"], cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.panes().len(), 2);
+            let new_item = workspace
+                .active_pane()
+                .read(cx)
+                .active_item()
+                .and_then(|item| item.downcast::<TestItem>());
+            assert_eq!(
+                new_item.map(|item| item.read(cx).label.clone()),
+                Some("A".to_string())
             );
         });
     }
@@ -8801,7 +8936,8 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
-        cx.simulate_resize(size(px(300.), px(300.)));
+        // Feather: the compact UI density makes tabs small enough for all five to fit in 300px.
+        cx.simulate_resize(size(px(220.), px(300.)));
 
         add_labeled_item(&pane, "untitled", false, cx);
         add_labeled_item(&pane, "untitled", false, cx);

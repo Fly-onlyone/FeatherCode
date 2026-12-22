@@ -1641,6 +1641,11 @@ impl Render for TerminalView {
 impl Item for TerminalView {
     type Event = ItemEvent;
 
+    // Feather: closing the tab would kill the program that runs in the terminal.
+    fn closes_at_tab_limit(&self) -> bool {
+        false
+    }
+
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             let terminal = self.terminal().read(cx);
