@@ -6,6 +6,7 @@ fn main() {
         println!("cargo:rerun-if-env-changed=RELEASE_CHANNEL");
         println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
 
-        windows_resources::compile(true).expect("failed to compile Windows resources");
+        // GPUI's feature `windows-manifest` brings the manifest. A second one does not link.
+        windows_resources::compile(false).expect("failed to compile Windows resources");
     }
 }
