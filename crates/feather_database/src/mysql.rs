@@ -443,7 +443,7 @@ async fn connect_to(
     {
         attempt = context.connect(options).await;
     }
-    let mut connection = attempt.map_err(|failure| failure.error)?;
+    let mut connection = attempt.map_err(|failure| *failure.error)?;
     let server = set_up(&mut connection, settings).await?;
     Ok((
         MySqlSession {
@@ -461,7 +461,7 @@ struct ConnectContext<'a> {
 }
 
 struct ConnectFailure {
-    error: DatabaseError,
+    error: Box<DatabaseError>,
     /// A name in the certificate, when only the name was wrong.
     presented_name: Option<String>,
     has_no_tls: bool,
@@ -475,7 +475,12 @@ impl ConnectContext<'_> {
                 &error,
                 mysql_async::Error::Driver(DriverError::NoClientSslFlagFromServer)
             ),
-            error: connection_error(&error, self.label, self.settings, self.has_password),
+            error: Box::new(connection_error(
+                &error,
+                self.label,
+                self.settings,
+                self.has_password,
+            )),
         })
     }
 }

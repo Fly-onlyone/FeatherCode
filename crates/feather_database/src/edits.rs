@@ -101,7 +101,7 @@ pub enum SubmitError {
     Failed {
         /// The change that failed. `None` when it was the submission as a whole.
         change: Option<usize>,
-        error: DatabaseError,
+        error: Box<DatabaseError>,
     },
 }
 

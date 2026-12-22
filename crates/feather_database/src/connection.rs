@@ -499,7 +499,7 @@ impl Submission {
         (&mut self.result).await.unwrap_or_else(|_| {
             Err(SubmitError::Failed {
                 change: None,
-                error: DatabaseError::connection_lost(),
+                error: Box::new(DatabaseError::connection_lost()),
             })
         })
     }
@@ -1059,7 +1059,7 @@ impl<D: Driver> Session<D> {
     ) -> Result<Vec<SubmittedRow>, SubmitError> {
         let failed = |error| SubmitError::Failed {
             change: None,
-            error,
+            error: Box::new(error),
         };
         if self.options.is_read_only {
             return Err(failed(DatabaseError::new(
@@ -1114,7 +1114,7 @@ impl<D: Driver> Session<D> {
                 Ok(()) => return Ok(rows),
                 Err(error) => SubmitError::Failed {
                     change: None,
-                    error,
+                    error: Box::new(error),
                 },
             },
             Err(error) => error,
@@ -1140,7 +1140,7 @@ impl<D: Driver> Session<D> {
         for (index, change) in changes.iter().enumerate() {
             let failed = |error| SubmitError::Failed {
                 change: Some(index),
-                error,
+                error: Box::new(error),
             };
             cancel.start(self.driver.canceller()).map_err(failed)?;
             let result = until_cancelled::<D, _>(cancel, self.driver.change(target, change)).await;
