@@ -966,13 +966,19 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "Run",
         &["shift F10"],
-        &[target(WORKSPACE_AND_EDITOR, "task::Rerun")],
+        &[target(WORKSPACE_AND_EDITOR, "feather_run::RunSelected")],
     )
-    .also(&["task::Spawn"]),
+    .also(&["task::Spawn", "task::Rerun"]),
     entry(
         "ChooseRunConfiguration",
         &["alt shift F10"],
-        &[target(IN_WORKSPACE, "task::Spawn")],
+        &[target(IN_WORKSPACE, "feather_run::ToggleConfigurationList")],
+    )
+    .also(&["task::Spawn"]),
+    entry(
+        "editRunConfigurations",
+        &[],
+        &[target(IN_WORKSPACE, "feather_run::EditConfigurations")],
     ),
     entry(
         "Rerun",
@@ -987,7 +993,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "Debug",
         &["shift F9"],
-        &[target(ANYWHERE, "debugger::Start")],
+        &[target(WORKSPACE_AND_EDITOR, "feather_run::DebugSelected")],
     ),
     entry(
         "ChooseDebugConfiguration",

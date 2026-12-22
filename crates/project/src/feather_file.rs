@@ -20,7 +20,7 @@ use worktree::Worktree;
 
 const GITIGNORE_FILE: &str = ".gitignore";
 /// What a JetBrains IDE writes into a new `.idea` folder.
-const GITIGNORE: &str = "# Default ignored files
+pub(crate) const GITIGNORE: &str = "# Default ignored files
 /shelf/
 /workspace.xml
 # Editor-based HTTP Client requests

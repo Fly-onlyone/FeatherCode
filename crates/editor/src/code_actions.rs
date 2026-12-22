@@ -224,6 +224,10 @@ impl Editor {
                 let editor = cx.weak_entity();
                 workspace.update(cx, |workspace, cx| {
                     if let Some((buffer_id, buffer_row)) = runnable_task_key {
+                        // Feather: see `workspace::Event::RunnableStarted`.
+                        cx.emit(workspace::Event::RunnableStarted(Box::new(
+                            resolved_task.clone(),
+                        )));
                         workspace.schedule_resolved_task_with_completion(
                             task_source_kind,
                             resolved_task,

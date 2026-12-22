@@ -39,6 +39,26 @@ impl PathMacros {
         }
     }
 
+    /// For text that is not a path but can hold one, such as program parameters: only the macros
+    /// change, so backslashes and quotes in the rest stay.
+    pub fn expand_in_text(&self, text: &str) -> String {
+        [
+            (PROJECT_DIRECTORY_MACRO, &self.project_directory),
+            (MODULE_DIRECTORY_MACRO, &self.module_directory),
+            (USER_HOME_MACRO, &self.user_home),
+        ]
+        .into_iter()
+        .fold(
+            text.to_string(),
+            |text, (name, directory)| match directory {
+                Some(directory) => {
+                    text.replace(name, forward_slashes(directory).trim_end_matches('/'))
+                }
+                None => text,
+            },
+        )
+    }
+
     pub fn collapse(&self, path: &str) -> String {
         let path = forward_slashes(path);
         // A module file is shared by every project that holds the module, so it never names the
@@ -190,6 +210,15 @@ mod tests {
         assert_eq!(
             macros.expand("jar://$PROJECT_DIR$/a.jar!/"),
             "jar://D:/work/app/a.jar!/"
+        );
+    }
+
+    #[test]
+    fn text_around_a_macro_is_kept() {
+        assert_eq!(
+            project_macros()
+                .expand_in_text(r#"--x "a\"b" C:\d\..\e --root=$PROJECT_DIR$/../x $HOME"#),
+            r#"--x "a\"b" C:\d\..\e --root=D:/work/app/../x $HOME"#
         );
     }
 

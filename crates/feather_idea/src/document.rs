@@ -330,6 +330,39 @@ impl IdeaDocument {
         self.apply(replacements)
     }
 
+    /// Adds a copy of another file's element with everything in it, also what Feather does not know.
+    pub fn copy_element(
+        &mut self,
+        parent: &ElementPath,
+        source: &IdeaDocument,
+        element: &ElementPath,
+    ) -> Result<ElementPath> {
+        let (copied, source_indent) = {
+            let tree = source.tree()?;
+            let range = resolve(&tree, element)?.range();
+            (
+                slice(&source.text, range.clone())?.to_string(),
+                line_indent(&source.text, range.start).to_string(),
+            )
+        };
+        let mut document = self.clone();
+        let path = document.add_element(parent, &NewElement::new("placeholder"))?;
+        let replacement = {
+            let tree = document.tree()?;
+            let range = resolve(&tree, &path)?.range();
+            let text = reindent(
+                &copied,
+                &source_indent,
+                line_indent(&document.text, range.start),
+                line_ending_near(&document.text, range.start),
+            );
+            Replacement { range, text }
+        };
+        document.apply(vec![replacement])?;
+        *self = document;
+        Ok(path)
+    }
+
     /// An element that already holds text keeps its form, escaped or CDATA; `form_if_empty` decides
     /// for one that does not.
     pub fn set_text(
@@ -601,7 +634,10 @@ fn ensure_single_component(root: Node, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn resolve<'a, 'input>(tree: &'a Document<'input>, path: &ElementPath) -> Result<Node<'a, 'input>> {
+pub(crate) fn resolve<'a, 'input>(
+    tree: &'a Document<'input>,
+    path: &ElementPath,
+) -> Result<Node<'a, 'input>> {
     let root = tree.root_element();
     let mut node = root;
     for (depth, &index) in path.0.iter().enumerate() {
@@ -751,6 +787,28 @@ fn removal_range(text: &str, element: Range<usize>) -> Range<usize> {
     }
 }
 
+/// The text of an element for a place with another indent. White space can matter inside CDATA and
+/// comments, so an element that has either keeps its indent.
+fn reindent(text: &str, from: &str, to: &str, line_ending: &str) -> String {
+    let text = normalize_line_endings(text);
+    if text.contains("<!") {
+        return text.replace('\n', line_ending);
+    }
+    let mut lines = text.split('\n');
+    let mut reindented = lines.next().unwrap_or("").to_string();
+    for line in lines {
+        reindented.push_str(line_ending);
+        match line.strip_prefix(from) {
+            Some(rest) if rest.trim_start().starts_with('<') => {
+                reindented.push_str(to);
+                reindented.push_str(rest);
+            }
+            _ => reindented.push_str(line),
+        }
+    }
+    reindented
+}
+
 fn is_blank(text: &str) -> bool {
     text.chars()
         .all(|character| character.is_ascii_whitespace())
@@ -886,6 +944,31 @@ mod tests {
             .attribute(name)
             .context("the attribute is missing")?
             .to_string())
+    }
+
+    #[test]
+    fn a_copied_element_keeps_everything_in_it() {
+        let source = IdeaDocument::parse(
+            "<component name=\"X\">\r\n  <a b='1'>\r\n    <c   d = \"&quot;\" />\r\n  </a>\r\n</component>",
+        );
+        let source = source.unwrap();
+        assert_edit(
+            SAMPLE,
+            &[(
+                "    <option name=\"two\" value=\"2\" />\n",
+                "    <option name=\"two\" value=\"2\" />\n    <a b='1'>\n      \
+                 <c   d = \"&quot;\" />\n    </a>\n",
+            )],
+            |document| {
+                let copied = document.copy_element(
+                    &path(document, &[0])?,
+                    &source,
+                    &ElementPath(vec![0]),
+                )?;
+                assert_eq!(copied, ElementPath(vec![0, 2]));
+                Ok(())
+            },
+        );
     }
 
     #[test]

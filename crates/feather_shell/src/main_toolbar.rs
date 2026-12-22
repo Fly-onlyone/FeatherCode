@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use gpui::{Action, AnyView, Entity, Focusable as _, Subscription, WeakEntity};
+use feather_run::{ConfigurationList, RunStore};
+use gpui::{Action, Anchor, AnyView, Entity, Focusable as _, Subscription, WeakEntity};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use title_bar::platform_title_bar::TitleBarSettings;
-use ui::{Tooltip, prelude::*};
+use ui::{PopoverMenu, Tooltip, prelude::*};
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::Workspace;
 
@@ -17,6 +18,7 @@ const MAX_RUN_TARGET_NAME_LENGTH: usize = 40;
 pub struct MainToolbar {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
+    run_store: Entity<RunStore>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -29,14 +31,15 @@ struct RunTarget {
     name: SharedString,
     run: ToolbarCallback,
     debug: ToolbarCallback,
+    can_debug: bool,
     /// Present only while there is something to stop.
     stop: Option<ToolbarCallback>,
 }
 
-fn run_target_name(last_task_label: Option<&str>) -> SharedString {
-    match last_task_label {
-        Some(label) => truncate_and_trailoff(label, MAX_RUN_TARGET_NAME_LENGTH).into(),
-        None => "Select Task".into(),
+fn run_target_name(name: Option<&str>, fallback: &'static str) -> SharedString {
+    match name {
+        Some(name) => truncate_and_trailoff(name, MAX_RUN_TARGET_NAME_LENGTH).into(),
+        None => fallback.into(),
     }
 }
 
@@ -48,17 +51,20 @@ fn spawn_action(_: &App) -> Option<Box<dyn Action>> {
     Some(Box::new(zed_actions::Spawn::modal()))
 }
 
-fn rerun_action(_: &App) -> Option<Box<dyn Action>> {
-    Some(Box::new(zed_actions::Rerun::default()))
+fn list_action(_: &App) -> Option<Box<dyn Action>> {
+    Some(Box::new(feather_run::ToggleConfigurationList))
+}
+
+fn run_action(_: &App) -> Option<Box<dyn Action>> {
+    Some(Box::new(feather_run::RunSelected))
+}
+
+fn debug_action(_: &App) -> Option<Box<dyn Action>> {
+    Some(Box::new(feather_run::DebugSelected))
 }
 
 fn settings_action(_: &App) -> Option<Box<dyn Action>> {
     Some(Box::new(zed_actions::OpenSettings))
-}
-
-// By name, so that this crate does not depend on the debugger's UI.
-fn debug_action(cx: &App) -> Option<Box<dyn Action>> {
-    cx.build_action("debugger::Rerun", None).log_err()
 }
 
 // By name, so that this crate does not depend on the search's UI.
@@ -133,7 +139,9 @@ impl MainToolbar {
     ) -> Self {
         let dap_store = project.read(cx).dap_store();
         let this = cx.weak_entity();
+        let run_store = RunStore::of_project(&project, cx);
         let subscriptions = vec![
+            cx.observe(&run_store, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
             cx.subscribe(&dap_store, |_, _, _, cx| cx.notify()),
             // A task can start in a terminal that nothing has drawn yet, such as one in a
@@ -145,6 +153,7 @@ impl MainToolbar {
         Self {
             workspace,
             project,
+            run_store,
             _subscriptions: subscriptions,
         }
     }
@@ -190,12 +199,66 @@ impl MainToolbar {
                 stop_tasks_and_debug_sessions(&workspace, &project, cx)
             }) as ToolbarCallback
         });
+        let run_store = self.run_store.read(cx);
+        let (name, can_debug) = if run_store.is_supported(cx) {
+            let selected = run_store.selected();
+            (
+                run_target_name(
+                    selected.map(|entry| run_store.label(entry)).as_deref(),
+                    "Add Configuration…",
+                ),
+                selected.is_none() || feather_run::can_debug_selected(run_store),
+            )
+        } else {
+            (
+                run_target_name(self.last_task_label(cx).as_deref(), "Select Task"),
+                true,
+            )
+        };
         RunTarget {
-            name: run_target_name(self.last_task_label(cx).as_deref()),
-            run: self.dispatching(rerun_action),
+            name,
+            run: self.dispatching(run_action),
             debug: self.dispatching(debug_action),
+            can_debug,
             stop,
         }
+    }
+
+    /// The button with the name of what runs. It opens the list of run configurations, or that of
+    /// the tasks for a project on another machine, where Feather reads no run configurations.
+    fn render_run_target(&self, name: SharedString, cx: &App) -> AnyElement {
+        let button = Button::new("main-toolbar-run-target", name)
+            .label_size(LabelSize::Small)
+            .end_icon(
+                Icon::new(IconName::ChevronDown)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .tab_index(0isize);
+        if !self.run_store.read(cx).is_supported(cx) {
+            let select = self.dispatching(spawn_action);
+            return button
+                .tooltip(action_tooltip("Select Task", spawn_action))
+                .on_click(move |_, window, cx| select(window, cx))
+                .into_any_element();
+        }
+        let run_store = self.run_store.clone();
+        let workspace = self.workspace.clone();
+        PopoverMenu::new("main-toolbar-run-configurations")
+            .trigger_with_tooltip(
+                button,
+                action_tooltip("Select Run Configuration", list_action),
+            )
+            .anchor(Anchor::TopRight)
+            .menu(move |window, cx| {
+                Some(ConfigurationList::build(
+                    run_store.clone(),
+                    workspace.clone(),
+                    window,
+                    cx,
+                ))
+            })
+            .into_any_element()
     }
 }
 
@@ -209,34 +272,23 @@ impl Render for MainToolbar {
             name,
             run,
             debug,
+            can_debug,
             stop,
         } = self.run_target(cx);
-        let select = self.dispatching(spawn_action);
         let search = self.dispatching(search_everywhere_action);
         let open_settings = self.dispatching(settings_action);
 
         h_flex()
             .debug_selector(|| "main-toolbar".into())
             .gap_1()
-            .child(
-                Button::new("main-toolbar-run-target", name)
-                    .label_size(LabelSize::Small)
-                    .end_icon(
-                        Icon::new(IconName::ChevronDown)
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted),
-                    )
-                    .tab_index(0isize)
-                    .tooltip(action_tooltip("Select Task", spawn_action))
-                    .on_click(move |_, window, cx| select(window, cx)),
-            )
+            .child(self.render_run_target(name, cx))
             .child(
                 IconButton::new("main-toolbar-run", IconName::PlayOutlined)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Success)
                     .tab_index(0isize)
                     .aria_label("Run")
-                    .tooltip(action_tooltip("Run", rerun_action))
+                    .tooltip(action_tooltip("Run", run_action))
                     .on_click(move |_, window, cx| run(window, cx)),
             )
             .child(
@@ -244,6 +296,7 @@ impl Render for MainToolbar {
                     .icon_size(IconSize::Small)
                     .tab_index(0isize)
                     .aria_label("Debug")
+                    .disabled(!can_debug)
                     .tooltip(action_tooltip("Debug", debug_action))
                     .on_click(move |_, window, cx| debug(window, cx)),
             )
@@ -284,12 +337,13 @@ impl Render for MainToolbar {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use util::path;
     use workspace::MultiWorkspace;
 
     #[gpui::test]
     fn test_run_target_name(_cx: &mut TestAppContext) {
-        assert_eq!(run_target_name(None), "Select Task");
-        assert_eq!(run_target_name(Some("cargo test")), "cargo test");
+        assert_eq!(run_target_name(None, "Select Task"), "Select Task");
+        assert_eq!(run_target_name(Some("serve"), "Select Task"), "serve");
     }
 
     #[gpui::test]
@@ -300,14 +354,63 @@ mod tests {
         assert!(shows_stop_button(true, true));
     }
 
-    #[gpui::test]
-    async fn test_setting_hides_the_toolbar(cx: &mut TestAppContext) {
+    fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
             cx.set_global(db::AppDatabase::test_new());
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
+    }
+
+    #[gpui::test]
+    async fn test_the_widget_shows_the_selected_configuration(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            serde_json::json!({ ".run": {
+                "b.run.xml": configuration("build", "CargoCommandRunConfiguration"),
+                "s.run.xml": configuration("script", "ShConfigurationType"),
+            } }),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let run_store = cx.update(|cx| RunStore::of_project(&project, cx));
+        let main_toolbar =
+            cx.new(|cx| MainToolbar::new(WeakEntity::new_invalid(), project.clone(), cx));
+        let target = |cx: &mut TestAppContext| {
+            main_toolbar.read_with(cx, |main_toolbar, cx| {
+                let target = main_toolbar.run_target(cx);
+                (target.name, target.can_debug, target.stop.is_some())
+            })
+        };
+        assert_eq!(target(cx), ("Add Configuration…".into(), true, false));
+
+        cx.run_until_parked();
+        assert_eq!(target(cx), ("build".into(), true, false));
+
+        run_store.update(cx, |run_store, cx| {
+            let script = run_store
+                .entries()
+                .find(|entry| entry.configuration.name == "script")
+                .map(|entry| entry.id.clone())
+                .expect("the script is listed");
+            run_store.select(&script, cx);
+        });
+        assert_eq!(target(cx), ("script".into(), false, false));
+    }
+
+    fn configuration(name: &str, type_id: &str) -> String {
+        format!(
+            "<component name=\"ProjectRunConfigurationManager\">\
+             <configuration name=\"{name}\" type=\"{type_id}\" /></component>"
+        )
+    }
+
+    #[gpui::test]
+    async fn test_setting_hides_the_toolbar(cx: &mut TestAppContext) {
+        init_test(cx);
         let fs = fs::FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
         let (multi_workspace, cx) =

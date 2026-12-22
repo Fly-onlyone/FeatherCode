@@ -1628,6 +1628,8 @@ pub enum Event {
     Activate,
     PanelAdded(AnyView),
     WorktreeCreationChanged,
+    // Feather: a task was started from the gutter of an editor. It becomes a run configuration.
+    RunnableStarted(Box<task::ResolvedTask>),
 }
 
 /// Controls which types of items should be made visible in the project panel

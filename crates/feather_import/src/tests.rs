@@ -81,6 +81,7 @@ fn test_every_action_of_the_table_exists() {
             "editor::GoToNextBookmark",
             "editor::GoToPreviousBookmark",
             "editor::SpawnNearestTask",
+            "feather_run::EditConfigurations",
             "git::FileHistory",
             "git::Init",
             "git::StashAll",

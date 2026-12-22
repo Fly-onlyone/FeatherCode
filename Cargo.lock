@@ -6426,6 +6426,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_run"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "dotenvy",
+ "editor",
+ "feather_idea",
+ "fs",
+ "futures 0.3.34",
+ "fuzzy_nucleo",
+ "gpui",
+ "language",
+ "log",
+ "menu",
+ "picker",
+ "project",
+ "serde_json",
+ "settings",
+ "task",
+ "tasks_ui",
+ "ui",
+ "ui_input",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_search"
 version = "0.1.0"
 dependencies = [
@@ -6458,6 +6488,7 @@ dependencies = [
  "collections",
  "db",
  "editor",
+ "feather_run",
  "file_icons",
  "fs",
  "gpui",
@@ -23508,6 +23539,7 @@ dependencies = [
  "feather_efficiency",
  "feather_local_history",
  "feather_material",
+ "feather_run",
  "feather_search",
  "feather_shell",
  "feather_sync",

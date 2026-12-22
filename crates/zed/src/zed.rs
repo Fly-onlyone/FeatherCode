@@ -6500,6 +6500,7 @@ mod tests {
                 "encoding_selector",
                 "feather_bookmarks",
                 "feather_editor",
+                "feather_run",
                 "feather_search",
                 "feather_todo",
                 "feather_tool_window",

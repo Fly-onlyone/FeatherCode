@@ -18,7 +18,9 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-shift-/": "editor::ToggleBlockComments",
-      "shift-f10": "task::Rerun",
+      // The default keymap gives these two to other actions in an editor.
+      "shift-f10": "feather_run::RunSelected",
+      "shift-f9": "feather_run::DebugSelected",
       "alt-left": "pane::ActivatePreviousItem",
       "alt-right": "pane::ActivateNextItem",
       "ctrl-shift-up": "editor::MoveLineUp",
@@ -58,7 +60,9 @@
       "ctrl-j": "workspace::ToggleBottomDock",
     },
     "bindings": {
-      "shift-f10": "task::Rerun",
+      "shift-f10": "feather_run::RunSelected",
+      "shift-f9": "feather_run::DebugSelected",
+      "alt-shift-f10": "feather_run::ToggleConfigurationList",
       "shift-f11": "editor::ViewBookmarks",
       "ctrl-t": "git::Pull",
       "alt-`": "git::Branch",

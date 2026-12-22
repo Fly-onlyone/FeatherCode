@@ -110,6 +110,13 @@ impl ModuleFolders {
         path.ancestors().find_map(|ancestor| self.kind(ancestor))
     }
 
+    pub fn of_kind(&self, kind: FolderKind) -> impl Iterator<Item = &Arc<RelPath>> {
+        self.0
+            .iter()
+            .filter(move |(_, other)| **other == kind)
+            .map(|(folder, _)| folder)
+    }
+
     pub fn is_excluded(&self, path: &RelPath) -> bool {
         self.enclosing_kind(path) == Some(FolderKind::Excluded)
     }

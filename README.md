@@ -29,6 +29,7 @@ Available in the current test builds:
 - **The window layout of JetBrains IDEs.** Tool-window stripes, a main toolbar, Search Everywhere, Recent Files, Find in Files and a Settings dialog, built from Material components.
 - **`.idea` is the project format.** Modules, excluded folders, code styles, interpreters and Git roots come from the files your JetBrains IDE wrote. Feather keeps its own project settings in `.idea/feather.xml` and leaves every byte it does not own as it is.
 - **File templates and scratch files.** "New" in the project tree (Alt+Insert) creates files from your templates and those in `.idea/fileTemplates`, with the variables and `#if` blocks of JetBrains templates; a settings page edits them. Scratch files (Ctrl+Alt+Shift+Insert) hold code that belongs to no project.
+- **Run configurations shared with JetBrains IDEs.** The configurations of `.idea/workspace.xml`, `.idea/runConfigurations` and `.run` run and debug from the toolbar: Cargo, Python, Node.js, npm, shell scripts, Go, and compounds of these. The dialog writes only the values you change, and a type Feather cannot run is listed and never touched.
 - **Your JetBrains keys and colors.** "Import JetBrains Settings" (welcome page, Settings dialog or command palette) takes over the keymap and editor color scheme of an IDE installed on the computer, shows what has no counterpart before anything changes, and keeps your own keymap entries.
 - **A JetBrains look from the first start.** Material Oceanic theme, Inter for the interface, JetBrains Mono for code, compact density and Material file icons, with nothing to configure.
 - **Colors that show the structure.** Brackets and indentation levels have colors of their own, wrong indentation is marked, and Ctrl+right-click or Alt+right-click highlights the scope around the click.
@@ -47,6 +48,7 @@ Available in the current test builds:
 Planned for version 1, not built yet:
 
 - Run configurations shared with JetBrains IDEs, the commit tool window with the shelf.
+- The commit tool window with log and shelf, local history.
 - Database tools and an HTTP client.
 
 ## Performance

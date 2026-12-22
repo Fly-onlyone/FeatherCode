@@ -6,6 +6,7 @@ pub mod document;
 pub mod feather;
 pub mod paths;
 pub mod project;
+pub mod run_configuration;
 
 pub use document::{ElementPath, IdeaDocument, NewElement, TextForm};
 pub use roxmltree;
