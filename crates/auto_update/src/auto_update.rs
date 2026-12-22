@@ -928,8 +928,12 @@ impl AutoUpdater {
         fetched_version: Version,
     ) -> Option<Version> {
         // Feather: pre-release tags (test builds) are real versions here, so only build metadata is ignored.
+        // It is ignored on both sides: semver orders "1.0.0+sha" after "1.0.0", so the installed version
+        // reported back when no newer release exists would otherwise count as an update.
         installed_version.build = semver::BuildMetadata::EMPTY;
-        (fetched_version > installed_version).then_some(fetched_version)
+        let mut fetched_version_without_build = fetched_version.clone();
+        fetched_version_without_build.build = semver::BuildMetadata::EMPTY;
+        (fetched_version_without_build > installed_version).then_some(fetched_version)
     }
 
     pub fn set_should_show_update_notification(
@@ -1661,6 +1665,47 @@ mod tests {
         );
 
         assert_eq!(newer_version.unwrap(), Some(fetched_version));
+    }
+
+    #[test]
+    fn test_stable_does_not_update_when_fetched_version_differs_only_in_build_metadata() {
+        let release_channel = ReleaseChannel::Stable;
+        let app_commit_sha = Ok(Some("a".to_string()));
+        let installed_version: semver::Version = "0.1.0-pre.1+stable.a".parse().unwrap();
+        let status = AutoUpdateStatus::Idle;
+        let fetched_version = installed_version.to_string();
+
+        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
+            release_channel,
+            app_commit_sha,
+            installed_version,
+            fetched_version,
+            status,
+        );
+
+        assert_eq!(newer_version.unwrap(), None);
+    }
+
+    #[test]
+    fn test_stable_does_update_from_one_pre_release_to_the_next() {
+        let release_channel = ReleaseChannel::Stable;
+        let app_commit_sha = Ok(Some("a".to_string()));
+        let installed_version: semver::Version = "0.1.0-pre.1+stable.a".parse().unwrap();
+        let status = AutoUpdateStatus::Idle;
+        let fetched_version = "0.1.0-pre.2".to_string();
+
+        let newer_version = AutoUpdater::check_if_fetched_version_is_newer(
+            release_channel,
+            app_commit_sha,
+            installed_version,
+            fetched_version.clone(),
+            status,
+        );
+
+        assert_eq!(
+            newer_version.unwrap(),
+            Some(fetched_version.parse().unwrap())
+        );
     }
 
     #[test]
