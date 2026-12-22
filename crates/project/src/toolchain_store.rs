@@ -25,6 +25,7 @@ use util::{ResultExt as _, rel_path::RelPath};
 
 use crate::{
     ProjectEnvironment, ProjectPath,
+    idea::{self, IdeaModels},
     manifest_tree::{ManifestQueryDelegate, ManifestTree},
     worktree_store::WorktreeStore,
 };
@@ -64,12 +65,18 @@ impl ToolchainStore {
         manifest_tree: Entity<ManifestTree>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let entity = cx.new(|_| LocalToolchainStore {
-            languages,
-            worktree_store: worktree_store.clone(),
-            project_environment,
-            active_toolchains: Default::default(),
-            manifest_tree,
+        let entity = cx.new(|cx| {
+            // Feather: `.idea` can name the interpreter of a project.
+            cx.observe_global::<IdeaModels>(LocalToolchainStore::update_idea_toolchains)
+                .detach();
+            LocalToolchainStore {
+                languages,
+                worktree_store: worktree_store.clone(),
+                project_environment,
+                active_toolchains: Default::default(),
+                idea_toolchains: Default::default(),
+                manifest_tree,
+            }
         });
         let _sub = cx.subscribe(&entity, |_, _, e: &ToolchainStoreEvent, cx| {
             cx.emit(e.clone())
@@ -416,7 +423,15 @@ pub struct LocalToolchainStore {
     worktree_store: Entity<WorktreeStore>,
     project_environment: Entity<ProjectEnvironment>,
     active_toolchains: BTreeMap<(WorktreeId, LanguageName), BTreeMap<Arc<RelPath>, Toolchain>>,
+    idea_toolchains: BTreeMap<WorktreeId, IdeaToolchain>,
     manifest_tree: Entity<ManifestTree>,
+}
+
+/// Feather: the interpreter that `.idea` names. It counts only where nothing was activated.
+struct IdeaToolchain {
+    interpreter: PathBuf,
+    toolchain: Option<Toolchain>,
+    _resolve: Task<()>,
 }
 
 #[async_trait(?Send)]
@@ -478,6 +493,63 @@ pub enum ToolchainStoreEvent {
 impl EventEmitter<ToolchainStoreEvent> for LocalToolchainStore {}
 
 impl LocalToolchainStore {
+    fn update_idea_toolchains(&mut self, cx: &mut Context<Self>) {
+        let interpreters = self
+            .worktree_store
+            .read(cx)
+            .worktrees()
+            .filter_map(|worktree| {
+                let worktree_id = worktree.read(cx).id();
+                let interpreter = IdeaModels::trusted_interpreter(worktree_id, cx)?;
+                Some((worktree_id, interpreter))
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        let mut lost_toolchain = false;
+        self.idea_toolchains.retain(|worktree_id, current| {
+            let keep = interpreters.get(worktree_id) == Some(&current.interpreter);
+            lost_toolchain |= !keep && current.toolchain.is_some();
+            keep
+        });
+        if lost_toolchain {
+            cx.emit(ToolchainStoreEvent::ToolchainActivated);
+        }
+
+        for (worktree_id, interpreter) in interpreters {
+            if self.idea_toolchains.contains_key(&worktree_id) {
+                continue;
+            }
+            let toolchain =
+                self.resolve_toolchain(interpreter.clone(), idea::python_language_name(), cx);
+            let resolve = cx.spawn({
+                let interpreter = interpreter.clone();
+                async move |this, cx| match toolchain.await {
+                    Ok(toolchain) => {
+                        this.update(cx, |this, cx| {
+                            if let Some(current) = this.idea_toolchains.get_mut(&worktree_id) {
+                                current.toolchain = Some(toolchain);
+                                cx.emit(ToolchainStoreEvent::ToolchainActivated);
+                            }
+                        })
+                        .ok();
+                    }
+                    Err(error) => log::error!(
+                        "The project interpreter {} cannot be used: {error:#}",
+                        interpreter.display()
+                    ),
+                }
+            });
+            self.idea_toolchains.insert(
+                worktree_id,
+                IdeaToolchain {
+                    interpreter,
+                    toolchain: None,
+                    _resolve: resolve,
+                },
+            );
+        }
+    }
+
     pub(crate) fn activate_toolchain(
         &self,
         path: ProjectPath,
@@ -568,11 +640,15 @@ impl LocalToolchainStore {
         let ancestors = relative_path.ancestors();
 
         self.active_toolchains
-            .get(&(worktree_id, language_name))
+            .get(&(worktree_id, language_name.clone()))
             .and_then(|paths| {
                 ancestors
                     .into_iter()
                     .find_map(|root_path| paths.get(root_path))
+            })
+            .or_else(|| {
+                let toolchain = self.idea_toolchains.get(&worktree_id)?.toolchain.as_ref()?;
+                (toolchain.language_name == language_name).then_some(toolchain)
             })
             .cloned()
     }

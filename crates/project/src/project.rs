@@ -7,6 +7,7 @@ pub mod context_server_store;
 pub mod debounced_delay;
 pub mod debugger;
 pub mod git_store;
+pub mod idea;
 pub mod image_store;
 pub mod lsp_command;
 pub mod lsp_store;
@@ -7002,6 +7003,20 @@ pub struct PathMatchCandidateSet {
     pub include_ignored: bool,
     pub include_root_name: bool,
     pub candidates: Candidates,
+    /// Feather: when given, nothing in the folders that it excludes matches a query.
+    pub idea_model: Option<Arc<idea::IdeaModel>>,
+}
+
+impl PathMatchCandidateSet {
+    /// A candidate without characters cannot match. Leaving it out of the traversal instead would
+    /// move the start positions at which the matchers split the work.
+    fn char_bag(entry: &Entry, idea_model: Option<&idea::IdeaModel>) -> fuzzy::CharBag {
+        if idea_model.is_some_and(|model| model.folders.is_excluded(&entry.path)) {
+            fuzzy::CharBag::default()
+        } else {
+            entry.char_bag
+        }
+    }
 }
 
 pub enum Candidates {
@@ -7071,12 +7086,14 @@ impl<'a> fuzzy::PathMatchCandidateSet<'a> for PathMatchCandidateSet {
                 Candidates::Files => self.snapshot.files(self.include_ignored, start),
                 Candidates::Entries => self.snapshot.entries(self.include_ignored, start),
             },
+            idea_model: self.idea_model.as_deref(),
         }
     }
 }
 
 pub struct PathMatchCandidateSetIter<'a> {
     traversal: Traversal<'a>,
+    idea_model: Option<&'a idea::IdeaModel>,
 }
 
 impl<'a> Iterator for PathMatchCandidateSetIter<'a> {
@@ -7088,7 +7105,7 @@ impl<'a> Iterator for PathMatchCandidateSetIter<'a> {
             .map(|entry| fuzzy::PathMatchCandidate {
                 is_dir: entry.kind.is_dir(),
                 path: &entry.path,
-                char_bag: entry.char_bag,
+                char_bag: PathMatchCandidateSet::char_bag(entry, self.idea_model),
             })
     }
 }
@@ -7143,12 +7160,14 @@ impl<'a> fuzzy_nucleo::PathMatchCandidateSet<'a> for PathMatchCandidateSet {
                 Candidates::Files => self.snapshot.files(self.include_ignored, start),
                 Candidates::Entries => self.snapshot.entries(self.include_ignored, start),
             },
+            idea_model: self.idea_model.as_deref(),
         }
     }
 }
 
 pub struct PathMatchCandidateSetNucleoIter<'a> {
     traversal: Traversal<'a>,
+    idea_model: Option<&'a idea::IdeaModel>,
 }
 
 impl<'a> Iterator for PathMatchCandidateSetNucleoIter<'a> {
@@ -7159,7 +7178,7 @@ impl<'a> Iterator for PathMatchCandidateSetNucleoIter<'a> {
             .map(|entry| fuzzy_nucleo::PathMatchCandidate {
                 is_dir: entry.kind.is_dir(),
                 path: &entry.path,
-                char_bag: entry.char_bag,
+                char_bag: PathMatchCandidateSet::char_bag(entry, self.idea_model),
             })
     }
 }

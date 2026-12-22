@@ -438,6 +438,11 @@ pub fn local_settings_folder_name() -> &'static str {
     ".zed"
 }
 
+/// Feather: the directory in which every JetBrains IDE has its settings directory.
+pub fn jetbrains_config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|directory| directory.join("JetBrains"))
+}
+
 /// Returns the relative path to a `.vscode` folder within a project.
 pub fn local_vscode_folder_name() -> &'static str {
     ".vscode"

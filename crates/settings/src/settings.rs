@@ -3,6 +3,7 @@ mod content_into_gpui;
 mod editorconfig_store;
 mod granted_write_path;
 mod keymap_file;
+mod project_folder;
 mod settings_file;
 mod settings_store;
 mod vscode_import;
@@ -41,6 +42,8 @@ pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,
 };
+// Feather: `.idea` takes the place of `.zed`.
+pub use project_folder::ProjectFolder;
 pub use settings_file::*;
 pub use settings_json::*;
 pub use settings_store::{

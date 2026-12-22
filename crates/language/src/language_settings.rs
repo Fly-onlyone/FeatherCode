@@ -2,6 +2,7 @@
 
 use crate::{
     Buffer, BufferSnapshot, File, Language, LanguageName, LanguageServerName, ModelineSettings,
+    idea_code_style::ProjectCodeStyle,
 };
 use collections::{FxHashMap, HashMap, HashSet};
 use ec4rs::{
@@ -711,9 +712,18 @@ impl AllLanguageSettings {
                 .read(cx)
                 .properties(location.worktree_id, location.path)
         });
-        if let Some(editorconfig_properties) = editorconfig_properties {
+        // Feather: `.idea/codeStyles` ranks between the settings and `.editorconfig`.
+        let code_style = location.and_then(|location| {
+            ProjectCodeStyle::get(location.worktree_id, cx).zip(Some(location.path))
+        });
+        if editorconfig_properties.is_some() || code_style.is_some() {
             let mut settings = (**settings).clone();
-            merge_with_editorconfig(&mut settings, &editorconfig_properties);
+            if let Some((code_style, path)) = code_style {
+                code_style.merge_into(&mut settings, path, language_name);
+            }
+            if let Some(editorconfig_properties) = editorconfig_properties {
+                merge_with_editorconfig(&mut settings, &editorconfig_properties);
+            }
             Arc::new(settings)
         } else {
             Arc::clone(settings)

@@ -9,7 +9,7 @@ use gpui::{AsyncApp, BorrowAppContext, Context, Entity, EventEmitter, Subscripti
 use lsp::{DEFAULT_LSP_REQUEST_TIMEOUT_SECS, LanguageServerName};
 use paths::{
     EDITORCONFIG_NAME, debug_task_file_name, local_debug_file_relative_path,
-    local_settings_file_relative_path, local_tasks_file_relative_path,
+    local_settings_file_relative_path, local_settings_folder_name, local_tasks_file_relative_path,
     local_vscode_launch_file_relative_path, local_vscode_tasks_file_relative_path, task_file_name,
 };
 use rpc::{
@@ -23,8 +23,8 @@ pub use settings::DirenvSettings;
 pub use settings::LspSettings;
 use settings::{
     DapSettingsContent, EditorconfigEvent, InvalidSettingsError, LocalSettingsKind,
-    LocalSettingsPath, RegisterSetting, SemanticTokenRules, Settings, SettingsLocation,
-    SettingsStore, parse_json_with_comments, watch_config_file,
+    LocalSettingsPath, ProjectFolder, RegisterSetting, SemanticTokenRules, Settings,
+    SettingsLocation, SettingsStore, parse_json_with_comments, watch_config_file,
 };
 use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use task::{DebugTaskFile, TaskTemplates, VsCodeDebugTaskFile, VsCodeTaskFile};
@@ -32,6 +32,7 @@ use util::{ResultExt, rel_path::RelPath, serde::default_true};
 use worktree::{PathChange, UpdatedEntriesSet, Worktree, WorktreeId};
 
 use crate::{
+    idea::{self, IdeaFolder},
     task_store::{TaskSettingsLocation, TaskStore},
     trusted_worktrees::{PathTrust, TrustedWorktrees, TrustedWorktreesEvent},
     worktree_store::{WorktreeStore, WorktreeStoreEvent},
@@ -914,9 +915,11 @@ pub enum SettingsObserverEvent {
 impl EventEmitter<SettingsObserverEvent> for SettingsObserver {}
 
 pub struct SettingsObserver {
-    mode: SettingsObserverMode,
+    pub(crate) mode: SettingsObserverMode,
     downstream_client: Option<AnyProtoClient>,
-    worktree_store: Entity<WorktreeStore>,
+    pub(crate) worktree_store: Entity<WorktreeStore>,
+    // Feather: what was read from the `.idea` folder of each local worktree.
+    pub(crate) idea_folders: HashMap<WorktreeId, IdeaFolder>,
     project_id: u64,
     task_store: Entity<TaskStore>,
     pending_local_settings: HashMap<
@@ -989,6 +992,7 @@ impl SettingsObserver {
                                     }
                                 }
                             }
+                            settings_observer.trust_idea_interpreters(cx);
                         }
                         TrustedWorktreesEvent::Restricted(..) => {}
                     },
@@ -1032,6 +1036,7 @@ impl SettingsObserver {
             downstream_client: None,
             _trusted_worktrees_watcher,
             pending_local_settings: HashMap::default(),
+            idea_folders: HashMap::default(),
             _user_settings_watcher: None,
             _editorconfig_watcher: Some(_editorconfig_watcher),
             project_id: REMOTE_SERVER_PROJECT_ID,
@@ -1096,6 +1101,7 @@ impl SettingsObserver {
             project_id: REMOTE_SERVER_PROJECT_ID,
             _trusted_worktrees_watcher: None,
             pending_local_settings: HashMap::default(),
+            idea_folders: HashMap::default(),
             _user_settings_watcher: user_settings_watcher,
             _editorconfig_watcher: None,
             _global_task_config_watcher: Self::subscribe_to_global_task_file_changes(
@@ -1238,6 +1244,7 @@ impl SettingsObserver {
                 })
                 .detach(),
             WorktreeStoreEvent::WorktreeRemoved(_, worktree_id) => {
+                self.forget_idea_folder(*worktree_id, cx);
                 if cx
                     .global::<SettingsStore>()
                     .has_local_settings(*worktree_id, cx)
@@ -1257,12 +1264,24 @@ impl SettingsObserver {
         changes: &UpdatedEntriesSet,
         cx: &mut Context<Self>,
     ) {
+        // Feather: exactly one of the two folders is read.
+        let reads_zed_folder = ProjectFolder::get(cx) == ProjectFolder::Zed;
+        if !reads_zed_folder {
+            self.reload_idea_folder(worktree, changes, cx);
+        }
+
         let SettingsObserverMode::Local(fs) = &self.mode else {
             return;
         };
 
         let mut settings_contents = Vec::new();
         for (path, _, change) in changes.iter() {
+            if !reads_zed_folder
+                && path.parent().and_then(|folder| folder.file_name())
+                    == Some(local_settings_folder_name())
+            {
+                continue;
+            }
             let (settings_dir, kind) = if path.ends_with(local_settings_file_relative_path()) {
                 let settings_dir = path
                     .ancestors()
@@ -1434,7 +1453,7 @@ impl SettingsObserver {
         .detach();
     }
 
-    fn update_settings(
+    pub(crate) fn update_settings(
         &mut self,
         worktree: Entity<Worktree>,
         settings_contents: impl IntoIterator<
@@ -1496,7 +1515,7 @@ impl SettingsObserver {
                         )
                     });
 
-                    match result {
+                    match idea::name_source_of_error(result, cx) {
                         Err(InvalidSettingsError::Tasks { path, message }) => {
                             log::error!("Failed to set local tasks in {path:?}: {message:?}");
                             cx.emit(SettingsObserverEvent::LocalTasksUpdated(Err(
@@ -1507,9 +1526,9 @@ impl SettingsObserver {
                             log::error!("Failed to set local tasks: {e}");
                         }
                         Ok(()) => {
-                            cx.emit(SettingsObserverEvent::LocalTasksUpdated(Ok(directory
-                                .as_std_path()
-                                .join(task_file_name()))));
+                            let path = directory.as_std_path().join(task_file_name());
+                            let path = idea::name_source(path, cx);
+                            cx.emit(SettingsObserverEvent::LocalTasksUpdated(Ok(path)));
                         }
                     }
                 }
@@ -1525,7 +1544,7 @@ impl SettingsObserver {
                         )
                     });
 
-                    match result {
+                    match idea::name_source_of_error(result, cx) {
                         Err(InvalidSettingsError::Debug { path, message }) => {
                             log::error!(
                                 "Failed to set local debug scenarios in {path:?}: {message:?}"
@@ -1538,9 +1557,9 @@ impl SettingsObserver {
                             log::error!("Failed to set local debug scenarios: {e}");
                         }
                         Ok(()) => {
-                            cx.emit(SettingsObserverEvent::LocalDebugScenariosUpdated(Ok(
-                                directory.as_std_path().join(debug_task_file_name()),
-                            )));
+                            let path = directory.as_std_path().join(debug_task_file_name());
+                            let path = idea::name_source(path, cx);
+                            cx.emit(SettingsObserverEvent::LocalDebugScenariosUpdated(Ok(path)));
                         }
                     }
                 }
@@ -1666,7 +1685,7 @@ fn apply_local_settings(
         let result =
             store.set_local_settings(worktree_id, path.clone(), kind, file_content.as_deref(), cx);
 
-        match result {
+        match idea::name_source_of_error(result, cx) {
             Err(InvalidSettingsError::LocalSettings { path, message }) => {
                 log::error!("Failed to set local settings in {path:?}: {message}");
                 cx.emit(SettingsObserverEvent::LocalSettingsUpdated(Err(
@@ -1674,6 +1693,11 @@ fn apply_local_settings(
                 )));
             }
             Err(e) => log::error!("Failed to set local settings: {e}"),
+            // Feather: reading `.editorconfig` says nothing about `.idea/feather.xml`, so it must
+            // not take away the message about that file.
+            Ok(())
+                if kind == LocalSettingsKind::Editorconfig
+                    && ProjectFolder::get(cx) == ProjectFolder::Idea => {}
             Ok(()) => {
                 let settings_path = match &path {
                     LocalSettingsPath::InWorktree(rel_path) => rel_path
@@ -1681,6 +1705,7 @@ fn apply_local_settings(
                         .join(local_settings_file_relative_path().as_std_path()),
                     LocalSettingsPath::OutsideWorktree(abs_path) => abs_path.to_path_buf(),
                 };
+                let settings_path = idea::name_source(settings_path, cx);
                 cx.emit(SettingsObserverEvent::LocalSettingsUpdated(Ok(
                     settings_path,
                 )))

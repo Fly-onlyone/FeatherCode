@@ -1071,6 +1071,10 @@ impl DebugDelegate {
                         Some(".vscode") => {
                             path.push(RelPath::from_unix_str("launch.json").unwrap());
                         }
+                        // Feather: `.idea` keeps the debug configurations in one file.
+                        Some(".idea") => {
+                            path.push(RelPath::from_unix_str("feather.xml").unwrap());
+                        }
                         _ => {}
                     }
                     path.display(project.path_style(cx)).to_string()
@@ -1162,7 +1166,9 @@ impl DebugDelegate {
                         id: _,
                         directory_in_worktree: dir,
                         id_base: _,
-                    } => dir.ends_with(RelPath::from_unix_str(".zed").unwrap()),
+                    } => dir
+                        .file_name()
+                        .is_some_and(settings::ProjectFolder::is_name),
                     _ => false,
                 });
 

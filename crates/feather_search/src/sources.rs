@@ -127,6 +127,7 @@ pub(crate) fn search_files(
                 include_ignored: worktree.root_entry().is_some_and(|entry| entry.is_ignored),
                 include_root_name,
                 candidates: project::Candidates::Files,
+                idea_model: project::idea::IdeaModels::model(worktree.id(), cx),
             }
         })
         .collect::<Vec<_>>();

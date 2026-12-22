@@ -1628,6 +1628,30 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_streaming_authorize_guards_idea_folders(cx: &mut TestAppContext) {
+        let (edit_tool, _project, _action_log, _fs, _thread) = setup_test(cx, json!({})).await;
+        cx.update(|cx| {
+            let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
+            settings.tool_permissions.default = settings::ToolPermissionMode::Allow;
+            agent_settings::AgentSettings::override_global(settings, cx);
+        });
+
+        for path in [
+            "root/.idea/feather.xml",
+            ".IDEA/misc.xml",
+            "root/.run/app.run.xml",
+        ] {
+            let (stream_tx, mut stream_rx) = ToolCallEventStream::test();
+            let _auth = cx.update(|cx| edit_tool.authorize(&PathBuf::from(path), &stream_tx, cx));
+            let event = stream_rx.expect_authorization().await;
+            assert_eq!(
+                event.tool_call.title,
+                MaybeUndefined::Value(format!("Edit `{path}` (local settings)").into())
+            );
+        }
+    }
+
+    #[gpui::test]
     async fn test_streaming_authorize_always_confirm_in_project(cx: &mut TestAppContext) {
         let (edit_tool, _project, _action_log, _fs, _thread) = setup_test(
             cx,

@@ -1343,6 +1343,12 @@ impl FileFinderDelegate {
                     }),
                     include_root_name,
                     candidates: project::Candidates::Files,
+                    // Feather: "include ignored" shows the folders that a module excludes too.
+                    idea_model: if self.include_ignored == Some(true) {
+                        None
+                    } else {
+                        project::idea::IdeaModels::model(worktree.id(), cx)
+                    },
                 }
             })
             .collect::<Vec<_>>();

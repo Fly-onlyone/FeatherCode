@@ -14642,6 +14642,7 @@ dependencies = [
  "encoding_rs",
  "extension",
  "fancy-regex",
+ "feather_idea",
  "file_content",
  "fs",
  "futures 0.3.34",

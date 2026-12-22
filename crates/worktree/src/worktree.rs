@@ -39,7 +39,7 @@ use language::DiskState;
 
 use async_channel::{self, Sender};
 use parking_lot::Mutex;
-use paths::{local_settings_folder_name, local_vscode_folder_name};
+use paths::local_vscode_folder_name;
 use postage::{
     barrier,
     prelude::{Sink as _, Stream as _},
@@ -1378,6 +1378,7 @@ impl LocalWorktree {
         let scanning_enabled = self.scanning_enabled;
         let force_defer_watch = self.force_defer_watch;
         let track_git_repositories = self.visible;
+        let project_folder = settings::ProjectFolder::get(cx);
         let settings = self.settings.clone();
         let (scan_states_tx, mut scan_states_rx) = mpsc::unbounded();
         let background_scanner = cx.background_spawn({
@@ -1420,6 +1421,7 @@ impl LocalWorktree {
                     settings,
                     watcher,
                     track_git_repositories,
+                    project_folder,
                     is_single_file,
                     defer_watch,
                 };
@@ -4505,6 +4507,8 @@ struct BackgroundScanner {
     settings: WorktreeSettings,
     share_private_files: bool,
     track_git_repositories: bool,
+    // Feather: `.idea` takes the place of `.zed`.
+    project_folder: settings::ProjectFolder,
     /// Whether this is a single-file worktree (root is a file, not a directory).
     /// Used to determine if we should give up after repeated canonicalization failures.
     is_single_file: bool,
@@ -6524,11 +6528,13 @@ impl BackgroundScanner {
         let scannable = state.scanning_enabled
             && (!entry.is_external
                 || self.settings.scan_symlinks == settings::ScanSymlinksSetting::Always)
-            && (!(entry.is_ignored || beyond_scan_depth) || entry.is_always_included);
+            && (!(entry.is_ignored || beyond_scan_depth) || entry.is_always_included)
+            // Feather: such folders of `.idea` are only loaded when the user expands them.
+            && !self.project_folder.is_unwalked(&entry.path);
 
         scannable
             || entry.path.file_name() == Some(DOT_GIT)
-            || entry.path.file_name() == Some(local_settings_folder_name())
+            || self.project_folder.is_force_scanned(&entry.path)
             || entry.path.file_name() == Some(local_vscode_folder_name())
             || state.scanned_dirs.contains(&entry.id) // If we've ever scanned it, keep scanning
             || state
@@ -8073,6 +8079,7 @@ mod tests {
                     settings: tree.settings.clone(),
                     share_private_files: tree.share_private_files,
                     track_git_repositories: true,
+                    project_folder: settings::ProjectFolder::default(),
                     is_single_file: false,
                     defer_watch: false,
                 }

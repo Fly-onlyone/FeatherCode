@@ -193,9 +193,10 @@ impl Render for SecurityModal {
                                 .color(Color::Muted),
                             )
                             .child(
-                                Label::new(
-                                    "Review .zed/settings.json for any extensions or commands configured by this project.",
-                                )
+                                Label::new(format!(
+                                    "Review {} for any extensions or commands configured by this project.",
+                                    settings::ProjectFolder::get(cx).settings_file(),
+                                ))
                                 .color(Color::Muted),
                             ),
                     )

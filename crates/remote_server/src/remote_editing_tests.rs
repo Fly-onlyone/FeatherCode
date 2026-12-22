@@ -1530,6 +1530,45 @@ async fn test_remote_local_settings_survive_new_worktree(
 }
 
 #[gpui::test]
+async fn test_remote_idea_folder(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(
+        path!("/code/project1"),
+        json!({
+            ".zed": { "settings.json": r#"{ "tab_size": 8 }"# },
+            ".idea": {
+                "feather.xml": "<project version=\"4\">\n  <component name=\"FeatherSettings\">\
+                    <![CDATA[{ \"tab_size\": 3 }]]></component>\n</project>"
+            },
+            "lib.rs": "",
+        }),
+    )
+    .await;
+    cx.update(|cx| cx.set_global(settings::ProjectFolder::Idea));
+    server_cx.update(|cx| cx.set_global(settings::ProjectFolder::Idea));
+
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let (worktree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap();
+    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_buffer((worktree_id, rel_path("lib.rs")), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let settings = LanguageSettings::for_buffer(buffer.read(cx), cx);
+        assert_eq!(settings.tab_size.get(), 3);
+    });
+}
+
+#[gpui::test]
 async fn test_remote_lsp_data_dropped_with_buffer(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,

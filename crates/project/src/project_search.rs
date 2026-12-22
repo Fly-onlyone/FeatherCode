@@ -32,6 +32,7 @@ use worktree::{Entry, ProjectEntryId, Snapshot, Worktree, WorktreeSettings};
 use crate::{
     Project, ProjectItem, ProjectPath, RemotelyCreatedModels,
     buffer_store::BufferStore,
+    idea::IdeaModels,
     search::{MatchPositionHint, SearchQuery, SearchResult},
     worktree_store::WorktreeStore,
 };
@@ -497,6 +498,12 @@ impl Search {
                         }
                         snapshot = worktree.read_with(cx, |this, _| this.snapshot());
                     }
+                    // Feather: the folders that a module excludes are searched on request only.
+                    let idea_model = if include_ignored {
+                        None
+                    } else {
+                        worktree.read_with(cx, |this, cx| IdeaModels::model(this.id(), cx))
+                    };
                     let tx = tx.clone();
                     let results = results.clone();
                     let snapshot = Arc::new(snapshot);
@@ -504,6 +511,12 @@ impl Search {
                     cx.background_executor()
                         .spawn(async move {
                             for entry in snapshot.files(include_ignored, 0) {
+                                if idea_model
+                                    .as_ref()
+                                    .is_some_and(|model| model.folders.is_excluded(&entry.path))
+                                {
+                                    continue;
+                                }
                                 let (should_scan_tx, should_scan_rx) = oneshot::channel();
 
                                 let Ok(_) = tx

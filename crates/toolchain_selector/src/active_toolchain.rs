@@ -167,6 +167,7 @@ impl ActiveToolchain {
                 let project = workspace
                     .read_with(cx, |this, _| this.project().clone())
                     .ok()?;
+                let chosen_language = language_name.clone();
                 let Toolchains {
                     toolchains,
                     root_path: relative_path,
@@ -184,6 +185,33 @@ impl ActiveToolchain {
                     })
                     .ok()?
                     .await?;
+                // Feather: a pick is saved like a choice of the user, so it must not come before
+                // the interpreter that `.idea` names.
+                let named_by_idea = cx
+                    .update(|_, cx| {
+                        let worktree = project.read(cx).worktree_for_id(worktree_id, cx)?;
+                        Some(project::idea::names_toolchain(
+                            &worktree,
+                            &chosen_language,
+                            cx,
+                        ))
+                    })
+                    .ok()??
+                    .await;
+                if named_by_idea {
+                    return project
+                        .read_with(cx, |project, cx| {
+                            project.active_toolchain(
+                                ProjectPath {
+                                    worktree_id,
+                                    path: relative_path,
+                                },
+                                chosen_language,
+                                cx,
+                            )
+                        })
+                        .await;
+                }
                 // Since we don't have a selected toolchain, pick one for user here.
                 let default_choice = user_toolchains
                     .iter()
