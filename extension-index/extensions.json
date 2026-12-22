@@ -1,0 +1,931 @@
+{
+  "format": 1,
+  "extensions": [
+    {
+      "id": "html",
+      "source": { "path": "extensions/html" },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "html": "MIT" } },
+      "languages": [
+        { "name": "HTML", "path_suffixes": ["html", "htm", "shtml"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        { "kind": "npm:install", "package": "@zed-industries/vscode-langservers-extracted" }
+      ],
+      "host_programs": [
+        {
+          "command": "vscode-html-language-server",
+          "args": ["--stdio"],
+          "reason": "src/html.rs:70, the server on PATH"
+        }
+      ],
+      "preinstalled": true,
+      "toolchain": null
+    },
+    {
+      "id": "toml",
+      "source": {
+        "repository": "https://github.com/zed-extensions/toml",
+        "commit": "8e18e5045841f0f265f9c8b89f138c7f7dd09e2e",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "toml": "MIT" } },
+      "languages": [
+        {
+          "name": "TOML",
+          "path_suffixes": ["Cargo.lock", "toml", "Pipfile", "uv.lock"],
+          "first_line_pattern": null
+        }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["tamasfe", "taplo", "releases", "download", "**"]
+        }
+      ],
+      "host_programs": [
+        { "command": "taplo", "args": ["lsp", "stdio"], "reason": "src/toml.rs:39, Taplo on PATH" }
+      ],
+      "preinstalled": true,
+      "toolchain": null
+    },
+    {
+      "id": "xml",
+      "source": {
+        "repository": "https://github.com/sweetppro/zed-xml",
+        "commit": "d4750d4ec15f8bcaae5db512e6beb00aac586aaf",
+        "path": ""
+      },
+      "licenses": { "extension": "MIT", "grammars": { "xml": "MIT" } },
+      "languages": [{ "name": "XML", "path_suffixes": ["xml"], "first_line_pattern": "^<.*xml" }],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["redhat-developer", "vscode-xml", "releases", "download", "0.29.3", "*"]
+        }
+      ],
+      "host_programs": [
+        { "command": "lemminx", "args": [], "reason": "src/xml.rs:22, LemMinX on PATH" }
+      ],
+      "preinstalled": true,
+      "toolchain": null
+    },
+    {
+      "id": "sql",
+      "source": {
+        "repository": "https://github.com/zed-extensions/sql",
+        "commit": "fdd2a42ab9c7f63c75becc80c9c47fb0b48fe5b8",
+        "path": ""
+      },
+      "licenses": { "extension": "MIT", "grammars": { "sql": "MIT" } },
+      "languages": [{ "name": "SQL", "path_suffixes": ["sql"], "first_line_pattern": null }],
+      "manifest_capabilities": [],
+      "capabilities": [],
+      "host_programs": [],
+      "preinstalled": true,
+      "toolchain": null
+    },
+    {
+      "id": "dockerfile",
+      "source": {
+        "repository": "https://github.com/zed-extensions/dockerfile",
+        "commit": "b7654306705893d3617565443e1156ff956aacbe",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "dockerfile": "MIT", "yaml": "MIT" } },
+      "languages": [
+        {
+          "name": "Docker Compose",
+          "path_suffixes": [
+            "docker-compose.yml",
+            "docker-compose.yaml",
+            "compose.yaml",
+            "compose.yml"
+          ],
+          "first_line_pattern": null
+        },
+        {
+          "name": "Dockerfile",
+          "path_suffixes": ["Dockerfile", "Containerfile", "dockerfile"],
+          "first_line_pattern": null
+        }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        { "kind": "npm:install", "package": "dockerfile-language-server-nodejs" },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["docker", "docker-language-server", "releases", "download", "**"]
+        }
+      ],
+      "host_programs": [
+        {
+          "command": "docker-language-server",
+          "args": ["start", "--stdio"],
+          "reason": "src/language_servers/docker_language_server.rs:63, the server on PATH"
+        },
+        {
+          "command": "docker-langserver",
+          "args": ["--stdio"],
+          "reason": "src/language_servers/dockerfile_language_server_nodejs.rs:54, the server on PATH"
+        },
+        {
+          "command": "docker",
+          "args": ["buildx", "dap", "build", "**"],
+          "reason": "src/dockerfile.rs:182, the debugger; the rest comes from the debug configuration"
+        }
+      ],
+      "preinstalled": true,
+      "toolchain": null
+    },
+    {
+      "id": "java",
+      "source": {
+        "repository": "https://github.com/zed-extensions/java",
+        "commit": "2facaa7c4038d0b2dc8204e4b44b7a7c81405564",
+        "path": ""
+      },
+      "licenses": {
+        "extension": "Apache-2.0",
+        "grammars": { "java": "MIT", "properties": "MIT", "groovy": "MIT", "kotlin": "MIT" }
+      },
+      "languages": [
+        { "name": "Gradle", "path_suffixes": ["gradle"], "first_line_pattern": null },
+        { "name": "Gradle KTS", "path_suffixes": ["gradle.kts"], "first_line_pattern": null },
+        { "name": "Java", "path_suffixes": ["java"], "first_line_pattern": null },
+        { "name": "Properties", "path_suffixes": ["properties"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [{ "kind": "process:exec", "command": "*", "args": ["-version"] }],
+      "capabilities": [
+        { "kind": "process:exec", "command": "*", "args": ["-version"] },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["zed-extensions", "java", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["zed-industries", "java-debug", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "repo1.maven.org",
+          "path": ["maven2", "com", "microsoft", "java", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "www.eclipse.org",
+          "path": ["downloads", "download.php"]
+        },
+        { "kind": "download_file", "host": "projectlombok.org", "path": ["downloads", "*"] },
+        {
+          "kind": "download_file",
+          "host": "corretto.aws",
+          "path": ["downloads", "resources", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "vscjava.gallery.vsassets.io",
+          "path": [
+            "_apis",
+            "public",
+            "gallery",
+            "publisher",
+            "vscjava",
+            "extension",
+            "vscode-gradle",
+            "**"
+          ]
+        },
+        {
+          "kind": "download_file",
+          "host": "download.eclipse.org",
+          "path": ["jdtls", "milestones", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.github.com",
+          "path": ["repos", "eclipse-jdtls", "eclipse.jdt.ls", "tags"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.github.com",
+          "path": ["repos", "projectlombok", "lombok", "tags"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.github.com",
+          "path": ["repos", "corretto", "corretto-25", "releases", "**"]
+        },
+        { "kind": "download_file", "host": "localhost", "path": ["**"] }
+      ],
+      "host_programs": [],
+      "preinstalled": true,
+      "toolchain": {
+        "program": "java",
+        "message": "Java needs a JDK (version 25 or newer) for completion and navigation."
+      }
+    },
+    {
+      "id": "kotlin",
+      "source": {
+        "repository": "https://github.com/zed-extensions/zed-kotlin",
+        "commit": "768549d54558aab1f3998f2c2254818c92a5a07f",
+        "path": ""
+      },
+      "licenses": { "extension": "MIT", "grammars": { "kotlin": "MIT" } },
+      "languages": [
+        { "name": "Kotlin", "path_suffixes": ["kt", "kts"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["fwcd", "kotlin-language-server", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "download.jetbrains.com",
+          "path": ["language-server", "kotlin-server", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.github.com",
+          "path": ["repos", "Kotlin", "kotlin-lsp", "releases", "**"]
+        }
+      ],
+      "host_programs": [
+        {
+          "command": "kotlin-lsp",
+          "args": ["--stdio"],
+          "reason": "src/language_servers/kotlin_lsp.rs:26, the server on PATH"
+        }
+      ],
+      "preinstalled": true,
+      "toolchain": {
+        "program": "java",
+        "message": "Kotlin needs a JDK to read Gradle and Maven projects."
+      }
+    },
+    {
+      "id": "csharp",
+      "source": {
+        "repository": "https://github.com/zed-extensions/csharp",
+        "commit": "268591cef0faf367018b5a410333b72a43ccd665",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "c_sharp": "MIT", "xml": "MIT" } },
+      "languages": [
+        { "name": "CSharp", "path_suffixes": ["cs"], "first_line_pattern": null },
+        { "name": "C# Project File", "path_suffixes": ["csproj"], "first_line_pattern": null },
+        {
+          "name": "MSBuild File",
+          "path_suffixes": ["proj", "props", "targets"],
+          "first_line_pattern": null
+        },
+        { "name": "C# Solution File", "path_suffixes": ["slnx"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["Samsung", "netcoredbg", "releases", "**"]
+        },
+        { "kind": "download_file", "host": "release-assets.githubusercontent.com", "path": ["**"] },
+        { "kind": "process:exec", "command": "dotnet", "args": ["**"] }
+      ],
+      "capabilities": [
+        { "kind": "process:exec", "command": "dotnet", "args": ["build", "**"] },
+        {
+          "kind": "download_file",
+          "host": "api.nuget.org",
+          "path": ["v3-flatcontainer", "roslyn-language-server.win-x64", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.nuget.org",
+          "path": ["v3-flatcontainer", "roslyn-language-server.win-arm64", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.nuget.org",
+          "path": ["v3-flatcontainer", "csharp-ls", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["OmniSharp", "omnisharp-roslyn", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["Samsung", "netcoredbg", "releases", "download", "**"]
+        },
+        { "kind": "download_file", "host": "api.nuget.org", "path": ["v3", "index.json"] }
+      ],
+      "host_programs": [
+        {
+          "command": "OmniSharp",
+          "args": ["-lsp"],
+          "reason": "src/language_servers/omnisharp.rs:43, the server on PATH"
+        },
+        {
+          "command": "csharp-ls",
+          "args": [],
+          "reason": "src/language_servers/csharp_ls.rs:46, the server on PATH"
+        }
+      ],
+      "preinstalled": true,
+      "toolchain": {
+        "program": "dotnet",
+        "message": "C# needs the .NET SDK (version 10 or newer) for completion and navigation."
+      }
+    },
+    {
+      "id": "php",
+      "source": {
+        "repository": "https://github.com/zed-extensions/php",
+        "commit": "6768398bea34ea3b2ad590ac8081eb6c1ce6bf29",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "php": "MIT", "phpdoc": "MIT" } },
+      "languages": [
+        {
+          "name": "PHP",
+          "path_suffixes": ["php", "phtml", "phpt"],
+          "first_line_pattern": "^#!.*php"
+        },
+        { "name": "PHPDoc", "path_suffixes": [], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["phpactor", "phpactor", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["PHPantom-dev", "phpantom_lsp", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["xdebug", "vscode-php-debug", "releases", "download", "**"]
+        },
+        { "kind": "npm:install", "package": "intelephense" },
+        { "kind": "npm:install", "package": "devsense-php-ls" }
+      ],
+      "host_programs": [
+        {
+          "command": "intelephense",
+          "args": ["--stdio"],
+          "reason": "src/language_servers/intelephense.rs:28, the server on PATH"
+        },
+        {
+          "command": "phptools",
+          "args": ["--stdio"],
+          "reason": "src/language_servers/phptools.rs:26, the server on PATH"
+        },
+        {
+          "command": "phpactor",
+          "args": ["language-server"],
+          "reason": "src/language_servers/phpactor.rs:23, the server on PATH (on Windows it is passed to php)"
+        },
+        {
+          "command": "phpantom_lsp",
+          "args": [],
+          "reason": "src/language_servers/phpantom.rs:53, the server on PATH"
+        }
+      ],
+      "preinstalled": true,
+      "toolchain": {
+        "program": "php",
+        "message": "PHP needs a PHP installation for completion and navigation."
+      }
+    },
+    {
+      "id": "ruby",
+      "source": {
+        "repository": "https://github.com/zed-extensions/ruby",
+        "commit": "13ebcebfad082ec3942ea23952d6a97437ee11a9",
+        "path": ""
+      },
+      "licenses": {
+        "extension": "Apache-2.0",
+        "grammars": { "ruby": "MIT", "embedded_template": "MIT", "rbs": "MIT" }
+      },
+      "languages": [
+        { "name": "ERB", "path_suffixes": ["erb"], "first_line_pattern": null },
+        { "name": "HTML+ERB", "path_suffixes": ["html.erb"], "first_line_pattern": null },
+        { "name": "JS+ERB", "path_suffixes": ["js.erb"], "first_line_pattern": null },
+        { "name": "RBS", "path_suffixes": ["rbs"], "first_line_pattern": null },
+        {
+          "name": "Ruby",
+          "path_suffixes": [
+            "rb",
+            "rbi",
+            "Gemfile",
+            "Guardfile",
+            "rake",
+            "Rakefile",
+            "ru",
+            "thor",
+            "cap",
+            "capfile",
+            "Capfile",
+            "jbuilder",
+            "rabl",
+            "rxml",
+            "builder",
+            "gemspec",
+            "thor",
+            "irbrc",
+            "pryrc",
+            "simplecov",
+            "Steepfile",
+            "Podfile",
+            "Brewfile",
+            "Vagrantfile",
+            "Puppetfile",
+            "Fastfile",
+            "Appfile",
+            "Matchfile",
+            "Cheffile",
+            "Hobofile",
+            "Appraisals",
+            "Rantfile",
+            "Berksfile",
+            "Berksfile.lock",
+            "Thorfile",
+            "Dangerfile",
+            "Deliverfile",
+            "Scanfile",
+            "Snapfile",
+            "Gymfile"
+          ],
+          "first_line_pattern": "^#!.*\\bruby\\b"
+        },
+        {
+          "name": "YAML+ERB",
+          "path_suffixes": ["yml.erb", "yaml.erb"],
+          "first_line_pattern": null
+        }
+      ],
+      "manifest_capabilities": [
+        {
+          "kind": "process:exec",
+          "command": "gem",
+          "args": [
+            "install",
+            "--norc",
+            "--no-user-install",
+            "--no-format-executable",
+            "--no-document",
+            "*"
+          ]
+        },
+        {
+          "kind": "process:exec",
+          "command": "gem",
+          "args": ["uninstall", "--norc", "*", "--version", "*"]
+        },
+        { "kind": "process:exec", "command": "gem", "args": ["list", "--norc", "--exact", "*"] },
+        { "kind": "process:exec", "command": "bundle", "args": ["info", "--version", "*"] },
+        { "kind": "process:exec", "command": "gem", "args": ["outdated", "--norc"] },
+        { "kind": "process:exec", "command": "gem", "args": ["update", "--norc", "*"] },
+        { "kind": "process:exec", "command": "ruby", "args": ["--version"] }
+      ],
+      "capabilities": [
+        {
+          "kind": "process:exec",
+          "command": "gem",
+          "args": [
+            "install",
+            "--norc",
+            "--no-user-install",
+            "--no-format-executable",
+            "--no-document",
+            "*"
+          ]
+        },
+        {
+          "kind": "process:exec",
+          "command": "gem",
+          "args": ["uninstall", "--norc", "*", "--version", "*"]
+        },
+        { "kind": "process:exec", "command": "gem", "args": ["list", "--norc", "--exact", "*"] },
+        { "kind": "process:exec", "command": "bundle", "args": ["info", "--version", "*"] },
+        { "kind": "process:exec", "command": "gem", "args": ["outdated", "--norc"] },
+        { "kind": "process:exec", "command": "gem", "args": ["update", "--norc", "*"] },
+        { "kind": "process:exec", "command": "ruby", "args": ["--version"] },
+        { "kind": "npm:install", "package": "@herb-tools/language-server" }
+      ],
+      "host_programs": [
+        {
+          "command": "ruby-lsp",
+          "args": [],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from ruby_lsp.rs:9"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "ruby-lsp"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (ruby_lsp.rs:9)"
+        },
+        {
+          "command": "rubocop",
+          "args": ["--lsp"],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from rubocop.rs:10"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "rubocop", "--lsp"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (rubocop.rs:10)"
+        },
+        {
+          "command": "solargraph",
+          "args": ["stdio"],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from solargraph.rs:12"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "solargraph", "stdio"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (solargraph.rs:12)"
+        },
+        {
+          "command": "srb",
+          "args": ["tc", "--lsp", "--enable-experimental-lsp-document-highlight"],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from sorbet.rs:10"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "srb", "tc", "--lsp", "--enable-experimental-lsp-document-highlight"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (sorbet.rs:10)"
+        },
+        {
+          "command": "srb",
+          "args": ["tc", "--lsp", "--dir", "./"],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from sorbet.rs:10"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "srb", "tc", "--lsp", "--dir", "./"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (sorbet.rs:10)"
+        },
+        {
+          "command": "steep",
+          "args": ["langserver"],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from steep.rs:11"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "steep", "langserver"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (steep.rs:11)"
+        },
+        {
+          "command": "kanayago",
+          "args": ["--lsp"],
+          "reason": "src/language_servers/language_server.rs:227, found on PATH; arguments from kanayago.rs:14"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "kanayago", "--lsp"],
+          "reason": "src/language_servers/language_server.rs:203, run by Bundler when the Gemfile has it (kanayago.rs:14)"
+        },
+        {
+          "command": "fuzzy",
+          "args": [],
+          "reason": "src/language_servers/fuzzy_ruby_server.rs:49, the server on PATH"
+        },
+        {
+          "command": "bundle",
+          "args": ["exec", "rdbg", "**"],
+          "reason": "src/ruby.rs:154, the debugger; the rest is the debugged program"
+        },
+        { "command": "rdbg", "args": ["**"], "reason": "src/ruby.rs:158, the debugger on PATH" }
+      ],
+      "preinstalled": true,
+      "toolchain": {
+        "program": "ruby",
+        "message": "Ruby needs a Ruby installation for completion and navigation."
+      }
+    },
+    {
+      "id": "vue",
+      "source": {
+        "repository": "https://github.com/zed-extensions/vue",
+        "commit": "7a57c87c8dde8b33002ea0a8e3d6e6e247fc9cca",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "vue": "MIT" } },
+      "languages": [{ "name": "Vue.js", "path_suffixes": ["vue"], "first_line_pattern": null }],
+      "manifest_capabilities": [],
+      "capabilities": [
+        { "kind": "npm:install", "package": "@vue/language-server" },
+        { "kind": "npm:install", "package": "typescript" },
+        { "kind": "npm:install", "package": "@vue/typescript-plugin" }
+      ],
+      "host_programs": [],
+      "preinstalled": false,
+      "toolchain": null
+    },
+    {
+      "id": "svelte",
+      "source": {
+        "repository": "https://github.com/zed-extensions/svelte",
+        "commit": "35f8d65c0e7e1b0089dc951a385e658a34b0fb23",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "svelte": "MIT" } },
+      "languages": [{ "name": "Svelte", "path_suffixes": ["svelte"], "first_line_pattern": null }],
+      "manifest_capabilities": [],
+      "capabilities": [
+        { "kind": "npm:install", "package": "svelte-language-server" },
+        { "kind": "npm:install", "package": "typescript-svelte-plugin" }
+      ],
+      "host_programs": [],
+      "preinstalled": false,
+      "toolchain": null
+    },
+    {
+      "id": "scss",
+      "source": {
+        "repository": "https://github.com/bajrangCoder/zed-scss",
+        "commit": "18deab7712272b64a4ca24ed0950618631d77fa8",
+        "path": ""
+      },
+      "licenses": {
+        "extension": "MIT",
+        "grammars": { "scss": "MIT", "sassdoc": "MIT", "sass": "MIT" }
+      },
+      "languages": [
+        { "name": "SASS", "path_suffixes": ["sass"], "first_line_pattern": null },
+        { "name": "SassDoc", "path_suffixes": [], "first_line_pattern": null },
+        { "name": "SCSS", "path_suffixes": ["scss"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        { "kind": "npm:install", "package": "vscode-langservers-extracted" },
+        { "kind": "npm:install", "package": "some-sass-language-server" }
+      ],
+      "host_programs": [
+        {
+          "command": "vscode-css-language-server",
+          "args": ["--stdio"],
+          "reason": "src/language_servers/scss_lsp.rs:87, the server on PATH"
+        },
+        {
+          "command": "some-sass-language-server",
+          "args": ["--stdio"],
+          "reason": "src/language_servers/some_sass.rs:28, the server on PATH"
+        }
+      ],
+      "preinstalled": false,
+      "toolchain": null
+    },
+    {
+      "id": "dart",
+      "source": {
+        "repository": "https://github.com/zed-extensions/dart",
+        "commit": "fba74dfa66de4d123206dff56bf0b1fa20e3505d",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "dart": "MIT" } },
+      "languages": [{ "name": "Dart", "path_suffixes": ["dart"], "first_line_pattern": null }],
+      "manifest_capabilities": [],
+      "capabilities": [],
+      "host_programs": [
+        {
+          "command": "flutter",
+          "args": ["debug_adapter"],
+          "reason": "src/dart.rs:117, the Flutter debugger"
+        },
+        {
+          "command": "fvm",
+          "args": ["flutter.bat", "debug_adapter"],
+          "reason": "src/dart.rs:109, the Flutter debugger of a project that uses fvm"
+        },
+        {
+          "command": "fvm",
+          "args": ["dart.bat", "debug_adapter"],
+          "reason": "src/dart.rs:109, the Dart debugger of a project that uses fvm"
+        }
+      ],
+      "preinstalled": false,
+      "toolchain": {
+        "program": "dart",
+        "message": "Dart needs the Dart or Flutter SDK for completion and navigation."
+      }
+    },
+    {
+      "id": "swift",
+      "source": {
+        "repository": "https://github.com/samuser107/zed-swift-extension",
+        "commit": "302c7978f1bc3d512960531ce11000ca333d5268",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "swift": "MIT" } },
+      "languages": [
+        {
+          "name": "Swift",
+          "path_suffixes": ["swift", "swiftinterface"],
+          "first_line_pattern": "^#!.*\\bswift\\b"
+        }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [],
+      "host_programs": [
+        {
+          "command": "swiftly",
+          "args": ["run", "lldb-dap"],
+          "reason": "src/swift.rs:120, the debugger"
+        },
+        { "command": "xcrun", "args": ["lldb-dap"], "reason": "src/swift.rs:124, the debugger" },
+        { "command": "lldb-dap", "args": [], "reason": "src/swift.rs:128, the debugger" }
+      ],
+      "preinstalled": false,
+      "toolchain": {
+        "program": "sourcekit-lsp",
+        "message": "Swift needs a Swift toolchain for completion and navigation."
+      }
+    },
+    {
+      "id": "scala",
+      "source": {
+        "repository": "https://github.com/scalameta/metals-zed",
+        "commit": "5fe61bd8b9a221b5fd98523c99c4fcc21ddada52",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "scala": "MIT" } },
+      "languages": [
+        {
+          "name": "Scala",
+          "path_suffixes": ["scala", "sbt", "sc", "mill"],
+          "first_line_pattern": null
+        }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [{ "kind": "download_file", "host": "localhost", "path": ["**"] }],
+      "host_programs": [
+        {
+          "command": "node",
+          "args": [
+            "--input-type=module",
+            "-e",
+            {
+              "file": "src/proxy.mjs",
+              "sha256": "bb86f24f611dc7c0532d039da103c84c67067b84580710e26de65994d57a8804"
+            },
+            "*",
+            "*",
+            "-Dmetals.http=on"
+          ],
+          "reason": "src/lib.rs:92, Node runs the extension's proxy (that exact script), which starts the Metals found on PATH"
+        }
+      ],
+      "preinstalled": false,
+      "toolchain": {
+        "program": "metals",
+        "message": "Scala needs Metals, installed with Coursier (cs install metals), for completion and navigation."
+      }
+    },
+    {
+      "id": "lua",
+      "source": {
+        "repository": "https://github.com/zed-extensions/lua",
+        "commit": "ce3fde1f675b32ce2de032e32609aba18cbf8121",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "lua": "MIT", "emmyluadoc": "MIT" } },
+      "languages": [
+        { "name": "EmmyLuadoc", "path_suffixes": [], "first_line_pattern": null },
+        { "name": "Lua", "path_suffixes": ["lua"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["LuaLS", "lua-language-server", "releases", "download", "**"]
+        }
+      ],
+      "host_programs": [
+        {
+          "command": "lua-language-server",
+          "args": [],
+          "reason": "src/lua.rs:27, the server on PATH"
+        }
+      ],
+      "preinstalled": false,
+      "toolchain": null
+    },
+    {
+      "id": "terraform",
+      "source": {
+        "repository": "https://github.com/zed-extensions/terraform",
+        "commit": "99bcfa52db879b6f71b803307a9640e04e336623",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "hcl": "Apache-2.0" } },
+      "languages": [
+        { "name": "HCL", "path_suffixes": ["hcl"], "first_line_pattern": null },
+        { "name": "Terraform", "path_suffixes": ["tf", "tofu"], "first_line_pattern": null },
+        { "name": "Terraform Vars", "path_suffixes": ["tfvars"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "releases.hashicorp.com",
+          "path": ["terraform-ls", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "api.github.com",
+          "path": ["repos", "hashicorp", "terraform-ls", "releases", "**"]
+        }
+      ],
+      "host_programs": [
+        {
+          "command": "terraform-ls",
+          "args": ["serve"],
+          "reason": "src/terraform.rs:15, the server on PATH"
+        }
+      ],
+      "preinstalled": false,
+      "toolchain": null
+    },
+    {
+      "id": "powershell",
+      "source": {
+        "repository": "https://github.com/zed-extensions/powershell",
+        "commit": "b1afdfe153d99686c34c4db20d8472340b789ca1",
+        "path": ""
+      },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "powershell": "MIT" } },
+      "languages": [
+        { "name": "PowerShell", "path_suffixes": ["ps1", "psm1"], "first_line_pattern": null }
+      ],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["PowerShell", "PowerShellEditorServices", "releases", "download", "**"]
+        }
+      ],
+      "host_programs": [],
+      "preinstalled": false,
+      "toolchain": {
+        "program": "pwsh",
+        "message": "PowerShell scripts need PowerShell 7 (pwsh) for completion and navigation. Windows does not include it."
+      }
+    },
+    {
+      "id": "proto",
+      "source": { "path": "extensions/proto" },
+      "licenses": { "extension": "Apache-2.0", "grammars": { "proto": "MIT" } },
+      "languages": [{ "name": "Proto", "path_suffixes": ["proto"], "first_line_pattern": null }],
+      "manifest_capabilities": [],
+      "capabilities": [
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["bufbuild", "buf", "releases", "download", "**"]
+        },
+        {
+          "kind": "download_file",
+          "host": "github.com",
+          "path": ["coder3101", "protols", "releases", "download", "**"]
+        }
+      ],
+      "host_programs": [
+        {
+          "command": "buf",
+          "args": ["lsp", "serve"],
+          "reason": "src/language_servers/buf.rs:48, buf on PATH"
+        },
+        {
+          "command": "protols",
+          "args": [],
+          "reason": "src/language_servers/protols.rs:48, protols on PATH"
+        },
+        {
+          "command": "protobuf-language-server",
+          "args": ["-logs", ""],
+          "reason": "src/language_servers/protobuf_language_server.rs:41, the server on PATH"
+        }
+      ],
+      "preinstalled": false,
+      "toolchain": null
+    }
+  ]
+}

@@ -8,7 +8,9 @@ repository = "https://github.com/zed-industries/zed"
 
 [grammars.proto]
 repository = "https://github.com/coder3101/tree-sitter-proto"
-commit = "a6caac94b5aa36b322b5b70040d5b67132f109d0"
+# Feather: the commit after upstream's pin. It only adds the LICENSE file, without
+# which Feather may not publish the grammar.
+commit = "d4aefd27a0f1f021ede6239b870a2e2a0119450d"
 
 
 [language_servers.buf]

@@ -1,0 +1,196 @@
+name: Feather extensions
+
+# Builds the language extensions listed in extension-index/extensions.json from
+# their pinned sources. A push or a pull request only builds and checks, and the
+# result is a workflow artifact to inspect. Only a run started by hand on
+# `feather` with `publish` publishes it, as assets of a fixed release that the
+# app reads:
+#   gh workflow run feather_extensions.yml --ref feather -f publish=true
+on:
+  push:
+    branches: [feather, "feather-*"]
+    paths:
+      - "extension-index/**"
+      - "extensions/**"
+      - ".github/workflows/feather_extensions.yml"
+  pull_request:
+    paths:
+      - "extension-index/**"
+      - "extensions/**"
+      - ".github/workflows/feather_extensions.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the result as assets of the extensions-v1 release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# By event, so that a push never replaces a waiting run that is to publish.
+concurrency:
+  group: feather-extensions-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the extensions
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # No write access and no secrets: the build scripts of every extension and
+    # dependency run in this job. No build cache either, since one written here
+    # would carry whatever they left into a later build.
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      # The extension builder would download this without checking it.
+      WASI_SDK_VERSION: "34"
+      WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the build script
+        run: python3 -B -m unittest discover -s extension-index -v
+
+      - name: Install the Linux dependencies
+        run: ./script/linux
+
+      - name: Build the extension builder
+        env:
+          # Nothing here is debugged or shipped, so build it quickly.
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: cargo build --release --locked --package extension_cli
+
+      - name: Install the WASI SDK
+        run: |
+          archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$WASI_SDK_VERSION/wasi-sdk-$WASI_SDK_VERSION.0-x86_64-linux.tar.gz"
+          echo "$WASI_SDK_SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/wasi-sdk"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk" >> "$GITHUB_ENV"
+
+      - name: Build the extensions and the index
+        env:
+          RUST_LOG: info
+        run: |
+          # The sources are fetched outside the checkout, where
+          # rust-toolchain.toml does not reach.
+          toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
+          export RUSTUP_TOOLCHAIN="$toolchain"
+          python3 -I extension-index/build_index.py build \
+            --list extension-index/extensions.json \
+            --repository "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --cli target/release/zed-extension \
+            --work "$RUNNER_TEMP/feather-extensions" \
+            --output dist
+
+      - name: Check the index against the list
+        run: |
+          python3 -I extension-index/build_index.py verify \
+            --list extension-index/extensions.json \
+            --repository "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --output dist
+
+      - name: Upload the index and the archives as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FeatherCode-extensions
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish the index
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/feather'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: feather-extensions-publish
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      # No version, so the app's updater passes over this release.
+      TAG_NAME: extensions-v1
+    steps:
+      - name: Check out the list
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: extension-index
+
+      - name: Download the index and the archives
+        run: gh run download "$GITHUB_RUN_ID" --name FeatherCode-extensions --dir dist
+
+      # The build job ran foreign code. The index grants each extension its
+      # capabilities, so hold it to the reviewed list once more.
+      - name: Check the index against the list
+        run: |
+          python3 -I extension-index/build_index.py verify \
+            --list extension-index/extensions.json \
+            --repository "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" \
+            --output dist
+
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Create the release if it is missing
+        run: |
+          if ! gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release create "$TAG_NAME" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Feather language extensions" \
+              --notes "The language extensions that Feather installs, and index.json, which lists them with their checksums. This is not a release of the app. The files are built from the sources pinned in extension-index/extensions.json, and each archive holds the licence texts of its extension and grammars."
+          fi
+
+      # An archive's name holds its checksum, so a published one is never
+      # replaced or deleted and an older index stays valid. --clobber only
+      # replaces what an interrupted upload left.
+      - name: Upload the new archives
+        run: |
+          uploaded=$(gh release view "$TAG_NAME" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | .name')
+          for archive in dist/*.tar.gz; do
+            if ! grep -Fxq "${archive#dist/}" <<< "$uploaded"; then
+              gh release upload "$TAG_NAME" "$archive" --clobber
+            fi
+          done
+
+      # Last, so that the index never names a missing archive. It is uploaded
+      # beside the old one first: a failed upload then leaves the old one.
+      - name: Replace the index
+        run: |
+          cp dist/index.json index.next.json
+          gh release upload "$TAG_NAME" index.next.json --clobber
+          gh api "repos/$GH_REPO/releases/tags/$TAG_NAME" > release.json
+          previous=$(jq '.assets[] | select(.name == "index.json") | .id' release.json)
+          next=$(jq '.assets[] | select(.name == "index.next.json") | .id' release.json)
+          if [ -n "$previous" ]; then
+            gh api --method DELETE "repos/$GH_REPO/releases/assets/$previous"
+          fi
+          gh api --method PATCH "repos/$GH_REPO/releases/assets/$next" -f name=index.json > /dev/null
