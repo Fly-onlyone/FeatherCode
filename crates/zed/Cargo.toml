@@ -113,6 +113,7 @@ extension_host.workspace = true
 extensions_ui.workspace = true
 feather_editor.workspace = true
 feather_efficiency.workspace = true
+feather_local_history.workspace = true
 feather_material.workspace = true
 feather_search.workspace = true
 feather_shell.workspace = true

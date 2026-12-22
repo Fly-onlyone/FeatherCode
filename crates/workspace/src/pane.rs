@@ -3375,6 +3375,14 @@ impl Pane {
                                 .is_some_and(|project| project.read(cx).is_remote());
 
                             let entry_id = entry.to_proto();
+                            // Feather: the versions of the tab's file in Local History.
+                            let has_local_history = visible_in_project_panel
+                                && pane.read(cx).project.upgrade().is_some_and(|project| {
+                                    project::feather_local_history::is_available(
+                                        project.read(cx),
+                                        cx,
+                                    )
+                                });
 
                             menu = menu
                                 .separator()
@@ -3470,6 +3478,25 @@ impl Pane {
                                             }),
                                         )
                                     })
+                                })
+                                .when(has_local_history, |menu| {
+                                    let focus = menu_context.clone();
+                                    menu.separator()
+                                        .submenu("Local History", move |menu, _, _| {
+                                            menu.context(focus.clone())
+                                                .action(
+                                                    "Show History",
+                                                    Box::new(
+                                                        zed_actions::local_history::ShowHistory {
+                                                            entry_id: Some(entry_id),
+                                                        },
+                                                    ),
+                                                )
+                                                .action(
+                                                    "Put Label\u{2026}",
+                                                    Box::new(zed_actions::local_history::PutLabel),
+                                                )
+                                        })
                                 })
                                 .map(pin_tab_entries)
                                 .when(visible_in_project_panel, |menu| {

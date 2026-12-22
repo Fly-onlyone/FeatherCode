@@ -422,6 +422,7 @@ const SYSTEM: &[&str] = &[
     "auto_update",
     "calls",
     "efficiency_mode",
+    "local_history",
     "session/restore_unsaved_buffers",
     "profiles/*/base",
 ];

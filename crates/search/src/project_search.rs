@@ -1470,6 +1470,9 @@ impl ProjectSearchView {
             return;
         }
 
+        // Feather: a label in Local History.
+        let worktree_store = self.entity.read(cx).project.read(cx).worktree_store();
+        project::feather_local_history::put_label("Before Replace in Files", &worktree_store, cx);
         self.results_editor.update(cx, |editor, cx| {
             editor.replace_all(
                 &mut match_ranges.iter(),

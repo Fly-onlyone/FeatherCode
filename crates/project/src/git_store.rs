@@ -109,7 +109,7 @@ pub struct GitStore {
     state: GitStoreState,
     project: Option<WeakEntity<Project>>,
     buffer_store: Entity<BufferStore>,
-    worktree_store: Entity<WorktreeStore>,
+    pub(crate) worktree_store: Entity<WorktreeStore>,
     repositories: HashMap<RepositoryId, Entity<Repository>>,
     parked_repositories: Vec<ParkedRepository>,
     diff_base: GitDiffBaseSetting,
@@ -7161,6 +7161,8 @@ impl Repository {
                         })
                         .ok();
 
+                        // Feather: Local History keeps what the job may overwrite.
+                        crate::feather_local_history::before_git_job(description, &this, cx).await;
                         let result = job.await;
 
                         this.update(cx, |this, cx| {

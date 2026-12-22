@@ -35,6 +35,7 @@ Available in the current test builds:
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Git panel are part of the window.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure.
 - **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, and goes back to an older version. Every download is checked against its SHA-256 digest.
+- **Local History, also without Git.** Feather keeps the versions of your project files for five days: at each save, at each change from outside, and before a Git operation, an agent or a deletion can take work away. Compare and bring back a file, a folder, a selection or a single change. Secrets and ignored files are never kept, and it can be switched off.
 - **Backup and Sync through one file.** Settings, keymap, themes, snippets and tasks stay the same on all your computers through a zip archive in a folder you choose, such as one that a cloud service keeps in sync. Off by default; passwords, API keys and connections are left out.
 - **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.
 
@@ -42,7 +43,7 @@ Available in the current test builds:
 
 Planned for version 1, not built yet:
 
-- Run configurations shared with JetBrains IDEs, the commit tool window with log and shelf, local history.
+- Run configurations shared with JetBrains IDEs, the commit tool window with log and shelf.
 - Database tools and an HTTP client.
 
 ## Performance

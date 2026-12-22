@@ -1013,6 +1013,41 @@ pub mod notebook {
     );
 }
 
+// Feather: here, because the menus of the editor, the tabs and the project panel name them.
+pub mod local_history {
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    /// Shows the kept versions of a file or a folder.
+    #[derive(PartialEq, Clone, Debug, Deserialize, JsonSchema, Default, Action)]
+    #[action(namespace = local_history)]
+    #[serde(deny_unknown_fields)]
+    pub struct ShowHistory {
+        /// The entry of the project; without it, the file of the active tab.
+        #[serde(skip)]
+        pub entry_id: Option<u64>,
+    }
+
+    actions!(
+        local_history,
+        [
+            /// Shows the kept versions in which the selected lines are different.
+            ShowHistoryForSelection,
+            /// Shows the kept versions of all files of the project.
+            ShowProjectHistory,
+            /// Puts a label into the local history of the project.
+            PutLabel,
+            /// Lists the files that were deleted, to bring them back.
+            RecentlyDeleted,
+            /// Deletes the local history of the open project.
+            DeleteProjectHistory,
+            /// Deletes the local history of all projects.
+            DeleteAllHistory,
+        ]
+    );
+}
+
 pub mod git_panel {
     use gpui::actions;
 

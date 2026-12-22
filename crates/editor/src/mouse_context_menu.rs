@@ -217,6 +217,9 @@ pub fn deploy_context_menu(
                         .is_some()
                 });
 
+        // Feather: the submenu of Local History.
+        let has_local_history =
+            project::feather_local_history::is_available(project.read(cx), cx) && has_reveal_target;
         let evaluate_selection = window.is_action_available(&EvaluateSelectedText, cx);
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
         let format_selections = window.is_action_available(&FormatSelections, cx);
@@ -325,7 +328,38 @@ pub fn deploy_context_menu(
                     !has_git_repo,
                     "View File History",
                     Box::new(git::FileHistory),
-                );
+                )
+                .when(has_local_history, |builder| {
+                    let focus = focus.clone();
+                    builder.submenu("Local History", move |menu, _, _| {
+                        let menu = match &focus {
+                            Some(focus) => menu.context(focus.clone()),
+                            None => menu,
+                        };
+                        menu.action(
+                            "Show History",
+                            Box::new(zed_actions::local_history::ShowHistory::default()),
+                        )
+                        .action_disabled_when(
+                            !has_selections,
+                            "Show History for Selection",
+                            Box::new(zed_actions::local_history::ShowHistoryForSelection),
+                        )
+                        .action(
+                            "Show Project History",
+                            Box::new(zed_actions::local_history::ShowProjectHistory),
+                        )
+                        .separator()
+                        .action(
+                            "Recently Deleted\u{2026}",
+                            Box::new(zed_actions::local_history::RecentlyDeleted),
+                        )
+                        .action(
+                            "Put Label\u{2026}",
+                            Box::new(zed_actions::local_history::PutLabel),
+                        )
+                    })
+                });
             match focus {
                 Some(focus) => builder.context(focus),
                 None => builder,

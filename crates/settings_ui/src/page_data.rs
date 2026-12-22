@@ -9073,6 +9073,127 @@ fn version_control_page() -> SettingsPage {
         ]
     }
 
+    // Feather: the settings of `feather_local_history`.
+    fn local_history_section() -> [SettingsPageItem; 7] {
+        [
+            SettingsPageItem::SectionHeader("Local History"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Keep Local History",
+                description: "Keep versions of the project files on this computer, also without Git: at each save, at each change from outside, and before actions that can lose work.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.enabled"),
+                    pick: |content| content.local_history.as_ref()?.enabled.as_ref(),
+                    write: |content, value, _| {
+                        content.local_history.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Days",
+                description: "How many days a version is kept.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.days"),
+                    pick: |content| content.local_history.as_ref()?.days.as_ref(),
+                    write: |content, value, _| {
+                        content.local_history.get_or_insert_default().days = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Maximum Size (MB)",
+                description: "How large the history of all projects together may become. The oldest versions go first.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.maximum_size_mb"),
+                    pick: |content| content.local_history.as_ref()?.maximum_size_mb.as_ref(),
+                    write: |content, value, _| {
+                        content
+                            .local_history
+                            .get_or_insert_default()
+                            .maximum_size_mb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Maximum File Size (KB)",
+                description: "How large a file may be for its versions to be kept.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("local_history.maximum_file_size_kb"),
+                    pick: |content| {
+                        content
+                            .local_history
+                            .as_ref()?
+                            .maximum_file_size_kb
+                            .as_ref()
+                    },
+                    write: |content, value, _| {
+                        content
+                            .local_history
+                            .get_or_insert_default()
+                            .maximum_file_size_kb = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Delete the History of the Project".into(),
+                description: Some(
+                    "Delete all versions and labels of the files of the open project.".into(),
+                ),
+                button_text: "Delete\u{2026}".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            original_window.dispatch_action(
+                                zed_actions::local_history::DeleteProjectHistory.boxed_clone(),
+                                cx,
+                            );
+                            original_window.activate_window();
+                        })
+                        .log_err();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Delete All Local History".into(),
+                description: Some(
+                    "Delete the versions and labels of all projects on this computer.".into(),
+                ),
+                button_text: "Delete\u{2026}".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_workspace, original_window, cx| {
+                            original_window.dispatch_action(
+                                zed_actions::local_history::DeleteAllHistory.boxed_clone(),
+                                cx,
+                            );
+                            original_window.activate_window();
+                        })
+                        .log_err();
+                    window.remove_window();
+                }),
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Version Control",
         items: concat_sections![
@@ -9085,6 +9206,7 @@ fn version_control_page() -> SettingsPage {
             commit_view_section(),
             git_graph_section(),
             git_hunks_section(),
+            local_history_section(),
         ],
     }
 }

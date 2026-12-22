@@ -200,6 +200,7 @@ impl VsCodeSettings {
             editor: self.editor_settings_content(),
             efficiency_mode: None,
             backup_and_sync: None,
+            local_history: None,
             experimental: Default::default(),
             extension: ExtensionSettingsContent::default(),
             call_hierarchy: None,

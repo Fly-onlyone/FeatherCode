@@ -6435,6 +6435,7 @@ mod tests {
                 "language_selector",
                 "welcome",
                 "line_ending_selector",
+                "local_history",
                 "lsp_command_selector",
                 "lsp_tool",
                 "markdown",

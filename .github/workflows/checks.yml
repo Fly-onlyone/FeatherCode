@@ -101,7 +101,7 @@ jobs:
 
       # Only the crates Feather adds or changes; upstream tests the others.
       - name: Test the crates Feather changes
-        run: cargo test --no-fail-fast -p crashes -p feather_editor -p feather_search -p feather_shell -p onboarding -p settings_ui -p agent_settings -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings -p feather_extensions -p extension_host -p extensions_ui -p theme_settings -p feather_tray -p feather_sync -p feather_import
+        run: cargo test --no-fail-fast -p crashes -p feather_editor -p feather_search -p feather_shell -p onboarding -p settings_ui -p agent_settings -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings -p feather_extensions -p extension_host -p extensions_ui -p theme_settings -p feather_tray -p feather_sync -p feather_import -p feather_local_history
 
   more-tests:
     name: More tests (${{ matrix.crates }})

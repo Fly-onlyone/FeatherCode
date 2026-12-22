@@ -1843,6 +1843,21 @@
       "system": true,
     },
   },
+  // Local History keeps older versions of the files of the open projects on this
+  // computer, also without Git: at each save, at each change from outside, and
+  // before actions that can lose work. Files that match `private_files` or
+  // `file_scan_exclusions`, and files that Git ignores, are never kept.
+  "local_history": {
+    // Whether versions are kept.
+    "enabled": true,
+    // How many days a version is kept.
+    "days": 5,
+    // How large the history of all projects together may become, in megabytes.
+    // The oldest versions go first.
+    "maximum_size_mb": 500,
+    // How large a file may be, in kilobytes, for its versions to be kept.
+    "maximum_file_size_kb": 1024,
+  },
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:

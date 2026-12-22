@@ -1192,6 +1192,8 @@ impl ProjectPanel {
                 (has_git_repo, has_history)
             };
 
+            // Feather: the submenu of Local History.
+            let has_local_history = project::feather_local_history::is_available(project, cx);
             let has_pasteable_content = self.has_pasteable_content(cx);
             let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
@@ -1289,6 +1291,36 @@ impl ProjectPanel {
                                             "Copy File Permalink",
                                             git::CopyFilePermalink.boxed_clone(),
                                         )
+                                    })
+                            })
+                            .when(has_local_history, |menu| {
+                                let focus = self.focus_handle.clone();
+                                menu.separator()
+                                    .submenu("Local History", move |menu, _, _| {
+                                        menu.context(focus.clone())
+                                            .action(
+                                                "Show History",
+                                                Box::new(zed_actions::local_history::ShowHistory {
+                                                    entry_id: Some(entry_id.to_proto()),
+                                                }),
+                                            )
+                                            .action(
+                                                "Show Project History",
+                                                Box::new(
+                                                    zed_actions::local_history::ShowProjectHistory,
+                                                ),
+                                            )
+                                            .separator()
+                                            .action(
+                                                "Recently Deleted\u{2026}",
+                                                Box::new(
+                                                    zed_actions::local_history::RecentlyDeleted,
+                                                ),
+                                            )
+                                            .action(
+                                                "Put Label\u{2026}",
+                                                Box::new(zed_actions::local_history::PutLabel),
+                                            )
                                     })
                             })
                             .when(!should_hide_rename, |menu| {

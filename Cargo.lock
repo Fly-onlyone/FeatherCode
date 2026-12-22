@@ -6354,6 +6354,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_local_history"
+version = "0.1.0"
+dependencies = [
+ "acp_thread",
+ "anyhow",
+ "buffer_diff",
+ "collections",
+ "editor",
+ "encoding_rs",
+ "file_content",
+ "file_icons",
+ "fs",
+ "futures 0.3.34",
+ "git",
+ "gpui",
+ "language",
+ "log",
+ "menu",
+ "parking_lot",
+ "paths",
+ "project",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "sqlez",
+ "tempfile",
+ "time",
+ "time_format",
+ "ui",
+ "util",
+ "workspace",
+ "worktree",
+ "zed_actions",
+ "zed_env_vars",
+ "zstd",
+]
+
+[[package]]
 name = "feather_material"
 version = "0.1.0"
 dependencies = [
@@ -23389,6 +23427,7 @@ dependencies = [
  "extensions_ui",
  "feather_editor",
  "feather_efficiency",
+ "feather_local_history",
  "feather_material",
  "feather_search",
  "feather_shell",

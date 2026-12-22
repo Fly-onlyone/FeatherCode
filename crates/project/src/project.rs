@@ -7,6 +7,7 @@ pub mod context_server_store;
 pub mod debounced_delay;
 pub mod debugger;
 pub mod feather_file;
+pub mod feather_local_history;
 pub mod git_store;
 pub mod idea;
 pub mod image_store;
@@ -2837,6 +2838,18 @@ impl Project {
     ) -> Option<Task<Result<TrashId>>> {
         let worktree = self.worktree_for_entry(entry_id, cx)?;
         cx.emit(Event::DeletedEntry(worktree.read(cx).id(), entry_id));
+        // Feather: Local History keeps the content first.
+        if let Some(kept) =
+            feather_local_history::before_delete(&self.worktree_store, &worktree, entry_id, cx)
+        {
+            return Some(cx.spawn(async move |_, cx| {
+                kept.await;
+                worktree
+                    .update(cx, |worktree, cx| worktree.trash_entry(entry_id, cx))
+                    .context("the file is already gone")?
+                    .await
+            }));
+        }
         worktree.update(cx, |worktree, cx| worktree.trash_entry(entry_id, cx))
     }
 
@@ -2848,6 +2861,18 @@ impl Project {
     ) -> Option<Task<Result<()>>> {
         let worktree = self.worktree_for_entry(entry_id, cx)?;
         cx.emit(Event::DeletedEntry(worktree.read(cx).id(), entry_id));
+        // Feather: Local History keeps the content first.
+        if let Some(kept) =
+            feather_local_history::before_delete(&self.worktree_store, &worktree, entry_id, cx)
+        {
+            return Some(cx.spawn(async move |_, cx| {
+                kept.await;
+                worktree
+                    .update(cx, |worktree, cx| worktree.delete_entry(entry_id, cx))
+                    .context("the file is already gone")?
+                    .await
+            }));
+        }
         worktree.update(cx, |worktree, cx| worktree.delete_entry(entry_id, cx))
     }
 
@@ -4482,6 +4507,14 @@ impl Project {
         trigger: lsp_store::FormatTrigger,
         cx: &mut Context<Project>,
     ) -> Task<anyhow::Result<ProjectTransaction>> {
+        // Feather: a label in Local History.
+        if buffers.len() > 1 {
+            feather_local_history::put_label(
+                "Before Formatting Several Files",
+                &self.worktree_store,
+                cx,
+            );
+        }
         self.lsp_store.update(cx, |lsp_store, cx| {
             lsp_store.format(buffers, target, push_to_history, trigger, cx)
         })

@@ -492,6 +492,9 @@ pub struct SettingsContent {
     /// Keeps the settings of several computers the same through one archive file.
     pub backup_and_sync: Option<BackupAndSyncSettingsContent>,
 
+    /// Keeps older versions of the files of the open projects, also without Git.
+    pub local_history: Option<LocalHistorySettingsContent>,
+
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
 
@@ -587,8 +590,8 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
-        title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, which_key, vim,
-        modeline_lines, feature_flags, instrumentation,
+        title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
+        which_key, vim, modeline_lines, feature_flags, instrumentation,
     },
     // A malformed permission policy must not be dropped in favor of default allowances.
     defaults: { experimental },
@@ -960,6 +963,35 @@ pub struct BackupAndSyncSettingsContent {
 
     /// Which settings are synced.
     pub categories: Option<BackupAndSyncCategoriesContent>,
+}
+
+/// Configuration of Local History.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct LocalHistorySettingsContent {
+    /// Whether versions of the files of the open projects are kept: at each
+    /// save, at each change from outside, and before actions that can lose
+    /// work. Files that match `private_files` or `file_scan_exclusions`, and
+    /// files that Git ignores, are never kept.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+
+    /// How many days a version is kept.
+    ///
+    /// Default: 5
+    pub days: Option<u64>,
+
+    /// How large the history of all projects together may become, in
+    /// megabytes. The oldest versions go first.
+    ///
+    /// Default: 500
+    pub maximum_size_mb: Option<u64>,
+
+    /// How large a file may be, in kilobytes, for its versions to be kept.
+    ///
+    /// Default: 1024
+    pub maximum_file_size_kb: Option<u64>,
 }
 
 /// The full path of a Backup and Sync archive.
