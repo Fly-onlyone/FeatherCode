@@ -274,10 +274,11 @@ pub fn init(cx: &mut App) {
                     .collect::<Vec<_>>();
 
                 if paths.is_empty() {
+                    // Feather: name the product the user runs.
                     let message = indoc::indoc! { r#"
                         Invalid path specified when trying to open a folder inside WSL.
 
-                        Please note that Zed currently does not support opening network share folders inside wsl.
+                        Please note that Feather currently does not support opening network share folders inside wsl.
                     "#};
 
                     let _ = cx.prompt(gpui::PromptLevel::Critical, "Invalid path", Some(&message), &["OK"]).await;

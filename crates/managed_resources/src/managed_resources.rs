@@ -299,7 +299,8 @@ impl ResourcePermissions {
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ResourceAccessError {
-    #[error("permission for Zed to manage this binary was denied")]
+    // Feather: name the product the user runs.
+    #[error("permission for Feather to manage this binary was denied")]
     Denied,
     #[error("permission denied: {}", .0.description())]
     CommandDenied(ResourceCommand),

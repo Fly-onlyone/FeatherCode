@@ -2,13 +2,58 @@
 
 #![deny(missing_docs)]
 
-use std::{env, str::FromStr, sync::LazyLock};
+use std::{borrow::Cow, env, str::FromStr, sync::LazyLock};
 
 use gpui::{App, Global};
 use semver::Version;
 
 // Feather: docs live in the repository README; there is no separate docs site.
 const ZED_DOCS_URL: &str = "https://github.com/Fly-onlyone/FeatherCode/blob/feather/README.md";
+
+/// Replaces the upstream product name in `text` with this product's name.
+/// Quoted or backticked text names setting values and stays as written.
+// Feather: applied where upstream text is shown, so its many source lines stay mergeable.
+pub fn brand_text(text: &str) -> Cow<'_, str> {
+    const UPSTREAM_NAME: &str = "Zed";
+    // The company, the fonts and the theme keep their names.
+    const KEPT_PHRASES: [&str; 4] = ["Zed Industries", "Zed Plex", "Zed (Default)", "Zed Default"];
+
+    fn is_word_character(character: char) -> bool {
+        character.is_alphanumeric() || character == '_'
+    }
+
+    let mut branded = String::new();
+    let mut copied_up_to = 0;
+    let mut open_quote = None;
+    let mut previous = None;
+    for (index, character) in text.char_indices() {
+        if character == '"' || character == '`' {
+            match open_quote {
+                None => open_quote = Some(character),
+                Some(quote) if quote == character => open_quote = None,
+                Some(_) => {}
+            }
+        } else if open_quote.is_none() && !previous.is_some_and(is_word_character) {
+            let rest = &text[index..];
+            if let Some(after) = rest.strip_prefix(UPSTREAM_NAME)
+                && !after.starts_with(is_word_character)
+                && !KEPT_PHRASES.iter().any(|phrase| rest.starts_with(phrase))
+            {
+                branded.push_str(&text[copied_up_to..index]);
+                branded.push_str("Feather");
+                copied_up_to = index + UPSTREAM_NAME.len();
+            }
+        }
+        previous = Some(character);
+    }
+
+    if copied_up_to == 0 {
+        Cow::Borrowed(text)
+    } else {
+        branded.push_str(&text[copied_up_to..]);
+        Cow::Owned(branded)
+    }
+}
 
 /// stable | dev | nightly | preview
 pub static RELEASE_CHANNEL_NAME: LazyLock<String> = LazyLock::new(|| {
@@ -286,7 +331,41 @@ impl FromStr for ReleaseChannel {
 
 #[cfg(test)]
 mod tests {
-    use super::ReleaseChannel;
+    use std::borrow::Cow;
+
+    use super::{ReleaseChannel, brand_text};
+
+    #[test]
+    fn test_brand_text_replaces_whole_words() {
+        assert_eq!(
+            brand_text("Zed uses Zed's defaults. Restart Zed."),
+            "Feather uses Feather's defaults. Restart Feather."
+        );
+        assert_eq!(
+            brand_text("ZedPredict, Zeds, reZed and $ZED_PATH"),
+            "ZedPredict, Zeds, reZed and $ZED_PATH"
+        );
+    }
+
+    #[test]
+    fn test_brand_text_keeps_quoted_values() {
+        assert_eq!(
+            brand_text(r#"The "Zed" keymap and `Zed` value of Zed"#),
+            r#"The "Zed" keymap and `Zed` value of Feather"#
+        );
+        assert_eq!(brand_text(r#"`a "b` Zed"#), r#"`a "b` Feather"#);
+    }
+
+    #[test]
+    fn test_brand_text_keeps_proper_names() {
+        let text = "Zed Industries, Zed Plex Mono, Zed (Default), Zed Default";
+        assert_eq!(brand_text(text), text);
+    }
+
+    #[test]
+    fn test_brand_text_borrows_unchanged_text() {
+        assert!(matches!(brand_text("Nothing to rename"), Cow::Borrowed(_)));
+    }
 
     #[test]
     fn test_docs_url_for_release_channel() {

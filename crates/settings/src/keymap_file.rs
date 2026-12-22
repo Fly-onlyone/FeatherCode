@@ -861,7 +861,10 @@ impl KeymapFile {
             }),
         );
 
-        generator.root_schema_for::<KeymapFile>().to_value()
+        // Feather: show this product's name in upstream action documentation.
+        let mut schema = generator.root_schema_for::<KeymapFile>().to_value();
+        crate::brand_schema_descriptions(&mut schema);
+        schema
     }
 
     pub fn sections(&self) -> impl DoubleEndedIterator<Item = &KeymapSection> {

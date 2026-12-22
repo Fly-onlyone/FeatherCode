@@ -16,8 +16,9 @@ use openai_subscribed::{ChatGptModel, PROVIDER_ID, PROVIDER_NAME, State, languag
 use std::sync::Arc;
 use ui::{ConfiguredApiCard, prelude::*};
 
+// Feather: name the product the user runs.
 const SUBSCRIPTION_DESCRIPTION: &str =
-    "Sign in with your ChatGPT Plus or Pro subscription to use OpenAI models in Zed's agent.";
+    "Sign in with your ChatGPT Plus or Pro subscription to use OpenAI models in Feather's agent.";
 
 pub struct OpenAiSubscribedProvider {
     state: Entity<State>,

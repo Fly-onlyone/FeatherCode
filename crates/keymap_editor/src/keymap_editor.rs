@@ -28,7 +28,8 @@ use language::{Language, LanguageConfig, ToOffset as _};
 use notifications::status_toast::StatusToast;
 use project::{CompletionDisplayOptions, Project};
 use settings::{
-    BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size,
+    BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsAssets, brand_text,
+    infer_json_indent_size,
 };
 use ui::{
     ActiveTheme as _, App, Banner, BorrowAppContext, ColumnWidthConfig, ContextMenu,
@@ -2203,7 +2204,9 @@ impl Render for KeymapEditor {
                                                         let action_tooltip =
                                                             Tooltip::new(action_name);
                                                         let action_tooltip = match action_docs {
-                                                            Some(docs) => action_tooltip.meta(docs),
+                                                            // Feather: show this product's name in upstream action documentation.
+                                                            Some(docs) => action_tooltip
+                                                                .meta(brand_text(docs).into_owned()),
                                                             None => action_tooltip,
                                                         };
                                                         cx.new(|_| action_tooltip).into()
@@ -3116,7 +3119,8 @@ impl Render for KeybindingEditorModal {
                                         self.editing_keybind.action().documentation,
                                         |this, docs| {
                                             this.child(
-                                                Label::new(docs)
+                                                // Feather: show this product's name.
+                                                Label::new(brand_text(docs).into_owned())
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted),
                                             )

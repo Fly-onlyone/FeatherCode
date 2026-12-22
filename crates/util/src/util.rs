@@ -347,7 +347,8 @@ pub fn get_shell_safe_zed_path(shell_kind: shell::ShellKind) -> anyhow::Result<S
 
     zed_path
         .try_shell_safe(shell_kind)
-        .context("Failed to shell-escape Zed executable path.")
+        // Feather: name the product the user runs.
+        .context("Failed to shell-escape Feather executable path.")
 }
 
 /// Returns a path for the zed cli executable, this function

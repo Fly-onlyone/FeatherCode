@@ -52,6 +52,30 @@ pub use settings_store::{
 pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 
 pub use keymap_file::ActionSequence;
+// Feather: lets crates that show action documentation reach it without a new dependency edge.
+pub use release_channel::brand_text;
+
+// Feather: the JSON editor shows these descriptions on hover and in completions.
+pub(crate) fn brand_schema_descriptions(schema: &mut serde_json::Value) {
+    match schema {
+        serde_json::Value::Object(object) => {
+            for (key, value) in object {
+                match value {
+                    serde_json::Value::String(text)
+                        if key == "description" || key == "markdownDescription" =>
+                    {
+                        if let Cow::Owned(branded) = brand_text(text) {
+                            *text = branded;
+                        }
+                    }
+                    _ => brand_schema_descriptions(value),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(brand_schema_descriptions),
+        _ => {}
+    }
+}
 
 #[derive(Clone, Debug, Default, RegisterSetting)]
 pub struct CopilotSettings {

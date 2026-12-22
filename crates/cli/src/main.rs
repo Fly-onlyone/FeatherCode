@@ -543,7 +543,8 @@ fn run() -> Result<()> {
     }
 
     let (server, server_name) =
-        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
+        // Feather: name the product the user runs.
+        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Feather spawn")?;
     let url = format!("feathercode-cli://{server_name}");
 
     let open_behavior = if args.new {
@@ -670,7 +671,8 @@ fn run() -> Result<()> {
             let exit_status = exit_status.clone();
             let user_data_dir_for_thread = user_data_dir.clone();
             move || {
-                let (_, handshake) = server.accept().context("Handshake after Zed spawn")?;
+                // Feather: name the product the user runs.
+                let (_, handshake) = server.accept().context("Handshake after Feather spawn")?;
                 let (tx, rx) = (handshake.requests, handshake.responses);
 
                 #[cfg(target_os = "windows")]

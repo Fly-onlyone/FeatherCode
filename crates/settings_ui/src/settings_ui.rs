@@ -19,7 +19,7 @@ use gpui::{
 use language::Buffer;
 use platform_title_bar::PlatformTitleBar;
 use project::{DisableAiSettings, Project, ProjectPath, Worktree, WorktreeId};
-use release_channel::ReleaseChannel;
+use release_channel::{ReleaseChannel, brand_text};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
@@ -27,6 +27,7 @@ use settings::{
 };
 use std::{
     any::{Any, TypeId, type_name},
+    borrow::Cow,
     cell::RefCell,
     collections::{HashMap, HashSet},
     num::{NonZero, NonZeroU32},
@@ -330,8 +331,9 @@ impl SettingFieldRenderer {
                     field,
                     settings_file.clone(),
                     metadata,
-                    item.title,
-                    item.description,
+                    // Feather: the control's accessible name and description are shown text.
+                    brand_static(item.title),
+                    brand_static(item.description),
                     window,
                     cx,
                 );
@@ -917,7 +919,8 @@ fn open_settings_editor_with(
         let open_window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zed — Settings".into()),
+                    // Feather: name the product the user runs.
+                    title: Some("Feather — Settings".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(12.0))),
                 }),
@@ -1283,7 +1286,8 @@ impl SettingsPageItem {
                                     sub_page_link.description.as_ref(),
                                     |this, description| {
                                         this.child(
-                                            Label::new(description.clone())
+                                            // Feather: show this product's name.
+                                            Label::new(brand_text(description).into_owned())
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -1419,7 +1423,8 @@ impl SettingsPageItem {
                                     action_link.description.as_ref(),
                                     |this, description| {
                                         this.child(
-                                            Label::new(description.clone())
+                                            // Feather: show this product's name.
+                                            Label::new(brand_text(description).into_owned())
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -1450,6 +1455,18 @@ impl SettingsPageItem {
                 .when(bottom_border, |this| this.child(Divider::horizontal()))
                 .into_any_element(),
         }
+    }
+}
+
+// Feather: the control renderers take `&'static str`, so each rebranded text is leaked once and reused.
+fn brand_static(text: &'static str) -> &'static str {
+    thread_local! {
+        static REBRANDED: RefCell<HashMap<&'static str, &'static str>> = RefCell::default();
+    }
+    match brand_text(text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(branded) => REBRANDED
+            .with_borrow_mut(|rebranded| *rebranded.entry(text).or_insert_with(|| branded.leak())),
     }
 }
 
@@ -1580,8 +1597,9 @@ fn render_settings_item(
 
     render_settings_item_layout(
         settings_window,
-        setting_item.title,
-        setting_item.description,
+        // Feather: show this product's name in upstream titles and descriptions.
+        brand_static(setting_item.title),
+        brand_static(setting_item.description),
         control,
         reset_fn,
         modified_in,
@@ -2493,6 +2511,9 @@ impl SettingsWindow {
                         discriminant: item, ..
                     })
                     | SettingsPageItem::SettingItem(item) => {
+                        // Feather: search the words that are shown.
+                        let title = brand_text(item.title);
+                        let description = brand_text(item.description);
                         json_path = item
                             .field
                             .json_path()
@@ -2502,12 +2523,12 @@ impl SettingsWindow {
                             words: split_into_words(&[
                                 page.title,
                                 header_str,
-                                item.title,
-                                item.description,
+                                &title,
+                                &description,
                             ]),
                         });
-                        push_candidates(&mut fuzzy_match_candidates, key_index, item.title);
-                        push_candidates(&mut fuzzy_match_candidates, key_index, item.description);
+                        push_candidates(&mut fuzzy_match_candidates, key_index, &title);
+                        push_candidates(&mut fuzzy_match_candidates, key_index, &description);
                     }
                     SettingsPageItem::SectionHeader(header) => {
                         documents.push(SearchDocument {

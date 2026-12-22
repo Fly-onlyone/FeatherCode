@@ -100,19 +100,22 @@ impl UpdateButton {
     }
 
     pub fn checking() -> Self {
-        Self::new(IconName::LoadCircle, "Checking for Zed Updates…")
+        // Feather: name the product the user runs.
+        Self::new(IconName::LoadCircle, "Checking for Feather Updates…")
             .icon_animate(true)
             .disabled(true)
     }
 
     pub fn downloading(progress: Option<f32>) -> Self {
-        Self::new(IconName::Download, "Downloading Zed Update…")
+        // Feather: name the product the user runs.
+        Self::new(IconName::Download, "Downloading Feather Update…")
             .progress(progress)
             .disabled(true)
     }
 
     pub fn installing(version: impl Into<SharedString>) -> Self {
-        Self::new(IconName::LoadCircle, "Installing Zed Update…")
+        // Feather: name the product the user runs.
+        Self::new(IconName::LoadCircle, "Installing Feather Update…")
             .icon_animate(true)
             .tooltip(version)
             .disabled(true)

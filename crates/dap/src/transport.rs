@@ -722,7 +722,8 @@ impl StdioTransport {
     ) -> Result<Self> {
         let Some(binary_command) = &binary.command else {
             bail!(
-                "When using the `stdio` transport, the path to a debug adapter binary must be set by Zed."
+                // Feather: name the product the user runs.
+                "When using the `stdio` transport, the path to a debug adapter binary must be set by Feather."
             );
         };
         let mut command = util::command::new_std_command(&binary_command);

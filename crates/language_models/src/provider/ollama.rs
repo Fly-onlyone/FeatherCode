@@ -878,8 +878,11 @@ impl ConfigurationView {
                             .child(Label::new("ollama run gpt-oss:20b").inline_code(cx)),
                     )
                     .child(
-                        ListBulletItem::new("Click 'Connect' below to start using Ollama in Zed")
-                            .label_color(Color::Muted),
+                        // Feather: name the product the user runs.
+                        ListBulletItem::new(
+                            "Click 'Connect' below to start using Ollama in Feather",
+                        )
+                        .label_color(Color::Muted),
                     ),
             )
             .child(
@@ -919,7 +922,8 @@ impl ConfigurationView {
           .mb_2()
           .child(
               Label::new(
-                  format!("You can also set the {API_KEY_ENV_VAR_NAME} environment variable and restart Zed.")
+                  // Feather: name the product the user runs.
+                  format!("You can also set the {API_KEY_ENV_VAR_NAME} environment variable and restart Feather.")
               )
               .size(LabelSize::Small)
               .color(Color::Muted),

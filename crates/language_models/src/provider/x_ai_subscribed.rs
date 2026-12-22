@@ -15,8 +15,9 @@ use std::sync::Arc;
 use ui::{ConfiguredApiCard, prelude::*};
 use x_ai_subscribed::{PROVIDER_ID, PROVIDER_NAME, State, SuperGrokModel, language_model};
 
+// Feather: name the product the user runs.
 const SUBSCRIPTION_DESCRIPTION: &str =
-    "Sign in with your SuperGrok subscription to use Grok models in Zed's agent.";
+    "Sign in with your SuperGrok subscription to use Grok models in Feather's agent.";
 
 pub struct XAiSubscribedProvider {
     state: Entity<State>,

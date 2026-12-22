@@ -96,7 +96,8 @@ struct Export {
     exclusion_scope: &'static str,
 }
 
-const EXCLUSION_SCOPE: &str = "Patterns Zed skips when scanning your open local projects. Excluded files may still produce watcher events.";
+// Feather: name the product the user runs.
+const EXCLUSION_SCOPE: &str = "Patterns Feather skips when scanning your open local projects. Excluded files may still produce watcher events.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum WatcherTab {

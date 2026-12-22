@@ -885,7 +885,10 @@ impl ThreadMetadataStore {
                     return Ok(None);
                 }
                 let state = connection.map_err(|error| {
-                    anyhow::anyhow!("Title saved in Zed. Could not connect to the agent: {error}")
+                    // Feather: name the product the user runs.
+                    anyhow::anyhow!(
+                        "Title saved in Feather. Could not connect to the agent: {error}"
+                    )
                 })?;
                 Ok(state.connection.set_title(&session_id, title.clone(), cx))
             })??;
@@ -902,7 +905,10 @@ impl ThreadMetadataStore {
                     return Ok(());
                 };
                 let stored_title = result.map_err(|error| {
-                    anyhow::anyhow!("Title saved in Zed. The agent could not save it: {error:#}")
+                    // Feather: name the product the user runs.
+                    anyhow::anyhow!(
+                        "Title saved in Feather. The agent could not save it: {error:#}"
+                    )
                 })?;
                 metadata.title = Some(stored_title.clone());
                 if let Some(edit) = store

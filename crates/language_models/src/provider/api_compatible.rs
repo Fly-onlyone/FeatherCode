@@ -210,8 +210,9 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
         let api_key_section = if self.should_render_editor(cx) {
             v_flex()
                 .on_action(cx.listener(Self::save_api_key))
+                // Feather: name the product the user runs.
                 .child(Label::new(format!(
-                    "To use Zed's agent with an {provider_name}-compatible provider, you need to add an API key."
+                    "To use Feather's agent with an {provider_name}-compatible provider, you need to add an API key."
                 )))
                 .child(
                     div()
@@ -219,8 +220,9 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
                         .child(self.api_key_editor.clone()),
                 )
                 .child(
+                    // Feather: name the product the user runs.
                     Label::new(format!(
-                        "You can also set the {env_var_name} environment variable and restart Zed.",
+                        "You can also set the {env_var_name} environment variable and restart Feather.",
                     ))
                     .size(LabelSize::Small)
                     .color(Color::Muted),

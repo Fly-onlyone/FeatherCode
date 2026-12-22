@@ -3534,7 +3534,8 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (heading_label, description_label) = (
-            format!("Upgrade {} to work with Zed", self.agent.agent_id()),
+            // Feather: name the product the user runs.
+            format!("Upgrade {} to work with Feather", self.agent.agent_id()),
             if version.is_empty() {
                 format!(
                     "Currently using {}, which does not report a valid --version",
@@ -4264,7 +4265,8 @@ impl Render for ConversationView {
                         .flex_wrap()
                         .when(unconfirmed, |this| this.child(
                             div().debug_selector(|| "saved-input-outcome-unknown".into())
-                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. Zed has not sent them again.").size(LabelSize::Small))
+                                // Feather: name the product the user runs.
+                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. Feather has not sent them again.").size(LabelSize::Small))
                         ))
                         .child(self.copy_saved_input_button(cx))
                         .when(

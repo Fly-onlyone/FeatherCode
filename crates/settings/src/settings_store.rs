@@ -1371,9 +1371,12 @@ impl SettingsStore {
             });
         }
 
-        generator
+        // Feather: show this product's name in upstream setting descriptions.
+        let mut schema = generator
             .root_schema_for::<UserSettingsContent>()
-            .to_value()
+            .to_value();
+        crate::brand_schema_descriptions(&mut schema);
+        schema
     }
 
     /// Generate JSON schema for project settings, including only settings valid
@@ -1387,9 +1390,12 @@ impl SettingsStore {
         ProjectSettingsContent::json_schema(&mut generator);
         Self::configure_schema_generator(&mut generator, params);
 
-        generator
+        // Feather: show this product's name in upstream setting descriptions.
+        let mut schema = generator
             .root_schema_for::<ProjectSettingsContent>()
-            .to_value()
+            .to_value();
+        crate::brand_schema_descriptions(&mut schema);
+        schema
     }
 
     fn recompute_values(

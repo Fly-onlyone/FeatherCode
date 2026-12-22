@@ -10179,7 +10179,8 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
 impl WorkspaceError for db::FileDbFailure {
     fn primary_message(&self) -> SharedString {
         match self {
-            Self::NewerVersion => "A newer version of Zed changed the database.",
+            // Feather: name the product the user runs.
+            Self::NewerVersion => "A newer version of Feather changed the database.",
             Self::Other => "Failed to load the database file.",
         }
         .into()
@@ -10188,7 +10189,11 @@ impl WorkspaceError for db::FileDbFailure {
     fn secondary_message(&self) -> Option<SharedString> {
         match self {
             Self::NewerVersion => {
-                Some("Update Zed to restore your workspace; until then, nothing is saved.".into())
+                // Feather: name the product the user runs.
+                Some(
+                    "Update Feather to restore your workspace; until then, nothing is saved."
+                        .into(),
+                )
             }
             Self::Other => None,
         }
@@ -11476,7 +11481,8 @@ pub fn join_channel(
                         let detail: SharedString = match err.error_code() {
                             ErrorCode::SignedOut => "Please sign in to continue.".into(),
                             ErrorCode::UpgradeRequired => concat!(
-                                "Your are running an unsupported version of Zed. ",
+                                // Feather: name the product the user runs.
+                                "You are running an unsupported version of Feather. ",
                                 "Please update to continue."
                             )
                             .into(),

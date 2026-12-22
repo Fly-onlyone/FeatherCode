@@ -785,7 +785,8 @@ fn deny_request(
     );
 
     let body = format!(
-        "Request blocked by the Zed sandbox network policy.\n\n  \
+        // Feather: name the product the user runs.
+        "Request blocked by the Feather sandbox network policy.\n\n  \
          Reason: {}\n\n  \
          This is not a network or server failure — it's a policy decision.\n  \
          To proceed, ask the user to approve the host on the next terminal call.\n",

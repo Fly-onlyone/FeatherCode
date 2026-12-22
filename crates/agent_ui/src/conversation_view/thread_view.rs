@@ -13153,7 +13153,8 @@ impl ThreadView {
             ThreadError::RateLimitExceeded { provider } => self.render_error_callout(
                 "Rate Limit Reached",
                 format!(
-                    "{provider}'s rate limit was reached. Zed will retry automatically. \
+                    // Feather: name the product the user runs.
+                    "{provider}'s rate limit was reached. Feather will retry automatically. \
                     You can also wait a moment and try again."
                 )
                 .into(),
@@ -13164,7 +13165,8 @@ impl ThreadView {
             ThreadError::ServerOverloaded { provider } => self.render_error_callout(
                 "Provider Unavailable",
                 format!(
-                    "{provider}'s servers are temporarily unavailable. Zed will retry \
+                    // Feather: name the product the user runs.
+                    "{provider}'s servers are temporarily unavailable. Feather will retry \
                     automatically. If the problem persists, check the provider's status page."
                 )
                 .into(),
@@ -13184,7 +13186,8 @@ impl ThreadView {
             ThreadError::StreamError { provider } => self.render_error_callout(
                 "Connection Interrupted",
                 format!(
-                    "The connection to {provider}'s API was interrupted. Zed will retry \
+                    // Feather: name the product the user runs.
+                    "The connection to {provider}'s API was interrupted. Feather will retry \
                     automatically. If the problem persists, check your network connection."
                 )
                 .into(),
@@ -13232,8 +13235,9 @@ impl ThreadView {
             ThreadError::ApiError { provider } => self.render_error_callout(
                 "API Error",
                 format!(
+                    // Feather: name the product the user runs.
                     "{provider}'s API returned an unexpected error. \
-                    If the problem persists, try switching models or restarting Zed."
+                    If the problem persists, try switching models or restarting Feather."
                 )
                 .into(),
                 true,

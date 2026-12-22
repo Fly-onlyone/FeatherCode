@@ -63,7 +63,8 @@ pub(crate) fn render_sandbox_settings_page(
                 "sandbox-enabled",
                 Some("Enable Sandbox"),
                 Some(
-                    "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Zed's own permissions."
+                    // Feather: name the product the user runs.
+                    "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Feather's own permissions."
                         .into(),
                 ),
                 sandbox_enabled,

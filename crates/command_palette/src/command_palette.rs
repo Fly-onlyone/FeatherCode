@@ -2,6 +2,7 @@ mod command_palette_settings;
 mod persistence;
 
 use std::{
+    borrow::Cow,
     cmp::{self, Reverse},
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -71,7 +72,11 @@ pub fn normalize_action_query(input: &str) -> String {
         result.push(normalized_char);
     }
 
-    result
+    // Feather: typing the identifier's namespace still finds actions shown under the new one.
+    match result.strip_prefix("zed:") {
+        Some(rest) => format!("feather:{rest}"),
+        None => result,
+    }
 }
 
 impl CommandPalette {
@@ -862,6 +867,11 @@ impl PickerDelegate for CommandPaletteDelegate {
 }
 
 pub fn humanize_action_name(name: &str) -> String {
+    // Feather: the namespace is shown with this product's name; action identifiers keep theirs.
+    let name = match name.strip_prefix("zed::") {
+        Some(action) => Cow::Owned(format!("feather::{action}")),
+        None => Cow::Borrowed(name),
+    };
     let chars = name.chars().collect::<Vec<_>>();
     let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
     let mut result = String::with_capacity(capacity);

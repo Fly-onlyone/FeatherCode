@@ -795,7 +795,8 @@ impl ConfigurationView {
             .mb_2()
             .child(
                 Label::new(format!(
-                    "You can also set the {API_KEY_ENV_VAR_NAME} environment variable and restart Zed."
+                    // Feather: name the product the user runs.
+                    "You can also set the {API_KEY_ENV_VAR_NAME} environment variable and restart Feather."
                 ))
                 .size(LabelSize::Small)
                 .color(Color::Muted),

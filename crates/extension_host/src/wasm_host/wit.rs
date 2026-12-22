@@ -84,7 +84,8 @@ pub fn authorize_access_to_unreleased_wasm_api_version(
 
     anyhow::ensure!(
         allow_unreleased_version,
-        "unreleased versions of the extension API can only be used on development builds of Zed"
+        // Feather: name the product the user runs.
+        "unreleased versions of the extension API can only be used on development builds of Feather"
     );
 
     Ok(())

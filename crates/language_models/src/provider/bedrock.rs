@@ -828,13 +828,17 @@ impl State {
         if self.model_catalog.is_some() {
             let error = error?;
             Some((
-                format!("Zed keeps the earlier account list, which may be out of date. {error}"),
+                // Feather: name the product the user runs.
+                format!(
+                    "Feather keeps the earlier account list, which may be out of date. {error}"
+                ),
                 true,
             ))
         } else if self.uses_public_catalog() {
             let reason = error.unwrap_or("A custom endpoint is configured.");
             Some((
-                format!("Zed shows the models that models.dev lists for your Region. {reason}"),
+                // Feather: name the product the user runs.
+                format!("Feather shows the models that models.dev lists for your Region. {reason}"),
                 error.is_some(),
             ))
         } else {
@@ -1177,7 +1181,8 @@ impl LanguageModelProvider for BedrockLanguageModelProvider {
                     .into()
             })
             .description(InlineDescription::Text(
-                "Configure authentication in settings or enter static credentials. Zed lists inference profiles in your Region. If AWS listing is unavailable, Zed keeps earlier results or offers models from models.dev. A custom endpoint uses the models.dev list and your settings.".into(),
+                // Feather: name the product the user runs.
+                "Configure authentication in settings or enter static credentials. Feather lists inference profiles in your Region. If AWS listing is unavailable, Feather keeps earlier results or offers models from models.dev. A custom endpoint uses the models.dev list and your settings.".into(),
             )),
         ))
     }
@@ -3458,7 +3463,8 @@ impl Render for ConfigurationView {
             .child(Headline::new("Amazon Bedrock").size(HeadlineSize::Small))
             .child(
                 Label::new(
-                    "To use Zed's agent with Bedrock, you can set a custom authentication strategy through your settings file or use static credentials.",
+                    // Feather: name the product the user runs.
+                    "To use Feather's agent with Bedrock, you can set a custom authentication strategy through your settings file or use static credentials.",
                 )
                 .color(Color::Muted),
             )
@@ -3585,7 +3591,8 @@ impl ConfigurationView {
             )
             .child(
                 Label::new(format!(
-                    "You can also set the {}, {} and {} environment variables (or {} for Bedrock API Key authentication) and restart Zed.",
+                    // Feather: name the product the user runs.
+                    "You can also set the {}, {} and {} environment variables (or {} for Bedrock API Key authentication) and restart Feather.",
                     ZED_BEDROCK_ACCESS_KEY_ID_VAR.name,
                     ZED_BEDROCK_SECRET_ACCESS_KEY_VAR.name,
                     ZED_BEDROCK_REGION_VAR.name,

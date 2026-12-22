@@ -27,13 +27,14 @@ pub fn oauth_callback_page(title: &str, message: &str, is_error: bool) -> String
             r#"<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>"#,
         )
     };
+    // Feather: name the product the user runs.
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} — Zed</title>
+<title>{title} — Feather</title>
 <style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
   body {{
@@ -98,7 +99,7 @@ pub fn oauth_callback_page(title: &str, message: &str, is_error: bool) -> String
   </div>
   <h1>{title}</h1>
   <p>{message}</p>
-  <div class="brand">Zed</div>
+  <div class="brand">Feather</div>
 </div>
 </body>
 </html>"#,
@@ -308,7 +309,8 @@ mod server {
                         200,
                         oauth_callback_page(
                             "Authorization Successful",
-                            "You can close this tab and return to Zed.",
+                            // Feather: name the product the user runs.
+                            "You can close this tab and return to Feather.",
                             false,
                         ),
                     ),
@@ -318,7 +320,8 @@ mod server {
                             400,
                             oauth_callback_page(
                                 "Authorization Failed",
-                                "Something went wrong. Please try again from Zed.",
+                                // Feather: name the product the user runs.
+                                "Something went wrong. Please try again from Feather.",
                                 true,
                             ),
                         )
