@@ -6,7 +6,7 @@ use gpui_util::defer;
 
 use anyhow::anyhow;
 use bytes::{BufMut, Bytes, BytesMut};
-use futures::{AsyncRead, FutureExt as _, TryStreamExt as _};
+use futures::{AsyncRead, FutureExt as _, Stream as _, TryStreamExt as _};
 use http_client::{RedirectPolicy, RequestTimeout, Url, http};
 use regex::Regex;
 use reqwest::{
@@ -308,10 +308,15 @@ impl http_client::HttpClient for ReqwestClient {
                 .version(response.version());
             *builder.headers_mut().unwrap() = headers;
 
-            let bytes = response
-                .bytes_stream()
-                .map_err(futures::io::Error::other)
-                .into_async_read();
+            // Feather: the read timeout starts a Tokio timer at each read, which panics outside the
+            // runtime, and our callers read the body on another executor.
+            let mut stream = Box::pin(response.bytes_stream());
+            let bytes = futures::stream::poll_fn(move |cx| {
+                let _guard = handle.enter();
+                stream.as_mut().poll_next(cx)
+            })
+            .map_err(futures::io::Error::other)
+            .into_async_read();
             let body = http_client::AsyncBody::from_reader(bytes);
 
             builder.body(body).map_err(|e| anyhow!(e))
@@ -459,6 +464,52 @@ mod tests {
             "the request timeout should not wait for the server to close the connection"
         );
         drop(response);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_a_body_with_a_read_timeout_is_read_without_a_runtime() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for sends_everything in [true, false] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nHel")
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                if sends_everything {
+                    stream.write_all(b"lo").unwrap();
+                } else {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        });
+
+        let read = |timeout| {
+            let client =
+                ReqwestClient::proxy_user_agent_and_read_timeout(None, "test", Some(timeout))
+                    .unwrap();
+            futures::executor::block_on(async {
+                let request = HttpRequest::get(format!("http://{address}"))
+                    .body(AsyncBody::empty())
+                    .unwrap();
+                let mut response = client.send(request).await.unwrap();
+                let mut body = String::new();
+                response
+                    .body_mut()
+                    .read_to_string(&mut body)
+                    .await
+                    .map(|_| body)
+            })
+        };
+        assert_eq!(read(Duration::from_secs(30)).unwrap(), "Hello");
+        read(Duration::from_millis(300)).unwrap_err();
         server.join().unwrap();
     }
 
