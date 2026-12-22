@@ -92,7 +92,7 @@ jobs:
 
       # Only the crates Feather adds or changes; upstream tests the others.
       - name: Test the crates Feather changes
-        run: cargo test -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings
+        run: cargo test -p crashes -p feather_update -p feather_efficiency -p auto_update -p auto_update_helper -p settings
 
   secrets:
     name: Secret scan

@@ -23,6 +23,10 @@ use std::{
 };
 
 pub use minidumper::Client;
+// Feather: used by the upload.
+pub use privacy::{hide_account_name, hide_home_directory};
+
+mod privacy;
 
 const CRASH_HANDLER_PING_TIMEOUT: Duration = Duration::from_secs(60);
 const CRASH_HANDLER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
