@@ -76,6 +76,7 @@ members = [
     "crates/extension_host",
     "crates/extension_suggest",
     "crates/extensions_ui",
+    "crates/feather_editor",
     "crates/feather_efficiency",
     "crates/feather_material",
     "crates/feather_search",
@@ -343,6 +344,7 @@ extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
 extension_suggest = { path = "crates/extension_suggest" }
 extensions_ui = { path = "crates/extensions_ui" }
+feather_editor = { path = "crates/feather_editor" }
 feather_efficiency = { path = "crates/feather_efficiency" }
 feather_material = { path = "crates/feather_material" }
 feather_search = { path = "crates/feather_search" }

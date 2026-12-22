@@ -445,7 +445,7 @@ impl Editor {
             return;
         }
         let item = self.cut_common(true, window, cx);
-        cx.write_to_clipboard(item);
+        self.write_copied_text(item, cx);
     }
 
     pub(super) fn kill_ring_cut(
@@ -698,10 +698,20 @@ impl Editor {
             ));
         }
 
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
-            text,
-            clipboard_selections,
-        ));
+        self.write_copied_text(
+            ClipboardItem::new_string_with_json_metadata(text, clipboard_selections),
+            cx,
+        );
+    }
+
+    // Feather: what is copied or cut is recorded for Paste from History, except from a masked
+    // field, which holds an API key or a password.
+    pub(super) fn write_copied_text(&self, item: ClipboardItem, cx: &App) {
+        if self.display_map.read(cx).masked {
+            cx.write_to_clipboard(item);
+        } else {
+            zed_actions::feather_clipboard::write_to_clipboard(item, cx);
+        }
     }
 }
 

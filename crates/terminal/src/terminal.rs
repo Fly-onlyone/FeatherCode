@@ -1819,7 +1819,11 @@ impl Terminal {
             InternalEvent::Copy(keep_selection) => {
                 trace!("Copying selection: keep_selection={keep_selection:?}");
                 if let Some(txt) = selection_text(term) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                    // Feather: recorded for Paste from History.
+                    zed_actions::feather_clipboard::write_to_clipboard(
+                        ClipboardItem::new_string(txt),
+                        cx,
+                    );
                     if !keep_selection.unwrap_or_else(|| {
                         let settings = TerminalSettings::get_global(cx);
                         settings.keep_selection_on_copy

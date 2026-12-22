@@ -6267,6 +6267,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
+name = "feather_editor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editor",
+ "fuzzy_nucleo",
+ "gpui",
+ "language",
+ "lsp",
+ "multi_buffer",
+ "picker",
+ "project",
+ "serde_json",
+ "settings",
+ "snippet",
+ "snippet_provider",
+ "terminal",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_efficiency"
 version = "0.1.0"
 dependencies = [
@@ -18708,6 +18732,7 @@ dependencies = [
  "util_macros",
  "vte",
  "windows 0.62.2",
+ "zed_actions",
 ]
 
 [[package]]
@@ -23238,6 +23263,7 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
+ "feather_editor",
  "feather_efficiency",
  "feather_material",
  "feather_search",

@@ -33,6 +33,22 @@
       "ctrl-f11": "editor::ToggleBookmarkWithLabel",
       // The JetBrains keymap binds it here too, which would win over the `Workspace` binding.
       "ctrl-e": "feather_search::ToggleRecentFiles",
+      // The default keymap gives these chords to other actions in an editor.
+      "ctrl-alt-t": "feather_editor::SurroundWith",
+      "ctrl-j": "feather_editor::InsertLiveTemplate",
+      "ctrl-shift-e": "feather_editor::ToggleRecentLocations",
+      "ctrl-u": "feather_editor::GoToSuperMethod",
+    },
+  },
+  {
+    // These chords send, commit, run or save in the excluded places, some of whose editors are in
+    // full mode too, or become so when expanded.
+    "context": "Editor && mode == full && !AcpThread && !CommitEditor && !GitCommit && !GitDiff && !NotebookEditor && !SkillCreator",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-enter": "feather_editor::SplitLine",
+      "ctrl-shift-enter": "feather_editor::CompleteStatement",
+      "ctrl-shift-v": "feather_editor::PasteFromHistory",
     },
   },
   {
@@ -51,6 +67,7 @@
       "alt-4": "task::Spawn",
       "alt-9": "git_graph::Open",
       "shift shift": "feather_search::ToggleSearchEverywhere",
+      "ctrl-shift-e": "feather_editor::ToggleRecentLocations",
       "ctrl-e": "feather_search::ToggleRecentFiles",
       "ctrl-tab": "feather_search::ToggleSwitcher",
       "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",

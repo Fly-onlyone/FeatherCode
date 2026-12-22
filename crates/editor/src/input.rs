@@ -1199,7 +1199,8 @@ impl Editor {
                 });
             }
             let item = this.cut_common(false, window, cx);
-            cx.write_to_clipboard(item);
+            // Feather: recorded for Paste from History.
+            this.write_copied_text(item, cx);
         });
     }
 

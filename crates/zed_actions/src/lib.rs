@@ -226,6 +226,23 @@ pub struct ResetAllZoom {
     pub persist: bool,
 }
 
+// Feather: GPUI cannot be observed for clipboard writes, so what the user copies or cuts goes
+// through here, where Paste from History listens.
+pub mod feather_clipboard {
+    use gpui::{App, ClipboardItem, Global};
+
+    pub struct ClipboardObserver(pub fn(&ClipboardItem, &App));
+
+    impl Global for ClipboardObserver {}
+
+    pub fn write_to_clipboard(item: ClipboardItem, cx: &App) {
+        if let Some(observer) = cx.try_global::<ClipboardObserver>() {
+            (observer.0)(&item, cx);
+        }
+        cx.write_to_clipboard(item);
+    }
+}
+
 pub mod editor {
     use gpui::actions;
     actions!(

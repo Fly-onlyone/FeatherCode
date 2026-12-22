@@ -739,6 +739,7 @@ fn main() {
         feather_material::init(cx);
         feather_shell::init(cx);
         feather_search::init(cx);
+        feather_editor::init(cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);

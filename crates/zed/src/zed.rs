@@ -6374,6 +6374,7 @@ mod tests {
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
+                "feather_editor",
                 "feather_search",
                 "feedback",
                 "file_finder",
