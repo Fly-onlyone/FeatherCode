@@ -607,7 +607,8 @@
   // Toolbar related settings
   "toolbar": {
     // Whether to show breadcrumbs.
-    "breadcrumbs": true,
+    // Feather: off, because the navigation bar in the status bar shows the same path.
+    "breadcrumbs": false,
     // Whether to show quick action buttons.
     "quick_actions": true,
     // Whether to show the Selections menu in the editor toolbar.
@@ -829,7 +830,8 @@
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
     // Whether to show the project search button in the status bar.
-    "button": true,
+    // Feather: off, as in JetBrains IDEs.
+    "button": false,
     // Whether to only match on whole words.
     "whole_word": false,
     // Whether to match case sensitively.

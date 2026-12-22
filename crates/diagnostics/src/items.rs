@@ -28,7 +28,13 @@ pub struct DiagnosticIndicator {
 
 impl Render for DiagnosticIndicator {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let indicator = h_flex().gap_2().min_w_0().overflow_x_hidden();
+        // Feather: this item sits in the right group, which does not shrink, so the width is
+        // bounded here to keep a long message from squeezing out the navigation bar.
+        let indicator = h_flex()
+            .gap_2()
+            .min_w_0()
+            .max_w(rems(30.))
+            .overflow_x_hidden();
         if !ProjectSettings::get_global(cx).diagnostics.button {
             return indicator.hidden();
         }

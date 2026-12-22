@@ -6306,14 +6306,18 @@ name = "feather_shell"
 version = "0.1.0"
 dependencies = [
  "db",
+ "editor",
+ "file_icons",
  "fs",
  "gpui",
+ "language",
  "log",
  "project",
  "settings",
  "theme",
  "theme_settings",
  "ui",
+ "util",
  "workspace",
 ]
 
