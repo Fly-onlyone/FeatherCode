@@ -1,8 +1,10 @@
+mod grpc;
 mod parsing;
 mod sending;
 mod server;
 mod sessions;
 mod sign_in;
+mod streams;
 mod tls;
 
 use std::path::{Path, PathBuf};
@@ -16,7 +18,8 @@ use tempfile::TempDir;
 
 use crate::{
     ClientSettings, DeviceCode, HttpError, HttpSession, Interaction, ProxyChoice, RequestResult,
-    Response, RootCertificates, RunReport, RunRequest, ScriptEngine, Selection,
+    Response, RootCertificates, RunEvent, RunReport, RunRequest, ScriptEngine, Selection,
+    StreamContent, StreamDirection, StreamHandle, StreamMessage,
 };
 
 pub(crate) fn authority() -> Vec<u8> {
@@ -169,5 +172,84 @@ impl Interaction for Answers {
 
     async fn show_device_code(&self, code: &DeviceCode) {
         self.codes.lock().push(code.clone());
+    }
+}
+
+/// Watches the streams of a session, and can keep the handle like the view of an open stream.
+#[derive(Default)]
+pub(crate) struct Watcher {
+    pub keeps_handle: bool,
+    pub handle: Mutex<Option<StreamHandle>>,
+    pub messages: Mutex<Vec<StreamMessage>>,
+}
+
+impl Watcher {
+    pub fn keeping() -> Self {
+        Self {
+            keeps_handle: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn received(&self) -> Vec<StreamContent> {
+        self.messages
+            .lock()
+            .iter()
+            .filter(|message| message.direction == StreamDirection::Received)
+            .map(|message| message.content.clone())
+            .collect()
+    }
+
+    /// Waits until the stream is open and the given number of messages arrived.
+    pub async fn wait_for(&self, count: usize) -> StreamHandle {
+        for _ in 0..1000 {
+            let handle = self.handle.lock().clone();
+            if let Some(handle) = handle
+                && self.received().len() >= count
+            {
+                return handle;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("only {:?} arrived", self.received());
+    }
+}
+
+#[async_trait]
+impl Interaction for Watcher {
+    fn event(&self, event: RunEvent<'_>) {
+        match event {
+            RunEvent::Opened(handle) if self.keeps_handle => *self.handle.lock() = Some(handle),
+            RunEvent::Message(message) => self.messages.lock().push(message),
+            RunEvent::Finished(_) => *self.handle.lock() = None,
+            _ => {}
+        }
+    }
+}
+
+/// The text messages that a result lists, in one direction.
+pub(crate) fn texts(response: &Response, direction: StreamDirection) -> Vec<String> {
+    response
+        .conversation()
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|message| message.direction == direction)
+        .filter_map(|message| match &message.content {
+            StreamContent::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// No file of the history has a secret in it.
+pub(crate) fn assert_masked(project: &Project, secrets: &[&str]) {
+    let history = project.history();
+    assert!(!history.is_empty());
+    for (name, content) in history {
+        let content = String::from_utf8_lossy(&content).into_owned();
+        for secret in secrets {
+            assert!(!content.contains(secret), "{name} has {secret}:\n{content}");
+        }
     }
 }

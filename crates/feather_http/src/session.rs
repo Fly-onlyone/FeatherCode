@@ -14,20 +14,25 @@ use crate::curl;
 use crate::encoding::Scheme;
 use crate::environment::{Environment, load_environment};
 use crate::error::HttpError;
+use crate::graphql;
+use crate::grpc;
 use crate::history::{self, COOKIES_FILE, Mask, history_folder};
 use crate::oauth::{DeviceCode, TokenContext, TokenKind, TokenRequest, TokenStore};
 use crate::parser::{
     BodyPart, HttpFile, HttpRequest, RequestKind, RunTarget, Script, ScriptContent, Step, parse,
 };
 use crate::paths;
-use crate::request::{BuiltRequest, OutputPlan, SentTexts, build_request};
+use crate::proto::{GrpcService, ProtoFiles};
+use crate::request::{BuiltRequest, OutputPlan, Protocol, SentTexts, build_request};
 use crate::script::{
     ScriptEngine, ScriptOutcome, ScriptPhase, ScriptReport, ScriptRequest, ScriptRun, ScriptSource,
     ScriptText,
 };
 use crate::source::{Place, SourceText};
+use crate::stream::{StreamHandle, StreamMessage};
 use crate::tls::{TlsChoice, load_client_certificate};
 use crate::variables::{FileVariables, Globals, Rendered, ResolveContext, Resolver, Scopes};
+use crate::websocket;
 
 /// Files that run each other can multiply, and nobody means to send this many requests.
 const MAXIMUM_REQUESTS: usize = 10_000;
@@ -74,6 +79,12 @@ pub enum RunEvent<'a> {
     },
     /// Decoded data in the order it arrives, for the view of an endless response.
     Chunk(Bytes),
+    /// An event stream, a WebSocket, a gRPC call or a GraphQL subscription began. A clone of the
+    /// handle sends messages and ends the stream. A stream that can take messages stays open for
+    /// them as long as there is a clone, so do not keep one that nobody will use.
+    Opened(StreamHandle),
+    /// One message of a stream, as soon as it is complete.
+    Message(StreamMessage),
     Finished(&'a RequestResult),
 }
 
@@ -469,6 +480,11 @@ impl HttpSession {
         let mut flow = self.start_flow(planned, &request)?;
         loop {
             match self.resolve(&flow, 0)? {
+                Resolution::Ready { built, .. } if built.protocol != Protocol::Http => {
+                    return Err(HttpError::Request(
+                        "Only HTTP requests can be written as a cURL command.".to_string(),
+                    ));
+                }
                 Resolution::Ready { built, .. } => return curl::to_curl(&built.prepared),
                 Resolution::NeedsTokens(tokens) => {
                     for (id, kind) in tokens {
@@ -482,6 +498,61 @@ impl HttpSession {
                 }
             }
         }
+    }
+
+    /// The gRPC services in the `.proto` files of the project, for completion. Nothing is sent.
+    pub async fn proto_services(&self, request: RunRequest) -> Result<Vec<GrpcService>, HttpError> {
+        if !request.is_trusted {
+            return Err(HttpError::NotTrusted);
+        }
+        let project_root = self.project_root.clone();
+        tokio::task::spawn_blocking(move || {
+            ProtoFiles::find(&project_root, &request.file).services()
+        })
+        .await
+        .map_err(|error| HttpError::Request(format!("The .proto files can't be read: {error}.")))
+    }
+
+    /// The gRPC services that the server of the first chosen request describes, for completion.
+    /// The address does not need a method yet.
+    pub async fn server_services(
+        &self,
+        request: RunRequest,
+        interaction: &dyn Interaction,
+    ) -> Result<Vec<GrpcService>, HttpError> {
+        if !request.is_trusted {
+            return Err(HttpError::NotTrusted);
+        }
+        let planned = plan(&request)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| HttpError::Request("There is no request here.".to_string()))?;
+        let mut flow = self.start_flow(planned, &request)?;
+        let kind = flow.request()?.kind;
+        if kind != RequestKind::Grpc {
+            return Err(HttpError::Request(
+                "This is not a GRPC request.".to_string(),
+            ));
+        }
+        let (built, _, _) = self
+            .build_with_tokens(&mut flow, 0, &mut 1, interaction)
+            .await?;
+        let environment = &flow.scopes.environment;
+        let tls = self
+            .tls_choice(environment, built.prepared.target.scheme, interaction)
+            .await?;
+        self.read_cookies(environment);
+        let settings = self.settings.lock().clone();
+        grpc::reflected_services(
+            &built.prepared,
+            &SendContext {
+                settings: &settings,
+                tls,
+                cookies: Some(&self.cookies),
+                observer: &|_| {},
+            },
+        )
+        .await
     }
 
     /// Returns whether all elements of a collection were sent.
@@ -616,7 +687,7 @@ impl HttpSession {
     ) -> Result<Flow, HttpError> {
         let mut flow = self.start_flow(planned, run)?;
         let request = flow.request()?;
-        if request.kind != RequestKind::Http {
+        if request.kind == RequestKind::RSocket {
             return Err(HttpError::OtherProtocol(request.kind));
         }
         if request.pre_request_scripts.is_empty() {
@@ -686,15 +757,15 @@ impl HttpSession {
         })
     }
 
-    async fn send_iteration(
+    /// Builds a request and signs in for the tokens it needs.
+    async fn build_with_tokens(
         &self,
         flow: &mut Flow,
         iteration: usize,
         count: &mut usize,
         interaction: &dyn Interaction,
-        result: &mut RequestResult,
-    ) -> Result<Arc<Response>, HttpError> {
-        let (built, handlers, template_values) = loop {
+    ) -> Result<(Box<BuiltRequest>, Vec<ScriptSource>, Vec<Value>), HttpError> {
+        loop {
             match self.resolve(flow, iteration)? {
                 Resolution::Ready {
                     built,
@@ -703,7 +774,7 @@ impl HttpSession {
                     count: found,
                 } => {
                     *count = found;
-                    break (built, handlers, template_values);
+                    return Ok((built, handlers, template_values));
                 }
                 Resolution::NeedsTokens(tokens) => {
                     for (id, kind) in tokens {
@@ -721,7 +792,20 @@ impl HttpSession {
                     }
                 }
             }
-        };
+        }
+    }
+
+    async fn send_iteration(
+        &self,
+        flow: &mut Flow,
+        iteration: usize,
+        count: &mut usize,
+        interaction: &dyn Interaction,
+        result: &mut RequestResult,
+    ) -> Result<Arc<Response>, HttpError> {
+        let (built, handlers, template_values) = self
+            .build_with_tokens(flow, iteration, count, interaction)
+            .await?;
         let request = flow.request()?;
         result.notes.extend(built.notes.iter().cloned());
         if let Some(output) = &built.output {
@@ -738,18 +822,29 @@ impl HttpSession {
             interaction.event(match event {
                 ClientEvent::Head { status, headers } => RunEvent::Head { status, headers },
                 ClientEvent::Chunk(chunk) => RunEvent::Chunk(chunk),
+                ClientEvent::Opened(handle) => RunEvent::Opened(handle),
+                ClientEvent::Message(message) => RunEvent::Message(message),
             });
         };
-        let sent = send(
-            &built.prepared,
-            &SendContext {
-                settings: &settings,
-                tls,
-                cookies: Some(&self.cookies),
-                observer: &observer,
-            },
-        )
-        .await;
+        let prepared = &built.prepared;
+        let context = SendContext {
+            settings: &settings,
+            tls,
+            cookies: Some(&self.cookies),
+            observer: &observer,
+        };
+        let sent = match &built.protocol {
+            Protocol::Http => send(prepared, &context).await,
+            Protocol::WebSocket(steps) => websocket::run(prepared, &context, steps).await,
+            Protocol::GraphQl(operation) => graphql::subscribe(prepared, &context, operation).await,
+            Protocol::Grpc(steps) => {
+                let file = &flow.file.path;
+                grpc::call(prepared, &context, steps, &self.project_root, file).await
+            }
+        };
+        if let Some(conversation) = sent.as_ref().ok().and_then(Response::conversation) {
+            result.notes.extend(conversation.notes.iter().cloned());
+        }
 
         if built.prepared.store_cookies
             && let Err(error) = self.write_cookies(environment).await

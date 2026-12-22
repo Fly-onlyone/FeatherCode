@@ -13,6 +13,8 @@ use parking_lot::Mutex;
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use crate::stream::Conversation;
+
 const CHUNK_LENGTH: usize = 64 * 1024;
 
 /// The body of a request: text that is ready and files that are read while they are sent. It can
@@ -192,6 +194,8 @@ impl Body for OutgoingBody {
 #[derive(Clone, Debug)]
 pub struct ResponseBody {
     store: Store,
+    /// Where the body comes from, when it was put together from messages.
+    conversation: Option<Arc<Conversation>>,
 }
 
 #[derive(Clone, Debug)]
@@ -207,7 +211,17 @@ impl ResponseBody {
     pub fn from_bytes(bytes: impl Into<Bytes>) -> Self {
         Self {
             store: Store::Memory(bytes.into()),
+            conversation: None,
         }
+    }
+
+    pub(crate) fn with_conversation(mut self, conversation: Conversation) -> Self {
+        self.conversation = Some(Arc::new(conversation));
+        self
+    }
+
+    pub(crate) fn conversation(&self) -> Option<&Conversation> {
+        self.conversation.as_deref()
     }
 
     pub fn len(&self) -> u64 {
@@ -316,6 +330,9 @@ impl BodyWriter {
             }
             None => Store::Memory(Bytes::from(self.memory)),
         };
-        Ok(ResponseBody { store })
+        Ok(ResponseBody {
+            store,
+            conversation: None,
+        })
     }
 }

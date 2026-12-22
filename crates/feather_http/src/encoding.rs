@@ -2,6 +2,7 @@ use std::fmt;
 
 use url::{Host, Url};
 
+use crate::parser::RequestKind;
 use crate::variables::Segment;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +111,11 @@ pub(crate) fn parse_target(
     segments: &[Segment],
     host_header: Option<&str>,
     encode: bool,
+    kind: RequestKind,
 ) -> Result<(Target, UserInformation), String> {
     let (head, query) = split_query(segments, encode);
     let head = head.trim();
-    let (scheme, rest) = split_scheme(head)?;
+    let (scheme, rest) = split_scheme(head, kind)?;
 
     let is_path = scheme.is_none() && (rest.starts_with('/') || rest == "*");
     let (scheme, authority, path) = if is_path {
@@ -121,7 +123,7 @@ pub(crate) fn parse_target(
             .map(str::trim)
             .filter(|host| !host.is_empty())
             .ok_or("The address is only a path, so the request needs a Host header.")?;
-        let (scheme, host) = split_scheme(host)?;
+        let (scheme, host) = split_scheme(host, kind)?;
         let host = host.split(['/', '?', '#']).next().unwrap_or_default();
         (scheme.unwrap_or(Scheme::Http), host, rest)
     } else {
@@ -166,20 +168,46 @@ pub(crate) fn parse_target(
     ))
 }
 
-fn split_scheme(text: &str) -> Result<(Option<Scheme>, &str), String> {
+/// The scheme and what follows it. `ws://` and `grpc://` are plain connections like `http://`.
+fn split_scheme(text: &str, kind: RequestKind) -> Result<(Option<Scheme>, &str), String> {
     let Some((scheme, rest)) = text.split_once("://") else {
         return Ok((None, text));
     };
     if scheme.contains(['/', '?', '#']) {
         return Ok((None, text));
     }
-    match scheme.to_ascii_lowercase().as_str() {
-        "http" => Ok((Some(Scheme::Http), rest)),
-        "https" => Ok((Some(Scheme::Https), rest)),
-        _ => Err(format!(
-            "The address starts with \"{scheme}://\", but only http:// and https:// can be sent."
-        )),
+    let scheme = scheme.to_ascii_lowercase();
+    let has_sockets = matches!(kind, RequestKind::WebSocket | RequestKind::GraphQl);
+    let is_grpc = kind == RequestKind::Grpc;
+    let known = match scheme.as_str() {
+        "http" => Some(Scheme::Http),
+        "https" => Some(Scheme::Https),
+        "ws" if has_sockets => Some(Scheme::Http),
+        "wss" if has_sockets => Some(Scheme::Https),
+        "grpc" if is_grpc => Some(Scheme::Http),
+        "grpcs" if is_grpc => Some(Scheme::Https),
+        _ => None,
+    };
+    if known.is_some() {
+        return Ok((known, rest));
     }
+    Err(match (kind, scheme.as_str()) {
+        (RequestKind::Http, "ws" | "wss") => {
+            format!("Write WEBSOCKET before an address that starts with \"{scheme}://\".")
+        }
+        (RequestKind::Http, "grpc" | "grpcs") => {
+            format!("Write GRPC before an address that starts with \"{scheme}://\".")
+        }
+        _ => {
+            let possible = match kind {
+                RequestKind::Http | RequestKind::RSocket => "http:// and https://",
+                RequestKind::WebSocket => "ws:// and wss://",
+                RequestKind::GraphQl => "http://, https://, ws:// and wss://",
+                RequestKind::Grpc => "grpc:// and grpcs://",
+            };
+            format!("The address starts with \"{scheme}://\", but only {possible} can be sent.")
+        }
+    })
 }
 
 fn split_port(address: &str) -> Result<(&str, Option<u16>), String> {

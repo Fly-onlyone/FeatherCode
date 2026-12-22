@@ -20,12 +20,14 @@ bytes.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 encoding_rs.workspace = true
 futures.workspace = true
+h2.workspace = true
 http.workspace = true
 http-body.workspace = true
 http_client_tls.workspace = true
 httparse.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["client-proxy", "tokio"] }
+ignore.workspace = true
 log.workspace = true
 md-5.workspace = true
 oauth_callback_server.workspace = true
@@ -33,6 +35,10 @@ p12-keystore.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 pkcs8 = { workspace = true, features = ["3des", "encryption", "pem", "sha1-insecure", "std"] }
+prost.workspace = true
+prost-reflect = { workspace = true, features = ["serde"] }
+prost-types.workspace = true
+protox.workspace = true
 rand = { workspace = true, features = ["thread_rng"] }
 rustls.workspace = true
 serde_json.workspace = true
@@ -43,6 +49,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-socks.workspace = true
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tokio-util = { workspace = true, features = ["io"] }
 url.workspace = true
 uuid = { workspace = true, features = ["v4"] }

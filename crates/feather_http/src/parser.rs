@@ -54,6 +54,8 @@ pub enum RequestKind {
     WebSocket,
     Grpc,
     GraphQl,
+    /// Known to an extension of the JetBrains IDEs, and not sent here.
+    RSocket,
 }
 
 impl fmt::Display for RequestKind {
@@ -63,6 +65,7 @@ impl fmt::Display for RequestKind {
             Self::WebSocket => "WebSocket",
             Self::Grpc => "gRPC",
             Self::GraphQl => "GraphQL",
+            Self::RSocket => "RSocket",
         })
     }
 }
@@ -685,6 +688,7 @@ impl<'a> Parser<'a> {
                 "WEBSOCKET" => RequestKind::WebSocket,
                 "GRPC" => RequestKind::Grpc,
                 "GRAPHQL" => RequestKind::GraphQl,
+                "RSOCKET" => RequestKind::RSocket,
                 _ => RequestKind::Http,
             };
             request.method = Some(Spanned {

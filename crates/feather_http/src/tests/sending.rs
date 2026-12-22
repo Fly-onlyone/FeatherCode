@@ -131,7 +131,13 @@ async fn a_body_that_cannot_be_sent_is_explained() {
         ("GET /path\n".to_string(), "Host header"),
         ("GET http://x.test:99999/\n".to_string(), "99999"),
         ("GET http://x.test/ HTTP/3\n".to_string(), "HTTP/2"),
-        ("WEBSOCKET ws://x.test/\n".to_string(), "WebSocket"),
+        (
+            "RSOCKET com.example.Users.find\nHost: x.test\n\n1\n".to_string(),
+            "RSocket",
+        ),
+        ("GET ws://x.test/\n".to_string(), "WEBSOCKET"),
+        ("GET grpc://x.test/\n".to_string(), "GRPC"),
+        ("WEBSOCKET ftp://x.test/\n".to_string(), "ws://"),
     ] {
         let error = project.send_error(&text).await.to_string();
         assert!(error.contains(part), "{error}");

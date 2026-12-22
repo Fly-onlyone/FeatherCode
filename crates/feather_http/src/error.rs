@@ -22,7 +22,7 @@ pub enum HttpError {
     Request(String),
     #[error("{message}: {}", .path.display())]
     File { path: PathBuf, message: String },
-    #[error("{0} requests are not available yet, so nothing was sent.")]
+    #[error("{0} requests are not available, so nothing was sent.")]
     OtherProtocol(RequestKind),
     #[error("The address of {host} can't be found: {message}")]
     Lookup { host: String, message: String },
@@ -40,6 +40,9 @@ pub enum HttpError {
     Connection { host: String, message: String },
     #[error("{0}")]
     Redirect(String),
+    /// The server answered, but not in the way of WebSocket or gRPC.
+    #[error("{0}")]
+    Protocol(String),
     #[error("The sign-in \"{id}\" failed: {message}")]
     SignIn { id: String, message: String },
     #[error("Writing to {} was not allowed, so nothing was sent.", .0.display())]

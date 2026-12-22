@@ -16,6 +16,7 @@ use http::header::{
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version};
 use http_body::Body as _;
 use hyper::body::Incoming;
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use parking_lot::Mutex;
 use rustls::pki_types::ServerName;
@@ -32,8 +33,13 @@ use crate::body::{Activity, BodyWriter, OutgoingBody, RequestBody, ResponseBody}
 use crate::cookies::CookieJar;
 use crate::encoding::{Scheme, Target};
 use crate::error::{HttpError, describe_chain, describe_duration};
+use crate::events::EventReader;
 use crate::parser::HttpVersion;
 use crate::proxy::{ProxyKind, ProxyServer, find_proxy};
+use crate::stream::{
+    CommandQueue, Conversation, MessageLog, StreamCommand, StreamDirection, StreamHandle,
+    StreamMessage,
+};
 use crate::tls::{self, TlsChoice};
 
 const MAXIMUM_REDIRECTS: usize = 20;
@@ -126,8 +132,11 @@ pub struct Exchange {
 pub struct Response {
     pub status: StatusCode,
     pub version: Version,
+    /// For WebSocket, gRPC and GraphQL over WebSocket, `Content-Type` names the text in `body`.
+    /// The last exchange has the headers as they came.
     pub headers: HeaderMap,
-    /// Without its `Content-Encoding`.
+    /// Without its `Content-Encoding`. For WebSocket, gRPC and GraphQL over WebSocket, the
+    /// received messages as text.
     pub body: ResponseBody,
     /// Why the body is not complete, for example when the server closed the connection.
     pub body_error: Option<String>,
@@ -168,6 +177,12 @@ impl Response {
         Ok(encoding.decode(&bytes).0.into_owned())
     }
 
+    /// The single messages of an event stream, a WebSocket, a gRPC call or a GraphQL
+    /// subscription. `None` for an ordinary response.
+    pub fn conversation(&self) -> Option<&Conversation> {
+        self.body.conversation()
+    }
+
     pub fn timing(&self) -> Timing {
         self.exchanges
             .last()
@@ -193,6 +208,14 @@ pub(crate) fn content_type_parameter(content_type: &str, name: &str) -> Option<S
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Transport {
+    #[default]
+    Http,
+    WebSocket,
+    Grpc,
+}
+
 /// A request with every variable replaced.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedRequest {
@@ -207,6 +230,9 @@ pub(crate) struct PreparedRequest {
     pub store_cookies: bool,
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
+    /// The time from `@timeout`. A stream may be quiet for as long as it likes without it.
+    pub stream_timeout: Option<Duration>,
+    pub transport: Transport,
 }
 
 #[derive(Clone, Debug)]
@@ -216,6 +242,8 @@ pub(crate) enum ClientEvent {
         headers: HeaderMap,
     },
     Chunk(Bytes),
+    Opened(StreamHandle),
+    Message(StreamMessage),
 }
 
 pub(crate) struct SendContext<'a> {
@@ -230,11 +258,69 @@ struct ActiveDigest {
     uses: u32,
 }
 
+/// A final response whose body was not read yet, and the way to it.
+pub(crate) struct Opened {
+    pub open: OpenResponse,
+    pub method: Method,
+    pub target: Target,
+    pub request_headers: Vec<(HeaderName, HeaderValue)>,
+    /// The requests before this one.
+    pub exchanges: Vec<Exchange>,
+}
+
 /// Sends a request and follows where it leads. Dropping the future closes the connection.
 pub(crate) async fn send(
     request: &PreparedRequest,
     context: &SendContext<'_>,
 ) -> Result<Response, HttpError> {
+    let opened = open_response(request, context).await?;
+    finish_response(opened, request, context).await
+}
+
+pub(crate) async fn finish_response(
+    opened: Opened,
+    request: &PreparedRequest,
+    context: &SendContext<'_>,
+) -> Result<Response, HttpError> {
+    let Opened {
+        open,
+        method,
+        target,
+        request_headers,
+        mut exchanges,
+    } = opened;
+    (context.observer)(ClientEvent::Head {
+        status: open.status,
+        headers: open.headers.clone(),
+    });
+    let status = open.status;
+    let version = open.version;
+    let headers = open.headers.clone();
+    let (body, body_error, last) = read_response(
+        open,
+        &method,
+        &target,
+        request_headers,
+        request.stream_timeout,
+        context,
+    )
+    .await?;
+    exchanges.push(last);
+    Ok(Response {
+        status,
+        version,
+        headers,
+        body,
+        body_error,
+        exchanges,
+    })
+}
+
+/// Sends a request, follows redirects and answers challenges.
+pub(crate) async fn open_response(
+    request: &PreparedRequest,
+    context: &SendContext<'_>,
+) -> Result<Opened, HttpError> {
     let mut method = request.method.clone();
     let mut target = request.target.clone();
     let mut sends_body = true;
@@ -278,14 +364,7 @@ pub(crate) async fn send(
         };
         let open = exchange(request, context, &method, &target, &headers, body, &tls).await?;
 
-        if request.store_cookies
-            && let Some(cookies) = context.cookies
-        {
-            let mut cookies = cookies.lock();
-            for cookie in open.headers.get_all(SET_COOKIE) {
-                cookies.receive(&String::from_utf8_lossy(cookie.as_bytes()), &target);
-            }
-        }
+        take_cookies(request, context, &open.headers, &target);
 
         let status = open.status;
         if status == StatusCode::UNAUTHORIZED
@@ -330,36 +409,35 @@ pub(crate) async fn send(
             continue;
         }
 
-        (context.observer)(ClientEvent::Head {
-            status,
-            headers: open.headers.clone(),
-        });
-        let version = open.version;
-        let response_headers = open.headers.clone();
-        let (body, body_error, last) = read_response(
+        return Ok(Opened {
             open,
-            &method,
-            &target,
-            headers,
-            context.settings.memory_limit,
-            context.observer,
-        )
-        .await?;
-        exchanges.push(last);
-        return Ok(Response {
-            status,
-            version,
-            headers: response_headers,
-            body,
-            body_error,
+            method,
+            target,
+            request_headers: headers,
             exchanges,
         });
     }
 }
 
+pub(crate) fn take_cookies(
+    request: &PreparedRequest,
+    context: &SendContext<'_>,
+    headers: &HeaderMap,
+    target: &Target,
+) {
+    if request.store_cookies
+        && let Some(cookies) = context.cookies
+    {
+        let mut cookies = cookies.lock();
+        for cookie in headers.get_all(SET_COOKIE) {
+            cookies.receive(&String::from_utf8_lossy(cookie.as_bytes()), target);
+        }
+    }
+}
+
 /// The headers of one request on the way: those of the file in their order, then those that the
 /// file does not have.
-fn hop_headers(
+pub(crate) fn hop_headers(
     request: &PreparedRequest,
     context: &SendContext<'_>,
     method: &Method,
@@ -392,7 +470,7 @@ fn hop_headers(
             continue;
         }
         if *name == CONTENT_LENGTH {
-            if is_chunked || !sends_body {
+            if is_chunked || !sends_body || request.transport != Transport::Http {
                 continue;
             }
             value = HeaderValue::from(length);
@@ -417,7 +495,8 @@ fn hop_headers(
     if !has(&headers, &HOST) {
         headers.insert(0, (HOST, header_value(&target.authority())?));
     }
-    if !has(&headers, &CONTENT_LENGTH)
+    if request.transport == Transport::Http
+        && !has(&headers, &CONTENT_LENGTH)
         && !is_chunked
         && (length > 0 || matches!(*method, Method::POST | Method::PUT | Method::PATCH))
     {
@@ -426,10 +505,12 @@ fn hop_headers(
     if !has(&headers, &USER_AGENT) {
         headers.push((USER_AGENT, header_value(&context.settings.user_agent)?));
     }
-    if !has(&headers, &ACCEPT) {
+    // gRPC has its own headers for this.
+    let is_grpc = request.transport == Transport::Grpc;
+    if !is_grpc && !has(&headers, &ACCEPT) {
         headers.push((ACCEPT, HeaderValue::from_static("*/*")));
     }
-    if !has(&headers, &ACCEPT_ENCODING) {
+    if !is_grpc && !has(&headers, &ACCEPT_ENCODING) {
         headers.push((
             ACCEPT_ENCODING,
             HeaderValue::from_static("gzip, deflate, br, zstd"),
@@ -476,23 +557,23 @@ pub(crate) fn header_value(text: &str) -> Result<HeaderValue, HttpError> {
     })
 }
 
-trait ByteStream: AsyncRead + AsyncWrite + Send + Unpin {}
+pub(crate) trait ByteStream: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> ByteStream for T {}
 
 type BoxedStream = Box<dyn ByteStream>;
 
-struct Connected {
-    stream: BoxedStream,
-    remote_address: SocketAddr,
+pub(crate) struct Connected {
+    pub stream: BoxedStream,
+    pub remote_address: SocketAddr,
     is_http2: bool,
-    certificate: CertificateCheck,
+    pub certificate: CertificateCheck,
     /// A plain HTTP proxy gets the whole address in the request line.
     plain_proxy: Option<ProxyServer>,
-    timing: Timing,
+    pub timing: Timing,
 }
 
-struct AbortOnDrop(JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -501,11 +582,13 @@ impl Drop for AbortOnDrop {
 }
 
 /// A response whose body was not read yet.
-struct OpenResponse {
-    status: StatusCode,
+pub(crate) struct OpenResponse {
+    pub status: StatusCode,
     version: Version,
-    headers: HeaderMap,
+    pub headers: HeaderMap,
     incoming: Incoming,
+    /// The connection itself, when the server changed to another protocol.
+    pub upgrade: Option<OnUpgrade>,
     certificate: CertificateCheck,
     remote_address: SocketAddr,
     timing: Timing,
@@ -517,7 +600,7 @@ struct OpenResponse {
 
 impl OpenResponse {
     /// Gives up the body, and with it the connection.
-    fn into_exchange(
+    pub fn into_exchange(
         self,
         method: &Method,
         target: &Target,
@@ -539,6 +622,30 @@ impl OpenResponse {
     }
 }
 
+pub(crate) async fn connect_in_time(
+    request: &PreparedRequest,
+    context: &SendContext<'_>,
+    target: &Target,
+    tls: &TlsChoice,
+) -> Result<Connected, HttpError> {
+    let connecting = connect(
+        context.settings,
+        target,
+        request.version,
+        request.transport,
+        tls,
+    );
+    if request.connect_timeout.is_zero() {
+        return connecting.await;
+    }
+    tokio::time::timeout(request.connect_timeout, connecting)
+        .await
+        .map_err(|_| HttpError::Timeout {
+            what: "Connecting to the server",
+            after: request.connect_timeout,
+        })?
+}
+
 async fn exchange(
     request: &PreparedRequest,
     context: &SendContext<'_>,
@@ -549,17 +656,7 @@ async fn exchange(
     tls: &TlsChoice,
 ) -> Result<OpenResponse, HttpError> {
     let started = Instant::now();
-    let connecting = connect(context.settings, target, request.version, tls);
-    let connected = if request.connect_timeout.is_zero() {
-        connecting.await?
-    } else {
-        tokio::time::timeout(request.connect_timeout, connecting)
-            .await
-            .map_err(|_| HttpError::Timeout {
-                what: "Connecting to the server",
-                after: request.connect_timeout,
-            })??
-    };
+    let connected = connect_in_time(request, context, target, tls).await?;
     let host = target.authority();
     let mut timing = connected.timing;
 
@@ -595,6 +692,7 @@ async fn exchange(
             .handshake(io)
             .await
             .map_err(broken)?;
+        let connection = connection.with_upgrades();
         let task = AbortOnDrop(tokio::spawn(async move {
             if let Err(error) = connection.await {
                 log::debug!("HTTP/1 connection ended: {error}");
@@ -608,7 +706,7 @@ async fn exchange(
         .await;
         (task, response)
     };
-    let response = response
+    let mut response = response
         .ok_or(HttpError::Timeout {
             what: "Waiting for the response",
             after: request.read_timeout,
@@ -618,12 +716,15 @@ async fn exchange(
     let sent = activity.finished().unwrap_or_else(Instant::now);
     timing.send = Some(sent.saturating_duration_since(sending));
     timing.wait = Some(sent.elapsed());
+    let upgrade = (response.status() == StatusCode::SWITCHING_PROTOCOLS)
+        .then(|| hyper::upgrade::on(&mut response));
     let (parts, incoming) = response.into_parts();
     Ok(OpenResponse {
         status: parts.status,
         version: parts.version,
         headers: parts.headers,
         incoming,
+        upgrade,
         certificate: connected.certificate,
         remote_address: connected.remote_address,
         timing,
@@ -720,7 +821,7 @@ fn build_message(
 }
 
 /// Headers that belong to one HTTP/1 connection and make an HTTP/2 request invalid.
-fn is_connection_header(name: &HeaderName, value: &HeaderValue) -> bool {
+pub(crate) fn is_connection_header(name: &HeaderName, value: &HeaderValue) -> bool {
     *name == HOST
         || *name == CONNECTION
         || *name == TRANSFER_ENCODING
@@ -757,15 +858,21 @@ async fn connect(
     settings: &ClientSettings,
     target: &Target,
     version: Option<HttpVersion>,
+    transport: Transport,
     choice: &TlsChoice,
 ) -> Result<Connected, HttpError> {
     let proxy = find_proxy(&settings.proxy, target);
     let host = target.host_without_brackets();
+    // A proxy can pass on a single plain request, everything else needs a way through it.
+    let needs_tunnel = target.scheme == Scheme::Https || transport != Transport::Http;
     let mut timing = Timing::default();
     let (mut stream, remote_address): (BoxedStream, SocketAddr) = match &proxy {
         Some(proxy) => {
             let (stream, address) = connect_tcp(&proxy.host, proxy.port, &mut timing).await?;
-            (open_proxy(settings, proxy, stream, target).await?, address)
+            (
+                open_proxy(settings, proxy, stream, target, needs_tunnel).await?,
+                address,
+            )
         }
         None => {
             let (stream, address) = connect_tcp(host, target.port, &mut timing).await?;
@@ -794,9 +901,8 @@ async fn connect(
         };
         stream = Box::new(encrypted);
     }
-    let plain_proxy = proxy.filter(|proxy| {
-        target.scheme == Scheme::Http && matches!(proxy.kind, ProxyKind::Http | ProxyKind::Https)
-    });
+    let plain_proxy = proxy
+        .filter(|proxy| !needs_tunnel && matches!(proxy.kind, ProxyKind::Http | ProxyKind::Https));
     Ok(Connected {
         stream,
         remote_address,
@@ -918,6 +1024,7 @@ async fn open_proxy(
     proxy: &ProxyServer,
     stream: TcpStream,
     target: &Target,
+    needs_tunnel: bool,
 ) -> Result<BoxedStream, HttpError> {
     let host = target.host_without_brackets();
     let refused = |message: String| HttpError::Proxy {
@@ -961,7 +1068,7 @@ async fn open_proxy(
             return Ok(Box::new(connected.into_inner()));
         }
     };
-    if target.scheme == Scheme::Http {
+    if !needs_tunnel {
         return Ok(stream);
     }
     open_tunnel(stream, proxy, target)
@@ -1014,8 +1121,8 @@ async fn read_response(
     method: &Method,
     target: &Target,
     request_headers: Vec<(HeaderName, HeaderValue)>,
-    memory_limit: usize,
-    observer: &(dyn Fn(ClientEvent) + Send + Sync),
+    stream_timeout: Option<Duration>,
+    context: &SendContext<'_>,
 ) -> Result<(ResponseBody, Option<String>, Exchange), HttpError> {
     let started = Instant::now();
     let encodings = content_encodings(&open.headers);
@@ -1028,10 +1135,20 @@ async fn read_response(
         remote_address,
         mut timing,
         started: request_started,
-        read_timeout,
+        mut read_timeout,
         host,
+        upgrade: _,
         _connection,
     } = open;
+    let mut events = EventReader::for_headers(&headers);
+    let mut log = MessageLog::new(context);
+    let mut commands = None;
+    if events.is_some() {
+        read_timeout = stream_timeout.unwrap_or_default();
+        let (handle, queue) = StreamHandle::receive_only();
+        commands = Some(queue);
+        (context.observer)(ClientEvent::Opened(handle));
+    }
     let network = stream::try_unfold(incoming, move |mut incoming| async move {
         loop {
             let next = std::future::poll_fn(|context| Pin::new(&mut incoming).poll_frame(context));
@@ -1068,18 +1185,26 @@ async fn read_response(
             }
         }
     });
-    let mut writer = BodyWriter::new(memory_limit);
+    let mut writer = BodyWriter::new(context.settings.memory_limit);
     let raw: BoxedReader = Box::pin(StreamReader::new(network.boxed()));
-    let (mut reader, mut body_error) = match decode(raw, &encodings).await {
-        Ok(decoded) => decoded,
-        Err(error) => {
-            let nothing: BoxedReader = Box::pin(tokio::io::empty());
-            (nothing, Some(error.to_string()))
-        }
+    let nothing = || -> BoxedReader { Box::pin(tokio::io::empty()) };
+    // To find out how a body is compressed, its first bytes are needed, and they can take long.
+    let decoded = tokio::select! {
+        decoded = decode(raw, &encodings) => decoded,
+        () = wait_for_close(&mut commands) => Ok((nothing(), None)),
     };
+    let (mut reader, mut body_error) = match decoded {
+        Ok(decoded) => decoded,
+        Err(error) => (nothing(), Some(error.to_string())),
+    };
+    let mut is_complete = false;
     loop {
-        let chunk = match reader.fill_buf().await {
-            Ok(buffer) => Bytes::copy_from_slice(buffer),
+        let read = tokio::select! {
+            read = async { reader.fill_buf().await.map(Bytes::copy_from_slice) } => read,
+            () = wait_for_close(&mut commands) => break,
+        };
+        let chunk = match read {
+            Ok(chunk) => chunk,
             Err(error) => {
                 body_error = Some(
                     if error.kind() == io::ErrorKind::TimedOut || encodings.is_empty() {
@@ -1092,6 +1217,7 @@ async fn read_response(
             }
         };
         if chunk.is_empty() {
+            is_complete = true;
             break;
         }
         reader.consume(chunk.len());
@@ -1102,15 +1228,28 @@ async fn read_response(
                 host: host.clone(),
                 message: format!("the response can't be stored ({error})"),
             })?;
-        observer(ClientEvent::Chunk(chunk));
+        if let Some(events) = &mut events {
+            events.read(&chunk, &mut |content| {
+                log.add(StreamDirection::Received, content);
+            });
+        }
+        (context.observer)(ClientEvent::Chunk(chunk));
     }
-    let body = writer
+    let mut body = writer
         .finish()
         .await
         .map_err(|error| HttpError::Connection {
             host,
             message: format!("the response can't be stored ({error})"),
         })?;
+    if let Some(events) = events {
+        let note = events.finish(is_complete, &mut |content| {
+            log.add(StreamDirection::Received, content);
+        });
+        let mut conversation = log.finish();
+        conversation.notes.extend(note);
+        body = body.with_conversation(conversation);
+    }
     timing.download = Some(started.elapsed());
     timing.total = request_started.elapsed();
     let exchange = Exchange {
@@ -1125,6 +1264,22 @@ async fn read_response(
         timing,
     };
     Ok((body, body_error, exchange))
+}
+
+/// Ends when the user ends the stream, and never without one.
+async fn wait_for_close(commands: &mut Option<CommandQueue>) {
+    loop {
+        let command = match commands {
+            Some(commands) => commands.next().await,
+            None => std::future::pending().await,
+        };
+        if matches!(
+            command,
+            Some(StreamCommand::Close(_) | StreamCommand::Finish)
+        ) {
+            return;
+        }
+    }
 }
 
 fn content_encodings(headers: &HeaderMap) -> Vec<String> {

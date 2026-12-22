@@ -1,26 +1,44 @@
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST};
 use http::{HeaderName, HeaderValue, Method};
 
 use crate::auth::{Credentials, basic, parse_authorization};
 use crate::body::RequestBody;
-use crate::client::{ClientSettings, PreparedRequest, content_type_parameter, header_value};
+use crate::client::{
+    ClientSettings, PreparedRequest, Transport, content_type_parameter, header_value,
+};
 use crate::encoding::{Scheme, Target, encode_form, parse_target};
 use crate::error::HttpError;
+use crate::graphql::{self, GraphQlRequest};
 use crate::parser::{Body, BodyPart, FileReference, HttpRequest, HttpVersion, RequestKind, Tag};
 use crate::paths;
 use crate::source::SourceText;
+use crate::stream::{OutgoingMessage, StreamStep};
 use crate::template::{TemplatePart, has_expression, template_parts};
 use crate::variables::{Globals, Resolver, Segment};
+use crate::websocket;
 
 /// A larger body file is sent as it is while it is read, without looking for variables.
 const MAXIMUM_TEMPLATE_FILE: u64 = 16 * 1024 * 1024;
 
+/// What happens once there is a connection.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Protocol {
+    /// One request and its response, for GraphQL over HTTP, too.
+    Http,
+    WebSocket(Vec<StreamStep<OutgoingMessage>>),
+    /// GraphQL over a WebSocket.
+    GraphQl(GraphQlRequest),
+    Grpc(Vec<StreamStep<OutgoingMessage>>),
+}
+
 /// A request that is ready to be sent, and what the history shows of it.
 pub(crate) struct BuiltRequest {
     pub prepared: PreparedRequest,
+    pub protocol: Protocol,
     /// The request in the format of the file, without private values.
     pub logged: String,
     pub output: Option<OutputPlan>,
@@ -52,9 +70,7 @@ pub(crate) fn build_request(
     globals: &Globals,
     settings: &ClientSettings,
 ) -> Result<BuiltRequest, HttpError> {
-    if request.kind != RequestKind::Http {
-        return Err(HttpError::OtherProtocol(request.kind));
-    }
+    let kind = request.kind;
     let directory = path.parent().unwrap_or(path);
     let encodes = !request.tags.no_auto_encoding;
     let mut logged = String::new();
@@ -64,7 +80,12 @@ pub(crate) fn build_request(
 
     // Everything is rendered before anything can fail, so that all missing variables are found.
     let (target_segments, target_text) = resolver.render_segments(&request.target, path);
-    let method = Method::from_bytes(request.method_name().as_bytes());
+    let method = match kind {
+        RequestKind::Http => Method::from_bytes(request.method_name().as_bytes()),
+        RequestKind::WebSocket => Ok(Method::GET),
+        RequestKind::GraphQl | RequestKind::Grpc => Ok(Method::POST),
+        RequestKind::RSocket => return Err(HttpError::OtherProtocol(kind)),
+    };
     let mut rendered_headers = Vec::new();
     for header in &request.headers {
         let name = resolver.render(
@@ -80,7 +101,15 @@ pub(crate) fn build_request(
     let body = request
         .body
         .as_ref()
-        .map(|body| build_body(body, content_type.as_deref(), path, resolver, encodes))
+        .map(|body| {
+            if kind == RequestKind::Http {
+                build_body(body, content_type.as_deref(), path, resolver, encodes)
+                    .map(|(body, texts)| (BuiltBody::Ready(body), texts))
+            } else {
+                read_pieces(body, false, UTF_8, path, resolver)
+                    .map(|(pieces, texts)| (BuiltBody::Pieces(pieces), texts))
+            }
+        })
         .transpose();
     let output = request.output.as_ref().map(|output| OutputPlan {
         path: paths::resolve(directory, &resolver.render(&output.path, path).text),
@@ -114,7 +143,7 @@ pub(crate) fn build_request(
         ));
     }
 
-    logged.push_str(method.as_str());
+    logged.push_str(request.method_name());
     logged.push(' ');
     logged.push_str(&hide_password(&target_text.logged));
     if let Some(version) = version {
@@ -172,7 +201,10 @@ pub(crate) fn build_request(
         .find(|(name, _)| *name == HOST)
         .and_then(|(_, value)| value.to_str().ok());
     let (target, user_information) =
-        parse_target(&target_segments, host, encodes).map_err(HttpError::Request)?;
+        parse_target(&target_segments, host, encodes, kind).map_err(HttpError::Request)?;
+    let is_socket = kind == RequestKind::WebSocket
+        || (kind == RequestKind::GraphQl
+            && (has_socket_scheme(&target_text.text) || host.is_some_and(has_socket_scheme)));
     if let Some((user, password)) = user_information
         && digest.is_none()
         && !headers.iter().any(|(name, _)| *name == AUTHORIZATION)
@@ -180,7 +212,47 @@ pub(crate) fn build_request(
         headers.push((AUTHORIZATION, header_value(&basic(&user, &password))?));
     }
 
-    let notes = notes(request, &target);
+    let mut notes = notes(request, &target);
+    let (mut method, mut version) = (method, version);
+    let mut transport = Transport::Http;
+    let (mut body, pieces) = match body {
+        BuiltBody::Ready(body) => (body, Vec::new()),
+        BuiltBody::Pieces(pieces) => (RequestBody::default(), pieces),
+    };
+    let protocol = match kind {
+        RequestKind::Http | RequestKind::RSocket => Protocol::Http,
+        RequestKind::WebSocket => Protocol::WebSocket(read_steps(pieces)?),
+        RequestKind::Grpc => {
+            if digest.is_some() {
+                return Err(HttpError::Request(
+                    "gRPC has no Digest sign-in, so nothing was sent.".to_string(),
+                ));
+            }
+            transport = Transport::Grpc;
+            version = Some(HttpVersion::Http2PriorKnowledge);
+            Protocol::Grpc(read_steps(pieces)?)
+        }
+        RequestKind::GraphQl => {
+            let name = request.name.as_ref().map(|name| name.value.as_str());
+            let operation = graphql::read_request(&read_text(pieces)?, name)?;
+            notes.extend(operation.note.clone());
+            if is_socket {
+                Protocol::GraphQl(operation)
+            } else {
+                body.push(operation.body.to_string());
+                add_graphql_headers(&mut headers, operation.is_subscription);
+                Protocol::Http
+            }
+        }
+    };
+    if is_socket {
+        transport = Transport::WebSocket;
+        method = Method::GET;
+        // The change to a WebSocket is a part of HTTP/1.1.
+        version = Some(HttpVersion::Http11);
+        let protocols = (kind == RequestKind::GraphQl).then_some(graphql::SUBPROTOCOLS);
+        websocket::add_handshake_headers(&mut headers, protocols, &mut notes)?;
+    }
     Ok(BuiltRequest {
         prepared: PreparedRequest {
             method,
@@ -196,7 +268,10 @@ pub(crate) fn build_request(
                 .connection_timeout
                 .unwrap_or(settings.connect_timeout),
             read_timeout: request.tags.timeout.unwrap_or(settings.read_timeout),
+            stream_timeout: request.tags.timeout.filter(|timeout| !timeout.is_zero()),
+            transport,
         },
+        protocol,
         logged,
         output,
         sent,
@@ -207,7 +282,12 @@ pub(crate) fn build_request(
 fn notes(request: &HttpRequest, target: &Target) -> Vec<String> {
     let mut notes = Vec::new();
     let version = request.version.as_ref().map(|version| version.value);
-    if version == Some(HttpVersion::Http2) && target.scheme == Scheme::Http {
+    if version.is_some() && matches!(request.kind, RequestKind::WebSocket | RequestKind::Grpc) {
+        notes.push(format!(
+            "The HTTP version was ignored, because {} always uses the same one.",
+            request.kind
+        ));
+    } else if version == Some(HttpVersion::Http2) && target.scheme == Scheme::Http {
         notes.push(
             "Sent with HTTP/1.1. Without TLS, HTTP/2 is only used for \"HTTP/2 (Prior Knowledge)\"."
                 .to_string(),
@@ -272,6 +352,36 @@ fn hide_password(logged: &str) -> String {
     }
 }
 
+fn has_socket_scheme(address: &str) -> bool {
+    let address = address.trim_start().to_ascii_lowercase();
+    address.starts_with("ws://") || address.starts_with("wss://")
+}
+
+fn add_graphql_headers(headers: &mut Vec<(HeaderName, HeaderValue)>, is_subscription: bool) {
+    let accept = if is_subscription {
+        "text/event-stream, application/graphql-response+json, application/json;q=0.9"
+    } else {
+        "application/graphql-response+json, application/json;q=0.9"
+    };
+    for (name, value) in [(CONTENT_TYPE, "application/json"), (ACCEPT, accept)] {
+        if !headers.iter().any(|(known, _)| *known == name) {
+            headers.push((name, HeaderValue::from_static(value)));
+        }
+    }
+}
+
+enum BuiltBody {
+    Ready(RequestBody),
+    /// For the protocols that send something else than the text of the body.
+    Pieces(Vec<Piece>),
+}
+
+impl Default for BuiltBody {
+    fn default() -> Self {
+        Self::Ready(RequestBody::default())
+    }
+}
+
 #[derive(Default)]
 struct BodyTexts {
     /// For the history.
@@ -298,7 +408,48 @@ fn build_body(
         .and_then(|charset| Encoding::for_label(charset.as_bytes()))
         .unwrap_or(UTF_8);
     let is_multipart = mime_type.starts_with("multipart/");
+    let (pieces, texts) = read_pieces(body, is_multipart, encoding, path, resolver)?;
 
+    if is_multipart {
+        let boundary = content_type
+            .and_then(|value| content_type_parameter(value, "boundary"))
+            .filter(|boundary| !boundary.is_empty())
+            .ok_or_else(|| {
+                HttpError::Request(
+                    "The Content-Type of a multipart body needs a boundary, for example \"multipart/form-data; boundary=part\"."
+                        .to_string(),
+                )
+            })?;
+        return Ok((build_multipart(pieces, &boundary, encoding)?, texts));
+    }
+
+    let is_form = mime_type == "application/x-www-form-urlencoded" && encodes;
+    let mut built = RequestBody::default();
+    let has_files = pieces.iter().any(|piece| !matches!(piece, Piece::Text(..)));
+    for (index, piece) in pieces.into_iter().enumerate() {
+        if index > 0 {
+            built.push("\n");
+        }
+        match piece {
+            Piece::Text(segments, _) if is_form && !has_files => {
+                built.push(encode_form(&segments));
+            }
+            Piece::Text(_, text) => built.push(encode_text(text, encoding)?),
+            Piece::Bytes(bytes) => built.push(bytes),
+            Piece::File(path, length) => built.push_file(path, length),
+        }
+    }
+    Ok((built, texts))
+}
+
+/// Reads the text and the files of a body and replaces the variables in them.
+fn read_pieces(
+    body: &Body,
+    is_multipart: bool,
+    encoding: &'static Encoding,
+    path: &Path,
+    resolver: &mut Resolver<'_>,
+) -> Result<(Vec<Piece>, BodyTexts), HttpError> {
     let mut pieces = Vec::new();
     let mut logged = Vec::new();
     let mut sent = Vec::new();
@@ -339,43 +490,134 @@ fn build_body(
         logged: logged.join("\n"),
         sent: sent.join("\n"),
     };
-
-    if is_multipart {
-        let boundary = content_type
-            .and_then(|value| content_type_parameter(value, "boundary"))
-            .filter(|boundary| !boundary.is_empty())
-            .ok_or_else(|| {
-                HttpError::Request(
-                    "The Content-Type of a multipart body needs a boundary, for example \"multipart/form-data; boundary=part\"."
-                        .to_string(),
-                )
-            })?;
-        return Ok((build_multipart(pieces, &boundary, encoding)?, texts));
-    }
-
-    let is_form = mime_type == "application/x-www-form-urlencoded" && encodes;
-    let mut built = RequestBody::default();
-    let has_files = pieces.iter().any(|piece| !matches!(piece, Piece::Text(..)));
-    for (index, piece) in pieces.into_iter().enumerate() {
-        if index > 0 {
-            built.push("\n");
-        }
-        match piece {
-            Piece::Text(segments, _) if is_form && !has_files => {
-                built.push(encode_form(&segments));
-            }
-            Piece::Text(_, text) => built.push(encode_text(text, encoding)?),
-            Piece::Bytes(bytes) => built.push(bytes),
-            Piece::File(path, length) => built.push_file(path, length),
-        }
-    }
-    Ok((built, texts))
+    Ok((pieces, texts))
 }
 
 enum Piece {
     Text(Vec<Segment>, String),
     Bytes(Vec<u8>),
     File(PathBuf, u64),
+}
+
+fn read_text(pieces: Vec<Piece>) -> Result<String, HttpError> {
+    let mut texts = Vec::new();
+    for piece in pieces {
+        texts.push(match piece {
+            Piece::Text(_, text) => text,
+            Piece::Bytes(bytes) => String::from_utf8(bytes).map_err(|_| {
+                HttpError::Request("A file of the body is not UTF-8 text.".to_string())
+            })?,
+            Piece::File(path, _) => return Err(too_large_file(path)),
+        });
+    }
+    Ok(texts.join("\n"))
+}
+
+fn too_large_file(path: PathBuf) -> HttpError {
+    HttpError::file(path, "The file is too large for a message")
+}
+
+/// Splits a body at its `===` lines into messages and the places where the next one waits. Only
+/// a line that is written in the request file counts, not one from a variable or another file.
+fn read_steps(pieces: Vec<Piece>) -> Result<Vec<StreamStep<OutgoingMessage>>, HttpError> {
+    let mut reader = StepReader::default();
+    for piece in pieces {
+        match piece {
+            Piece::Text(segments, _) => {
+                let mut line = String::new();
+                let mut is_written = true;
+                for segment in segments {
+                    if segment.from_variable {
+                        line.push_str(&segment.text);
+                        is_written = false;
+                        continue;
+                    }
+                    let mut lines = segment.text.split('\n');
+                    line.push_str(lines.next().unwrap_or_default());
+                    for next in lines {
+                        reader.add_line(std::mem::take(&mut line), is_written)?;
+                        line.push_str(next);
+                        is_written = true;
+                    }
+                }
+                reader.add_line(line, is_written)?;
+            }
+            Piece::Bytes(bytes) => reader.message.push(MessagePart::File(bytes)),
+            Piece::File(path, _) => return Err(too_large_file(path)),
+        }
+    }
+    reader.end_message();
+    Ok(reader.steps)
+}
+
+enum MessagePart {
+    Line(String),
+    File(Vec<u8>),
+}
+
+#[derive(Default)]
+struct StepReader {
+    steps: Vec<StreamStep<OutgoingMessage>>,
+    message: Vec<MessagePart>,
+}
+
+impl StepReader {
+    fn add_line(&mut self, line: String, is_written: bool) -> Result<(), HttpError> {
+        let marker = line
+            .strip_prefix("===")
+            .filter(|rest| is_written && (rest.is_empty() || rest.starts_with([' ', '\t'])));
+        let Some(marker) = marker else {
+            self.message.push(MessagePart::Line(line));
+            return Ok(());
+        };
+        let marker = marker.split("//").next().unwrap_or_default().trim();
+        match marker {
+            "" => self.end_message(),
+            "wait-for-server" => {
+                self.end_message();
+                self.steps.push(StreamStep::WaitForServer);
+            }
+            _ => {
+                return Err(HttpError::Request(format!(
+                    "Only \"wait-for-server\" can stand after \"===\", not \"{marker}\"."
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn end_message(&mut self) {
+        let is_blank =
+            |part: &MessagePart| matches!(part, MessagePart::Line(line) if line.trim().is_empty());
+        let mut parts = std::mem::take(&mut self.message);
+        while parts.last().is_some_and(is_blank) {
+            parts.pop();
+        }
+        let first = parts
+            .iter()
+            .position(|part| !is_blank(part))
+            .unwrap_or(parts.len());
+        parts.drain(..first);
+        if parts.is_empty() {
+            return;
+        }
+        let mut content = Vec::new();
+        for (index, part) in parts.into_iter().enumerate() {
+            if index > 0 {
+                content.push(b'\n');
+            }
+            match part {
+                MessagePart::Line(line) => content.extend_from_slice(line.as_bytes()),
+                MessagePart::File(bytes) => content.extend_from_slice(&bytes),
+            }
+        }
+        // A file that is not text makes the message a binary one.
+        self.steps
+            .push(StreamStep::Send(match String::from_utf8(content) {
+                Ok(text) => OutgoingMessage::Text(text),
+                Err(error) => OutgoingMessage::Binary(Bytes::from(error.into_bytes())),
+            }));
+    }
 }
 
 /// What the text before a file says about the multipart part the file belongs to.

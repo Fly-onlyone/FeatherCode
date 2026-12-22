@@ -14,7 +14,7 @@ use url::Url;
 
 use crate::auth::basic;
 use crate::body::RequestBody;
-use crate::client::{ClientSettings, PreparedRequest, SendContext, header_value, send};
+use crate::client::{ClientSettings, PreparedRequest, SendContext, Transport, header_value, send};
 use crate::encoding::{Target, encode_data};
 use crate::error::HttpError;
 use crate::session::Interaction;
@@ -604,6 +604,8 @@ impl SignIn {
             store_cookies: false,
             connect_timeout: context.settings.connect_timeout,
             read_timeout: context.settings.read_timeout,
+            stream_timeout: None,
+            transport: Transport::Http,
         };
         let response = send(
             &request,
