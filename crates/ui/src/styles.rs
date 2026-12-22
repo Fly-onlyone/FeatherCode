@@ -13,7 +13,7 @@ mod units;
 pub use appearance::*;
 pub use color::*;
 pub use elevation::*;
-pub(crate) use material::*;
+pub use material::*;
 pub use platform::*;
 pub use severity::*;
 pub use spacing::*;

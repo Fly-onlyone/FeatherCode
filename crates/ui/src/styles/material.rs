@@ -4,12 +4,14 @@ use gpui::{App, BoxShadow, Hsla, Rgba, Styled, px};
 use gpui_mui::{contrast, tokens};
 use theme::ActiveTheme;
 
-pub(crate) fn hover_state_layer(base: Hsla, cx: &App) -> Hsla {
+/// `base` with the Material layer of a hovered control over it.
+pub fn hover_state_layer(base: Hsla, cx: &App) -> Hsla {
     state_layer(base, state_opacities(cx).hover, cx)
 }
 
+/// `base` with the Material layer of a pressed control over it.
 // gpui-mui has no pressed token. Its focus step is Material 3's pressed opacity.
-pub(crate) fn pressed_state_layer(base: Hsla, cx: &App) -> Hsla {
+pub fn pressed_state_layer(base: Hsla, cx: &App) -> Hsla {
     state_layer(base, state_opacities(cx).focus, cx)
 }
 
@@ -44,7 +46,7 @@ fn composite(top: Hsla, bottom: Hsla) -> Hsla {
 }
 
 /// The theme background that reads best on `fill`.
-pub(crate) fn color_on_fill(fill: Hsla, cx: &App) -> Hsla {
+pub fn color_on_fill(fill: Hsla, cx: &App) -> Hsla {
     let colors = cx.theme().colors();
     // A translucent theme's backgrounds would let the fill show through.
     let opaque = |color: Hsla| Hsla { a: 1.0, ..color };
@@ -62,21 +64,37 @@ pub(crate) fn color_on_fill(fill: Hsla, cx: &App) -> Hsla {
     }
 }
 
+/// The color that shows the keyboard focus on every control.
 // Not `border_focused`: the default theme's is under 3:1 on its elevated surface.
-pub(crate) fn focus_ring_color(cx: &App) -> Hsla {
+pub fn focus_ring_color(cx: &App) -> Hsla {
     cx.theme().colors().text_accent
 }
 
 /// Drawn inside the element, so that no parent clips it and nothing moves.
-pub(crate) fn focus_ring(cx: &App) -> BoxShadow {
+pub fn focus_ring(cx: &App) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), focus_ring_color(cx))
         .spread_radius(px(1.))
         .inset()
 }
 
 /// The corners and the shadow of a menu or a popover.
-pub(crate) fn popup_shape<E: Styled>(element: E) -> E {
+pub fn popup_shape<E: Styled>(element: E) -> E {
     element.rounded_md().shadow(tokens::elevation(8))
+}
+
+/// The box around a text field. The caller keeps its own padding and size, and the border has
+/// the same width in both states, so that nothing moves when the field takes the focus.
+pub fn field_shape<E: Styled>(element: E, is_focused: bool, cx: &App) -> E {
+    let colors = cx.theme().colors();
+    element
+        .rounded_sm()
+        .bg(colors.editor_background)
+        .border_1()
+        .border_color(if is_focused {
+            focus_ring_color(cx)
+        } else {
+            colors.border
+        })
 }
 
 #[cfg(test)]
