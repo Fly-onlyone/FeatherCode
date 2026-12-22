@@ -15,8 +15,8 @@ use serde::Deserialize;
 use settings::{SettingsStore, VsCodeSettingsSource};
 use std::sync::Arc;
 use ui::{
-    Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement, Vector, VectorName,
-    WithScrollbar as _, prelude::*, rems_from_px,
+    Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement, WithScrollbar as _,
+    prelude::*, rems_from_px,
 };
 
 pub use workspace::welcome::ShowWelcome;
@@ -348,7 +348,11 @@ impl Render for Onboarding {
                             .child(
                                 h_flex()
                                     .gap_4()
-                                    .child(Vector::square(VectorName::ZedLogo, rems(2.5)))
+                                    .child(
+                                        gpui::img("images/feather_logo.png")
+                                            .size(rems(2.5))
+                                            .flex_none(),
+                                    )
                                     .child(
                                         v_flex()
                                             .child(
@@ -356,7 +360,7 @@ impl Render for Onboarding {
                                                     .size(HeadlineSize::Small),
                                             )
                                             .child(
-                                                Label::new("The editor for what's next")
+                                                Label::new("A fast IDE for every language")
                                                     .color(Color::Muted)
                                                     .size(LabelSize::Small)
                                                     .italic(),
