@@ -99,7 +99,7 @@ use ui::{
     ButtonLike, Checkbox, Chip, ContextMenu, ContextMenuEntry, Divider, DocumentationSide,
     ElevationIndex, IndentGuideColors, KeyBinding, PopoverMenu, PopoverMenuHandle,
     ProjectEmptyState, ScrollAxes, Scrollbars, SplitButton, Tab, TintColor, Tooltip, WithScrollbar,
-    prelude::*,
+    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::paths::PathStyle;
 use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_path::RelPath};
@@ -7625,6 +7625,9 @@ impl GitPanel {
                     .border_t_1()
                     .border_color(if title_exceeds_limit {
                         cx.theme().status().warning_border
+                    } else if self.commit_editor.focus_handle(cx).is_focused(window) {
+                        // Feather: the same color as every other focused text field.
+                        focus_ring_color(cx)
                     } else {
                         cx.theme().colors().border
                     })
@@ -7811,7 +7814,9 @@ impl GitPanel {
                         .px_1()
                         .rounded_sm()
                         .line_clamp(1)
-                        .hover(|s| s.bg(cx.theme().colors().element_hover))
+                        // Feather: Material state layers, as on every other link-like control.
+                        .hover(|s| s.bg(hover_state_layer(gpui::transparent_black(), cx)))
+                        .active(|s| s.bg(pressed_state_layer(gpui::transparent_black(), cx)))
                         .child(
                             Label::new(commit.subject.clone())
                                 .size(LabelSize::Small)
@@ -7918,11 +7923,9 @@ impl GitPanel {
                 .gap_1()
                 .flex_1()
                 .justify_center()
-                .hover(|s| s.bg(cx.theme().colors().element_hover))
-                .border_b_1()
+                // Feather: drawn like a Material `Tab`, which cannot share the width equally.
                 .when(!active, |s| {
-                    s.bg(cx.theme().colors().editor_background.opacity(0.6))
-                        .border_color(cx.theme().colors().border.opacity(0.6))
+                    s.hover(|s| s.bg(hover_state_layer(gpui::transparent_black(), cx)))
                 })
                 .child(Label::new(label.clone()).when(!active, |this| this.color(Color::Muted)))
                 .when(show_changes && changes_count > 0, |this| {
@@ -7932,6 +7935,14 @@ impl GitPanel {
                             .color(Color::Muted),
                     )
                 })
+                // Feather: the indicator of a Material tab. Absolute, so that it moves nothing.
+                .child(div().absolute().bottom_0().left_0().right_0().map(|this| {
+                    if active {
+                        this.h(px(2.)).bg(cx.theme().colors().text_accent)
+                    } else {
+                        this.h(px(1.)).bg(cx.theme().colors().border)
+                    }
+                }))
                 .tooltip(Tooltip::for_action_title_in(
                     format!("Toggle {} Tab", label),
                     tooltip_action.as_ref(),
@@ -7954,11 +7965,7 @@ impl GitPanel {
                 GitPanelTab::Changes,
                 ActivateChangesTab.boxed_clone(),
             ))
-            .child(
-                Divider::vertical()
-                    .color(ui::DividerColor::BorderFaded)
-                    .h_full(),
-            )
+            // Feather: Material tabs have no line between them.
             .child(tab(
                 ElementId::Name("history-tab".into()),
                 active_tab != GitPanelTab::Changes,
@@ -8421,21 +8428,31 @@ impl GitPanel {
                                         .when(
                                             is_focused && is_panel_focused && show_focus_border,
                                             |this| {
-                                                this.border_color(
-                                                    cx.theme().colors().panel_focused_border,
-                                                )
+                                                // Feather: the same color as every other focus ring.
+                                                this.border_color(focus_ring_color(cx))
                                             },
                                         )
+                                        // Feather: the selected fill and state layers of `ListItem`.
                                         .when_else(
                                             is_active,
-                                            |this| this.bg(cx.theme().colors().element_selected),
                                             |this| {
-                                                this.hover(|s| {
-                                                    s.bg(cx.theme().colors().element_hover)
-                                                })
-                                                .when(is_context_menu_target, |this| {
-                                                    this.bg(cx.theme().colors().element_hover)
-                                                })
+                                                this.bg(cx.theme().colors().ghost_element_selected)
+                                            },
+                                            |this| {
+                                                let hover_background = hover_state_layer(
+                                                    gpui::transparent_black(),
+                                                    cx,
+                                                );
+                                                this.hover(|s| s.bg(hover_background))
+                                                    .active(|s| {
+                                                        s.bg(pressed_state_layer(
+                                                            gpui::transparent_black(),
+                                                            cx,
+                                                        ))
+                                                    })
+                                                    .when(is_context_menu_target, |this| {
+                                                        this.bg(hover_background)
+                                                    })
                                             },
                                         )
                                         .child(
@@ -8479,12 +8496,6 @@ impl GitPanel {
                                                                 Chip::new(format!(
                                                                     "+{hidden_tag_count}"
                                                                 ))
-                                                                .bg_color(
-                                                                    cx.theme()
-                                                                        .colors()
-                                                                        .element_active
-                                                                        .opacity(0.8),
-                                                                )
                                                                 .when(!has_context_menu, |chip| {
                                                                     chip.tooltip(Tooltip::text(
                                                                         hidden_tag_names,
@@ -8499,15 +8510,17 @@ impl GitPanel {
                                                             .size_4()
                                                             .flex_none()
                                                             .justify_center()
-                                                            .rounded_sm()
+                                                            // Feather: a flat Material badge. The
+                                                            // clear border keeps the size.
+                                                            .rounded_full()
                                                             .border_1()
-                                                            .border_color(
-                                                                cx.theme().colors().border,
-                                                            )
-                                                            .bg(cx
-                                                                .theme()
-                                                                .colors()
-                                                                .element_background)
+                                                            .border_color(gpui::transparent_black())
+                                                            .bg(hover_state_layer(
+                                                                cx.theme()
+                                                                    .colors()
+                                                                    .element_background,
+                                                                cx,
+                                                            ))
                                                             .child(
                                                                 Icon::new(IconName::ArrowUp)
                                                                     .size(IconSize::XSmall),
@@ -9034,7 +9047,9 @@ impl GitPanel {
             .gap_2()
             .justify_between()
             .cursor_pointer()
-            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+            // Feather: Material state layers.
+            .hover(|style| style.bg(hover_state_layer(gpui::transparent_black(), cx)))
+            .active(|style| style.bg(pressed_state_layer(gpui::transparent_black(), cx)))
             .border_1()
             .border_r_2()
             .child(
@@ -9455,7 +9470,6 @@ impl GitPanel {
 
         let selected_bg_alpha = 0.08;
         let marked_bg_alpha = 0.12;
-        let state_opacity_step = 0.04;
 
         let info_color = cx.theme().status().info;
 
@@ -9466,15 +9480,15 @@ impl GitPanel {
             _ => cx.theme().colors().ghost_element_background,
         };
 
+        // Feather: Material state layers over the row's own fill, so that a mark stays visible
+        // under the pointer. A selected row keeps its fill, as in `ListItem`. The fill stays this
+        // tint: under `ghost_element_selected`, muted paths in Material Oceanic fall below 2:1.
         let (hover_bg, active_bg) = if selected {
-            (
-                info_color.alpha(selected_bg_alpha + state_opacity_step),
-                info_color.alpha(selected_bg_alpha + state_opacity_step * 2.0),
-            )
+            (base_bg, base_bg)
         } else {
             (
-                cx.theme().colors().ghost_element_hover,
-                cx.theme().colors().ghost_element_active,
+                hover_state_layer(base_bg, cx),
+                pressed_state_layer(base_bg, cx),
             )
         };
 
@@ -9546,8 +9560,9 @@ impl GitPanel {
             .gap_1p5()
             .border_1()
             .border_r_2()
+            // Feather: the same color as every other focus ring.
             .when(selected && self.is_list_focused(window), |el| {
-                el.border_color(cx.theme().colors().panel_focused_border)
+                el.border_color(focus_ring_color(cx))
             })
             .bg(base_bg)
             .hover(|s| s.bg(hover_bg))
@@ -9694,25 +9709,24 @@ impl GitPanel {
 
         let selected_bg_alpha = 0.08;
         let marked_bg_alpha = 0.12;
-        let state_opacity_step = 0.04;
 
         let info_color = cx.theme().status().info;
-        let colors = cx.theme().colors();
 
         let base_bg = match (selected, marked) {
             (true, true) => info_color.alpha(selected_bg_alpha + marked_bg_alpha),
             (true, false) => info_color.alpha(selected_bg_alpha),
             (false, true) => info_color.alpha(marked_bg_alpha),
-            _ => colors.ghost_element_background,
+            _ => cx.theme().colors().ghost_element_background,
         };
 
+        // Feather: the same states as a file row.
         let (hover_bg, active_bg) = if selected {
-            (
-                info_color.alpha(selected_bg_alpha + state_opacity_step),
-                info_color.alpha(selected_bg_alpha + state_opacity_step * 2.0),
-            )
+            (base_bg, base_bg)
         } else {
-            (colors.ghost_element_hover, colors.ghost_element_active)
+            (
+                hover_state_layer(base_bg, cx),
+                pressed_state_layer(base_bg, cx),
+            )
         };
 
         let settings = GitPanelSettings::get_global(cx);
@@ -9791,8 +9805,9 @@ impl GitPanel {
             .justify_between()
             .border_1()
             .border_r_2()
+            // Feather: the same color as every other focus ring.
             .when(selected && self.is_list_focused(window), |el| {
-                el.border_color(cx.theme().colors().panel_focused_border)
+                el.border_color(focus_ring_color(cx))
             })
             .bg(base_bg)
             .hover(|s| s.bg(hover_bg))

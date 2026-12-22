@@ -8,7 +8,7 @@ use project::DisableAiSettings;
 use settings::Settings;
 use ui::{
     ButtonLike, ContextMenu, ContextMenuEntry, DocumentationSide, ElevationIndex, KeybindingHint,
-    PopoverMenu, PopoverMenuHandle, SplitButton, Tooltip, prelude::*,
+    PopoverMenu, PopoverMenuHandle, SplitButton, Tooltip, field_shape, prelude::*,
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
@@ -594,8 +594,8 @@ impl Render for CommitModal {
         let properties = self.properties;
         let width = px(properties.modal_width);
         let container_padding = px(properties.container_padding);
-        let border_radius = properties.modal_border_radius;
         let editor_focus_handle = self.commit_editor.focus_handle(cx);
+        let is_editor_focused = editor_focus_handle.is_focused(window);
 
         let max_title_length = GitPanelSettings::get_global(cx).commit_title_max_length;
         let title_exceeds_limit = if max_title_length > 0 {
@@ -648,10 +648,8 @@ impl Render for CommitModal {
             .overflow_hidden()
             .flex_none()
             .relative()
-            .bg(cx.theme().colors().elevated_surface_background)
-            .rounded(px(border_radius))
-            .border_1()
-            .border_color(cx.theme().colors().border)
+            // Feather: `elevation_3` above is the whole Material dialog surface, so nothing here
+            // overrides its fill, corners or border.
             .child(
                 v_flex()
                     .id("editor-container")
@@ -660,14 +658,11 @@ impl Render for CommitModal {
                     .flex_1()
                     .gap_2()
                     .justify_between()
-                    .rounded(properties.editor_border_radius())
                     .overflow_hidden()
-                    .bg(cx.theme().colors().editor_background)
-                    .border_1()
-                    .border_color(if title_exceeds_limit {
-                        cx.theme().status().warning_border
-                    } else {
-                        cx.theme().colors().border_variant
+                    // Feather: the box of every Material text field.
+                    .map(|this| field_shape(this, is_editor_focused, cx))
+                    .when(title_exceeds_limit, |this| {
+                        this.border_color(cx.theme().status().warning_border)
                     })
                     .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
                         window.focus(&editor_focus_handle, cx);

@@ -62,7 +62,8 @@ use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
     IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, ProjectEmptyState,
-    ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
+    ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar,
+    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::{
     ResultExt, TryFutureExt,
@@ -656,6 +657,7 @@ struct DraggedProjectEntryView {
 struct ItemColors {
     default: Hsla,
     hover: Hsla,
+    pressed: Hsla,
     drag_over: Hsla,
     marked: Hsla,
     focused: Hsla,
@@ -663,20 +665,20 @@ struct ItemColors {
 
 fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
     let colors = cx.theme().colors();
+    let default = if is_sticky {
+        colors.panel_overlay_background
+    } else {
+        colors.panel_background
+    };
 
+    // Feather: the state layers, selected fill and focus color of `ListItem`. They are laid over
+    // the row's own background, because a sticky row must stay opaque over the rows under it.
     ItemColors {
-        default: if is_sticky {
-            colors.panel_overlay_background
-        } else {
-            colors.panel_background
-        },
-        hover: if is_sticky {
-            colors.panel_overlay_hover
-        } else {
-            colors.element_hover
-        },
-        marked: colors.element_selected,
-        focused: colors.panel_focused_border,
+        default,
+        hover: hover_state_layer(default, cx),
+        pressed: pressed_state_layer(default, cx),
+        marked: default.blend(colors.ghost_element_selected),
+        focused: focus_ring_color(cx),
         drag_over: colors.drop_target_background,
     }
 }
@@ -6198,6 +6200,12 @@ impl ProjectPanel {
             item_colors.hover
         };
 
+        let bg_pressed_color = if is_marked {
+            item_colors.marked
+        } else {
+            item_colors.pressed
+        };
+
         let validation_color_and_message = if show_editor {
             match self
                 .state
@@ -6231,6 +6239,12 @@ impl ProjectPanel {
             }
         } else {
             bg_hover_color
+        };
+
+        let border_pressed_color = if show_focused_border {
+            border_color
+        } else {
+            bg_pressed_color
         };
 
         let folded_directory_drag_target = self.folded_directory_drag_target;
@@ -6311,6 +6325,15 @@ impl ProjectPanel {
             .border_r_2()
             .border_color(border_color)
             .hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
+            // Feather: a drag keeps its source row pressed, which would hide the drop highlight
+            // when that row is inside the target directory.
+            .when(!is_highlighted, |this| {
+                this.active(|style| {
+                    style
+                        .bg(bg_pressed_color)
+                        .border_color(border_pressed_color)
+                })
+            })
             .when(is_sticky, |this| this.block_mouse_except_scroll())
             .when(!is_sticky, |this| {
                 this.when(
@@ -6934,7 +6957,11 @@ impl ProjectPanel {
                         .when(index == 0, |this| this.ml_neg_0p5())
                         .px_0p5()
                         .rounded_xs()
-                        .hover(|style| style.bg(cx.theme().colors().element_active))
+                        // Feather: a Material state layer over the row's own.
+                        .hover(|style| style.bg(hover_state_layer(gpui::transparent_black(), cx)))
+                        .active(|style| {
+                            style.bg(pressed_state_layer(gpui::transparent_black(), cx))
+                        })
                         .when(!is_sticky, |div| {
                             div.when(index != components_len - 1, |div| {
                                 let target_entry_id = folded_ancestors

@@ -16,7 +16,7 @@ use project::{
 };
 use settings::Settings;
 use std::{ops::Range, sync::Arc};
-use ui::{ButtonLike, Divider, Tooltip, prelude::*};
+use ui::{ButtonLike, Divider, SplitButton, SplitButtonStyle, Tooltip, prelude::*};
 use util::debug_panic;
 use workspace::{HideStatusItem, StatusItemView, Workspace, item::ItemHandle};
 use zed_actions::agent::{
@@ -643,48 +643,40 @@ impl Render for MergeConflictIndicator {
         )
         .into();
 
-        let border_color = cx.theme().colors().text_accent.opacity(0.2);
-
-        h_flex()
-            .h(rems_from_px(22_f32))
-            .rounded_sm()
-            .border_1()
-            .border_color(border_color)
-            .child(
-                ButtonLike::new("update-button")
-                    .tab_index(0isize)
-                    .aria_label(message.clone())
-                    .child(
-                        h_flex()
-                            .h_full()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::GitMergeConflict)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .child(Label::new(message).size(LabelSize::Small)),
-                    )
-                    .tooltip(move |_, cx| {
-                        Tooltip::with_meta(
-                            tooltip_label.clone(),
-                            None,
-                            "Click to Resolve with Agent",
-                            cx,
+        // Feather: the shared split button, in place of a hand-drawn outline around two buttons.
+        SplitButton::new(
+            ButtonLike::new_rounded_left("update-button")
+                .tab_index(0isize)
+                .aria_label(message.clone())
+                .child(
+                    h_flex()
+                        .h_full()
+                        .gap_1()
+                        .child(
+                            Icon::new(IconName::GitMergeConflict)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
                         )
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.resolve_with_agent(window, cx);
-                    })),
-            )
-            .child(
-                div().border_l_1().border_color(border_color).child(
-                    IconButton::new("dismiss-merge-conflicts", IconName::Close)
-                        .icon_size(IconSize::XSmall)
-                        .on_click(cx.listener(Self::dismiss)),
-                ),
-            )
-            .into_any_element()
+                        .child(Label::new(message).size(LabelSize::Small)),
+                )
+                .tooltip(move |_, cx| {
+                    Tooltip::with_meta(
+                        tooltip_label.clone(),
+                        None,
+                        "Click to Resolve with Agent",
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.resolve_with_agent(window, cx);
+                })),
+            IconButton::new("dismiss-merge-conflicts", IconName::Close)
+                .icon_size(IconSize::XSmall)
+                .on_click(cx.listener(Self::dismiss))
+                .into_any_element(),
+        )
+        .style(SplitButtonStyle::Outlined)
+        .into_any_element()
     }
 }
 

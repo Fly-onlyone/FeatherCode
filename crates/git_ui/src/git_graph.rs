@@ -60,8 +60,9 @@ use ui::{
     Disclosure, Divider, HeaderResizeInfo, HighlightedLabel, IndentGuideColors, ListItem,
     ListItemSpacing, RedistributableColumnsState, ScrollableHandle, Table, TableInteractionState,
     TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar, bind_redistributable_columns,
-    prelude::*, redistribute_hidden_fractions, redistribute_hidden_widths,
-    render_redistributable_columns_resize_handles, render_table_header, table_row::TableRow,
+    field_shape, focus_ring_color, hover_state_layer, prelude::*, redistribute_hidden_fractions,
+    redistribute_hidden_widths, render_redistributable_columns_resize_handles, render_table_header,
+    table_row::TableRow,
 };
 use util::{ResultExt, debug_panic};
 use workspace::{
@@ -3095,10 +3096,9 @@ impl GitGraph {
                     .px_1p5()
                     .gap_1()
                     .track_focus(&query_focus_handle)
-                    .border_1()
-                    .border_color(color.border_variant)
-                    .rounded_md()
-                    .bg(color.toolbar_background)
+                    // Feather: the box of every Material text field, which shows the focus.
+                    .map(|this| field_shape(this, false, cx))
+                    .focus(|style| style.border_color(focus_ring_color(cx)))
                     .on_action(cx.listener(Self::confirm_search))
                     .child(self.search_state.editor.clone())
                     .child({
@@ -3818,7 +3818,8 @@ impl GitGraph {
                     let accent_colors = theme.accents();
                     let background = theme.colors().editor_background;
 
-                    let hover_bg = theme.colors().element_hover.opacity(0.6);
+                    // Feather: the Material state layer.
+                    let hover_bg = hover_state_layer(gpui::transparent_black(), cx);
                     let selected_bg = if is_focused {
                         theme.colors().element_selected
                     } else {
@@ -4114,7 +4115,8 @@ impl GitGraph {
             .and_then(|menu| menu.target_entry_index);
         let is_focused =
             self.focus_handle.is_focused(window) || table_state.focus_handle.is_focused(window);
-        let hover_bg = theme.colors().element_hover.opacity(0.6);
+        // Feather: the Material state layer.
+        let hover_bg = hover_state_layer(gpui::transparent_black(), cx);
         let selected_bg = if is_focused {
             theme.colors().element_selected
         } else {
@@ -4715,7 +4717,9 @@ impl Render for GitGraph {
                                     let weak_for_hover = weak.clone();
                                     let weak_for_context_menu = weak.clone();
 
-                                    let hover_bg = cx.theme().colors().element_hover.opacity(0.6);
+                                    // Feather: the Material state layer.
+                                    let hover_bg =
+                                        hover_state_layer(gpui::transparent_black(), cx);
                                     let selected_bg = if is_focused {
                                         cx.theme().colors().element_selected
                                     } else {

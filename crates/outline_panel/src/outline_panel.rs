@@ -49,7 +49,7 @@ use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, FluentBuilder, HighlightedLabel, IconButton, IconButtonShape, IndentGuideColors,
     IndentGuideLayout, KeyBinding, ListItem, ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar,
-    prelude::*,
+    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
@@ -2926,7 +2926,9 @@ impl OutlinePanel {
             .flex_none()
             .cursor_pointer()
             .rounded_sm()
-            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
+            // Feather: Material state layers over the row's own.
+            .hover(|style| style.bg(hover_state_layer(gpui::transparent_black(), cx)))
+            .active(|style| style.bg(pressed_state_layer(gpui::transparent_black(), cx)))
             .tooltip(Tooltip::text(if is_expanded {
                 "Collapse"
             } else {
@@ -3103,17 +3105,25 @@ impl OutlinePanel {
             .border_1()
             .border_r_2()
             .rounded_none()
+            // Feather: the `ListItem` inside draws the state layers, so the frame takes only their
+            // color. A background on the frame would lie under them and double the layer.
             .hover(|style| {
                 if is_active {
                     style
                 } else {
-                    let hover_color = cx.theme().colors().ghost_element_hover;
-                    style.bg(hover_color).border_color(hover_color)
+                    style.border_color(hover_state_layer(gpui::transparent_black(), cx))
+                }
+            })
+            .active(|style| {
+                if is_active {
+                    style
+                } else {
+                    style.border_color(pressed_state_layer(gpui::transparent_black(), cx))
                 }
             })
             .when(
                 is_active && self.focus_handle.contains_focused(window, cx),
-                |div| div.border_color(cx.theme().colors().panel_focused_border),
+                |div| div.border_color(focus_ring_color(cx)),
             )
     }
 
