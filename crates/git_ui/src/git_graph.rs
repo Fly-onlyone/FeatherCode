@@ -77,7 +77,7 @@ pub(crate) use feather_selection::handler;
 #[cfg(test)]
 pub(crate) use feather_selection::{
     CheckOutCommit, CherryPickCommits, CreateBranchHere, ExtendSelectionDown, ExtendSelectionUp,
-    ResetHard, RevertCommits,
+    OpenContextMenu, ResetHard, RevertCommits,
 };
 
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
