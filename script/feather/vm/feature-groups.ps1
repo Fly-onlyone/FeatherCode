@@ -1,4 +1,4 @@
-# The groups T5 to T10 of test-feather.ps1, which dot-sources this file. It only
+# The groups T5 to T11 of test-feather.ps1, which dot-sources this file. It only
 # defines functions, so that the parts that need no guest (the test projects,
 # the git download, the archive check) can be run by themselves.
 #
@@ -914,6 +914,285 @@ New-Item -ItemType Directory -Force 'C:\vmtest\sync', '__PROJECT__' | Out-Null
     }
 }
 
+# ---------------------------------------------------------------- T11, databases
+# A made-up password and file name, which the app's log must not hold.
+$script:databaseName = "vm-orders-7731.db"
+$script:databasePassword = "vm-made-up-pg-password-8812"
+
+# A Python of this computer that has sqlite3, or nothing.
+function Find-Python {
+    foreach ($name in "python", "py") {
+        $command = Get-Command $name -ErrorAction SilentlyContinue
+        if (-not $command) { continue }
+        & $command.Source -I -c "import sqlite3" 2>&1 | Out-Null
+        if (-not $LASTEXITCODE) { return $command.Source }
+        $global:LASTEXITCODE = 0
+    }
+}
+
+# A table with a key, 300 rows, NULLs and one long text, and a table without a
+# key. No double quotes: the code travels as one argument.
+function New-SampleDatabase {
+    param([Parameter(Mandatory)][string]$Python, [Parameter(Mandatory)][string]$Path)
+    $code = @'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT, note TEXT)')
+db.executemany('INSERT INTO items VALUES (?, ?, ?, ?)', [(i, 'item-%03d' % i, 'tool' if i % 2 else 'part', None if i % 3 == 0 else ('long-text ' * 500 if i == 2 else 'note %d' % i)) for i in range(1, 301)])
+db.execute('CREATE TABLE log(message TEXT, at TEXT)')
+db.execute('INSERT INTO log VALUES (?, ?)', ('first', '2026-01-01'))
+db.commit()
+db.close()
+'@
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    $said = & $Python -I -c $code $Path 2>&1
+    if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; throw "Python did not make the database: $said" }
+}
+
+# The rows of a query, one line each with "|" between the columns.
+function Get-DatabaseRows {
+    param([Parameter(Mandatory)][string]$Python, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Sql)
+    $code = @'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+for row in db.execute(sys.argv[2]):
+    print('|'.join('NULL' if value is None else str(value) for value in row))
+db.close()
+'@
+    $said = & $Python -I -c $code $Path $Sql 2>&1
+    if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; return "query failed: $said" }
+    @($said) -join "`n"
+}
+
+# Code for Windows PowerShell that makes the project of the database group
+# anew: two data sources, one of them a server nobody listens for, and the
+# console file of the first with its statements on lines 1, 3, 5, 7 and 9.
+function Get-DatabaseProjectFixture {
+    param([Parameter(Mandatory)][string]$Project)
+    @'
+$project = '__PROJECT__'
+if (Test-Path -LiteralPath $project) { Remove-Item -LiteralPath $project -Recurse -Force }
+function Write-Lines([string]$Name, [string[]]$Lines) {
+    $path = Join-Path $project $Name
+    New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
+    [IO.File]::WriteAllText($path, (($Lines -join "`n") + "`n"))
+}
+Write-Lines '.idea\dataSources.xml' @(
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<project version="4">',
+    '  <component name="DataSourceManagerImpl" format="xml" multifile-model="true">',
+    '    <data-source source="LOCAL" name="shop" uuid="vm-shop">',
+    '      <driver-ref>sqlite.xerial</driver-ref>',
+    '      <jdbc-url>jdbc:sqlite:$PROJECT_DIR$/data/__DATABASE__</jdbc-url>',
+    '    </data-source>',
+    '    <data-source source="LOCAL" name="unreachable" uuid="vm-server">',
+    '      <driver-ref>postgresql</driver-ref>',
+    '      <jdbc-url>jdbc:postgresql://127.0.0.1:1/vmdb?user=vm&amp;password=__PASSWORD__</jdbc-url>',
+    '    </data-source>',
+    '  </component>',
+    '</project>')
+Write-Lines '.idea\queries\shop.sql' @(
+    'SELECT id, name, kind, note FROM items WHERE id <= 20;',
+    '',
+    'INSERT INTO log (message) VALUES (''written-by-console'');',
+    '',
+    'DELETE FROM items;',
+    '',
+    'BEGIN;',
+    '',
+    'INSERT INTO log (message) VALUES (''uncommitted-row'');')
+Write-Lines 'readme.txt' @('databases')
+New-Item -ItemType Directory -Force (Join-Path $project 'data') | Out-Null
+'database=ready'
+'@.Replace('__PROJECT__', $Project).Replace('__DATABASE__', $script:databaseName).Replace('__PASSWORD__', $script:databasePassword)
+}
+
+# The guest's database, read on the host from a fresh copy.
+function Get-GuestRows {
+    param([Parameter(Mandatory)][string]$Sql)
+    $copy = Join-Path $logs "database\read.db"
+    Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+    Copy-FromGuest -GuestPath $script:guestDatabase -Destination $copy
+    Get-DatabaseRows -Python $script:python -Path $copy -Sql $Sql
+}
+
+# The palette's toggle focuses a tool window from the editor, where every step
+# begins, and the window needs a moment before it takes keys.
+function Show-DatabaseWindow {
+    Invoke-Palette "feather database: toggle focus"
+    Wait-ScreenSettled -TimeoutSec 3 -What "the Database window has the focus"
+}
+
+function Show-DatabaseResults {
+    Invoke-Palette "feather database: toggle results"
+    Wait-ScreenSettled -TimeoutSec 3 -What "the results have the focus"
+}
+
+# The console tab is the active one; put the caret on a line and run it.
+function Invoke-ConsoleLine {
+    param([int]$Line)
+    Send-Keys "ctrl+g"
+    Send-Text "$Line"
+    Send-Keys "enter"
+    Wait-ScreenSettled -TimeoutSec 2 -What "the caret is on line $Line"
+    Send-Keys "ctrl+enter"
+}
+
+# A question of the app is a Windows task dialog of its own, titled by its level.
+function Test-Question {
+    @(Get-AppWindows | Where-Object { $_ -eq "Warning" }).Count -gt 0
+}
+
+function Invoke-DatabaseGroup {
+    $project = "$guestHome\Documents\Feather data"
+    $script:guestDatabase = "$project\data\$($script:databaseName)"
+    $export = "C:\vmtest\db-export\export.csv"
+    Start-GroupClock 4
+
+    Invoke-Step -Id "T11.0" -Title "A project with an SQLite file and two data sources" -Expect "the app opens it" -LimitSec 120 -Setup {
+        $script:python = Find-Python
+        if (-not $script:python) { throw "the host has no Python with sqlite3 to make the database and to read it back" }
+        $folder = Join-Path $logs "database"
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        $seed = Join-Path $folder $script:databaseName
+        New-SampleDatabase -Python $script:python -Path $seed
+        Install-IfMissing
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code (Get-DatabaseProjectFixture -Project $project))
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force 'C:\vmtest\db-export' | Out-Null; Remove-Item '$export' -Force -ErrorAction SilentlyContinue")
+        Copy-ToGuest -Path $seed -GuestDirectory "$project\data"
+        Set-GuestSettings
+        Start-Feather $project
+        $script:stepProject = $project
+        Open-InApp "$project\readme.txt"
+        Set-Check ((Get-GuestRows "SELECT count(*) FROM items") -eq "300") "items in the guest's file: $(Get-GuestRows 'SELECT count(*) FROM items')"
+    }
+
+    Invoke-Step -Id "T11.1" -Title "Database window lists the sources and opens the tables" -Expect "both sources; the tables items and log open in the results window" -LimitSec 60 {
+        Show-DatabaseWindow
+        Add-Picture "database-window"
+        Send-Keys "home", "right"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the schema is read"
+        Add-Picture "database-tree"
+        # Rows: shop, main, tables, items, log.
+        Send-Keys "down", "down", "down", "down", "enter"
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the rows of log"
+        Add-Picture "database-table-without-key"
+        # From the results the toggle goes back to the tree, which keeps its row.
+        Show-DatabaseWindow
+        Send-Keys "up", "enter"
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the rows of items"
+        Add-Picture "database-table-with-key"
+        Set-Verdict -Status note -Observed "read the pictures: the sources shop and unreachable, the tables, log with its row, items with NULLs and a long text"
+    }
+
+    Invoke-Step -Id "T11.2" -Title "Edit a cell, preview and submit" -Expect "the name of the first item changes in the file" -LimitSec 60 {
+        Show-DatabaseResults
+        Send-Keys "ctrl+home", "right", "enter"
+        Send-Text "vm-edited-name"
+        Send-Keys "enter"
+        Invoke-Palette "feather database: preview changes"
+        Add-Picture "database-preview"
+        Send-Keys "esc"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the preview closes"
+        $untouched = Get-GuestRows "SELECT name FROM items WHERE id = 1"
+        Send-Keys "ctrl+enter"
+        [void](Wait-Step "the change is in the file" 12 { (Get-GuestRows "SELECT name FROM items WHERE id = 1") -eq "vm-edited-name" })
+        $name = Get-GuestRows "SELECT name FROM items WHERE id = 1"
+        Add-Picture "database-submitted"
+        Set-Check ($untouched -eq "item-001" -and $name -eq "vm-edited-name") "name of item 1 before Submit: '$untouched'; after: '$name'; read the preview picture for the UPDATE"
+    }
+
+    Invoke-Step -Id "T11.3" -Title "A console runs the statement at the cursor" -Expect "Ctrl+Enter shows the rows of the first statement, and the third line writes one" -LimitSec 60 {
+        Show-DatabaseWindow
+        Send-Keys "home", "ctrl+shift+f10"
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the console opens"
+        Invoke-ConsoleLine 1
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the rows"
+        Add-Picture "database-console-rows"
+        $before = Get-GuestRows "SELECT count(*) FROM log"
+        Invoke-ConsoleLine 3
+        [void](Wait-Step "the row is in the file" 12 { (Get-GuestRows "SELECT message FROM log") -match 'written-by-console' })
+        $messages = Get-GuestRows "SELECT message FROM log"
+        Add-Picture "database-console-written"
+        Set-Check ($before -eq "1" -and $messages -match 'written-by-console') "log before: $before row; after: $($messages -replace '\n', ', ')"
+    }
+
+    Invoke-Step -Id "T11.4" -Title "DELETE without WHERE asks first" -Expect "a question; Escape leaves all 300 rows in the file" -LimitSec 40 {
+        Invoke-ConsoleLine 5
+        $asked = Wait-Step "the question" 8 { Test-Question }
+        Add-Picture "database-delete-question"
+        if ($asked) {
+            Send-Keys "esc"
+            [void](Wait-Step "the question closes" 6 { -not (Test-Question) })
+        }
+        Hold-For 2 -Reason "T11.4: a statement that ran in spite of the answer would have written by now"
+        $count = Get-GuestRows "SELECT count(*) FROM items"
+        Set-Check ($asked -and $count -eq "300") "asked: $asked; rows in items afterwards: $count"
+    }
+
+    Invoke-Step -Id "T11.5" -Title "Export a result as CSV" -Expect "the file holds the header and the 20 rows" -LimitSec 60 {
+        Invoke-ConsoleLine 1
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the rows"
+        Show-DatabaseResults
+        Invoke-Palette "feather database: export"
+        Add-Picture "database-export-dialog"
+        $windows = @(Get-AppWindows).Count
+        # CSV is chosen already; Enter opens the dialog of Windows, where the
+        # typed path replaces the selected name.
+        Send-Keys "enter"
+        [void](Wait-Step "the Save As dialog" 10 { @(Get-AppWindows).Count -gt $windows })
+        Wait-ScreenSettled -TimeoutSec 3 -What "the dialog has the focus"
+        Send-Text $export
+        Send-Keys "enter"
+        [void](Wait-Step "the exported file" 12 { (Get-GuestText $export) -match 'item-020' })
+        $lines = @((Get-GuestText $export) -split "`r?`n" | Where-Object { $_ })
+        Add-Picture "database-exported"
+        $ok = $lines.Count -eq 21 -and $lines[0] -match 'id.*name.*kind.*note' -and $lines[1] -match 'vm-edited-name|item-001'
+        Set-Check $ok "lines: $($lines.Count); first: '$($lines | Select-Object -First 1)'"
+    }
+
+    Invoke-Step -Id "T11.6" -Title "Closing a console with an open transaction asks" -Expect "a question; Escape keeps the console and nothing is committed" -LimitSec 50 {
+        Invoke-ConsoleLine 7
+        Wait-ScreenSettled -TimeoutSec 4 -What "the transaction begins"
+        Invoke-ConsoleLine 9
+        Wait-ScreenSettled -TimeoutSec 4 -What "the row is inserted in the transaction"
+        Add-Picture "database-transaction-open"
+        Send-Keys "ctrl+f4"
+        $asked = Wait-Step "the question" 8 { Test-Question }
+        Add-Picture "database-close-question"
+        if ($asked) {
+            Send-Keys "esc"
+            [void](Wait-Step "the question closes" 6 { -not (Test-Question) })
+        }
+        Add-Picture "database-console-kept"
+        $messages = Get-GuestRows "SELECT message FROM log"
+        Set-Check ($asked -and $messages -notmatch 'uncommitted-row') "asked: $asked; rows of log in the file: $($messages -replace '\n', ', ')"
+        # An open transaction would hold up the next close of the app.
+        Invoke-Palette "feather database: roll back"
+    }
+
+    Invoke-Step -Id "T11.7" -Title "A server that cannot be reached" -Expect "its error is a sentence in the tree" -LimitSec 40 {
+        Show-DatabaseWindow
+        # The last row is the second source.
+        Send-Keys "end", "right"
+        Wait-ScreenSettled -TimeoutSec 10 -QuietMs 2000 -What "the connection is refused"
+        Add-Picture "database-unreachable"
+        Set-Verdict -Status note -Observed "read the picture: under 'unreachable' a plain sentence says why it cannot connect, without the password or the URL"
+    }
+
+    # Read even when the time is used up: it takes seconds.
+    if ($script:stepProject) { $script:groupEnd = [datetime]::MaxValue }
+    Invoke-Step -Id "T11.8" -Title "The app's log holds no password and no connection text" -Expect "neither the password, the database's file name nor a JDBC URL" -LimitSec 30 {
+        $log = Get-GuestText $app.Log
+        if (-not $log) { throw "the app's log is empty or absent" }
+        $found = @($script:databasePassword, $script:databaseName, "jdbc:" | Where-Object { $log.Contains($_) })
+        $lines = @($log -split "`r?`n" | Where-Object { $line = $_; $found | Where-Object { $line.Contains($_) } } | Select-Object -First 10)
+        Set-Check ($found.Count -eq 0) "found in the log: $(if ($found) { $found -join ', ' } else { 'nothing' })" -Output ($lines -join "`n")
+    }
+}
+
 # ---------------------------------------------------------------- T6, the tray
 function Get-TrayProcesses {
     $code = @'
@@ -931,24 +1210,96 @@ Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | ForEach-Ob
         })
 }
 
+# The window of the popup, or nothing. A process alone is no popup: one that
+# fails to draw its window is there for a moment too.
+function Get-TrayPopupWindow {
+    $code = $script:GuestTypes + "`n" + @'
+[void][VmTest.Windows]::SetProcessDPIAware()
+foreach ($process in @(Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | Where-Object { "$($_.CommandLine)" -match '--popup' })) {
+    $window = [VmTest.Windows]::Largest($process.ProcessId)
+    if ($window -eq [IntPtr]::Zero) { continue }
+    $rect = New-Object VmTest.Windows+Rect
+    [void][VmTest.Windows]::GetWindowRect($window, [ref]$rect)
+    if ($rect.Right - $rect.Left -gt 200) { "rect=$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" }
+}
+'listed'
+'@
+    $output = Invoke-GuestCode -Code $code
+    if ($output -notmatch '(?m)^listed') { throw "the guest did not look for the popup: $output" }
+    if ($output -match 'rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)') {
+        [pscustomobject]@{ Left = [int]$Matches[1]; Top = [int]$Matches[2]; Right = [int]$Matches[3]; Bottom = [int]$Matches[4] }
+    }
+}
+
+function Get-GuestTime {
+    (Invoke-GuestCode -Code "(Get-Date).ToString('o')" -InProcess).Trim()
+}
+
+# The crash entries of the tray program since a time of the guest.
+function Get-TrayCrashes {
+    param([string]$Since)
+    $code = @'
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; StartTime = [datetime]'__SINCE__' } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'feathercode-tray' } | ForEach-Object { 'crash=' + (($_.Message -replace '\s+', ' ') -replace '^(.{0,300}).*$', '$1') }
+'listed'
+'@.Replace('__SINCE__', $Since)
+    $output = Invoke-GuestCode -Code $code -InProcess
+    if ($output -notmatch '(?m)^listed') { throw "the guest did not give the crash entries: $output" }
+    @($output -split "`r?`n" | Where-Object { $_ -like "crash=*" } | ForEach-Object { $_.Substring(6) })
+}
+
+# The tray's own log, kept in the report as well.
+function Get-TrayLog {
+    $text = Get-GuestText "$guestHome\AppData\Local\FeatherCode\logs\tray.log"
+    if ($text) { Set-Content (Join-Path $logs "tray.log") $text -NoNewline }
+    if ($text) { "tray.log:`n$text" } else { "tray.log is absent or empty" }
+}
+
+# Start the program that shows the popup and wait for its window. The crash
+# entries are looked at only after it had time to fail.
+function Open-TrayPopup {
+    param([string[]]$Arguments = @())
+    $since = Get-GuestTime
+    Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments $Arguments
+    $script:popup = $null
+    [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
+    # The list of releases comes from GitHub after the window is there.
+    Wait-ScreenSettled -TimeoutSec 8 -MinSec 4 -QuietMs 1500 -What "the popup is drawn"
+    [pscustomobject]@{ Since = $since; Window = $script:popup; Alive = [bool](Get-TrayPopupWindow); Crashes = @(Get-TrayCrashes $since) }
+}
+
+# A click beside the page buttons gives the popup the keyboard without pressing
+# anything; from there the second Tab stop is "Projects".
+function Show-TrayProjects {
+    param($Window)
+    Send-Click -X ($Window.Right - 30) -Y ($Window.Top + 25)
+    Send-Keys "tab", "tab", "enter"
+    Wait-ScreenSettled -TimeoutSec 4 -What "the Projects page"
+}
+
+# A project in the IDE's database and no IDE running.
+function Initialize-TrayProject {
+    Install-IfMissing
+    if (-not $script:openedProjects.Count) {
+        $project = "$guestHome\Documents\Feather tray"
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null; [IO.File]::WriteAllText('$project\readme.txt', 'tray')")
+        Set-GuestSettings
+        $script:openProject = ""
+        Start-Feather $project
+        Hold-For 3 -Reason "the opened project reaches the database"
+    }
+    $script:stepProject = ""
+    if (@(Get-AppWindows).Count) { Close-AllWindows }
+    Stop-App
+    $script:openProject = ""
+}
+
 function Invoke-TrayGroup {
     $tray = "$($app.Target)\tools\feathercode-tray.exe"
     Start-GroupClock 2.5
 
     Invoke-Step -Id "T6.0" -Title "A project has been opened" -Expect "the IDE's database holds one; then the IDE is closed" -LimitSec 90 -Setup {
-        Install-IfMissing
-        if (-not $script:openedProjects.Count) {
-            $project = "$guestHome\Documents\Feather tray"
-            [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null; [IO.File]::WriteAllText('$project\readme.txt', 'tray')")
-            Set-GuestSettings
-            $script:openProject = ""
-            Start-Feather $project
-            Hold-For 3 -Reason "T6.0: the opened project reaches the database"
-        }
-        $script:stepProject = ""
-        if (@(Get-AppWindows).Count) { Close-AllWindows }
-        Stop-App
-        $script:openProject = ""
+        Initialize-TrayProject
         Set-Check $true "opened before: $($script:openedProjects -join ', ')"
     }
 
@@ -966,27 +1317,21 @@ function Invoke-TrayGroup {
         Set-Check $ok "tray processes: $($processes.Count); private working set of the icon: $($icon.Megabytes -join ', ') MB (limit 30 MB)"
     }
 
-    Invoke-Step -Id "T6.2" -Title "The popup opens and lists the project" -Expect "a second start opens the popup; its Projects page names the project; Escape closes it" -LimitSec 75 {
-        $name = Split-Path -Leaf $(if ($script:openedProjects.Count) { $script:openedProjects[$script:openedProjects.Count - 1] } else { "Feather tray" })
-        Start-GuestExe -Exe $tray
-        $opened = Wait-Step "the popup's process" 10 { @(Get-TrayProcesses | Where-Object { $_.Popup }).Count }
-        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the popup is drawn"
+    Invoke-Step -Id "T6.2" -Title "A second start opens the popup" -Expect "a window that stays, with the project on its Projects page; Escape closes it" -LimitSec 75 {
+        $popup = Open-TrayPopup
         Add-Picture "tray-popup"
-        $route = "UI Automation"
-        if (-not (Invoke-NamedControl "Projects" -ProcessName "feathercode-tray")) {
-            $route = "Tab, Tab, Enter"
-            Send-Keys "tab", "tab", "enter"
+        $closed = $false
+        if ($popup.Alive) {
+            Show-TrayProjects $popup.Window
+            Add-Picture "tray-projects"
+            # Escape goes back to the first page, a second one closes.
+            Send-Keys "esc", "esc"
+            $closed = Wait-Step "the popup closes" 6 { -not @(Get-TrayProcesses | Where-Object { $_.Popup }).Count }
         }
-        Wait-ScreenSettled -TimeoutSec 4 -What "the Projects page"
-        Add-Picture "tray-projects"
-        $listed = Invoke-NamedControl "Open $name" -ProcessName "feathercode-tray" -TimeoutSec 5 -NoClick
-        # Escape goes back to the first page, a second one closes.
-        Send-Keys "esc", "esc"
-        $closed = Wait-Step "the popup closes" 6 { -not @(Get-TrayProcesses | Where-Object { $_.Popup }).Count }
-        Add-Picture "tray-popup-closed"
-        # Without the accessibility tree only the picture can tell what is listed.
-        $status = if (-not $opened -or -not $closed) { "fail" } elseif ($listed) { "pass" } elseif ($route -ne "UI Automation") { "note" } else { "fail" }
-        Set-Verdict -Status $status -Observed "popup opened: $opened; Projects page through $route; 'Open $name' listed: $listed; closed by Escape: $closed"
+        $crashes = @(Get-TrayCrashes $popup.Since)
+        $status = if (-not $popup.Alive -or $crashes -or -not $closed) { "fail" } else { "note" }
+        Set-Verdict -Status $status -Observed "window: $([bool]$popup.Window); still there after it was drawn: $($popup.Alive); crash entries: $($crashes.Count); closed by Escape: $closed; read tray-projects for the project's name" `
+            -Output (($crashes + (Get-TrayLog)) -join "`n")
     }
 
     # The tray must not stay: it runs from the folder an uninstall removes.
@@ -997,16 +1342,82 @@ function Invoke-TrayGroup {
     }
 }
 
+# ---------------------------------------------------------------- T6.4, the tray's versions
+# An update needs a release newer than the installer, so only what needs none
+# is checked: the popup, the installed version, the projects and the list of
+# the published builds.
+function Invoke-TrayUpdateGroup {
+    $tray = "$($app.Target)\tools\feathercode-tray.exe"
+    Start-GroupClock 2.5
+
+    Invoke-Step -Id "T6.4.0" -Title "A project has been opened, and no tray program runs" -Expect "the popup has something to list" -LimitSec 90 -Setup {
+        Initialize-TrayProject
+        if ((Invoke-GuestCode -Code "`"there=`$(Test-Path '$tray')`"" -InProcess) -notmatch 'there=True') { throw "the installer put no $tray" }
+        [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
+        Set-Check $true "opened before: $($script:openedProjects -join ', ')"
+    }
+
+    Invoke-Step -Id "T6.4.1" -Title "The popup with the installed version and the published builds" -Expect "it stays open and lists the releases of GitHub beside the installed version" -LimitSec 75 {
+        # Asked from the guest as the popup asks, so that no internet is not read as a fault of the app.
+        $code = @'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+"installed=$((Get-Item '__EXE__').VersionInfo.ProductVersion)"
+try {
+    $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/Fly-onlyone/FeatherCode/releases' -TimeoutSec 20 -UseBasicParsing
+    foreach ($release in $releases) {
+        if (-not $release.draft -and ($release.assets | Where-Object { $_.name -like '*.exe' })) { "release=$($release.tag_name)" }
+    }
+    'network=yes'
+} catch {
+    "network=no $($_.Exception.Message)"
+}
+'@.Replace('__EXE__', "$($app.Target)\feathercode.exe")
+        $asked = Invoke-GuestCode -Code $code
+        $installed = if ($asked -match '(?m)^installed=(.+?)\s*$') { $Matches[1] } else { "unknown" }
+        $releases = @([regex]::Matches($asked, '(?m)^release=(\S+)') | ForEach-Object { $_.Groups[1].Value })
+        $online = $asked -match '(?m)^network=yes'
+        $popup = Open-TrayPopup -Arguments "--popup"
+        Add-Picture "tray-versions"
+        $crashes = @(Get-TrayCrashes $popup.Since)
+        $status = if (-not $popup.Alive -or $crashes) { "fail" } elseif (-not $online) { "inconclusive" } else { "note" }
+        $expected = if ($online) { "GitHub gave the guest: $($releases -join ', '); read the picture: 'Version $installed', the older of these with 'Go Back to This', and 'is available' or 'up to date'" }
+        else { "the guest has no way to GitHub ($(($asked -split "`r?`n" | Where-Object { $_ -like 'network=*' }) -join '')), so the list cannot be judged" }
+        Set-Verdict -Status $status -Observed "window: $([bool]$popup.Window); still there after it was drawn: $($popup.Alive); crash entries: $($crashes.Count); installed $installed. $expected" `
+            -Output (($crashes + (Get-TrayLog)) -join "`n")
+    }
+
+    Invoke-Step -Id "T6.4.2" -Title "The popup's projects" -Expect "the Projects page names the opened projects; Escape closes the popup" -LimitSec 45 {
+        # The step's first Escape keys may have closed the popup of the last step.
+        $since = Get-GuestTime
+        $window = Get-TrayPopupWindow
+        if (-not $window) { $window = (Open-TrayPopup -Arguments "--popup").Window }
+        $closed = $false
+        if ($window) {
+            Show-TrayProjects $window
+            Add-Picture "tray-update-projects"
+            Send-Keys "esc", "esc"
+            $closed = Wait-Step "the popup closes" 6 { -not (Get-TrayPopupWindow) }
+        }
+        $crashes = @(Get-TrayCrashes $since)
+        $status = if (-not $window -or $crashes -or -not $closed) { "fail" } else { "note" }
+        Set-Verdict -Status $status -Observed "window: $([bool]$window); crash entries: $($crashes.Count); closed by Escape: $closed; read the picture for: $(($script:openedProjects | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object -Unique) -join ', ')" `
+            -Output (($crashes + (Get-TrayLog)) -join "`n")
+        [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
+    }
+}
+
 # ---------------------------------------------------------------- the groups
 function Invoke-FeatureGroups {
-    $ran = @("T8", "T5", "T9", "T10", "T7", "T6") | Where-Object { Test-Selected $_ }
+    $ran = @("T8", "T5", "T9", "T10", "T7", "T11", "T6", "T6.4") | Where-Object { Test-Selected $_ }
     if (-not $ran) { return }
     Test-Case "T8" "Tools: tool windows, run configurations, templates, scratch" "see T8.x" { Invoke-ToolsGroup }
     Test-Case "T5" "Editor colours" "see T5.x" { Invoke-EditorGroup }
     Test-Case "T9" "Git: Commit window, shelf, log, Local History" "see T9.x" { Invoke-GitGroup }
     Test-Case "T10" "Agent sessions" "see T10.1" { Invoke-SessionGroup }
     Test-Case "T7" "Backup and Sync, JetBrains import" "see T7.x" { Invoke-SyncGroup }
+    Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }
     Test-Case "T6" "Tray program" "see T6.x" { Invoke-TrayGroup }
+    Test-Case "T6.4" "Tray program: versions and projects" "see T6.4.x" { Invoke-TrayUpdateGroup }
     # H1 closes the app and would pass without looking when none runs.
     if (Test-Selected "H1") { Start-Feather "$guestHome\Documents\Feather tools" }
 }

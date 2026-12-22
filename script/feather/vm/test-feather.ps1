@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T10 are in feature-groups.ps1. Each installs the app when it
+# The groups T5 to T11 are in feature-groups.ps1. Each installs the app when it
 # is missing and starts it by itself, so each can be chosen alone, as
 # -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
 # for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
@@ -19,7 +19,13 @@
 #   T10  under 1 min, limit 1.5: the New Session dialog. Uses T9's app.
 #   T7   about 2.5 min, limit 3.5: Backup and Sync, the archive without secrets,
 #        the JetBrains import.
+#   T11  about 3.5 min, limit 4: an SQLite file in the Database window, a cell
+#        edited and submitted, a console, the question before DELETE, a CSV
+#        export, an open transaction, an unreachable server, and the log. The
+#        host's Python makes the database and reads it back.
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
+#   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
+#        builds (from GitHub) and projects.
 # T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
