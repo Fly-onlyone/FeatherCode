@@ -307,6 +307,61 @@ foreach ($process in @(Get-Process -Name '__SETUP__', '__SETUP__.tmp' -ErrorActi
     if ($run.Output -match '(?m)^window=(.+?)\s*$') { $Matches[1] }
 }
 
+# Press a control of the SmartScreen window by its name. False when UI
+# Automation cannot find or press it.
+function Invoke-GuestControl {
+    param([string]$Name)
+    $code = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$byName = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '__NAME__')
+foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byName)
+    if ($element) {
+        $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        'pressed=yes'
+        break
+    }
+}
+'@.Replace('__NAME__', $Name)
+    (Invoke-GuestScript -TimeoutSec 60 -Script $code).Output -match 'pressed=yes'
+}
+
+# "More info", then "Run anyway", as a user does. Where UI Automation gets
+# nowhere, click where the window has them; the offsets from the screen's
+# middle were read off a 1024x768 screenshot. Returns the screenshot that shows
+# the expanded window.
+function Skip-SmartScreen {
+    $size = Get-GuestScreenSize
+    $x = [int]($size.Width / 2)
+    $y = [int]($size.Height / 2)
+    $before = Get-ScreenFrame
+    if (-not (Invoke-GuestControl "More info")) { Send-Click -X ($x - 214) -Y ($y - 160) }
+    Wait-ScreenChange -TimeoutSec 5 -Since $before -What "SmartScreen shows more"
+    Wait-ScreenSettled -TimeoutSec 3 -What "SmartScreen's details are drawn"
+    Shot "smartscreen-more-info"
+    if (-not (Invoke-GuestControl "Run anyway")) { Send-Click -X ($x + 82) -Y ($y + 167) }
+}
+
+# Give the wizard the focus, press the keys, and see that -Advance, the last
+# key, changed the wizard's window.
+function Send-WizardKeys {
+    param([string]$Process, [string[]]$Keys = @(), [string]$Advance)
+    $window = Show-GuestWindow -ProcessName $Process
+    if ($Keys) { Send-Keys $Keys }
+    Wait-ScreenSettled -TimeoutSec 3 -What "the wizard has the focus"
+    # Only the window's own pixels: the desktop around it may drift.
+    $size = Get-GuestScreenSize
+    $region = @(
+        [int][math]::Max(0, $window.Left * 480 / $size.Width)
+        [int][math]::Max(0, $window.Top * 270 / $size.Height)
+        [int][math]::Min(480, $window.Right * 480 / $size.Width)
+        [int][math]::Min(270, $window.Bottom * 270 / $size.Height)
+    )
+    $before = Get-ScreenFrame
+    Send-Keys $Advance
+    Wait-ScreenChange -TimeoutSec 10 -Since $before -Region $region -Tolerance 0.002 -What "the wizard's page changes" -PassThru
+}
+
 # Run the setup program or the uninstaller without its windows and wait for it.
 function Invoke-GuestSetup {
     param([string]$Exe, [string]$LogName)
@@ -318,18 +373,32 @@ $process = Start-Process -FilePath '__EXE__' -ArgumentList '/VERYSILENT', '/SUPP
     Invoke-GuestScript -TimeoutSec 600 -Script $code
 }
 
+# $script:startText says how long the window took, for the case's result: a slow
+# first start is a finding about the app.
 function Start-FromStartMenu {
     Send-Keys "win"
     Wait-ScreenSettled -TimeoutSec 4 -MinSec 1 -What "the Start menu opens"
     Send-Text $app.Name
     Wait-ScreenSettled -TimeoutSec 6 -MinSec 2 -QuietMs 800 -What "the Start menu lists the app"
     $found = Shot "start-menu-search"
-    $before = Get-ScreenFrame
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     Send-Keys "enter"
-    Wait-ScreenChange -TimeoutSec 20 -Since $before -What "the app's window opens"
-    $left = [math]::Max(2, 20 - $clock.Elapsed.TotalSeconds / $Pace)
-    Wait-ScreenStill -TimeoutSec $left -MinSec 1 -QuietMs 1500 -What "the app's page is drawn (the screen stands still)"
+    # Not a change of the screen: the caret blinking in the Start menu is one.
+    $script:startAnswered = $false
+    $script:startSeen = [bool](Wait-Until -What "a window of the app's process after Enter" -TimeoutSec 90 -IntervalMs 500 {
+            try {
+                $count = @(Get-AppWindows).Count
+                $script:startAnswered = $true
+                $count
+            } catch {
+                Write-Host "the window query got no answer: $($_.Exception.Message)"
+            }
+        })
+    $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+    $script:startText = if ($script:startSeen) { "window $seconds s after Enter" }
+    elseif ($script:startAnswered) { "no window of the app $seconds s after Enter" }
+    else { "the guest answered no window query for $seconds s after Enter" }
+    Wait-ScreenStill -TimeoutSec 20 -MinSec 1 -QuietMs 1500 -What "the app's page is drawn (the screen stands still)"
     $found
 }
 
@@ -459,7 +528,13 @@ function Copy-GuestLogs {
     param([string]$Destination)
     if ((Get-VmState) -ne "Running") { return }
     New-Item -ItemType Directory -Force $Destination | Out-Null
-    foreach ($guestFile in $app.Log, "C:\vmtest\setup-*.log", "C:\vmtest\uninstall*.log", "$($app.Target)\tools\auto_update_helper.log") {
+    # The running app holds its log open, which Copy-Item cannot read past.
+    try {
+        $text = Get-GuestText $app.Log
+        if ($text) { Set-Content (Join-Path $Destination (Split-Path -Leaf $app.Log)) $text -NoNewline }
+        else { "not copied from the guest: $($app.Log) is absent or empty" }
+    } catch { "not copied from the guest: $($app.Log): $($_.Exception.Message)" }
+    foreach ($guestFile in "C:\vmtest\setup-*.log", "C:\vmtest\uninstall*.log", "$($app.Target)\tools\auto_update_helper.log") {
         try { Copy-FromGuest -GuestPath $guestFile -Destination $Destination } catch { "not copied from the guest: ${guestFile}: $($_.Exception.Message)" }
     }
 }
@@ -549,14 +624,25 @@ New-Item -ItemType Directory -Force "$project\src" | Out-Null
     $expectInstall = "a double-click on the downloaded setup program and its default answers install the app (README documents no install step)"
     Test-Case "C1" "Install through the setup wizard" $expectInstall {
         $pictures = @()
-        $blocked = $false
+        $blocked = ""
         Start-GuestExe -Exe "C:\Windows\explorer.exe" -Arguments $guestSetup
         $process = Wait-Until -What "the setup wizard's window" -TimeoutSec 40 -IntervalMs 1000 { Find-SetupWindow }
         if (-not $process) {
-            # SmartScreen or the file-open warning. What a user does next
-            # differs; the picture records it, and the mark is then removed.
-            $blocked = $true
+            # SmartScreen holds a downloaded, unsigned program back.
             $pictures += Shot "installer-blocked"
+            $pictures += Skip-SmartScreen
+            $process = Wait-Until -What "the setup wizard's window after 'Run anyway'" -TimeoutSec 40 -IntervalMs 1000 { Find-SetupWindow }
+            $blocked = "Windows held the download back (see installer-blocked), passed with 'More info' and 'Run anyway'; "
+        }
+        if (-not $process) {
+            $blocked = "Windows held the download back and 'Run anyway' brought no wizard; SmartScreen was ended and the download mark removed; "
+            # Its window stays on top through Esc and would take the wizard's keys.
+            $run = Invoke-InGuest -TimeoutSec 60 -ScriptBlock {
+                Get-Process smartscreen -ErrorAction SilentlyContinue | Stop-Process -Force
+                "ended"
+            }
+            if ($run.Output -notcontains "ended") { throw "could not end SmartScreen: $($run.Errors -join '; ')" }
+            [void](Wait-GuestProcessGone -Name "smartscreen" -TimeoutSec 10 -What "SmartScreen's window is gone")
             Send-Keys "esc"
             Invoke-GuestScript -TimeoutSec 60 -Script "Unblock-File -LiteralPath '$guestSetup'" | Out-Null
             Start-GuestExe -Exe "C:\Windows\explorer.exe" -Arguments $guestSetup
@@ -566,13 +652,22 @@ New-Item -ItemType Directory -Force "$project\src" | Out-Null
             Show-GuestWindow -ProcessName $process | Out-Null
             Wait-ScreenSettled -TimeoutSec 5 -What "the licence page"
             $pictures += Shot "wizard-licence"
-            Send-Keys "alt+a", "enter"
-            Wait-ScreenSettled -TimeoutSec 4 -What "the folder page"
-            $pictures += Shot "wizard-folder"
-            Send-Keys "enter"
-            Wait-ScreenSettled -TimeoutSec 4 -What "the tasks page"
-            $pictures += Shot "wizard-tasks"
-            Send-Keys "enter"
+            $stuck = if (-not (Send-WizardKeys -Process $process -Keys "alt+a" -Advance "enter")) { "licence" }
+            if (-not $stuck) {
+                $pictures += Shot "wizard-folder"
+                if (-not (Send-WizardKeys -Process $process -Advance "enter")) { $stuck = "folder" }
+            }
+            if (-not $stuck) {
+                $pictures += Shot "wizard-tasks"
+                if (-not (Send-WizardKeys -Process $process -Advance "enter")) { $stuck = "tasks" }
+            }
+            if ($stuck) {
+                $pictures += Shot "wizard-stuck"
+                Invoke-GuestScript -TimeoutSec 60 -Script "Get-Process -Name '$setupName*' -ErrorAction SilentlyContinue | Stop-Process -Force" | Out-Null
+                Add-Result -Id "C1" -Title "Install through the setup wizard" -Expect $expectInstall -Status fail -Shots $pictures `
+                    -Observed "${blocked}the wizard's $stuck page did not change after Enter"
+                return
+            }
             $finished = @'
 $setup = @(Get-Process -Name '__SETUP__*' -ErrorAction SilentlyContinue)
 $busy = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $setup.Id -contains $_.ParentProcessId })
@@ -592,7 +687,7 @@ if ((Test-Path '__TARGET__\unins000.dat') -and $shortcut -and -not $busy) { 'set
         $installed = ($facts.files -contains "feathercode.exe") -and ($facts.files -contains "unins000.exe") -and @($facts.shortcuts).Count -ge 1
         $status = if (-not $installed) { "fail" } elseif ($blocked) { "note" } else { "pass" }
         Add-Result -Id "C1" -Title "Install through the setup wizard" -Expect $expectInstall -Status $status -Shots $pictures `
-            -Observed "wizard window: $(if ($process) { $process } else { 'none appeared' }); $(if ($blocked) { 'Windows held the download back first (see installer-blocked), its mark was removed; ' })installed: $installed; files: $(@($facts.files).Count); the wizard was ended on its last page"
+            -Observed "wizard window: $(if ($process) { $process } else { 'none appeared' }); ${blocked}installed: $installed; files: $(@($facts.files).Count); the wizard was ended on its last page"
     }
 
     Test-Case "C1b" "Silent install when the wizard did not finish" "installs, so the later cases can run" {
@@ -663,14 +758,14 @@ $global:LASTEXITCODE = 0
         $facts = try { Get-Facts "first-start" -TimeoutSec 120 } catch { $null }
         if (-not $facts) {
             Add-Result -Id "E1" -Title "First start from the Start menu" -Expect "a window of the app opens, and no console window" -Status note -Shots @($search, $shot) `
-                -Observed "the guest answered no command while the app was open (see P1); read the screenshot"
+                -Observed "$($script:startText); the guest answered no command while the app was open (see P1); read the screenshot"
             return
         }
         $windows = @($facts.processes | Where-Object { $_.window })
-        $ok = $windows.Count -ge 1 -and @($facts.consoles).Count -eq 0
+        $ok = $script:startSeen -and $windows.Count -ge 1 -and @($facts.consoles).Count -eq 0
         Add-Result -Id "E1" -Title "First start from the Start menu" -Expect "a window of the app opens, and no console window" `
             -Status $(if ($ok) { "pass" } else { "fail" }) -Shots @($search, $shot) `
-            -Observed "processes: $(@($facts.processes).Count), with a window: $($windows.Count), title '$($windows.title -join ',')', console windows: $(@($facts.consoles) -join ', ')"
+            -Observed "$($script:startText); processes: $(@($facts.processes).Count), with a window: $($windows.Count), title '$($windows.title -join ',')', console windows: $(@($facts.consoles) -join ', ')"
     }
 
     Test-Case "PG1" "Onboarding page" "Feather icon, no 'Sign In', no telemetry switches" {
@@ -844,14 +939,14 @@ $global:LASTEXITCODE = 0
         if ($starved) {
             Close-AppByKeyboard
             Add-Result -Id "I1" -Title "Restart Windows" -Expect "no autostart; the app starts again" -Status $(if (@($facts.processes).Count) { "fail" } else { "note" }) -Shots @($a, $search, $b) `
-                -Observed "processes right after the restart: $(@($facts.processes).Count); read the screenshot for the second start"
+                -Observed "processes right after the restart: $(@($facts.processes).Count); $($script:startText); read the screenshot for the second start"
             return
         }
         $second = Get-Facts "start-after-restart" -TimeoutSec 120
         $windows = @($second.processes | Where-Object { $_.window })
         $ok = @($facts.processes).Count -eq 0 -and $windows.Count -ge 1
         Add-Result -Id "I1" -Title "Restart Windows" -Expect "no autostart; the app starts again" -Status $(if ($ok) { "pass" } else { "fail" }) -Shots @($a, $search, $b) `
-            -Observed "processes right after the restart: $(@($facts.processes).Count); windows after starting it again: $($windows.Count), title '$($windows.title -join ',')'"
+            -Observed "processes right after the restart: $(@($facts.processes).Count); $($script:startText); windows after starting it again: $($windows.Count), title '$($windows.title -join ',')'"
     }
 
     # ---------------------------------------------------------------- K, uninstall
@@ -943,6 +1038,7 @@ New-Item -ItemType Directory -Force (Split-Path -Parent '__MARKER__'), (Split-Pa
 
         Test-Case "UP2" $updateCases.UP2[0] $updateCases.UP2[1] {
             $search = Start-FromStartMenu
+            $startText = $script:startText
             $shot = Shot "update-before"
             # The update check starts with the app, and runs beside what follows.
             Open-InApp $marker
@@ -951,8 +1047,8 @@ New-Item -ItemType Directory -Force (Split-Path -Parent '__MARKER__'), (Split-Pa
             Send-Keys "ctrl+z"
             $printed = (Invoke-GuestScript -TimeoutSec 120 -Script "& feathercode --version; `$global:LASTEXITCODE = 0").Output
             $running = @((Get-UpdateState).Main).Count
-            $ok = $running -ge 1 -and $printed -match [regex]::Escape(" $oldVersion ")
-            Add-UpdateResult "UP2" $(if ($ok) { "pass" } else { "fail" }) "main processes: $running; $printed" -Shots @($search, $shot)
+            $ok = $script:startSeen -and $running -ge 1 -and $printed -match [regex]::Escape(" $oldVersion ")
+            Add-UpdateResult "UP2" $(if ($ok) { "pass" } else { "fail" }) "$startText; main processes: $running; $printed" -Shots @($search, $shot)
         }
 
         Test-Case "UP3" $updateCases.UP3[0] $updateCases.UP3[1] {
@@ -1002,6 +1098,7 @@ New-Item -ItemType Directory -Force (Split-Path -Parent '__MARKER__'), (Split-Pa
                     })
                 $app.Name = "Feather"
                 Start-FromStartMenu | Out-Null
+                $route += " ($($script:startText))"
                 if ((Get-GuestText $helperLog) -match 'Update completed successfully') { $outcome = "applied" }
             }
             $app.Name = "Feather"
@@ -1039,8 +1136,8 @@ $global:LASTEXITCODE = 0
             $search = Start-FromStartMenu
             $shot = Shot "update-started-by-shortcut"
             $running = @(Get-AppWindows).Count
-            $ok = $shortcuts.Count -eq 1 -and $shortcuts[0].path -like "*\Feather.lnk" -and $shortcuts[0].target -eq "$($app.Target)\feathercode.exe" -and -not $facts.oldGroup -and $running -ge 1
-            Add-UpdateResult "UP7" $(if ($ok) { "pass" } else { "fail" }) "shortcuts: $(($shortcuts | ForEach-Object { "$($_.path) -> $($_.target)" }) -join '; '); old group folder present: $($facts.oldGroup); windows after starting it: $running" `
+            $ok = $shortcuts.Count -eq 1 -and $shortcuts[0].path -like "*\Feather.lnk" -and $shortcuts[0].target -eq "$($app.Target)\feathercode.exe" -and -not $facts.oldGroup -and $script:startSeen -and $running -ge 1
+            Add-UpdateResult "UP7" $(if ($ok) { "pass" } else { "fail" }) "shortcuts: $(($shortcuts | ForEach-Object { "$($_.path) -> $($_.target)" }) -join '; '); old group folder present: $($facts.oldGroup); $($script:startText); windows after starting it: $running" `
                 -Shots @($search, $shot)
         }
 
