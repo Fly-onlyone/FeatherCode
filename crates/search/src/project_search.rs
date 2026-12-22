@@ -393,6 +393,11 @@ pub struct ProjectSearchBar {
 }
 
 impl ProjectSearch {
+    // Feather: the text finder's header shows whether an imported search hit its cap.
+    pub(crate) fn limit_reached(&self) -> bool {
+        self.search_state.limit_reached()
+    }
+
     pub fn new(
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
@@ -2256,7 +2261,30 @@ impl ProjectSearchView {
         (included, excluded)
     }
 
-    fn parse_path_matches(&self, text: String, cx: &App) -> anyhow::Result<PathMatcher> {
+    // Feather: the text finder's file mask reads and writes the include filter.
+    pub(crate) fn include_text(&self, cx: &App) -> String {
+        if self.filters_enabled {
+            self.included_files_editor.read(cx).text(cx)
+        } else {
+            String::new()
+        }
+    }
+
+    pub(crate) fn adopt_file_mask(
+        &mut self,
+        file_mask: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if file_mask.is_empty() && !self.filters_enabled {
+            return;
+        }
+        self.filters_enabled = true;
+        self.set_search_editor(SearchInputKind::Include, file_mask, window, cx);
+    }
+
+    // Feather: also parses the text finder's file mask.
+    pub(crate) fn parse_path_matches(&self, text: String, cx: &App) -> anyhow::Result<PathMatcher> {
         let path_style = self.entity.read(cx).project.read(cx).path_style(cx);
         let queries = split_glob_patterns(&text)
             .into_iter()

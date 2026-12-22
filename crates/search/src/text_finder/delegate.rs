@@ -89,6 +89,11 @@ pub struct Delegate {
     pub(crate) selected_matches: Vec<SelectedMatch>,
     pub(crate) collapsed_paths: HashSet<ProjectPath>,
     pub(crate) query_editor: Option<Entity<Editor>>,
+    // Feather: the visible include filter, its parse error, and whether the search hit
+    // its cap, for the Find in Files header.
+    pub(crate) file_mask: Option<Entity<Editor>>,
+    pub(crate) file_mask_error: Option<SharedString>,
+    pub(crate) limit_reached: bool,
     pub(crate) regex_language: Option<Arc<Language>>,
 }
 
@@ -298,6 +303,10 @@ impl Delegate {
                 InProgressSearch::None
             };
 
+            // Feather: a cap hit by the imported search also shows in the header.
+            let limit_reached =
+                cx.read_entity(&project_search, |ps, cx| ps.entity.read(cx).limit_reached());
+
             let (search_options, active_query, has_existing_matches) =
                 cx.read_entity(&project_search, |ps, cx| {
                     let entity = ps.entity.read(cx);
@@ -330,6 +339,9 @@ impl Delegate {
                 selected_matches: Vec::new(),
                 collapsed_paths: HashSet::default(),
                 query_editor: None,
+                file_mask: None,
+                file_mask_error: None,
+                limit_reached,
                 regex_language: None,
             });
 
@@ -622,6 +634,8 @@ impl Delegate {
         self.unique_files.clear();
         self.collapsed_paths.clear();
         self.selected_index = 0;
+        // Feather: see the field.
+        self.limit_reached = false;
     }
 }
 
@@ -736,6 +750,26 @@ impl PickerDelegate for Delegate {
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Search all files…".into()
+    }
+
+    // Feather: Find in Files opens with the preview below the results, as in JetBrains.
+    fn default_preview_layout() -> picker::PreviewLayout {
+        picker::PreviewLayout::Below
+    }
+
+    // Feather: adds the title and file mask row above the query.
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn picker::ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        Some(self.render_search_bar(editor, window, cx))
+    }
+
+    // Feather: the picker dismisses itself when its query editor blurs, unless this is true.
+    fn has_another_open_menu(&self, window: &Window, cx: &App) -> bool {
+        self.is_file_mask_focused(window, cx)
     }
 
     fn searchbar_trailer(
@@ -1292,6 +1326,8 @@ async fn stream_results_to_picker(
                     .unique_files
                     .extend(batch_matches.iter().map(|m| &m.path).cloned());
                 delegate.matches.extend(batch_matches);
+                // Feather: after `clear_results`, which resets it.
+                delegate.limit_reached |= limit_reached;
                 delegate.prepend_selected_matches();
                 // Rebuild the grouped view and resnap the selection onto a
                 // selectable row (the header/separator rows are not selectable).
@@ -1454,8 +1490,17 @@ impl Delegate {
 
         // Reuse the include/exclude filters configured on the shared project
         // search view so the text finder respects them too.
-        let (files_to_include, files_to_exclude) =
+        let (mut files_to_include, files_to_exclude) =
             self.project_search_view.read(cx).file_path_filters(cx);
+        // Feather: the visible file mask replaces the hidden view's include filter. An
+        // invalid mask runs no search, and the header shows why.
+        if let Some(mask) = self.file_mask_text(cx) {
+            files_to_include = self
+                .project_search_view
+                .read(cx)
+                .parse_path_matches(mask, cx)
+                .log_err()?;
+        }
 
         // If the project contains multiple visible worktrees, we match the
         // include/exclude patterns against full paths to allow them to be

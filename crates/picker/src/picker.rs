@@ -167,6 +167,11 @@ pub trait PickerDelegate: Sized + 'static {
     /// Name of the picker, this is the key for serialization. We could use the
     /// typename of the delegate but then a rename would break persistence.
     fn name() -> &'static str;
+    // Feather: the preview layout of a picker that has none persisted, so that one picker
+    // can open with its preview shown without changing the others.
+    fn default_preview_layout() -> PreviewLayout {
+        PreviewLayout::default()
+    }
     fn match_count(&self) -> usize;
     fn selected_index(&self) -> usize;
     fn separators_after_indices(&self) -> Vec<usize> {
@@ -596,7 +601,8 @@ impl<D: PickerDelegate> Picker<D> {
             preview.layout = persistence::load_last_preview_layout(D::name(), cx)
                 .log_err()
                 .flatten()
-                .unwrap_or_default();
+                // Feather: see `PickerDelegate::default_preview_layout`.
+                .unwrap_or_else(D::default_preview_layout);
         };
         let has_preview = preview.is_some();
         let persisted_shape =

@@ -5,7 +5,7 @@ use db::{
     sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
     sqlez_macros::sql,
 };
-use editor::Editor;
+use editor::{Editor, EditorEvent};
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Subscription, Task, TaskExt as _, WeakEntity, actions,
@@ -20,6 +20,8 @@ use ui::Window;
 use workspace::{DismissDecision, ItemHandle, ModalView, Workspace, WorkspaceDb, WorkspaceId};
 
 mod delegate;
+// Feather: the Find in Files header and file mask.
+mod file_mask;
 mod render;
 use delegate::{Delegate, matches_to_multibuffer};
 use util::ResultExt as _;
@@ -35,6 +37,8 @@ pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
     workspace_id: Option<WorkspaceId>,
     _subscription: Subscription,
+    // Feather: restarts the search when the file mask changes.
+    _file_mask_subscription: Subscription,
 }
 
 /// Persists the query and active filters of the just-closed Text Finder in the per-project
@@ -181,6 +185,8 @@ impl TextFinder {
         let connected_task = self.take_search_task(cx);
         let project_search_view = self.project_search_view(cx);
         let query = picker.read(cx).delegate.active_query.clone();
+        // Feather: the project search tab must keep the file mask.
+        let file_mask = picker.read(cx).delegate.file_mask_text(cx);
         let search_options = picker.read(cx).delegate.search_options;
 
         cx.spawn_in(window, async move |this, cx| {
@@ -190,6 +196,10 @@ impl TextFinder {
 
             project_search_view
                 .update_in(cx, |view, window, cx| {
+                    // Feather: before the state, so that its search signature includes the mask.
+                    if let Some(file_mask) = &file_mask {
+                        view.adopt_file_mask(file_mask, window, cx);
+                    }
                     view.adopt_text_finder_state(search_options, query, window, cx);
                 })
                 .log_err();
@@ -426,6 +436,16 @@ impl TextFinder {
         let preview = picker_preview::editor_preview(project, window, cx);
         let query_editor = cx.new(|cx| Editor::single_line(window, cx));
         let erased_query_editor = query_editor.update(cx, |editor, cx| editor.erased(cx));
+        // Feather: a project search's include filter wins over the remembered mask.
+        let initial_file_mask = {
+            let include_text = delegate.project_search_view.read(cx).include_text(cx);
+            if !include_text.is_empty() || delegate.imported_from_project_search {
+                include_text
+            } else {
+                file_mask::load(workspace_id, cx)
+            }
+        };
+        let file_mask = file_mask::new_editor(initial_file_mask, window, cx);
         let picker = cx.new(|cx| {
             Picker::list_with_preview_and_query_editor(
                 delegate,
@@ -440,6 +460,9 @@ impl TextFinder {
         picker.update(cx, |picker, cx| {
             picker.delegate.focus_handle = picker_focus_handle.clone();
             picker.delegate.query_editor = Some(query_editor);
+            // Feather: set before the seed query, so that the first search uses the mask.
+            picker.delegate.file_mask = Some(file_mask.clone());
+            picker.delegate.update_file_mask_error(cx);
             picker.delegate.hook_up_any_ongoing_search(picker_weak, cx);
             if let Some(seed_query) = seed_query {
                 // Restore filters before seeding the query so the initial search runs with them.
@@ -474,10 +497,24 @@ impl TextFinder {
             cx.emit(DismissEvent);
         });
 
+        // Feather: see `file_mask::mask_edited`.
+        let file_mask_subscription = cx.subscribe_in(
+            &file_mask,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::Edited { .. }) {
+                    this.picker.update(cx, |picker, cx| {
+                        file_mask::mask_edited(picker, window, cx);
+                    });
+                }
+            },
+        );
+
         Self {
             picker,
             workspace_id,
             _subscription: subscription,
+            _file_mask_subscription: file_mask_subscription,
         }
     }
 
@@ -508,6 +545,10 @@ impl ModalView for TextFinder {
         let picker = self.picker.read(cx);
         let query = picker.query(cx);
         let options = picker.delegate.search_options;
+        // Feather: remember the file mask with the query.
+        if let Some(mask) = picker.delegate.file_mask_text(cx) {
+            file_mask::store(self.workspace_id, mask, cx);
+        }
         store_last_search(self.workspace_id, query, options, cx);
         DismissDecision::Dismiss(true)
     }
@@ -533,7 +574,7 @@ pub struct SearchMatch {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use gpui::{TestAppContext, VisualTestContext};
     use project::{FakeFs, Project};
@@ -741,6 +782,137 @@ mod tests {
                 None,
                 "highlighting should be dropped once the regex filter is off"
             );
+        });
+    }
+
+    async fn open_finder_with_two_file_types(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<Picker<Delegate>>,
+        &mut VisualTestContext,
+    ) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({"one.rs": "needle", "two.toml": "needle"}),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+
+        let seed_query = SearchSeed {
+            query: QuerySeed::Query("needle".to_string()),
+            options: None,
+        };
+        workspace
+            .update_in(cx, |_, window, cx| {
+                TextFinder::open(Some(seed_query), window, cx)
+            })
+            .await;
+        finish_search(cx);
+        let picker = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("text finder should be open")
+                .read(cx)
+                .picker
+                .clone()
+        });
+        (workspace, picker, cx)
+    }
+
+    fn finish_search(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
+    fn set_file_mask(picker: &Entity<Picker<Delegate>>, mask: &str, cx: &mut VisualTestContext) {
+        let file_mask = picker.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .file_mask
+                .clone()
+                .expect("text finder should have a file mask")
+        });
+        file_mask.update_in(cx, |editor, window, cx| editor.set_text(mask, window, cx));
+        finish_search(cx);
+    }
+
+    fn matched_files(picker: &Entity<Picker<Delegate>>, cx: &mut VisualTestContext) -> Vec<String> {
+        let mut files = picker.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .matches
+                .iter()
+                .filter_map(|search_match| search_match.path.path.file_name())
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        });
+        files.sort();
+        files
+    }
+
+    #[gpui::test]
+    async fn test_file_mask_limits_and_restores_results(cx: &mut TestAppContext) {
+        let (_workspace, picker, cx) = open_finder_with_two_file_types(cx).await;
+        assert_eq!(matched_files(&picker, cx), ["one.rs", "two.toml"]);
+
+        set_file_mask(&picker, "*.rs", cx);
+        assert_eq!(matched_files(&picker, cx), ["one.rs"]);
+
+        set_file_mask(&picker, "*.rs, *.toml", cx);
+        assert_eq!(matched_files(&picker, cx), ["one.rs", "two.toml"]);
+
+        set_file_mask(&picker, "*.toml", cx);
+        assert_eq!(matched_files(&picker, cx), ["two.toml"]);
+
+        set_file_mask(&picker, "", cx);
+        assert_eq!(matched_files(&picker, cx), ["one.rs", "two.toml"]);
+    }
+
+    #[gpui::test]
+    async fn test_invalid_file_mask_keeps_results_and_shows_error(cx: &mut TestAppContext) {
+        let (_workspace, picker, cx) = open_finder_with_two_file_types(cx).await;
+        set_file_mask(&picker, "*.rs", cx);
+
+        set_file_mask(&picker, "[", cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.file_mask_error.is_some());
+        });
+        assert_eq!(matched_files(&picker, cx), ["one.rs"]);
+
+        set_file_mask(&picker, "*.toml", cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.file_mask_error.is_none());
+        });
+        assert_eq!(matched_files(&picker, cx), ["two.toml"]);
+    }
+
+    #[gpui::test]
+    async fn test_focusing_file_mask_keeps_finder_open(cx: &mut TestAppContext) {
+        let (workspace, picker, cx) = open_finder_with_two_file_types(cx).await;
+
+        picker.update_in(cx, |picker, window, cx| {
+            window.activate_window();
+            let file_mask = picker
+                .delegate
+                .file_mask
+                .as_ref()
+                .expect("text finder should have a file mask");
+            window.focus(&file_mask.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<TextFinder>(cx).is_some());
         });
     }
 
