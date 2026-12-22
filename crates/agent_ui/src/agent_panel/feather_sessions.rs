@@ -437,6 +437,8 @@ mod tests {
     async fn setup(cx: &mut TestAppContext) -> (Entity<AgentPanel>, VisualTestContext) {
         init_test(cx);
         cx.update(|cx| {
+            // Without it the test platform shows no toast.
+            cx.set_app_identity("feathercode.test", "Feather");
             agent::ThreadStore::init_global(cx);
             crate::thread_metadata_store::ThreadMetadataStore::init_global(cx);
             crate::terminal_thread_metadata_store::TerminalThreadMetadataStore::init_global(cx);
