@@ -187,6 +187,9 @@ impl ModalLayer {
             previous_focus_handle,
             focus_handle,
         });
+        // Feather: a menu that opened the modal closes right after this. It gives the focus back to
+        // its view when it still has it, and would take it from the modal.
+        window.focus(&modal_focus_handle, cx);
         cx.defer_in(window, move |_, window, cx| {
             window.focus(&modal_focus_handle, cx);
         });

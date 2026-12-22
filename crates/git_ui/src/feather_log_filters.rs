@@ -1,6 +1,6 @@
 //! The filters above the log: text, branch, author, date and path. What is set shows as chips.
 
-use crate::feather_fields_modal::{FieldsModal, ModalField};
+use crate::feather_fields_modal::{FieldsModal, ModalField, open_after_menu};
 use anyhow::Result;
 use editor::{Editor, EditorEvent};
 use git::{
@@ -15,7 +15,6 @@ use gpui::{
 use project::git_store::Repository;
 use std::time::Duration;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
-use util::ResultExt as _;
 use workspace::Workspace;
 use zed_actions::search::ToggleCaseSensitive;
 
@@ -432,30 +431,30 @@ impl LogFilterBar {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        let workspace = self.workspace.clone();
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        FieldsModal::new(
-                            title,
-                            fields,
-                            vec!["Filter"],
-                            move |texts, _, _, cx| {
-                                this.update(cx, |this, cx| {
-                                    let mut filter = this.filter.clone();
-                                    apply(texts, &mut filter)?;
-                                    this.update_filter(|old_filter| *old_filter = filter, cx);
-                                    anyhow::Ok(())
-                                })?
-                            },
-                            window,
-                            cx,
-                        )
-                    });
-                })
-                .log_err();
-        });
+        open_after_menu(
+            self.workspace.clone(),
+            move |workspace, window, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    FieldsModal::new(
+                        title,
+                        fields,
+                        vec!["Filter"],
+                        move |texts, _, _, cx| {
+                            this.update(cx, |this, cx| {
+                                let mut filter = this.filter.clone();
+                                apply(texts, &mut filter)?;
+                                this.update_filter(|old_filter| *old_filter = filter, cx);
+                                anyhow::Ok(())
+                            })?
+                        },
+                        window,
+                        cx,
+                    )
+                });
+            },
+            window,
+            cx,
+        );
     }
 
     fn render_menu_button(

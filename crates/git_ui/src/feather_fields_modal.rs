@@ -1,9 +1,29 @@
 use anyhow::Result;
 use editor::Editor;
-use gpui::{App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Window};
+use gpui::{
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, TaskExt as _,
+    WeakEntity, Window,
+};
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use ui::{field_shape, prelude::*};
-use workspace::ModalView;
+use workspace::{ModalView, Workspace};
+
+/// Opens a modal once the menu it was chosen in has closed and has given the focus back, so that the
+/// focus returns there when the modal closes. It also works in an update of the workspace.
+pub(crate) fn open_after_menu(
+    workspace: WeakEntity<Workspace>,
+    open: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| open(workspace, window, cx))
+            })?
+        })
+        .detach_and_log_err(cx);
+}
 
 pub(crate) struct ModalField {
     pub label: &'static str,

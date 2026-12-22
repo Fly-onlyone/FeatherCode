@@ -4,6 +4,7 @@ use super::{ChangedFileEntry, GitGraph, ScrollStrategy};
 use crate::{
     commit_context_menu::{git_context_menu_tasks, git_task_context},
     create_tag_at_commit,
+    feather_fields_modal::open_after_menu,
     feather_git_actions::{GitActions, current_branch_name},
 };
 use anyhow::Result;
@@ -21,7 +22,6 @@ use gpui::{
 use project::git_store::{Repository, RepositoryId};
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 use ui::{ContextMenu, WithScrollbar as _, prelude::*};
-use util::ResultExt as _;
 
 actions!(
     git_graph,
@@ -440,14 +440,14 @@ impl GitGraph {
         let Some(repository) = self.get_repository(cx) else {
             return;
         };
-        let workspace = self.workspace.clone();
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    create_tag_at_commit(commit, false, repository, workspace, window, cx);
-                })
-                .log_err();
-        });
+        open_after_menu(
+            self.workspace.clone(),
+            move |workspace, window, cx| {
+                create_tag_at_commit(commit, false, repository, workspace, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     fn commit_on_host(&self, commit: Oid, cx: &App) -> Option<(String, String)> {

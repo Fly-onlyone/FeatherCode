@@ -517,6 +517,39 @@ async fn test_checking_out_a_commit_warns_about_the_missing_branch(cx: &mut Test
 }
 
 #[gpui::test]
+async fn test_a_form_from_the_menu_has_the_focus_and_gives_it_back(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    test.select(commit(4), cx);
+    let graph = test.graph(cx);
+    graph.update_in(cx, |graph, window, cx| {
+        graph.focus_handle(cx).focus(window, cx);
+    });
+
+    cx.dispatch_action(git_graph::OpenContextMenu);
+    settle(cx);
+    // View Changes, Copy Hash, Check Out Commit, New Branch from Here.
+    for _ in 0..4 {
+        cx.dispatch_action(menu::SelectNext);
+    }
+    cx.dispatch_action(menu::Confirm);
+    settle(cx);
+    let form = test
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<FieldsModal>(cx)
+        })
+        .expect("the form is not open");
+    let editor = form.read_with(cx, |form, _| form.field(0).clone());
+    assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+
+    cx.dispatch_action(menu::Cancel);
+    settle(cx);
+    assert!(cx.update(|window, cx| graph.focus_handle(cx).contains_focused(window, cx)));
+    assert!(test.operations().is_empty());
+}
+
+#[gpui::test]
 async fn test_new_branch_form(cx: &mut TestAppContext) {
     let (test, cx) = open_window(cx).await;
     test.focus(cx);

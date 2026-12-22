@@ -3,7 +3,7 @@
 
 use crate::{
     commit_view::CommitView,
-    feather_fields_modal::{FieldsModal, ModalField},
+    feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     picker_prompt,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -451,33 +451,32 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let workspace = self.workspace.clone();
-        // The action may come from a view that the workspace is just updating.
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        FieldsModal::new(
-                            title,
-                            vec![ModalField {
-                                label,
-                                placeholder: "feature/name",
-                                initial_text,
-                            }],
-                            buttons,
-                            move |texts, button, window, cx| {
-                                let name =
-                                    normalize_branch_name(texts.first().map_or("", String::as_str));
-                                anyhow::ensure!(!name.is_empty(), "Enter a name");
-                                submit(name, button, window, cx)
-                            },
-                            window,
-                            cx,
-                        )
-                    });
-                })
-                .log_err();
-        });
+        open_after_menu(
+            self.workspace.clone(),
+            move |workspace, window, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    FieldsModal::new(
+                        title,
+                        vec![ModalField {
+                            label,
+                            placeholder: "feature/name",
+                            initial_text,
+                        }],
+                        buttons,
+                        move |texts, button, window, cx| {
+                            let name =
+                                normalize_branch_name(texts.first().map_or("", String::as_str));
+                            anyhow::ensure!(!name.is_empty(), "Enter a name");
+                            submit(name, button, window, cx)
+                        },
+                        window,
+                        cx,
+                    )
+                });
+            },
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn delete_branch(
