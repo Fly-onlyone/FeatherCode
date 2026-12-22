@@ -764,6 +764,8 @@ impl RenderOnce for ButtonLike {
             .filter(|_| self.selected)
             .unwrap_or(self.style);
 
+        let has_visible_edge = self.width.is_none()
+            && !matches!(self.style, ButtonStyle::Subtle | ButtonStyle::Transparent);
         let is_outlined = matches!(
             self.style,
             ButtonStyle::Outlined | ButtonStyle::OutlinedGhost | ButtonStyle::OutlinedCustom(_)
@@ -820,6 +822,13 @@ impl RenderOnce for ButtonLike {
             })
             .gap(DynamicSpacing::Base04.rems(cx))
             .map(|this| match self.size {
+                // Feather: the text of a button whose edge is visible needs room to it.
+                ButtonSize::Compact if has_visible_edge => this.px(rems_from_px(6_f32)),
+                ButtonSize::Large | ButtonSize::Medium | ButtonSize::Default
+                    if has_visible_edge =>
+                {
+                    this.px(DynamicSpacing::Base12.rems(cx))
+                }
                 ButtonSize::Large | ButtonSize::Medium => this.px(DynamicSpacing::Base08.rems(cx)),
                 ButtonSize::Default | ButtonSize::Compact => {
                     this.px(DynamicSpacing::Base04.rems(cx))
