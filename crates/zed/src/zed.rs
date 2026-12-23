@@ -8782,8 +8782,8 @@ mod tests {
                 "expected Agent Panel in the View menu when AI is enabled"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to be in View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to be in View menu"
             );
         });
 
@@ -8803,8 +8803,8 @@ mod tests {
                 "expected Agent Panel to be removed from the View menu after disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
 
@@ -8822,8 +8822,8 @@ mod tests {
                 "expected Agent Panel back in the View menu after re-enabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
     }
@@ -8839,8 +8839,8 @@ mod tests {
                 "expected Agent Panel before disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems in the View menu"
             );
         });
 
@@ -8884,8 +8884,8 @@ mod tests {
                 "expected Agent Panel removed even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
 
@@ -8906,8 +8906,8 @@ mod tests {
                 "expected Agent Panel added back even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
     }
