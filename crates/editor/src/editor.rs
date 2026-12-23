@@ -31,6 +31,7 @@ mod feather_component;
 mod feather_indent_backgrounds;
 mod feather_review;
 mod feather_run_marks;
+mod feather_run_menu;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -120,6 +121,7 @@ pub use element::{
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
 pub use feather_review::{ReviewComment, ReviewLocation};
 pub use feather_run_marks::{RunMark, RunMarkState};
+pub use feather_run_menu::{RunnableAction, RunnableFiles};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,

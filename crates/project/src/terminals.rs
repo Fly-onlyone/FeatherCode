@@ -16,7 +16,7 @@ use std::{
 };
 use task::{Shell, ShellBuilder, ShellKind, SpawnInTerminal};
 use terminal::{
-    Terminal, TerminalBuilder, TerminalMode, insert_zed_terminal_env,
+    OutputFilter, Terminal, TerminalBuilder, TerminalMode, insert_zed_terminal_env,
     terminal_settings::TerminalSettings,
 };
 use util::{
@@ -67,6 +67,17 @@ impl Project {
         spawn_task: SpawnInTerminal,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
+        self.create_filtered_terminal_task(spawn_task, None, cx)
+    }
+
+    /// Feather: the same for a task whose output is read on the way to the terminal, as that of
+    /// tests is.
+    pub fn create_filtered_terminal_task(
+        &mut self,
+        spawn_task: SpawnInTerminal,
+        output_filter: Option<OutputFilter>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
         let is_via_remote = self.remote_client.is_some();
 
         let path: Option<Arc<Path>> = if let Some(cwd) = &spawn_task.cwd {
@@ -93,7 +104,10 @@ impl Project {
         let settings = TerminalSettings::get(settings_location, cx).clone();
         let detect_venv = settings.detect_venv.as_option().is_some();
 
-        let terminal_mode = TerminalMode::task(spawn_task.clone());
+        let terminal_mode = match output_filter {
+            Some(output_filter) => TerminalMode::filtered_task(spawn_task.clone(), output_filter),
+            None => TerminalMode::task(spawn_task.clone()),
+        };
 
         let local_path = if is_via_remote { None } else { path.clone() };
         let remote_client = self.remote_client.clone();

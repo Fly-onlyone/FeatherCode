@@ -1,0 +1,761 @@
+//! Which commands run tests, what makes a framework say more about them, and the command that runs
+//! only some of them again. Nothing here starts a program.
+
+use feather_run::cargo_filter_position;
+use task::ShellKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framework {
+    CargoTest,
+    Nextest,
+    Pytest,
+    Unittest,
+    NodeTest,
+    Jest,
+    Vitest,
+    GoTest,
+}
+
+/// A part of a command line: as the shell gets it, and without its quotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Token {
+    raw: String,
+    value: String,
+}
+
+impl Token {
+    fn plain(text: &str) -> Self {
+        Self {
+            raw: text.to_string(),
+            value: text.to_string(),
+        }
+    }
+
+    fn quoted(text: &str, shell: ShellKind) -> Option<Self> {
+        Some(Self {
+            raw: shell.try_quote(text)?.into_owned(),
+            value: text.to_string(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestCommand {
+    pub framework: Framework,
+    tokens: Vec<Token>,
+    /// The first token after the words that name the framework, such as `cargo test`.
+    arguments: usize,
+}
+
+/// `None` for a command that does not run tests, or not in a form whose output Feather can read.
+/// Such a command keeps its plain console.
+pub fn detect(line: &str) -> Option<TestCommand> {
+    let tokens = tokenize(line)?;
+    let values = tokens
+        .iter()
+        .map(|token| token.value.as_str())
+        .collect::<Vec<_>>();
+    // PowerShell writes `& 'C:\…\python.exe'`.
+    let start = usize::from(values.first() == Some(&"&"));
+    let program = program_name(values.get(start)?);
+    let rest = values.get(start + 1..)?;
+    let (framework, length) = match program.as_str() {
+        "cargo" => cargo_framework(rest)?,
+        "pytest" | "py.test" => (Framework::Pytest, 0),
+        "go" if rest.first() == Some(&"test") => (Framework::GoTest, 1),
+        "node" => {
+            let position = rest.iter().position(|value| *value == "--test")?;
+            // Before a file it is an option of Node.js, and behind one it belongs to the program.
+            if rest
+                .get(..position)?
+                .iter()
+                .any(|value| !value.starts_with('-'))
+            {
+                return None;
+            }
+            (Framework::NodeTest, position + 1)
+        }
+        name if is_python(name) => {
+            let position = rest.iter().position(|value| *value == "-m")?;
+            if rest
+                .get(..position)?
+                .iter()
+                .any(|value| !value.starts_with('-'))
+            {
+                return None;
+            }
+            match *rest.get(position + 1)? {
+                "pytest" => (Framework::Pytest, position + 2),
+                "unittest" => (Framework::Unittest, position + 2),
+                _ => return None,
+            }
+        }
+        _ => javascript_framework(&program, rest)?,
+    };
+    let command = TestCommand {
+        framework,
+        arguments: start + 1 + length,
+        tokens,
+    };
+    command.is_readable().then_some(command)
+}
+
+fn is_python(name: &str) -> bool {
+    name == "py"
+        || name.strip_prefix("python").is_some_and(|version| {
+            version
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '.')
+        })
+}
+
+fn cargo_framework(values: &[&str]) -> Option<(Framework, usize)> {
+    let position = values
+        .iter()
+        .position(|value| !value.starts_with(['-', '+']))?;
+    match *values.get(position)? {
+        "test" | "t" => Some((Framework::CargoTest, position + 1)),
+        "nextest" if matches!(values.get(position + 1), Some(&("run" | "r"))) => {
+            Some((Framework::Nextest, position + 2))
+        }
+        _ => None,
+    }
+}
+
+/// Jest and Vitest by their own names or behind a package manager.
+fn javascript_framework(program: &str, values: &[&str]) -> Option<(Framework, usize)> {
+    let framework = |name: &str| match program_name(name).as_str() {
+        "jest" => Some(Framework::Jest),
+        "vitest" => Some(Framework::Vitest),
+        _ => None,
+    };
+    if let Some(framework) = framework(program) {
+        return Some((framework, 0));
+    }
+    if !matches!(program, "npm" | "npx" | "pnpm" | "pnpx" | "yarn" | "bunx") {
+        return None;
+    }
+    let position = values.iter().position(|value| framework(value).is_some())?;
+    let before = values.get(..position)?;
+    let is_launcher = before
+        .iter()
+        .all(|value| matches!(*value, "exec" | "dlx" | "x" | "run" | "--" | "--yes" | "-y"));
+    // npm takes the options behind a program for its own unless there is a `--` before it.
+    if !is_launcher || (program == "npm" && before.last() != Some(&"--")) {
+        return None;
+    }
+    Some((framework(values.get(position)?)?, position + 1))
+}
+
+fn program_name(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.to_ascii_lowercase();
+    for extension in [".exe", ".cmd", ".bat", ".ps1"] {
+        if let Some(stem) = name.strip_suffix(extension) {
+            return stem.to_string();
+        }
+    }
+    name
+}
+
+/// Splits at white space outside quotes. `None` for a text that is more than one plain command.
+fn tokenize(line: &str) -> Option<Vec<Token>> {
+    let mut tokens = Vec::new();
+    let mut raw = String::new();
+    let mut value = String::new();
+    let mut quote: Option<char> = None;
+    let mut characters = line.trim().chars().peekable();
+    while let Some(character) = characters.next() {
+        match quote {
+            Some(mark) => {
+                raw.push(character);
+                if character == mark {
+                    // Two marks stand for one inside of quotes, as in PowerShell and SQL.
+                    if characters.peek() == Some(&mark) && mark == '\'' {
+                        raw.push(mark);
+                        value.push(mark);
+                        characters.next();
+                    } else {
+                        quote = None;
+                    }
+                } else if matches!(character, '\\' | '`')
+                    && mark == '"'
+                    && characters.peek() == Some(&'"')
+                {
+                    raw.push('"');
+                    value.push('"');
+                    characters.next();
+                } else {
+                    value.push(character);
+                }
+            }
+            None if character == '\\' && matches!(characters.peek(), Some('\'' | '"')) => {
+                raw.push(character);
+                if let Some(mark) = characters.next() {
+                    raw.push(mark);
+                    value.push(mark);
+                }
+            }
+            None if character == '\'' || character == '"' => {
+                raw.push(character);
+                quote = Some(character);
+            }
+            None if character == '\n' => return None,
+            None if character.is_whitespace() => {
+                if !raw.is_empty() {
+                    tokens.push(Token {
+                        raw: std::mem::take(&mut raw),
+                        value: std::mem::take(&mut value),
+                    });
+                }
+            }
+            None if matches!(character, ';' | '|' | '<' | '>') => return None,
+            None if character == '&' && !(tokens.is_empty() && raw.is_empty()) => return None,
+            None => {
+                raw.push(character);
+                value.push(character);
+            }
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !raw.is_empty() {
+        tokens.push(Token { raw, value });
+    }
+    Some(tokens)
+}
+
+/// Whether the text is one program with its arguments, and no script.
+pub fn is_plain_command(line: &str) -> bool {
+    tokenize(line).is_some_and(|tokens| {
+        tokens
+            .first()
+            .is_some_and(|token| !token.value.starts_with(['$', '(', '{', '@']))
+    })
+}
+
+/// Whether an argument is an option, also in the form with a value behind `=`.
+fn is_option(value: &str, names: &[&str]) -> bool {
+    let name = value.split('=').next().unwrap_or(value);
+    names.contains(&name)
+}
+
+/// The text as a regular expression that matches it. JavaScript and Go take the same.
+fn escape_pattern(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        // Package managers go through `cmd.exe` on Windows, where these mean something in quotes.
+        if matches!(character, '"' | '%' | '`') {
+            escaped.push('.');
+            continue;
+        }
+        if r"\.+*?()|[]{}^$/".contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// Removes the names of tests and leaves the options.
+fn remove_filters(tokens: &mut Vec<Token>, are_for_program: bool) {
+    loop {
+        let values = tokens
+            .iter()
+            .map(|token| token.value.clone())
+            .collect::<Vec<_>>();
+        let Some(position) = cargo_filter_position(&values, are_for_program) else {
+            return;
+        };
+        tokens.remove(position);
+    }
+}
+
+impl TestCommand {
+    fn values(&self) -> impl Iterator<Item = &str> {
+        self.tokens
+            .iter()
+            .skip(self.arguments)
+            .map(|token| token.value.as_str())
+    }
+
+    fn has(&self, names: &[&str]) -> bool {
+        self.values().any(|value| is_option(value, names))
+    }
+
+    /// An option that lists, watches or writes in a form of its own leaves nothing to read.
+    fn is_readable(&self) -> bool {
+        !match self.framework {
+            Framework::CargoTest => self.has(&[
+                "--no-run",
+                "--list",
+                "--help",
+                "-h",
+                "--quiet",
+                "-q",
+                "--format",
+                "--logfile",
+                "--bench",
+                "--benches",
+            ]),
+            Framework::Nextest => self.has(&["--no-run", "--help", "-h", "--message-format"]),
+            Framework::Pytest => self.has(&[
+                "--collect-only",
+                "--co",
+                "--help",
+                "-h",
+                "--version",
+                "--fixtures",
+                "--markers",
+                "--pdb",
+                "--trace",
+            ]),
+            Framework::Unittest => self.has(&["--help", "-h", "-q", "--quiet"]),
+            Framework::NodeTest => self.has(&["--watch", "--test-reporter"]),
+            Framework::Jest => self.has(&[
+                "--watch",
+                "--watchAll",
+                "--json",
+                "--listTests",
+                "--reporters",
+                "--silent",
+                "--showConfig",
+                "--help",
+            ]),
+            Framework::Vitest => {
+                self.has(&["--watch", "-w", "--ui", "--reporter", "--help", "-h"])
+                    || self.values().next().is_some_and(|value| {
+                        matches!(value, "watch" | "dev" | "bench" | "list" | "init")
+                    })
+            }
+            Framework::GoTest => self.has(&[
+                "-c", "-n", "-list", "--list", "-bench", "--bench", "-fuzz", "--fuzz", "-exec",
+            ]),
+        }
+    }
+
+    fn insert(&mut self, position: usize, arguments: &[&str]) {
+        let position = position.min(self.tokens.len());
+        self.tokens.splice(
+            position..position,
+            arguments.iter().map(|argument| Token::plain(argument)),
+        );
+    }
+
+    /// Removes an option with its value.
+    fn remove_option(&mut self, names: &[&str]) {
+        let mut index = self.arguments;
+        while let Some(token) = self.tokens.get(index) {
+            if is_option(&token.value, names) {
+                let has_value = !token.value.contains('=');
+                self.tokens.remove(index);
+                if has_value && index < self.tokens.len() {
+                    self.tokens.remove(index);
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// The command that names each test. It changes nothing in the project, and the options stand in
+    /// the documentation of the frameworks.
+    pub fn reporting_line(&self, shell: ShellKind) -> String {
+        let mut command = self.clone();
+        let start = command.arguments;
+        if matches!(shell, ShellKind::PowerShell | ShellKind::Pwsh) {
+            // The script that starts npm would lose a bare one, and npm take the options for its own.
+            for token in command.tokens.iter_mut().take(start) {
+                if token.value == "--" {
+                    token.raw = "'--'".to_string();
+                }
+            }
+        }
+        match self.framework {
+            Framework::CargoTest => {
+                // Shows the output of each test under its name, where `--nocapture` mixes them.
+                for token in command.tokens.iter_mut().skip(start) {
+                    if matches!(token.value.as_str(), "--nocapture" | "--no-capture") {
+                        *token = Token::plain("--show-output");
+                    }
+                }
+            }
+            Framework::Nextest => {}
+            Framework::Pytest => command.insert(start, &["-vv", "--durations=0"]),
+            Framework::Unittest => {
+                let is_discovery = command.values().next() == Some("discover");
+                if !command.has(&["-v", "--verbose"]) {
+                    command.insert(start + usize::from(is_discovery), &["-v"]);
+                }
+            }
+            Framework::NodeTest => command.insert(start, &["--test-reporter=tap"]),
+            Framework::Jest => {
+                if !command.has(&["--verbose"]) {
+                    command.insert(start, &["--verbose"]);
+                }
+            }
+            Framework::Vitest => {
+                let has_subcommand = command
+                    .values()
+                    .next()
+                    .is_some_and(|value| matches!(value, "run" | "related"));
+                if has_subcommand {
+                    command.insert(start + 1, &["--reporter=verbose"]);
+                } else {
+                    // Without a subcommand it can go on to watch the files.
+                    command.insert(start, &["run", "--reporter=verbose"]);
+                }
+            }
+            Framework::GoTest => {
+                if !command.has(&["-json", "--json"]) {
+                    command.insert(start, &["-json"]);
+                }
+            }
+        }
+        command.line()
+    }
+
+    /// Variables for the test program, for each that the user has not set.
+    pub fn environment(&self) -> &'static [(&'static str, &'static str)] {
+        match self.framework {
+            Framework::CargoTest | Framework::Nextest => &[("CARGO_TERM_COLOR", "always")],
+            // Without them Python writes into a pipe in blocks, and in the code page of Windows.
+            Framework::Pytest | Framework::Unittest => {
+                &[("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8")]
+            }
+            Framework::NodeTest | Framework::Jest | Framework::Vitest | Framework::GoTest => &[],
+        }
+    }
+
+    /// The command that runs only these tests, given by their places in the tree. `None` when there
+    /// is none, or when a name holds what the shell cannot take.
+    pub fn for_tests(&self, tests: &[Vec<String>], shell: ShellKind) -> Option<Self> {
+        let names = tests
+            .iter()
+            .filter_map(|path| self.framework.test_name(path))
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            return None;
+        }
+        let mut command = self.clone();
+        let start = command.arguments;
+        let mut added = Vec::new();
+        match self.framework {
+            Framework::CargoTest => {
+                let mut program_arguments = command.remove_cargo_filters();
+                command.tokens.push(Token::plain("--"));
+                if !program_arguments
+                    .iter()
+                    .any(|token| token.value == "--exact")
+                {
+                    program_arguments.push(Token::plain("--exact"));
+                }
+                command.tokens.extend(program_arguments);
+                for name in &names {
+                    command.tokens.push(Token::quoted(name, shell)?);
+                }
+                return Some(command);
+            }
+            Framework::Nextest => {
+                command.remove_option(&["-E", "--filterset", "--filter-expr"]);
+                let program_arguments = command.remove_cargo_filters();
+                if !program_arguments.is_empty() {
+                    command.tokens.push(Token::plain("--"));
+                    command.tokens.extend(program_arguments);
+                }
+                let filter = names
+                    .iter()
+                    .map(|name| format!("test(={name})"))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                added.extend([Token::plain("-E"), Token::quoted(&filter, shell)?]);
+            }
+            // pytest remembers them itself. Names of tests are relative to a folder it chooses.
+            Framework::Pytest => {
+                if !command.has(&["--lf", "--last-failed"]) {
+                    added.push(Token::plain("--lf"));
+                }
+            }
+            Framework::Unittest => {
+                command.remove_option(&["-k"]);
+                for name in &names {
+                    added.extend([Token::plain("-k"), Token::quoted(name, shell)?]);
+                }
+                let is_discovery = command.values().next() == Some("discover");
+                let position = start + usize::from(is_discovery);
+                command.tokens.splice(position..position, added);
+                return Some(command);
+            }
+            Framework::NodeTest => {
+                command.remove_option(&["--test-name-pattern"]);
+                for name in &names {
+                    // Older versions compare only the last name, newer ones that of the parents too.
+                    let pattern = format!("--test-name-pattern=(^| ){}$", escape_pattern(name));
+                    added.push(Token::quoted(&pattern, shell)?);
+                }
+            }
+            Framework::Jest | Framework::Vitest => {
+                command.remove_option(&["-t", "--testNamePattern"]);
+                let position =
+                    start + usize::from(matches!(command.values().next(), Some("run" | "related")));
+                // The space makes the shell put it in quotes, without which `cmd.exe` would take the
+                // bar for one of its own. No name starts with a space.
+                let pattern = format!("--testNamePattern=^(?! )({})$", alternatives(&names));
+                added.push(Token::quoted(&pattern, shell)?);
+                command.tokens.splice(position..position, added);
+                return Some(command);
+            }
+            Framework::GoTest => {
+                command.remove_option(&["-run", "--run"]);
+                added.extend([
+                    Token::plain("-run"),
+                    Token::quoted(&format!("^({})$", alternatives(&names)), shell)?,
+                ]);
+            }
+        }
+        command.tokens.splice(start..start, added);
+        Some(command)
+    }
+
+    /// Leaves the options of Cargo and gives those of the test program behind `--`.
+    fn remove_cargo_filters(&mut self) -> Vec<Token> {
+        let start = self.arguments.min(self.tokens.len());
+        let mut arguments = self.tokens.split_off(start);
+        let mut program_arguments = Vec::new();
+        if let Some(position) = arguments.iter().position(|token| token.value == "--") {
+            program_arguments.extend(arguments.drain(position..).skip(1));
+        }
+        remove_filters(&mut arguments, false);
+        remove_filters(&mut program_arguments, true);
+        self.tokens.extend(arguments);
+        program_arguments
+    }
+
+    pub fn line(&self) -> String {
+        self.tokens
+            .iter()
+            .map(|token| token.raw.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+fn alternatives(names: &[String]) -> String {
+    let mut patterns = Vec::new();
+    for name in names {
+        let pattern = escape_pattern(name);
+        if !patterns.contains(&pattern) {
+            patterns.push(pattern);
+        }
+    }
+    patterns.join("|")
+}
+
+impl Framework {
+    /// The name by which the framework knows the test at a place in the tree. The first part of the
+    /// place is the program, the package or the file.
+    fn test_name(self, path: &[String]) -> Option<String> {
+        let names = path.get(1..).filter(|names| !names.is_empty())?;
+        Some(match self {
+            Self::CargoTest | Self::Nextest => names.join("::"),
+            // Behind the method can be the parameters of a subtest.
+            Self::Unittest => path.get(..3)?.join("."),
+            // Go starts a subtest through its test.
+            Self::GoTest => names.first()?.clone(),
+            Self::Pytest => names.last()?.clone(),
+            Self::NodeTest => names.last()?.clone(),
+            Self::Jest | Self::Vitest => names.join(" "),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn framework(line: &str) -> Option<Framework> {
+        detect(line).map(|command| command.framework)
+    }
+
+    fn reporting(line: &str) -> String {
+        detect(line)
+            .expect("it runs tests")
+            .reporting_line(ShellKind::Posix)
+    }
+
+    fn rerun(line: &str, tests: &[&[&str]]) -> String {
+        let tests = tests
+            .iter()
+            .map(|path| path.iter().map(|name| name.to_string()).collect())
+            .collect::<Vec<Vec<String>>>();
+        detect(line)
+            .expect("it runs tests")
+            .for_tests(&tests, ShellKind::Pwsh)
+            .expect("there is something to run")
+            .line()
+    }
+
+    #[test]
+    fn finds_the_framework_of_a_command() {
+        for (line, expected) in [
+            ("cargo test", Framework::CargoTest),
+            ("cargo +nightly --locked t -p demo", Framework::CargoTest),
+            ("cargo nextest run", Framework::Nextest),
+            ("pytest tests", Framework::Pytest),
+            (
+                r"& 'C:\Program Files\Python\python.exe' -m pytest",
+                Framework::Pytest,
+            ),
+            ("python3.12 -m unittest", Framework::Unittest),
+            ("node --test", Framework::NodeTest),
+            ("npx jest", Framework::Jest),
+            ("npm exec -- jest --runInBand a.test.js", Framework::Jest),
+            ("npm.cmd exec -- vitest run", Framework::Vitest),
+            ("pnpm vitest", Framework::Vitest),
+            ("go test ./...", Framework::GoTest),
+        ] {
+            assert_eq!(framework(line), Some(expected), "{line}");
+        }
+    }
+
+    #[test]
+    fn other_commands_keep_their_plain_console() {
+        for line in [
+            "",
+            "cargo run",
+            "cargo test --no-run",
+            "cargo test -- --list",
+            "cargo build && cargo test",
+            "cargo test; exit",
+            "cargo test > log.txt",
+            "python -m http.server",
+            "python tests.py -m pytest",
+            "node server.js --test",
+            "node --test --test-reporter=dot",
+            "npm test",
+            // npm would keep the options for itself.
+            "npm exec jest",
+            "vitest watch",
+            "jest --watch",
+            "go run .",
+            "go test -bench .",
+            "go build",
+            "echo 'cargo test",
+        ] {
+            assert_eq!(framework(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn asks_for_the_name_of_each_test() {
+        assert_eq!(
+            reporting("cargo test -p demo -- --nocapture --include-ignored works"),
+            "cargo test -p demo -- --show-output --include-ignored works"
+        );
+        assert_eq!(reporting("cargo test"), "cargo test");
+        assert_eq!(
+            reporting("python -m pytest 'a b.py'"),
+            "python -m pytest -vv --durations=0 'a b.py'"
+        );
+        assert_eq!(
+            reporting("python -m unittest discover -s tests"),
+            "python -m unittest discover -v -s tests"
+        );
+        assert_eq!(
+            reporting("node --test a.test.js"),
+            "node --test --test-reporter=tap a.test.js"
+        );
+        assert_eq!(
+            reporting("npm exec -- jest --runInBand a.test.js"),
+            "npm exec -- jest --verbose --runInBand a.test.js"
+        );
+        assert_eq!(
+            reporting("npx vitest run a.test.ts"),
+            "npx vitest run --reporter=verbose a.test.ts"
+        );
+        assert_eq!(
+            reporting("vitest a.test.ts"),
+            "vitest run --reporter=verbose a.test.ts"
+        );
+        assert_eq!(
+            reporting(r"go test -run \^TestA\$"),
+            r"go test -json -run \^TestA\$"
+        );
+        assert_eq!(reporting("go test -json"), "go test -json");
+        assert_eq!(
+            detect("npm exec -- jest a.test.js")
+                .expect("it runs tests")
+                .reporting_line(ShellKind::Pwsh),
+            "npm exec '--' jest --verbose a.test.js"
+        );
+    }
+
+    #[test]
+    fn runs_only_the_failed_tests_again() {
+        assert_eq!(
+            rerun(
+                "cargo test -p demo works -- --test-threads 1 other",
+                &[
+                    &["demo (src/lib.rs)", "tests", "one"],
+                    &["demo (src/lib.rs)", "two"]
+                ]
+            ),
+            "cargo test -p demo -- --test-threads 1 --exact tests::one two"
+        );
+        assert_eq!(
+            rerun(
+                "cargo test --doc",
+                &[&["Doc-tests demo", "src/lib.rs - add (line 3)"]]
+            ),
+            "cargo test --doc -- --exact 'src/lib.rs - add (line 3)'"
+        );
+        assert_eq!(
+            rerun("cargo nextest run works", &[&["demo", "a", "b"]]),
+            "cargo nextest run -E 'test(=a::b)'"
+        );
+        assert_eq!(
+            rerun("pytest tests", &[&["tests/a.py", "test_x"]]),
+            "pytest --lf tests"
+        );
+        assert_eq!(
+            rerun(
+                "python -m unittest discover -s tests",
+                &[&["test_a", "TestA", "test_x"]]
+            ),
+            "python -m unittest discover -k test_a.TestA.test_x -s tests"
+        );
+        assert_eq!(
+            rerun(
+                "npx jest -t old a.test.js",
+                &[&["a.test.js", "sum", "adds 1.5"], &["a.test.js", "fails"]]
+            ),
+            r"npx jest '--testNamePattern=^(?! )(sum adds 1\.5|fails)$' a.test.js"
+        );
+        assert_eq!(
+            rerun(
+                "go test -run=TestOld ./...",
+                &[&["demo", "TestA", "sub"], &["demo", "TestA"]]
+            ),
+            "go test -run '^(TestA)$' ./..."
+        );
+    }
+
+    #[test]
+    fn nothing_failed_gives_nothing_to_run() {
+        let command = detect("cargo test").expect("it runs tests");
+        assert_eq!(command.for_tests(&[], ShellKind::Pwsh), None);
+        // A program that did not even start its tests has no name to run.
+        assert_eq!(
+            command.for_tests(&[vec!["demo (src/lib.rs)".to_string()]], ShellKind::Pwsh),
+            None
+        );
+    }
+
+    #[test]
+    fn keeps_what_a_shell_reads_in_quotes() {
+        let line = r#"npm exec -- jest --testNamePattern "\"adds 1\"" "C:/a b/a.test.js""#;
+        let command = detect(line).expect("it runs tests");
+        assert_eq!(command.line(), line);
+    }
+}

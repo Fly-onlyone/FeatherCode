@@ -468,7 +468,8 @@ impl Editor {
         );
     }
 
-    fn debug_scenarios(
+    // Feather: also for the menu of the run icon.
+    pub(crate) fn debug_scenarios(
         &mut self,
         resolved_tasks: &Option<ResolvedTasks>,
         buffer: &Entity<Buffer>,

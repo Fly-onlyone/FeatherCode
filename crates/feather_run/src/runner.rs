@@ -9,7 +9,9 @@ use fs::Fs;
 use futures::channel::oneshot;
 #[cfg(windows)]
 use gpui::AppContext as _;
-use gpui::{AsyncWindowContext, Context, Entity, TaskExt as _, WeakEntity, Window};
+use gpui::{
+    App, AsyncWindowContext, Context, Entity, Task as GpuiTask, TaskExt as _, WeakEntity, Window,
+};
 use language::LanguageName;
 use project::{
     Project, ProjectPath, TaskSourceKind, WorktreeId,
@@ -37,11 +39,37 @@ pub enum Mode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Step {
+pub(crate) enum Step {
+    Configuration(ConfigurationStep),
+    /// A task of the project or of the user, which has to run before.
+    Task {
+        worktree_id: WorktreeId,
+        label: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigurationStep {
     pub id: ConfigurationId,
     pub label: String,
     pub configuration: RunConfiguration,
     pub mode: Mode,
+}
+
+impl Step {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Configuration(step) => &step.label,
+            Self::Task { label, .. } => label,
+        }
+    }
+
+    fn id(&self) -> Option<&ConfigurationId> {
+        match self {
+            Self::Configuration(step) => Some(&step.id),
+            Self::Task { .. } => None,
+        }
+    }
 }
 
 /// What starts when a configuration starts.
@@ -74,7 +102,7 @@ pub(crate) fn plan(store: &RunStore, id: &ConfigurationId, mode: Mode) -> Result
     for sequence in planner.sequences(entry, mode)? {
         let is_known = sequences
             .iter()
-            .any(|other| other.last().map(|step| &step.id) == sequence.last().map(|step| &step.id));
+            .any(|other| other.last().map(Step::id) == sequence.last().map(Step::id));
         if !is_known {
             sequences.push(sequence);
         }
@@ -173,6 +201,10 @@ impl Planner<'_> {
                     let steps = self.sequences(before, Mode::Run)?;
                     sequence.extend(steps.into_iter().flatten());
                 }
+                BeforeLaunchStep::Task(label) => sequence.push(Step::Task {
+                    worktree_id: entry.id.worktree_id,
+                    label: label.clone(),
+                }),
                 BeforeLaunchStep::DoneByTool => {}
                 BeforeLaunchStep::Unknown(name) => self.notices.push(format!(
                     "“{label}” was started without its step “{name}” before the launch, which \
@@ -185,12 +217,12 @@ impl Planner<'_> {
                 "The debugger gives “{label}” the environment variables of the system as well."
             ));
         }
-        sequence.push(Step {
+        sequence.push(Step::Configuration(ConfigurationStep {
             id: entry.id.clone(),
             label,
             configuration: entry.configuration.clone(),
             mode,
-        });
+        }));
         Ok(sequence)
     }
 }
@@ -271,29 +303,95 @@ async fn run_sequence(
 ) -> Result<()> {
     let last_label = steps
         .last()
-        .map(|step| step.label.clone())
+        .map(|step| step.label().to_string())
         .unwrap_or_default();
     let count = steps.len();
     for (index, step) in steps.into_iter().enumerate() {
         let is_last = index + 1 == count;
-        let succeeded = start(workspace, &step, is_last, cx)
-            .await
-            .map_err(|error| anyhow!("“{}” did not start. {error:#}", step.label))?;
+        let succeeded = match &step {
+            Step::Configuration(step) => start(workspace, step, is_last, cx).await,
+            Step::Task { worktree_id, label } => run_task(workspace, *worktree_id, label, cx).await,
+        }
+        .map_err(|error| anyhow!("“{}” did not start. {error:#}", step.label()))?;
         if !succeeded && !is_last {
             bail!(
                 "“{}” did not succeed, so “{last_label}” was not started.",
-                step.label
+                step.label()
             );
         }
     }
     Ok(())
 }
 
+/// Runs a task by its label and waits for its end.
+async fn run_task(
+    workspace: &WeakEntity<Workspace>,
+    worktree_id: WorktreeId,
+    label: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool> {
+    let contexts = workspace
+        .update_in(cx, |workspace, window, cx| {
+            tasks_ui::task_contexts(workspace, window, cx)
+        })?
+        .await;
+    let tasks = workspace
+        .update(cx, |workspace, cx| {
+            named_tasks(workspace.project(), worktree_id, cx)
+        })?
+        .await;
+    let (source, template) = tasks
+        .into_iter()
+        .find(|(_, template)| template.label == label)
+        .context("There is no task with this label.")?;
+    let default_context = TaskContext::default();
+    let context = contexts
+        .context_for_task(&source, &template)
+        .unwrap_or(&default_context);
+    let task = template
+        .resolve_task(&source.to_id_base(), context)
+        .context("Its variables have no values here.")?;
+    let (sender, receiver) = oneshot::channel();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.schedule_resolved_task_with_completion(
+            source,
+            task,
+            false,
+            move |result, _| {
+                sender.send(result).ok();
+            },
+            window,
+            cx,
+        );
+    })?;
+    Ok(receiver.await == Ok(ScheduledTaskResult::Success))
+}
+
+/// The tasks of the project and of the user, without those that a language brings.
+pub(crate) fn named_tasks(
+    project: &Entity<Project>,
+    worktree_id: WorktreeId,
+    cx: &App,
+) -> GpuiTask<Vec<(TaskSourceKind, TaskTemplate)>> {
+    let Some(inventory) = project
+        .read(cx)
+        .task_store()
+        .read(cx)
+        .task_inventory()
+        .cloned()
+    else {
+        return GpuiTask::ready(Vec::new());
+    };
+    inventory
+        .read(cx)
+        .list_tasks(None, None, Some(worktree_id), cx)
+}
+
 /// Starts one configuration, and waits for its end unless it is the last one. Returns whether the
 /// next one may start.
 async fn start(
     workspace: &WeakEntity<Workspace>,
-    step: &Step,
+    step: &ConfigurationStep,
     is_last: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<bool> {
@@ -395,7 +493,7 @@ async fn launch_context(
     workspace: &WeakEntity<Workspace>,
     project: &Entity<Project>,
     fs: &dyn Fs,
-    step: &Step,
+    step: &ConfigurationStep,
     cx: &mut AsyncWindowContext,
 ) -> Result<LaunchContext> {
     let configuration = &step.configuration;
@@ -516,6 +614,16 @@ pub(crate) fn remember_task(
     task: &task::ResolvedTask,
     cx: &mut Context<RunStore>,
 ) {
+    if let Some((worktree_id, configuration)) = configuration_of_runnable(store, task) {
+        store.add_temporary(worktree_id, configuration, cx);
+    }
+}
+
+/// The configuration that a task of the gutter becomes, and the folder that it belongs to.
+pub(crate) fn configuration_of_runnable(
+    store: &RunStore,
+    task: &task::ResolvedTask,
+) -> Option<(WorktreeId, RunConfiguration)> {
     let directory = task.resolved.cwd.as_deref();
     let worktree_ids = store.worktree_ids();
     let root = worktree_ids
@@ -527,12 +635,16 @@ pub(crate) fn remember_task(
             let id = *worktree_ids.first()?;
             Some((id, store.root_path(id)?))
         });
-    let Some((worktree_id, root)) = root else {
-        return;
-    };
-    if let Some(configuration) =
-        launch::configuration_of_task(task, &root.to_string_lossy(), &home_dir().to_string_lossy())
-    {
-        store.add_temporary(worktree_id, configuration, cx);
-    }
+    let (worktree_id, root) = root?;
+    let configuration = launch::configuration_of_task(
+        task,
+        &root.to_string_lossy(),
+        &home_dir().to_string_lossy(),
+    )?;
+    Some((worktree_id, configuration))
+}
+
+/// Whether a run was started from a run configuration.
+pub fn is_configuration_task(id: &task::TaskId) -> bool {
+    id.0.starts_with(TASK_SOURCE)
 }

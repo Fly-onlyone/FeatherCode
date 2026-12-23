@@ -17,6 +17,7 @@
   * [Local History](editing/local-history.md)
 * [Run and debug](run-and-debug/README.md)
   * [Run configurations](run-and-debug/run-configurations.md)
+  * [Tests](run-and-debug/tests.md)
   * [Debugger](run-and-debug/debugger.md)
   * [Terminal](run-and-debug/terminal.md)
 * [Git](git/README.md)

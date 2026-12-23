@@ -2,6 +2,7 @@
 //! for them.
 
 mod configuration_list;
+mod context;
 mod dialog;
 mod launch;
 mod persistence;
@@ -14,12 +15,15 @@ use gpui::{Action as _, App, Context, Entity, Window, actions};
 use util::ResultExt as _;
 use workspace::Workspace;
 
-pub use configuration_list::ConfigurationList;
+pub use configuration_list::{ConfigurationList, kind_icon_name};
+pub use context::{current_file, file_entries, save_temporary};
 pub use dialog::RunConfigurationsDialog;
-pub use runner::{Mode, run};
+pub use launch::cargo_filter_position;
+pub use runner::{Mode, is_configuration_task, run};
 pub use store::{Change, ConfigurationId, Entry, Place, RunStore, Storage};
 
 use configuration_list::ListMode;
+use editor::RunnableAction;
 
 actions!(
     feather_run,
@@ -32,11 +36,18 @@ actions!(
         ToggleConfigurationList,
         /// Opens the dialog with all run configurations.
         EditConfigurations,
+        /// Runs what is at the caret, or the current file.
+        RunContext,
+        /// Debugs what is at the caret, or the current file.
+        DebugContext,
+        /// Opens the settings with which what is at the caret, or the current file, would run.
+        ModifyContext,
     ]
 );
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+    context::init(cx);
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let project = workspace.project().clone();
         let store = RunStore::of_project(&project, cx);
         workspace.register_action({
@@ -63,12 +74,34 @@ pub fn init(cx: &mut App) {
                 RunConfigurationsDialog::toggle(workspace, &store, window, cx)
             }
         });
+        workspace.register_action(|workspace, _: &RunContext, window, cx| {
+            context::use_context(workspace, RunnableAction::Run, window, cx)
+        });
+        workspace.register_action(|workspace, _: &DebugContext, window, cx| {
+            context::use_context(workspace, RunnableAction::Debug, window, cx)
+        });
+        workspace.register_action(|workspace, _: &ModifyContext, window, cx| {
+            context::use_context(workspace, RunnableAction::Modify, window, cx)
+        });
         cx.subscribe_self(move |_, event: &workspace::Event, cx| {
             if let workspace::Event::RunnableStarted(task) = event {
                 store.update(cx, |store, cx| runner::remember_task(store, task, cx));
             }
         })
         .detach();
+        if let Some(window) = window {
+            let this = cx.entity();
+            cx.subscribe_in(
+                &this,
+                window,
+                |workspace, _, event: &workspace::Event, window, cx| {
+                    if let workspace::Event::ModifyRunnable(task) = event {
+                        context::modify_task(workspace, task, window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
     })
     .detach();
 }
@@ -100,6 +133,15 @@ fn run_selected(
     }
     match store.read(cx).selected().map(|entry| entry.id.clone()) {
         Some(id) => run(workspace, store, &id, mode, window, cx),
+        None if store.read(cx).uses_current_file() => {
+            // The file is remembered as a configuration, which must not become the chosen one.
+            store.update(cx, |store, cx| store.select_current_file(cx));
+            let action = match mode {
+                Mode::Run => RunnableAction::Run,
+                Mode::Debug => RunnableAction::Debug,
+            };
+            context::use_current_file(workspace, action, false, window, cx);
+        }
         None => toggle_list(workspace, store, window, cx),
     }
 }

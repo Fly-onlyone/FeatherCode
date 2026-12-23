@@ -10,8 +10,9 @@ use feather_idea::{
     document::element_children,
     run_configuration::{
         ConfigurationReference, RunConfiguration, RunConfigurationKind, add_configuration,
-        copy_configuration, find_configuration, new_configuration_file, remove_configuration,
-        rename_references, run_configurations, run_manager_state, update_configuration,
+        configuration_templates, copy_configuration, copy_configuration_as, find_configuration,
+        new_configuration_file, remove_configuration, rename_references, run_configurations,
+        run_manager_state, update_configuration, update_template,
     },
 };
 use fs::{Fs, RemoveOptions};
@@ -29,6 +30,8 @@ const RUN_FOLDER: &str = ".run";
 const RUN_FILE_ENDING: &str = ".run.xml";
 const MAX_RUN_FOLDER_DEPTH: usize = 8;
 const MAX_TEMPORARY_CONFIGURATIONS: usize = 5;
+/// What the database holds instead of a place when the user chose “Current File”.
+const CURRENT_FILE: &str = "current file";
 
 /// Where a configuration is stored.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -133,6 +136,20 @@ pub enum Change {
     Remove {
         id: ConfigurationId,
     },
+    /// A copy with everything in it, also what Feather does not know.
+    Copy {
+        source: ConfigurationId,
+        /// The source as it was when the user copied it.
+        base: RunConfiguration,
+        edited: RunConfiguration,
+        storage: Storage,
+    },
+    /// The values that new configurations of a type start with, in `.idea/workspace.xml`.
+    Template {
+        worktree_id: WorktreeId,
+        base: RunConfiguration,
+        edited: RunConfiguration,
+    },
 }
 
 type Files = BTreeMap<Place, Vec<RunConfiguration>>;
@@ -155,6 +172,7 @@ struct Root {
     selection: Option<Selection>,
     /// What `RunManager` has selected.
     selected_in_workspace: Option<String>,
+    templates: Vec<RunConfiguration>,
     is_loaded: bool,
     /// The number of the newest load. An older one that ends later has old content.
     generation: usize,
@@ -165,6 +183,7 @@ struct LoadedRoot {
     files: Files,
     problems: Vec<String>,
     selected_in_workspace: Option<String>,
+    templates: Vec<RunConfiguration>,
 }
 
 pub struct RunStore {
@@ -276,6 +295,7 @@ impl RunStore {
                 problems: Vec::new(),
                 selection,
                 selected_in_workspace: None,
+                templates: Vec::new(),
                 is_loaded: false,
                 generation: 0,
                 _load: Task::ready(()),
@@ -343,6 +363,7 @@ impl RunStore {
                     root.files = loaded.files;
                     root.problems = loaded.problems;
                     root.selected_in_workspace = loaded.selected_in_workspace;
+                    root.templates = loaded.templates;
                     root.is_loaded = true;
                     root.update_entries();
                     cx.notify();
@@ -414,6 +435,9 @@ impl RunStore {
     /// What the user chose last. Until then, and when that is gone, what a JetBrains IDE has
     /// selected, and then the first one that can run.
     pub fn selected(&self) -> Option<&Entry> {
+        if self.has_chosen_current_file() {
+            return None;
+        }
         self.roots
             .iter()
             .filter_map(|root| {
@@ -429,6 +453,51 @@ impl RunStore {
             .map(|(_, entry)| entry)
             .or_else(|| self.roots.iter().find_map(Root::selected_in_workspace))
             .or_else(|| self.entries().find(|entry| entry.can_run()))
+    }
+
+    pub(crate) fn has_chosen_current_file(&self) -> bool {
+        self.roots
+            .iter()
+            .filter_map(|root| root.selection.as_ref())
+            .max_by_key(|selection| selection.order)
+            .is_some_and(|selection| selection.place.name() == CURRENT_FILE)
+    }
+
+    /// Whether Run means the file in the active editor tab: when the user chose that, and as long
+    /// as nothing else can run.
+    pub fn uses_current_file(&self) -> bool {
+        self.has_chosen_current_file() || self.is_loaded() && self.selected().is_none()
+    }
+
+    pub fn select_current_file(&mut self, cx: &mut Context<Self>) {
+        let Some(worktree_id) = self.roots.first().map(|root| root.worktree_id) else {
+            return;
+        };
+        self.select(
+            &ConfigurationId {
+                worktree_id,
+                place: Place::from_name(CURRENT_FILE),
+                reference: ConfigurationReference {
+                    type_id: String::new(),
+                    name: String::new(),
+                },
+            },
+            cx,
+        );
+    }
+
+    /// What a new configuration of a type starts with.
+    pub fn template(
+        &self,
+        worktree_id: WorktreeId,
+        kind: RunConfigurationKind,
+    ) -> RunConfiguration {
+        self.root(worktree_id)
+            .into_iter()
+            .flat_map(|root| &root.templates)
+            .find(|template| template.kind == Some(kind))
+            .cloned()
+            .unwrap_or_else(|| RunConfiguration::new(kind, ""))
     }
 
     pub fn select(&mut self, id: &ConfigurationId, cx: &mut Context<Self>) {
@@ -466,29 +535,35 @@ impl RunStore {
         configuration: RunConfiguration,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = self
+            .keep_temporary(worktree_id, configuration, cx)
+            .log_err()
+        {
+            self.select(&id, cx);
+        }
+    }
+
+    /// The same without selecting it.
+    pub fn keep_temporary(
+        &mut self,
+        worktree_id: WorktreeId,
+        configuration: RunConfiguration,
+        cx: &mut Context<Self>,
+    ) -> Result<ConfigurationId> {
         let reference = configuration.reference();
         let stored = self
             .referenced(worktree_id, &reference)
             .filter(|entry| entry.id.place != Place::Temporary)
             .map(|entry| entry.id.clone());
-        let id = match stored {
-            Some(id) => id,
-            None => {
-                if self
-                    .put_temporary(worktree_id, configuration, cx)
-                    .log_err()
-                    .is_none()
-                {
-                    return;
-                }
-                ConfigurationId {
-                    worktree_id,
-                    place: Place::Temporary,
-                    reference,
-                }
-            }
-        };
-        self.select(&id, cx);
+        if let Some(id) = stored {
+            return Ok(id);
+        }
+        self.put_temporary(worktree_id, configuration, cx)?;
+        Ok(ConfigurationId {
+            worktree_id,
+            place: Place::Temporary,
+            reference,
+        })
     }
 
     fn put_temporary(
@@ -563,12 +638,16 @@ impl RunStore {
         let fs = self.project.read(cx).fs().clone();
         cx.spawn(async move |this, cx| {
             let previous = match &change {
-                Change::Add { .. } => None,
+                Change::Add { .. } | Change::Copy { .. } | Change::Template { .. } => None,
                 Change::Update { id, .. } | Change::Remove { id } => Some(id.clone()),
             };
             let worktree_id = match &change {
-                Change::Add { worktree_id, .. } => *worktree_id,
-                Change::Update { id, .. } | Change::Remove { id } => id.worktree_id,
+                Change::Add { worktree_id, .. } | Change::Template { worktree_id, .. } => {
+                    *worktree_id
+                }
+                Change::Update { id, .. }
+                | Change::Remove { id }
+                | Change::Copy { source: id, .. } => id.worktree_id,
             };
             let path = this
                 .read_with(cx, |this, _| this.root_path(worktree_id))?
@@ -711,20 +790,23 @@ async fn load_root(fs: &dyn Fs, root: &Path, previous: Files) -> LoadedRoot {
         files: Files::new(),
         problems: Vec::new(),
         selected_in_workspace: None,
+        templates: Vec::new(),
     };
     let workspace = workspace_file::read(fs, root).await.and_then(|document| {
         let Some(document) = document else {
-            return Ok((Vec::new(), None));
+            return Ok((Vec::new(), None, Vec::new()));
         };
         Ok((
             configurations(&document)?,
             run_manager_state(&document)?.selected,
+            configuration_templates(&document)?,
         ))
     });
     match workspace {
-        Ok((configurations, selected)) => {
+        Ok((configurations, selected, templates)) => {
             loaded.files.insert(Place::Workspace, configurations);
             loaded.selected_in_workspace = selected;
+            loaded.templates = templates;
         }
         Err(error) => loaded.keep_previous(Place::Workspace, &previous, &error),
     }
@@ -841,7 +923,62 @@ async fn write(
             }
             Ok((None, None))
         }
+        Change::Copy {
+            source,
+            base,
+            edited,
+            storage,
+        } => {
+            if source.place == Place::Temporary || storage == Storage::Temporary {
+                return add(fs, root, edited, storage, cx).await;
+            }
+            copy(fs, root, source, base, edited, storage, cx).await
+        }
+        Change::Template { base, edited, .. } => {
+            cx.background_spawn(async move {
+                edit(fs.as_ref(), &root, &Place::Workspace, |document| {
+                    update_template(document, &base, &edited)
+                })
+                .await
+            })
+            .await?;
+            Ok((None, None))
+        }
     }
+}
+
+async fn copy(
+    fs: Arc<dyn Fs>,
+    root: Arc<Path>,
+    source: ConfigurationId,
+    base: RunConfiguration,
+    mut edited: RunConfiguration,
+    storage: Storage,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Written> {
+    edited.is_temporary = false;
+    let reference = edited.reference();
+    let place = cx
+        .background_spawn(async move {
+            let fs = fs.as_ref();
+            let origin = read(fs, &root, &source.place).await?;
+            if find_configuration(&origin, &source.reference)?.is_none() {
+                bail!("“{}” is no longer in {}", base.name, source.place.name());
+            }
+            let place = new_place(fs, &root, storage, &edited.name).await?;
+            // The copy has the new name already, and the rest is what the user changed in it.
+            let mut renamed = base.clone();
+            renamed.name.clone_from(&edited.name);
+            renamed.is_temporary = false;
+            edit(fs, &root, &place, |document| {
+                copy_configuration_as(document, &origin, &source.reference, &edited.name)?;
+                update_configuration(document, &renamed, &edited)
+            })
+            .await?;
+            anyhow::Ok(place)
+        })
+        .await?;
+    Ok((Some((place, reference)), None))
 }
 
 async fn add(

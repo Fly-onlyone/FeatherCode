@@ -120,6 +120,7 @@ feather_http_ui.workspace = true
 feather_local_history.workspace = true
 feather_material.workspace = true
 feather_run.workspace = true
+feather_run_window.workspace = true
 feather_search.workspace = true
 feather_sessions.workspace = true
 feather_shell.workspace = true

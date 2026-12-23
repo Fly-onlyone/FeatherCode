@@ -1,13 +1,14 @@
 use std::rc::Rc;
 
 use feather_run::{ConfigurationList, RunStore};
+use feather_run_window::RunPanel;
 use gpui::{Action, Anchor, AnyView, Entity, Focusable as _, Subscription, WeakEntity};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use title_bar::platform_title_bar::TitleBarSettings;
-use ui::{Metrics, PopoverMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, Metrics, PopoverMenu, Tooltip, prelude::*};
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::Workspace;
 
@@ -32,6 +33,8 @@ struct RunTarget {
     run: ToolbarCallback,
     debug: ToolbarCallback,
     can_debug: bool,
+    /// Run ends the running program first.
+    is_running: bool,
     /// Present only while there is something to stop.
     stop: Option<ToolbarCallback>,
 }
@@ -92,6 +95,9 @@ fn running_task_terminals(workspace: &Workspace, cx: &App) -> Vec<Entity<Termina
         for pane in terminal_panel.read(cx).panes() {
             terminal_views.extend(pane.read(cx).items_of_type::<TerminalView>());
         }
+    }
+    if let Some(run_panel) = workspace.panel::<RunPanel>(cx) {
+        terminal_views.extend(run_panel.read(cx).terminals(cx));
     }
     terminal_views
         .iter()
@@ -200,12 +206,18 @@ impl MainToolbar {
             }) as ToolbarCallback
         });
         let run_store = self.run_store.read(cx);
+        let rerun = self.rerun_selected(cx);
         let (name, can_debug) = if run_store.is_supported(cx) {
             let selected = run_store.selected();
+            let fallback = if run_store.uses_current_file() {
+                "Current File"
+            } else {
+                "Add Configuration…"
+            };
             (
                 run_target_name(
                     selected.map(|entry| run_store.label(entry)).as_deref(),
-                    "Add Configuration…",
+                    fallback,
                 ),
                 selected.is_none() || feather_run::can_debug_selected(run_store),
             )
@@ -217,11 +229,52 @@ impl MainToolbar {
         };
         RunTarget {
             name,
-            run: self.dispatching(run_action),
+            is_running: rerun.is_some(),
+            run: rerun.unwrap_or_else(|| self.dispatching(run_action)),
             debug: self.dispatching(debug_action),
             can_debug,
             stop,
         }
+    }
+
+    /// Ends the chosen configuration and starts it anew. `None` while it does not run.
+    fn rerun_selected(&self, cx: &App) -> Option<ToolbarCallback> {
+        let run_panel = self.workspace.upgrade()?.read(cx).panel::<RunPanel>(cx)?;
+        let run_store = self.run_store.read(cx);
+        let selected = run_store.selected()?;
+        if !run_panel
+            .read(cx)
+            .is_running(&run_store.label(selected), cx)
+        {
+            return None;
+        }
+        let id = selected.id.clone();
+        Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+            run_panel.update(cx, |run_panel, cx| {
+                run_panel.stop_and_run(id.clone(), window, cx)
+            });
+        }))
+    }
+
+    /// The button with three dots: what else can be done with the chosen configuration.
+    fn render_more(&self, cx: &App) -> Option<impl IntoElement> {
+        if !self.run_store.read(cx).is_supported(cx) {
+            return None;
+        }
+        let run_store = self.run_store.clone();
+        let workspace = self.workspace.clone();
+        Some(
+            PopoverMenu::new("main-toolbar-more")
+                .trigger_with_tooltip(
+                    IconButton::new("main-toolbar-more-button", IconName::Ellipsis)
+                        .for_main_toolbar(cx)
+                        .tab_index(0isize)
+                        .aria_label("More Actions"),
+                    Tooltip::text("More Actions"),
+                )
+                .anchor(Anchor::TopRight)
+                .menu(move |window, cx| Some(more_menu(&run_store, &workspace, window, cx))),
+        )
     }
 
     /// The button with the name of what runs. It opens the list of run configurations, or that of
@@ -262,6 +315,56 @@ impl MainToolbar {
     }
 }
 
+fn more_menu(
+    run_store: &Entity<RunStore>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let selected = {
+        let run_store = run_store.read(cx);
+        run_store.selected().map(|entry| {
+            (
+                entry.id.clone(),
+                run_store.label(entry),
+                entry.is_temporary(),
+            )
+        })
+    };
+    let focus_handle = workspace
+        .upgrade()
+        .map(|workspace| workspace.read(cx).focus_handle(cx));
+    let run_store = run_store.clone();
+    let workspace = workspace.clone();
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
+        if let Some(focus_handle) = focus_handle {
+            menu = menu.context(focus_handle);
+        }
+        if let Some((id, label, is_temporary)) = selected {
+            let name = run_target_name(Some(&label), "");
+            menu = menu.action(
+                format!("Edit '{name}'…"),
+                Box::new(feather_run::EditConfigurations),
+            );
+            if is_temporary {
+                menu = menu.entry(
+                    format!("Save '{name}' Configuration"),
+                    None,
+                    move |window, cx| {
+                        feather_run::save_temporary(&run_store, &id, workspace.clone(), window, cx);
+                    },
+                );
+            }
+            menu = menu.separator();
+        }
+        menu.action(
+            "Modify Run Configuration…",
+            Box::new(feather_run::ModifyContext),
+        )
+        .action("Run Task…", Box::new(zed_actions::Spawn::modal()))
+    })
+}
+
 impl Render for MainToolbar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !TitleBarSettings::get_global(cx).show_main_toolbar {
@@ -273,8 +376,10 @@ impl Render for MainToolbar {
             run,
             debug,
             can_debug,
+            is_running,
             stop,
         } = self.run_target(cx);
+        let run_label = if is_running { "Rerun" } else { "Run" };
         let search = self.dispatching(search_everywhere_action);
         let open_settings = self.dispatching(settings_action);
 
@@ -283,13 +388,20 @@ impl Render for MainToolbar {
             .gap(Metrics::get(cx).toolbar_gap.rems())
             .child(self.render_run_target(name, cx))
             .child(
-                IconButton::new("main-toolbar-run", IconName::PlayOutlined)
-                    .for_main_toolbar(cx)
-                    .icon_color(Color::Success)
-                    .tab_index(0isize)
-                    .aria_label("Run")
-                    .tooltip(action_tooltip("Run", run_action))
-                    .on_click(move |_, window, cx| run(window, cx)),
+                IconButton::new(
+                    "main-toolbar-run",
+                    if is_running {
+                        IconName::Rerun
+                    } else {
+                        IconName::PlayOutlined
+                    },
+                )
+                .for_main_toolbar(cx)
+                .icon_color(Color::Success)
+                .tab_index(0isize)
+                .aria_label(run_label)
+                .tooltip(action_tooltip(run_label, run_action))
+                .on_click(move |_, window, cx| run(window, cx)),
             )
             .child(
                 IconButton::new("main-toolbar-debug", IconName::Debug)
@@ -311,6 +423,7 @@ impl Render for MainToolbar {
                         .on_click(move |_, window, cx| stop(window, cx)),
                 )
             })
+            .children(self.render_more(cx))
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
                     .for_main_toolbar(cx)
@@ -388,6 +501,16 @@ mod tests {
         assert_eq!(target(cx), ("Add Configuration…".into(), true, false));
 
         cx.run_until_parked();
+        run_store.update(cx, |run_store, cx| run_store.select_current_file(cx));
+        assert_eq!(target(cx), ("Current File".into(), true, false));
+        run_store.update(cx, |run_store, cx| {
+            let build = run_store
+                .entries()
+                .find(|entry| entry.configuration.name == "build")
+                .map(|entry| entry.id.clone())
+                .expect("the build is listed");
+            run_store.select(&build, cx);
+        });
         assert_eq!(target(cx), ("build".into(), true, false));
 
         run_store.update(cx, |run_store, cx| {

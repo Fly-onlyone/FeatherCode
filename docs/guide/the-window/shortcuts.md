@@ -84,14 +84,17 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Task | Shortcut |
 | --- | --- |
 | Run the selected configuration | `Shift+F10` |
+| Run what is at the cursor, or the current file | `Ctrl+Shift+F10` |
 | Choose a configuration | `Alt+Shift+F10` |
-| Run the last task again | `Ctrl+F5` |
+| Run the last task again, or the chosen tab of the Run window | `Ctrl+F5` |
+| Next or previous failed test | `Ctrl+Alt+Down`, `Ctrl+Alt+Up` |
 
 ## Debug
 
 | Task | Shortcut |
 | --- | --- |
 | Debug the selected configuration | `Shift+F9` |
+| Debug what is at the cursor, or the current file | `Ctrl+Shift+F9` |
 | Set or remove a breakpoint | `Ctrl+F8` |
 | Edit a log breakpoint | `Ctrl+Shift+F8` |
 | Step over | `F8` |
@@ -120,6 +123,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Project | `Alt+1` |
 | Bookmarks | `Alt+2` |
 | Search in project | `Alt+3` |
+| Run | `Alt+4` |
 | Debugger | `Alt+5` |
 | Problems | `Alt+6` |
 | Structure | `Alt+7` |

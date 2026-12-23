@@ -2,7 +2,7 @@
 //! formats are those of `RunnerAndConfigurationSettingsImpl` and of the plugins of each type.
 
 use crate::document::{ElementPath, IdeaDocument, NewElement, element_children, resolve};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use roxmltree::Node;
 use std::{collections::BTreeMap, fmt};
 
@@ -12,6 +12,9 @@ const WORKSPACE_COMPONENT: &str = "RunManager";
 const FILE_SCHEME: &str = "file://";
 const PYTHON_PARENT_ENVIRONMENT: &str = "PARENT_ENVS";
 const CONFIGURATION_STEP: &str = "RunConfigurationTask";
+/// A step of Feather's own. JetBrains IDEs keep steps that they do not know.
+const TASK_STEP: &str = "FeatherTask";
+const TASK_LABEL: &str = "task";
 /// The elements that JetBrains writes after the fields.
 const TRAILING_ELEMENTS: &[&str] = &["envs", "EXTENSION", "toRun", "method"];
 
@@ -370,6 +373,8 @@ pub struct ConfigurationReference {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BeforeLaunchStep {
     RunConfiguration(ConfigurationReference),
+    /// A task of the project or of the user, by its label.
+    Task(String),
     /// The tool that the configuration starts does this itself.
     DoneByTool,
     /// A step that Feather cannot do, by the name to show.
@@ -517,6 +522,9 @@ impl RunConfiguration {
         if self.members != base.members {
             rebased.members.clone_from(&self.members);
         }
+        if self.before_launch != base.before_launch {
+            rebased.before_launch.clone_from(&self.before_launch);
+        }
         if self.environment.inherits != base.environment.inherits {
             rebased.environment.inherits = self.environment.inherits;
         }
@@ -632,6 +640,28 @@ pub fn copy_configuration(
     document.remove_attribute(&path, "temporary")
 }
 
+/// The same under another name, also into the file that it comes from.
+pub fn copy_configuration_as(
+    document: &mut IdeaDocument,
+    source: &IdeaDocument,
+    reference: &ConfigurationReference,
+    new_name: &str,
+) -> Result<()> {
+    ensure_new(
+        document,
+        &ConfigurationReference {
+            type_id: reference.type_id.clone(),
+            name: new_name.to_string(),
+        },
+    )?;
+    let found = find_configuration(source, reference)?.context(missing(&reference.name))?;
+    let container = find_or_create_container(document)?;
+    let path = document.copy_element(&container, source, &found.path)?;
+    document.set_attribute(&path, "name", new_name)?;
+    document.remove_attribute(&path, "nameIsGenerated")?;
+    document.remove_attribute(&path, "temporary")
+}
+
 pub fn remove_configuration(
     document: &mut IdeaDocument,
     reference: &ConfigurationReference,
@@ -651,8 +681,109 @@ pub fn update_configuration(
         .kind
         .context("Feather does not change a run configuration that it cannot run")?;
     let found = find_configuration(document, &base.reference())?.context(missing(&base.name))?;
-    let current = found.configuration;
-    let path = found.path;
+    let change = write_changes(
+        document,
+        &found.path,
+        kind,
+        base,
+        &found.configuration,
+        edited,
+    );
+    change.map_err(|error| match error.downcast::<Conflicts>() {
+        Ok(conflicts) => anyhow!(
+            "“{}” was changed in the file at the same time: {}. Nothing was saved.",
+            base.name,
+            conflicts.0.join(", ")
+        ),
+        Err(error) => error,
+    })
+}
+
+/// What JetBrains IDEs call a template: the values that a new configuration of a type starts with.
+/// It has no name.
+pub fn configuration_templates(document: &IdeaDocument) -> Result<Vec<RunConfiguration>> {
+    let Some(container) = container(document)? else {
+        return Ok(Vec::new());
+    };
+    let tree = document.tree()?;
+    Ok(element_children(resolve(&tree, &container)?)
+        .filter(|element| is_template(element))
+        .filter_map(read_unnamed_configuration)
+        .filter(|configuration| configuration.kind.is_some())
+        .collect())
+}
+
+fn is_template(element: &Node) -> bool {
+    element.has_tag_name("configuration") && is_true(element.attribute("default"))
+}
+
+/// Writes what differs between `base` and `edited` into the template of its type, which is added when
+/// the file has none.
+pub fn update_template(
+    document: &mut IdeaDocument,
+    base: &RunConfiguration,
+    edited: &RunConfiguration,
+) -> Result<()> {
+    let kind = base
+        .kind
+        .context("Feather does not change a template of a type that it cannot run")?;
+    let container = find_or_create_container(document)?;
+    let find = |document: &IdeaDocument| -> Result<Option<(ElementPath, RunConfiguration)>> {
+        let tree = document.tree()?;
+        Ok(element_children(resolve(&tree, &container)?)
+            .filter(|element| is_template(element))
+            .find_map(|element| {
+                let configuration = read_unnamed_configuration(element)?;
+                (configuration.kind == Some(kind))
+                    .then(|| (ElementPath::of(element), configuration))
+            }))
+    };
+    let (path, current) = match find(document)? {
+        Some(found) => found,
+        None => {
+            let mut element = NewElement::new("configuration")
+                .attribute("default", "true")
+                .attribute("type", kind.type_id());
+            if let Some(factory_name) = kind.factory_name() {
+                element = element.attribute("factoryName", factory_name);
+            }
+            let element = element.child(NewElement::new("method").attribute("v", "2"));
+            document.insert_element(&container, 0, &element)?;
+            find(document)?.context("the new template cannot be read")?
+        }
+    };
+    write_changes(document, &path, kind, base, &current, edited).map_err(|error| {
+        match error.downcast::<Conflicts>() {
+            Ok(conflicts) => anyhow!(
+                "The template “{}” was changed in the file at the same time: {}. Nothing was saved.",
+                kind.display_name(),
+                conflicts.0.join(", ")
+            ),
+            Err(error) => error,
+        }
+    })
+}
+
+/// The labels of the values that the file and the user changed both.
+#[derive(Debug)]
+struct Conflicts(Vec<String>);
+
+impl fmt::Display for Conflicts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0.join(", "))
+    }
+}
+
+impl std::error::Error for Conflicts {}
+
+fn write_changes(
+    document: &mut IdeaDocument,
+    path: &ElementPath,
+    kind: RunConfigurationKind,
+    base: &RunConfiguration,
+    current: &RunConfiguration,
+    edited: &RunConfiguration,
+) -> Result<()> {
     let mut merge = Merge::default();
 
     let mut values = Vec::new();
@@ -711,41 +842,47 @@ pub fn update_configuration(
         &current.members,
         &edited.members,
     );
-    ensure!(
-        merge.conflicts.is_empty(),
-        "“{}” was changed in the file at the same time: {}. Nothing was saved.",
-        base.name,
-        merge.conflicts.join(", ")
+    let before_launch = merge.change(
+        "Before Launch",
+        &base.before_launch,
+        &current.before_launch,
+        &edited.before_launch,
     );
+    if !merge.conflicts.is_empty() {
+        return Err(Conflicts(merge.conflicts).into());
+    }
 
     if edited.name != base.name {
         ensure_new(document, &edited.reference())?;
-        document.set_attribute(&path, "name", &edited.name)?;
-        document.remove_attribute(&path, "nameIsGenerated")?;
+        document.set_attribute(path, "name", &edited.name)?;
+        document.remove_attribute(path, "nameIsGenerated")?;
     }
     for (field, value) in values {
-        write_field(document, &path, field, value)?;
+        write_field(document, path, field, value)?;
     }
     if let Some(folder) = folder {
         match folder {
-            Some(folder) => document.set_attribute(&path, "folderName", folder)?,
-            None => document.remove_attribute(&path, "folderName")?,
+            Some(folder) => document.set_attribute(path, "folderName", folder)?,
+            None => document.remove_attribute(path, "folderName")?,
         }
     }
     if base.is_temporary && !edited.is_temporary {
-        document.remove_attribute(&path, "temporary")?;
+        document.remove_attribute(path, "temporary")?;
     }
     if let Some(parallel) = parallel {
-        document.set_attribute(&path, "singleton", &(!parallel).to_string())?;
+        document.set_attribute(path, "singleton", &(!parallel).to_string())?;
     }
     if let Some(inherits) = inherits {
-        write_inheritance(document, &path, kind, *inherits)?;
+        write_inheritance(document, path, kind, *inherits)?;
     }
     for (name, value) in variables {
-        write_variable(document, &path, name, value)?;
+        write_variable(document, path, name, value)?;
     }
     if let Some(members) = members {
-        write_members(document, &path, members)?;
+        write_members(document, path, members)?;
+    }
+    if let Some(before_launch) = before_launch {
+        write_before_launch(document, path, before_launch)?;
     }
     Ok(())
 }
@@ -927,7 +1064,12 @@ fn ensure_new(document: &IdeaDocument, reference: &ConfigurationReference) -> Re
 }
 
 fn read_configuration(element: Node) -> Option<RunConfiguration> {
-    let name = element.attribute("name")?.to_string();
+    element.attribute("name")?;
+    read_unnamed_configuration(element)
+}
+
+fn read_unnamed_configuration(element: Node) -> Option<RunConfiguration> {
+    let name = element.attribute("name").unwrap_or_default().to_string();
     let type_id = element.attribute("type")?.to_string();
     let kind = RunConfigurationKind::from_type(&type_id, element.attribute("factoryName"));
     let mut values = BTreeMap::new();
@@ -1046,28 +1188,103 @@ fn read_environment(element: Node) -> Environment {
 }
 
 fn read_before_launch(element: Node) -> Vec<BeforeLaunchStep> {
-    let Some(method) = child_element(element, "method") else {
-        return Vec::new();
-    };
-    element_children(method)
-        .filter(|step| step.has_tag_name("option") && step.attribute("enabled") != Some("false"))
-        .filter_map(|step| {
-            Some(match step.attribute("name")? {
-                CONFIGURATION_STEP => BeforeLaunchStep::RunConfiguration(ConfigurationReference {
-                    type_id: step.attribute("run_configuration_type")?.to_string(),
-                    name: step.attribute("run_configuration_name")?.to_string(),
-                }),
-                "CARGO.BUILD_TASK_PROVIDER" => BeforeLaunchStep::DoneByTool,
-                "Make" | "MakeProject" => BeforeLaunchStep::Unknown("Build".to_string()),
-                "NpmBeforeRunTask" => BeforeLaunchStep::Unknown("Run an npm script".to_string()),
-                "GoBeforeRunTask" => BeforeLaunchStep::Unknown("Run a Go command".to_string()),
-                "ToolBeforeRunTask" => {
-                    BeforeLaunchStep::Unknown("Run an external tool".to_string())
-                }
-                name => BeforeLaunchStep::Unknown(name.to_string()),
-            })
-        })
+    child_element(element, "method")
+        .into_iter()
+        .flat_map(element_children)
+        .filter_map(read_step)
         .collect()
+}
+
+/// `None` for a step that is switched off.
+fn read_step(step: Node) -> Option<BeforeLaunchStep> {
+    if !step.has_tag_name("option") || step.attribute("enabled") == Some("false") {
+        return None;
+    }
+    Some(match step.attribute("name")? {
+        CONFIGURATION_STEP => BeforeLaunchStep::RunConfiguration(ConfigurationReference {
+            type_id: step.attribute("run_configuration_type")?.to_string(),
+            name: step.attribute("run_configuration_name")?.to_string(),
+        }),
+        TASK_STEP => BeforeLaunchStep::Task(step.attribute(TASK_LABEL)?.to_string()),
+        "CARGO.BUILD_TASK_PROVIDER" => BeforeLaunchStep::DoneByTool,
+        "Make" | "MakeProject" => BeforeLaunchStep::Unknown("Build".to_string()),
+        "NpmBeforeRunTask" => BeforeLaunchStep::Unknown("Run an npm script".to_string()),
+        "GoBeforeRunTask" => BeforeLaunchStep::Unknown("Run a Go command".to_string()),
+        "ToolBeforeRunTask" => BeforeLaunchStep::Unknown("Run an external tool".to_string()),
+        name => BeforeLaunchStep::Unknown(name.to_string()),
+    })
+}
+
+/// `None` for a step that only the file of a JetBrains IDE can describe.
+fn new_step(step: &BeforeLaunchStep) -> Option<NewElement> {
+    let option = |name: &str| {
+        NewElement::new("option")
+            .attribute("name", name)
+            .attribute("enabled", "true")
+    };
+    match step {
+        BeforeLaunchStep::RunConfiguration(reference) => Some(
+            option(CONFIGURATION_STEP)
+                .attribute("run_configuration_name", &reference.name)
+                .attribute("run_configuration_type", &reference.type_id),
+        ),
+        BeforeLaunchStep::Task(label) => Some(option(TASK_STEP).attribute(TASK_LABEL, label)),
+        BeforeLaunchStep::DoneByTool => Some(option("CARGO.BUILD_TASK_PROVIDER")),
+        BeforeLaunchStep::Unknown(_) => None,
+    }
+}
+
+/// Puts the steps in the wanted order. Those that were there move with everything in them, and those
+/// that are switched off stay.
+fn write_before_launch(
+    document: &mut IdeaDocument,
+    configuration: &ElementPath,
+    steps: &[BeforeLaunchStep],
+) -> Result<()> {
+    let method = match child_path(document, configuration, |child| {
+        child.has_tag_name("method")
+    })? {
+        Some(method) => method,
+        None => document.add_element(
+            configuration,
+            &NewElement::new("method").attribute("v", "2"),
+        )?,
+    };
+    let source = document.clone();
+    let mut existing = {
+        let tree = source.tree()?;
+        element_children(resolve(&tree, &method)?)
+            .filter_map(|element| Some((ElementPath::of(element), read_step(element)?)))
+            .collect::<Vec<_>>()
+    };
+    // While the first ones stay as they are, nothing has to be written for them.
+    let kept = existing
+        .iter()
+        .zip(steps)
+        .take_while(|((_, old), new)| old == *new)
+        .count();
+    let mut moved = existing.split_off(kept);
+    let removed = moved
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    if !removed.is_empty() {
+        document.remove_elements(&removed)?;
+    }
+    for step in steps.iter().skip(kept) {
+        match moved.iter().position(|(_, old)| old == step) {
+            Some(position) => {
+                let (path, _) = moved.remove(position);
+                document.copy_element(&method, &source, &path)?;
+            }
+            None => {
+                if let Some(element) = new_step(step) {
+                    document.add_element(&method, &element)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stored_value(field: &Field, value: &str) -> String {
@@ -1151,7 +1368,15 @@ fn new_element(configuration: &RunConfiguration) -> Result<NewElement> {
     for member in &configuration.members {
         element = element.child(new_member(member));
     }
-    Ok(element.child(NewElement::new("method").attribute("v", "2")))
+    let method = configuration
+        .before_launch
+        .iter()
+        .filter_map(new_step)
+        .fold(
+            NewElement::new("method").attribute("v", "2"),
+            NewElement::child,
+        );
+    Ok(element.child(method))
 }
 
 fn new_variable(name: &str, value: &str) -> NewElement {
@@ -1613,6 +1838,108 @@ mod tests {
             assert!(!rename_references(document, &cargo("missing"), "new")?);
             Ok(())
         });
+        Ok(())
+    }
+
+    #[test]
+    fn steps_before_the_launch_move_with_everything_in_them() -> Result<()> {
+        // The tool has a name that Feather does not read, and one step is switched off.
+        const STEPS: &str = r#"<component name="ProjectRunConfigurationManager">
+  <configuration name="serve" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+    <method v="2">
+      <option name="CARGO.BUILD_TASK_PROVIDER" enabled="true" />
+      <option name="ToolBeforeRunTask" enabled="true"   actionId='Tool_X' />
+      <option name="Off" enabled="false" />
+      <option name="RunConfigurationTask" enabled="true" run_configuration_name="prepare" run_configuration_type="ShConfigurationType" />
+    </method>
+  </configuration>
+</component>"#;
+        let tool =
+            "      <option name=\"ToolBeforeRunTask\" enabled=\"true\"   actionId='Tool_X' />\n";
+        let prepare = "      <option name=\"RunConfigurationTask\" enabled=\"true\" \
+             run_configuration_name=\"prepare\" run_configuration_type=\"ShConfigurationType\" />\n";
+        // Swapped, and a task behind them.
+        assert_edit(
+            STEPS,
+            &[
+                (tool, ""),
+                (
+                    prepare,
+                    format!(
+                        "{prepare}{tool}      <option name=\"FeatherTask\" enabled=\"true\" \
+                         task=\"generate &amp; check\" />\n"
+                    )
+                    .as_str(),
+                ),
+            ],
+            |document| {
+                let base = found(document, "serve");
+                let mut edited = base.clone();
+                edited.before_launch.swap(1, 2);
+                edited
+                    .before_launch
+                    .push(BeforeLaunchStep::Task("generate & check".into()));
+                update_configuration(document, &base, &edited)?;
+                assert_eq!(found(document, "serve").before_launch, edited.before_launch);
+                Ok(())
+            },
+        );
+        assert_edit(STEPS, &[(tool, "")], |document| {
+            let base = found(document, "serve");
+            let mut edited = base.clone();
+            edited.before_launch.remove(1);
+            update_configuration(document, &base, &edited)
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_keeps_what_feather_does_not_know() -> Result<()> {
+        let mut document = IdeaDocument::parse(WORKSPACE)?;
+        let source = document.clone();
+        copy_configuration_as(&mut document, &source, &cargo("serve"), "serve (1)")?;
+        let text = document.text();
+        assert_eq!(text.matches("<future a = 'b'  />").count(), 2);
+        assert_eq!(text.matches("name=\"NpmBeforeRunTask\"").count(), 2);
+        let mut copy = found(&document, "serve (1)");
+        copy.name = "serve".into();
+        assert_eq!(copy, found(&document, "serve"));
+        assert!(
+            copy_configuration_as(&mut document, &source, &cargo("serve"), "serve (1)").is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn templates_are_read_and_changed_apart_from_configurations() -> Result<()> {
+        let mut document = IdeaDocument::parse(WORKSPACE)?;
+        let templates = configuration_templates(&document)?;
+        assert_eq!(templates.len(), 1);
+        let base = templates.first().context("there is one")?.clone();
+        assert_eq!(base.kind, Some(RunConfigurationKind::Python));
+        assert_eq!(base.value("PARAMETERS"), "template");
+
+        let mut edited = base.clone();
+        edited.set_value("PARAMETERS", "--fast");
+        update_template(&mut document, &base, &edited)?;
+        assert_eq!(
+            document.text(),
+            WORKSPACE.replace("value=\"template\"", "value=\"--fast\"")
+        );
+
+        // A type without a template gets one, and no configuration changes.
+        let base = RunConfiguration::new(RunConfigurationKind::Cargo, "");
+        let mut edited = base.clone();
+        edited.set_value("backtrace", "FULL");
+        update_template(&mut document, &base, &edited)?;
+        let templates = configuration_templates(&document)?;
+        assert_eq!(templates.len(), 2);
+        assert_eq!(run_configurations(&document)?.len(), 2);
+        assert!(
+            templates
+                .iter()
+                .any(|template| template.value("backtrace") == "FULL")
+        );
         Ok(())
     }
 

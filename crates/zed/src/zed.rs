@@ -792,6 +792,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let http_client_panel =
             feather_http_ui::HttpClientPanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: what the user runs has a window apart from the shells.
+        let run_panel =
+            feather_run_window::RunPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the log is a tool window and not a tab of the editor area.
         let git_window = git_ui::feather_git_window::GitWindow::load(
@@ -830,6 +833,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(database_results_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(run_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_window, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(commit_panel, workspace_handle.clone(), cx.clone()),
@@ -3956,6 +3960,7 @@ mod tests {
             "HttpClientPanel",
             "OutlinePanel",
             "ProjectPanel",
+            "RunWindow",
             "TerminalPanel",
             "TodoPanel",
         ] {
@@ -6521,6 +6526,7 @@ mod tests {
                 "feather_editor",
                 "feather_http",
                 "feather_run",
+                "feather_run_window",
                 "feather_search",
                 "feather_sessions",
                 "feather_templates",

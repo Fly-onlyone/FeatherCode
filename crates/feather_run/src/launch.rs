@@ -664,6 +664,18 @@ fn first_positional(arguments: &[String], options_with_value: &[&str]) -> Option
     })
 }
 
+/// The first argument of `cargo test`, or of the test program behind `--`, that names tests.
+pub fn cargo_filter_position(arguments: &[String], are_for_program: bool) -> Option<usize> {
+    first_positional(
+        arguments,
+        if are_for_program {
+            TEST_OPTIONS_WITH_VALUE
+        } else {
+            CARGO_OPTIONS_WITH_VALUE
+        },
+    )
+}
+
 impl<'a> CargoLaunch<'a> {
     fn new(configuration: &'a RunConfiguration, context: &'a LaunchContext) -> Result<Self> {
         let mut arguments = context.parameters(configuration.value("command"))?;

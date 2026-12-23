@@ -40,4 +40,29 @@
       "backspace": "feather_bookmarks::RemoveSelected",
     },
   },
+  {
+    // The Run window. The chords are those of JetBrains IDEs.
+    "context": "RunWindow",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-f5": "feather_run_window::Rerun",
+      "ctrl-shift-f4": "feather_run_window::CloseRun",
+      "ctrl-alt-down": "feather_run_window::NextFailedTest",
+      "ctrl-alt-up": "feather_run_window::PreviousFailedTest",
+    },
+  },
+  {
+    "context": "RunTestTree",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "left": "menu::SelectParent",
+      "right": "menu::SelectChild",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "enter": "menu::Confirm",
+      "f4": "menu::Confirm",
+    },
+  },
 ]

@@ -7,8 +7,8 @@ use language::Buffer;
 use project::{TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use remote::ConnectionState;
 use task::{
-    DebugScenario, ResolvedTask, SaveStrategy, SharedTaskContext, SpawnInTerminal, TaskContext,
-    TaskHook, TaskTemplate, TaskVariables, VariableName,
+    DebugScenario, ResolvedTask, RevealTarget, SaveStrategy, SharedTaskContext, SpawnInTerminal,
+    TaskContext, TaskHook, TaskTemplate, TaskVariables, VariableName,
 };
 use ui::Window;
 use util::TryFutureExt;
@@ -130,14 +130,17 @@ impl Workspace {
             });
         }
 
-        if self.terminal_provider.is_some() {
+        if self.terminal_provider.is_some() || self.run_provider.is_some() {
             let task = cx.spawn_in(window, async move |workspace, cx| {
                 Self::save_for_task(&workspace, spawn_in_terminal.save, cx).await;
 
                 let spawn_task = workspace.update_in(cx, |workspace, window, cx| {
+                    // Feather: a task runs in the Run window unless it asks for a tab in the editor.
                     workspace
-                        .terminal_provider
+                        .run_provider
                         .as_ref()
+                        .filter(|_| spawn_in_terminal.reveal_target == RevealTarget::Dock)
+                        .or(workspace.terminal_provider.as_ref())
                         .map(|terminal_provider| {
                             terminal_provider.spawn(spawn_in_terminal, window, cx)
                         })

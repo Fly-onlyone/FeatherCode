@@ -3,18 +3,20 @@
 
 use std::rc::Rc;
 
+use collections::{HashMap, HashSet};
 use feather_idea::run_configuration::{
     BeforeLaunchStep, ConfigurationReference, Field, FieldFormat, RunConfiguration,
     RunConfigurationKind,
 };
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, ScrollHandle,
-    Subscription, Window, point,
+    Subscription, WeakEntity, Window, point,
 };
 use project::WorktreeId;
 use ui::{
-    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, ListItem, Metrics, Modal,
-    ModalFooter, ModalHeader, SwitchField, ToggleState, Tooltip, WithScrollbar as _, prelude::*,
+    Banner, ContextMenu, Disclosure, DropdownMenu, DropdownStyle, KeyBinding, ListItem, Metrics,
+    Modal, ModalFooter, ModalHeader, SwitchField, ToggleState, Tooltip, WithScrollbar as _,
+    prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
@@ -23,7 +25,8 @@ use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
     configuration_list::kind_icon,
-    store::{Change, ConfigurationId, Entry, Place, RunStore, Storage, type_name},
+    runner::{Mode, named_tasks, run},
+    store::{Change, ConfigurationId, Entry, Place, RunStore, Storage, can_debug, type_name},
 };
 
 const WIDTH_REMS: f32 = 60.;
@@ -38,12 +41,45 @@ enum Origin {
         worktree_id: WorktreeId,
         number: usize,
     },
+    /// What new configurations of a type start with.
+    Template {
+        worktree_id: WorktreeId,
+        kind: RunConfigurationKind,
+    },
 }
+
+/// What happens after a save that went well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterSave {
+    Stay,
+    Close,
+    /// Closes and starts the shown configuration.
+    Run(Mode),
+}
+
+/// A row of the list: a type, a folder in it, or a configuration.
+#[derive(Clone, Debug, PartialEq)]
+enum ListRow {
+    Group {
+        key: GroupKey,
+        depth: usize,
+        is_expanded: bool,
+    },
+    Item {
+        origin: Origin,
+        depth: usize,
+    },
+}
+
+/// The name of a type, and of a folder in it.
+type GroupKey = (String, Option<String>);
 
 /// One configuration with what the user changed in it.
 #[derive(Clone, Debug, PartialEq)]
 struct Draft {
     origin: Origin,
+    /// The configuration of which this one is a copy, which `base` holds.
+    copy_of: Option<ConfigurationId>,
     /// As it was when the user came to it.
     base: RunConfiguration,
     edited: RunConfiguration,
@@ -55,6 +91,7 @@ impl Draft {
     fn of_entry(entry: &Entry) -> Self {
         Self {
             origin: Origin::Stored(entry.id.clone()),
+            copy_of: None,
             base: entry.configuration.clone(),
             edited: entry.configuration.clone(),
             base_storage: Storage::of(entry),
@@ -62,8 +99,23 @@ impl Draft {
         }
     }
 
+    fn of_template(worktree_id: WorktreeId, template: RunConfiguration) -> Option<Self> {
+        Some(Self {
+            origin: Origin::Template {
+                worktree_id,
+                kind: template.kind?,
+            },
+            copy_of: None,
+            base: template.clone(),
+            edited: template,
+            base_storage: Storage::Workspace,
+            storage: Storage::Workspace,
+        })
+    }
+
     fn is_changed(&self) -> bool {
         match &self.origin {
+            Origin::Template { .. } => self.edited != self.base,
             Origin::Stored(_) => self.edited != self.base || self.storage != self.base_storage,
             Origin::New { .. } => true,
         }
@@ -77,10 +129,23 @@ impl Draft {
                 edited: self.edited.clone(),
                 storage: self.storage,
             },
-            Origin::New { worktree_id, .. } => Change::Add {
+            Origin::New { worktree_id, .. } => match &self.copy_of {
+                Some(source) => Change::Copy {
+                    source: source.clone(),
+                    base: self.base.clone(),
+                    edited: self.edited.clone(),
+                    storage: self.storage,
+                },
+                None => Change::Add {
+                    worktree_id: *worktree_id,
+                    configuration: self.edited.clone(),
+                    storage: self.storage,
+                },
+            },
+            Origin::Template { worktree_id, .. } => Change::Template {
                 worktree_id: *worktree_id,
-                configuration: self.edited.clone(),
-                storage: self.storage,
+                base: self.base.clone(),
+                edited: self.edited.clone(),
             },
         }
     }
@@ -105,7 +170,7 @@ impl Draft {
     fn worktree_id(&self) -> WorktreeId {
         match &self.origin {
             Origin::Stored(id) => id.worktree_id,
-            Origin::New { worktree_id, .. } => *worktree_id,
+            Origin::New { worktree_id, .. } | Origin::Template { worktree_id, .. } => *worktree_id,
         }
     }
 }
@@ -174,6 +239,7 @@ pub struct RunConfigurationsDialog {
     focus_handle: FocusHandle,
     list_focus_handle: FocusHandle,
     store: Entity<RunStore>,
+    workspace: WeakEntity<Workspace>,
     form: Option<Form>,
     /// The changed configurations that are not shown at the moment.
     drafts: Vec<Draft>,
@@ -182,6 +248,11 @@ pub struct RunConfigurationsDialog {
     next_number: usize,
     error: Option<SharedString>,
     is_saving: bool,
+    /// The list shows the templates and not the configurations.
+    shows_templates: bool,
+    collapsed: HashSet<GroupKey>,
+    /// The tasks that can run before a launch, by their labels.
+    task_labels: HashMap<WorktreeId, Vec<SharedString>>,
     /// The changes of which the user was told that closing drops them.
     warned_about: Option<UnsavedChanges>,
     list_scroll_handle: ScrollHandle,
@@ -206,10 +277,48 @@ impl RunConfigurationsDialog {
             return;
         }
         let store = store.clone();
-        workspace.toggle_modal(window, cx, move |window, cx| Self::new(store, window, cx));
+        let workspace_handle = workspace.weak_handle();
+        workspace.toggle_modal(window, cx, move |window, cx| {
+            Self::new(store, workspace_handle, window, cx)
+        });
     }
 
-    fn new(store: Entity<RunStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Opens the dialog at a configuration, which is a new temporary one until the user saves it.
+    pub(crate) fn open_with(
+        workspace: &mut Workspace,
+        store: &Entity<RunStore>,
+        worktree_id: WorktreeId,
+        configuration: RunConfiguration,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        if workspace.active_modal::<Self>(cx).is_none() {
+            Self::toggle(workspace, store, window, cx);
+        }
+        let Some(dialog) = workspace.active_modal::<Self>(cx) else {
+            return;
+        };
+        dialog.update(cx, |this, cx| {
+            let stored = this
+                .store
+                .read(cx)
+                .referenced(worktree_id, &configuration.reference())
+                .map(Draft::of_entry);
+            let draft = stored.unwrap_or_else(|| {
+                let mut configuration = configuration;
+                configuration.is_temporary = false;
+                this.new_draft(worktree_id, configuration, Storage::Temporary)
+            });
+            this.show(draft, window, cx);
+        });
+    }
+
+    fn new(
+        store: Entity<RunStore>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         store.update(cx, |store, cx| store.reload_all(cx));
         let observation = cx.observe_in(&store, window, |this, _, window, cx| {
             this.store_changed(window, cx)
@@ -219,12 +328,16 @@ impl RunConfigurationsDialog {
             focus_handle: cx.focus_handle(),
             list_focus_handle,
             store,
+            workspace,
             form: None,
             drafts: Vec::new(),
             removed: Vec::new(),
             next_number: 1,
             error: None,
             is_saving: false,
+            shows_templates: false,
+            collapsed: HashSet::default(),
+            task_labels: HashMap::default(),
             warned_about: None,
             list_scroll_handle: ScrollHandle::new(),
             form_scroll_handle: ScrollHandle::new(),
@@ -241,11 +354,163 @@ impl RunConfigurationsDialog {
         if let Some(draft) = selected {
             this.show(draft, window, cx);
         }
+        this.load_tasks(cx);
         this
     }
 
-    /// The configurations in the order of the list: the stored ones, then the new ones.
+    fn load_tasks(&self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let project = store.project().clone();
+        for worktree_id in store.worktree_ids() {
+            let tasks = named_tasks(&project, worktree_id, cx);
+            cx.spawn(async move |this, cx| {
+                let labels = tasks
+                    .await
+                    .into_iter()
+                    .map(|(_, template)| SharedString::from(template.label))
+                    .collect();
+                // The dialog can be closed by now.
+                this.update(cx, |this, cx| {
+                    this.task_labels.insert(worktree_id, labels);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn new_draft(
+        &mut self,
+        worktree_id: WorktreeId,
+        configuration: RunConfiguration,
+        storage: Storage,
+    ) -> Draft {
+        let number = self.next_number;
+        self.next_number += 1;
+        Draft {
+            origin: Origin::New {
+                worktree_id,
+                number,
+            },
+            copy_of: None,
+            base: configuration.clone(),
+            edited: configuration,
+            base_storage: storage,
+            storage,
+        }
+    }
+
+    /// The rows of the list. A configuration in a closed group has none.
+    fn rows(&self, cx: &App) -> Vec<ListRow> {
+        if self.shows_templates {
+            let Some(worktree_id) = self.worktree_id(cx) else {
+                return Vec::new();
+            };
+            return RunConfigurationKind::ALL
+                .into_iter()
+                .filter(|kind| *kind != RunConfigurationKind::Compound)
+                .map(|kind| ListRow::Item {
+                    origin: Origin::Template { worktree_id, kind },
+                    depth: 0,
+                })
+                .collect();
+        }
+        let mut rows = Vec::new();
+        let mut open: (Option<String>, Option<GroupKey>) = (None, None);
+        for (origin, draft) in self.sorted_drafts(cx) {
+            let type_label = type_name(&draft.edited).to_string();
+            let type_key = (type_label.clone(), None);
+            if open.0.as_ref() != Some(&type_label) {
+                rows.push(ListRow::Group {
+                    is_expanded: !self.collapsed.contains(&type_key),
+                    key: type_key.clone(),
+                    depth: 0,
+                });
+                open = (Some(type_label.clone()), None);
+            }
+            if self.collapsed.contains(&type_key) {
+                continue;
+            }
+            let folder_key = draft
+                .edited
+                .folder
+                .clone()
+                .filter(|_| draft.storage != Storage::Temporary)
+                .map(|folder| (type_label, Some(folder)));
+            let mut depth = 1;
+            if let Some(key) = folder_key {
+                let is_expanded = !self.collapsed.contains(&key);
+                if open.1.as_ref() != Some(&key) {
+                    rows.push(ListRow::Group {
+                        key: key.clone(),
+                        depth: 1,
+                        is_expanded,
+                    });
+                    open.1 = Some(key);
+                }
+                if !is_expanded {
+                    continue;
+                }
+                depth = 2;
+            }
+            rows.push(ListRow::Item { origin, depth });
+        }
+        rows
+    }
+
+    /// The configurations by type. In a type the folders come first and the temporary ones last.
+    fn sorted_drafts(&self, cx: &App) -> Vec<(Origin, Draft)> {
+        let mut drafts = self
+            .all_origins(cx)
+            .into_iter()
+            .filter_map(|origin| {
+                let draft = match &self.form {
+                    Some(form) if form.draft.origin == origin => form.draft.clone(),
+                    _ => self.draft(&origin, cx)?,
+                };
+                Some((origin, draft))
+            })
+            .collect::<Vec<_>>();
+        // Stable, so the order of the store stays within a folder.
+        drafts.sort_by_cached_key(|(_, draft)| {
+            let configuration = &draft.edited;
+            let is_temporary = draft.storage == Storage::Temporary;
+            (
+                configuration.kind.is_none(),
+                type_name(configuration).to_lowercase(),
+                is_temporary,
+                configuration.folder.is_none() && !is_temporary,
+                configuration
+                    .folder
+                    .as_ref()
+                    .filter(|_| !is_temporary)
+                    .map(|folder| folder.to_lowercase()),
+            )
+        });
+        drafts
+    }
+
+    /// What the arrows go through.
     fn origins(&self, cx: &App) -> Vec<Origin> {
+        self.rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                ListRow::Item { origin, .. } => Some(origin),
+                ListRow::Group { .. } => None,
+            })
+            .collect()
+    }
+
+    fn worktree_id(&self, cx: &App) -> Option<WorktreeId> {
+        match &self.form {
+            Some(form) => Some(form.draft.worktree_id()),
+            None => self.store.read(cx).worktree_ids().first().copied(),
+        }
+    }
+
+    /// The stored configurations, then the new ones.
+    fn all_origins(&self, cx: &App) -> Vec<Origin> {
         let mut origins = self
             .store
             .read(cx)
@@ -258,10 +523,12 @@ impl RunConfigurationsDialog {
             .iter()
             .chain(self.form.as_ref().map(|form| &form.draft))
             .map(|draft| draft.origin.clone())
-            .filter(|origin| !origins.contains(origin))
+            .filter(|origin| {
+                !origins.contains(origin) && !matches!(origin, Origin::Template { .. })
+            })
             .collect::<Vec<_>>();
         others.sort_by_key(|origin| match origin {
-            Origin::Stored(_) => 0,
+            Origin::Stored(_) | Origin::Template { .. } => 0,
             Origin::New { number, .. } => *number,
         });
         origins.extend(others);
@@ -280,6 +547,10 @@ impl RunConfigurationsDialog {
             .or_else(|| match origin {
                 Origin::Stored(id) => self.store.read(cx).entry(id).map(Draft::of_entry),
                 Origin::New { .. } => None,
+                Origin::Template { worktree_id, kind } => Draft::of_template(
+                    *worktree_id,
+                    self.store.read(cx).template(*worktree_id, *kind),
+                ),
             })
     }
 
@@ -354,6 +625,9 @@ impl RunConfigurationsDialog {
                 .read(cx)
                 .entry(id)
                 .is_none_or(|entry| entry.configuration != draft.base),
+            Origin::Template { worktree_id, kind } => {
+                self.store.read(cx).template(*worktree_id, *kind) != draft.base
+            }
             Origin::New { .. } => false,
         };
         Form {
@@ -436,6 +710,12 @@ impl RunConfigurationsDialog {
                 .and_then(|origin| self.draft(origin, cx)),
             Some(form) => match &form.draft.origin {
                 Origin::New { .. } => None,
+                Origin::Template { worktree_id, kind } => {
+                    let template = self.store.read(cx).template(*worktree_id, *kind);
+                    (template != form.draft.base && !form.draft.is_changed())
+                        .then(|| Draft::of_template(*worktree_id, template))
+                        .flatten()
+                }
                 Origin::Stored(id) => {
                     let entry = self.store.read(cx).entry(id).map(Draft::of_entry);
                     match entry {
@@ -491,41 +771,113 @@ impl RunConfigurationsDialog {
         };
         if let Some(origin) = origins.get(next) {
             self.select(origin, window, cx);
-            self.list_scroll_handle.scroll_to_item(next);
+            let row = self.rows(cx).iter().position(|row| match row {
+                ListRow::Item { origin: other, .. } => other == origin,
+                ListRow::Group { .. } => false,
+            });
+            if let Some(row) = row {
+                self.list_scroll_handle.scroll_to_item(row);
+            }
         }
     }
 
     fn add(&mut self, kind: RunConfigurationKind, window: &mut Window, cx: &mut Context<Self>) {
-        let worktree_id = match &self.form {
-            Some(form) => Some(form.draft.worktree_id()),
-            None => self.store.read(cx).worktree_ids().first().copied(),
-        };
-        let Some(worktree_id) = worktree_id else {
+        let Some(worktree_id) = self.worktree_id(cx) else {
             self.error = Some("Open a folder first.".into());
             cx.notify();
             return;
         };
-        let number = self.next_number;
-        self.next_number += 1;
-        let configuration = RunConfiguration::new(kind, "");
-        self.show(
-            Draft {
-                origin: Origin::New {
-                    worktree_id,
-                    number,
-                },
-                base: configuration.clone(),
-                edited: configuration,
-                base_storage: Storage::Workspace,
-                storage: Storage::Workspace,
-            },
-            window,
-            cx,
-        );
+        self.shows_templates = false;
+        let configuration = self.store.read(cx).template(worktree_id, kind);
+        let draft = self.new_draft(worktree_id, configuration, Storage::Workspace);
+        self.show(draft, window, cx);
+        self.focus_name(window, cx);
+    }
+
+    fn focus_name(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(form) = &self.form {
             let focus_handle = form.name.input.focus_handle(cx);
             window.focus(&focus_handle, cx);
         }
+    }
+
+    /// Adds a copy of the shown configuration, with what the user has changed in it so far.
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.collect(cx);
+        let Some(shown) = self.form.as_ref().map(|form| form.draft.clone()) else {
+            return;
+        };
+        let name = {
+            let names = self
+                .sorted_drafts(cx)
+                .into_iter()
+                .map(|(_, draft)| draft.edited.name)
+                .collect::<Vec<_>>();
+            unused_name(&shown.edited.name, &names)
+        };
+        let mut configuration = shown.edited.clone();
+        configuration.name = name;
+        configuration.is_temporary = false;
+        let storage = match shown.storage {
+            Storage::Temporary => Storage::Workspace,
+            storage => storage,
+        };
+        let mut draft = self.new_draft(shown.worktree_id(), configuration, storage);
+        draft.copy_of = match shown.origin {
+            Origin::Stored(id) => Some(id),
+            Origin::New { .. } | Origin::Template { .. } => shown.copy_of,
+        };
+        if draft.copy_of.is_some() {
+            draft.base = shown.base;
+        }
+        self.show(draft, window, cx);
+        self.focus_name(window, cx);
+    }
+
+    /// Moves the shown configuration into a new folder and lets the user name it.
+    fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folders = self
+            .sorted_drafts(cx)
+            .into_iter()
+            .filter_map(|(_, draft)| draft.edited.folder)
+            .collect::<Vec<_>>();
+        let name = if folders.iter().any(|folder| folder == "New Folder") {
+            unused_name("New Folder", &folders)
+        } else {
+            "New Folder".to_string()
+        };
+        let Some(form) = &self.form else {
+            return;
+        };
+        form.folder.input.update(cx, |input, cx| {
+            input.set_text(&name, window, cx);
+        });
+        let focus_handle = form.folder.input.focus_handle(cx);
+        window.focus(&focus_handle, cx);
+        self.collect(cx);
+        cx.notify();
+    }
+
+    fn toggle_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_form(cx);
+        self.shows_templates = !self.shows_templates;
+        self.show_first(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_group(&mut self, key: GroupKey, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// The stored configuration that the dialog shows, when it can start.
+    fn shown_entry<'a>(&self, cx: &'a App) -> Option<&'a Entry> {
+        let Origin::Stored(id) = self.current()? else {
+            return None;
+        };
+        self.store.read(cx).entry(id)
     }
 
     /// The file changes only when the user saves.
@@ -551,7 +903,7 @@ impl RunConfigurationsDialog {
     }
 
     /// Writes all changes, one configuration after the other. What fails stays in the dialog.
-    fn save(&mut self, closes: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, after: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_saving {
             return;
         }
@@ -562,7 +914,11 @@ impl RunConfigurationsDialog {
             .iter()
             .map(|form| &form.draft)
             .chain(&self.drafts)
-            .find(|draft| draft.is_changed() && draft.edited.name.trim().is_empty())
+            .find(|draft| {
+                draft.is_changed()
+                    && draft.edited.name.trim().is_empty()
+                    && !matches!(draft.origin, Origin::Template { .. })
+            })
             .cloned();
         if let Some(unnamed) = unnamed {
             if current.as_ref() != Some(&unnamed.origin) {
@@ -580,9 +936,7 @@ impl RunConfigurationsDialog {
         }
         let removed = std::mem::take(&mut self.removed);
         if drafts.is_empty() && removed.is_empty() {
-            if closes {
-                cx.emit(DismissEvent);
-            }
+            self.finish(after, current, window, cx);
             return;
         }
         self.is_saving = true;
@@ -605,7 +959,9 @@ impl RunConfigurationsDialog {
                 let write = store.update(cx, |store, cx| store.apply(draft.change(), cx));
                 match write.await {
                     Ok(id) => {
-                        if current.as_ref() == Some(&draft.origin) {
+                        if current.as_ref() == Some(&draft.origin)
+                            && !matches!(draft.origin, Origin::Template { .. })
+                        {
                             current = id.map(Origin::Stored);
                         }
                     }
@@ -626,6 +982,12 @@ impl RunConfigurationsDialog {
                 not_removed.retain(|id| store.entry(id).is_some());
                 this.removed = not_removed;
                 for draft in &mut this.drafts {
+                    if let Origin::Template { worktree_id, kind } = &draft.origin {
+                        let template = store.template(*worktree_id, *kind);
+                        draft.edited = draft.edited.rebased(&draft.base, &template);
+                        draft.base = template;
+                        continue;
+                    }
                     let Origin::Stored(id) = draft.origin.clone() else {
                         continue;
                     };
@@ -635,8 +997,8 @@ impl RunConfigurationsDialog {
                         current = Some(draft.origin.clone());
                     }
                 }
-                if errors.is_empty() && closes {
-                    cx.emit(DismissEvent);
+                if errors.is_empty() && after != AfterSave::Stay {
+                    this.finish(after, current, window, cx);
                     return;
                 }
                 if !errors.is_empty() {
@@ -653,6 +1015,33 @@ impl RunConfigurationsDialog {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Closes the dialog, and starts what it showed when the user asked for that.
+    fn finish(
+        &mut self,
+        after: AfterSave,
+        current: Option<Origin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if after == AfterSave::Stay {
+            return;
+        }
+        if let (AfterSave::Run(mode), Some(Origin::Stored(id))) = (after, current) {
+            let workspace = self.workspace.clone();
+            let store = self.store.clone();
+            // The focus goes back first.
+            window.defer(cx, move |window, cx| {
+                store.update(cx, |store, cx| store.select(&id, cx));
+                workspace
+                    .update(cx, |workspace, cx| {
+                        run(workspace, &store, &id, mode, window, cx)
+                    })
+                    .log_err();
+            });
+        }
+        cx.emit(DismissEvent);
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -676,15 +1065,26 @@ impl RunConfigurationsDialog {
             .py(metrics.panel_toolbar_inset_y.rems())
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll_handle);
-        let origins = self.origins(cx);
-        if origins.is_empty() {
+        let rows = self.rows(cx);
+        if rows.is_empty() {
             list = list.child(
                 div()
                     .p_2()
                     .child(Label::new("No run configurations").color(Color::Muted)),
             );
         }
-        for (index, origin) in origins.into_iter().enumerate() {
+        for (index, row) in rows.into_iter().enumerate() {
+            let (origin, depth) = match row {
+                ListRow::Item { origin, depth } => (origin, depth),
+                ListRow::Group {
+                    key,
+                    depth,
+                    is_expanded,
+                } => {
+                    list = list.child(self.render_group(index, key, depth, is_expanded, cx));
+                    continue;
+                }
+            };
             let is_current = self.current() == Some(&origin);
             let draft = match &self.form {
                 Some(form) if is_current => Some(form.draft.clone()),
@@ -706,39 +1106,34 @@ impl RunConfigurationsDialog {
                     || id.reference.name.clone(),
                     |entry| self.store.read(cx).label(entry),
                 ),
+                Origin::Template { kind, .. } => kind.display_name().to_string(),
                 Origin::New { .. } if draft.edited.name.is_empty() => {
                     format!("New {} configuration", type_name(&draft.edited))
                 }
                 Origin::New { .. } => draft.edited.name.clone(),
             };
-            let folder = draft.edited.folder.clone();
+            let is_temporary = draft.storage == Storage::Temporary;
             let can_run = entry.can_run();
             list = list.child(
                 ListItem::new(("run-configuration", index))
                     .rounded()
+                    .indent_level(depth)
+                    .indent_step_size(metrics.tree_indent.pixels())
                     .toggle_state(is_current)
                     .focused(is_current && is_focused)
                     .start_slot(kind_icon(&entry))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .overflow_hidden()
-                            .child(
-                                Label::new(label)
-                                    .single_line()
-                                    .when(draft.is_changed(), |label| label.italic())
-                                    .color(if can_run {
-                                        Color::Default
-                                    } else {
-                                        Color::Disabled
-                                    }),
-                            )
-                            .children(folder.map(|folder| {
-                                Label::new(folder)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate()
-                            })),
+                        Label::new(label)
+                            .single_line()
+                            .truncate()
+                            .when(draft.is_changed(), |label| label.italic())
+                            .color(if !can_run {
+                                Color::Disabled
+                            } else if is_temporary {
+                                Color::Muted
+                            } else {
+                                Color::Default
+                            }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.list_focus_handle.clone(), cx);
@@ -762,6 +1157,33 @@ impl RunConfigurationsDialog {
             .child(list)
     }
 
+    fn render_group(
+        &self,
+        index: usize,
+        key: GroupKey,
+        depth: usize,
+        is_expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let label = key.1.clone().unwrap_or_else(|| key.0.clone());
+        ListItem::new(("run-configuration-group", index))
+            .rounded()
+            .indent_level(depth)
+            .indent_step_size(Metrics::get(cx).tree_indent.pixels())
+            .start_slot(Disclosure::new(
+                ("run-configuration-disclosure", index),
+                is_expanded,
+            ))
+            .child(
+                Label::new(label)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .single_line()
+                    .truncate(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(key.clone(), cx)))
+    }
+
     fn render_list_buttons(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dialog = cx.entity().downgrade();
         let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
@@ -780,24 +1202,73 @@ impl RunConfigurationsDialog {
             .as_ref()
             .is_some_and(|form| form.draft.edited.kind.is_some())
             && !self.is_saving;
-        h_flex()
+        let is_template = self
+            .form
+            .as_ref()
+            .is_some_and(|form| matches!(form.draft.origin, Origin::Template { .. }));
+        let can_change = can_remove && !is_template;
+        let metrics = Metrics::get(cx);
+        let icon_button = |id: &'static str, icon: IconName, label: &'static str| {
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .tab_index(0isize)
+                .aria_label(label)
+                .tooltip(Tooltip::text(label))
+        };
+        v_flex()
             .debug_selector(|| "run-configuration-list-buttons".into())
             .flex_none()
-            .px(Metrics::get(cx).dialog_inset_x.rems())
-            .py(Metrics::get(cx).dialog_inset_y.rems())
-            .gap(Metrics::get(cx).dialog_button_gap.rems())
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
+            .gap(metrics.dialog_label_gap.rems())
             .child(
-                DropdownMenu::new("add-run-configuration", "Add", menu)
-                    .style(DropdownStyle::Outlined)
-                    .tab_index(0),
+                h_flex()
+                    .gap(metrics.dialog_button_gap.rems())
+                    .child(
+                        DropdownMenu::new("add-run-configuration", "Add", menu)
+                            .style(DropdownStyle::Outlined)
+                            .tab_index(0),
+                    )
+                    .child(
+                        icon_button(
+                            "remove-run-configuration",
+                            IconName::Dash,
+                            "Remove Configuration",
+                        )
+                        .disabled(!can_change)
+                        .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))),
+                    )
+                    .child(
+                        icon_button(
+                            "copy-run-configuration",
+                            IconName::Copy,
+                            "Copy Configuration",
+                        )
+                        .disabled(!can_change)
+                        .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
+                    )
+                    .child(
+                        icon_button("new-folder", IconName::FolderAdd, "Move into New Folder")
+                            .disabled(!can_change)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_folder(window, cx)),
+                            ),
+                    ),
             )
             .child(
-                Button::new("remove-run-configuration", "Remove")
-                    .for_dialog()
-                    .disabled(!can_remove)
-                    .tab_index(0isize)
-                    .tooltip(Tooltip::text("Deletes the configuration from its file"))
-                    .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))),
+                Button::new(
+                    "edit-templates",
+                    if self.shows_templates {
+                        "Back to the configurations"
+                    } else {
+                        "Edit configuration templates…"
+                    },
+                )
+                .label_size(LabelSize::Small)
+                .color(Color::Accent)
+                .disabled(self.is_saving)
+                .tab_index(0isize)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_templates(window, cx))),
             )
     }
 
@@ -1103,15 +1574,27 @@ impl RunConfigurationsDialog {
                     .child(Label::new(format!("Feather cannot run this. {obstacle}"))),
             );
         }
-        content = content
-            .child(
-                Label::new(kind.display_name())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+        let is_template = matches!(form.draft.origin, Origin::Template { .. });
+        content = content.child(
+            Label::new(kind.display_name())
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        );
+        content = if is_template {
+            content.child(
+                Label::new(
+                    "Templates are used to create new configurations. Changing a template does \
+                     not affect the existing ones.",
+                )
+                .size(LabelSize::Small)
+                .color(Color::Muted),
             )
-            .child(form.name.input.clone())
-            .child(self.render_storage(&form.draft, window, cx))
-            .child(form.folder.input.clone());
+        } else {
+            content
+                .child(form.name.input.clone())
+                .child(self.render_storage(&form.draft, window, cx))
+                .child(form.folder.input.clone())
+        };
         for field in kind.fields() {
             content = content.children(self.render_field(form, field, window, cx));
         }
@@ -1135,41 +1618,224 @@ impl RunConfigurationsDialog {
                 .tab_index(0),
             );
         }
-        let steps = before_launch_lines(configuration);
-        if !steps.is_empty() {
-            content = content.child(
-                v_flex()
-                    .gap(metrics.dialog_label_gap.rems())
-                    .child(Label::new("Before Launch").size(LabelSize::Small))
-                    .children(
-                        steps
-                            .into_iter()
-                            .map(|(text, color)| Label::new(text).color(color)),
-                    ),
-            );
+        if kind != RunConfigurationKind::Compound {
+            content = content.child(self.render_before_launch(&form.draft, window, cx));
         }
         content.into_any_element()
     }
+
+    /// The steps before the launch with buttons to order and remove them, and a menu with more.
+    fn render_before_launch(
+        &self,
+        draft: &Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let metrics = Metrics::get(cx);
+        let steps = &draft.edited.before_launch;
+        let count = steps.len();
+        let mut rows = v_flex()
+            .gap(metrics.dialog_label_gap.rems())
+            .child(Label::new("Before Launch").size(LabelSize::Small));
+        if steps.is_empty() {
+            rows = rows.child(
+                Label::new("There are no tasks to run before launch")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
+        }
+        for (index, step) in steps.iter().enumerate() {
+            let (text, color) = describe_step(step);
+            let button = |id: &'static str, icon: IconName, label: &'static str| {
+                IconButton::new((id, index), icon)
+                    .icon_size(IconSize::Small)
+                    .tab_index(0isize)
+                    .aria_label(label)
+                    .tooltip(Tooltip::text(label))
+            };
+            rows =
+                rows.child(
+                    h_flex()
+                        .gap(metrics.row_icon_gap.rems())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Label::new(text).color(color).truncate()),
+                        )
+                        .child(
+                            button("step-up", IconName::ArrowUp, "Move Up")
+                                .disabled(index == 0)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_step(index, index.saturating_sub(1), cx)
+                                })),
+                        )
+                        .child(
+                            button("step-down", IconName::ArrowDown, "Move Down")
+                                .disabled(index + 1 == count)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.move_step(index, index + 1, cx)
+                                })),
+                        )
+                        .child(button("remove-step", IconName::Close, "Remove").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.update_draft(
+                                    |draft| {
+                                        if index < draft.edited.before_launch.len() {
+                                            draft.edited.before_launch.remove(index);
+                                        }
+                                    },
+                                    cx,
+                                );
+                            }),
+                        )),
+                );
+        }
+        rows.child(h_flex().child(self.render_add_step(draft, window, cx)))
+    }
+
+    fn render_add_step(
+        &self,
+        draft: &Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let own_reference = draft.base.reference();
+        let configurations = self
+            .store
+            .read(cx)
+            .entries()
+            .filter(|entry| {
+                entry.id.worktree_id == draft.worktree_id()
+                    && entry.configuration.kind.is_some()
+                    && entry.id.place != Place::Temporary
+                    && entry.id.reference != own_reference
+            })
+            .map(|entry| {
+                (
+                    SharedString::from(format!("Run “{}”", entry.id.reference.name)),
+                    BeforeLaunchStep::RunConfiguration(entry.id.reference.clone()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let tasks = self
+            .task_labels
+            .get(&draft.worktree_id())
+            .into_iter()
+            .flatten()
+            .map(|label| (label.clone(), BeforeLaunchStep::Task(label.to_string())))
+            .collect::<Vec<_>>();
+        let dialog = cx.entity().downgrade();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            if configurations.is_empty() && tasks.is_empty() {
+                return menu.label("There is no other configuration and no task");
+            }
+            for (title, steps) in [
+                ("Run Another Configuration", configurations),
+                ("Run a Task", tasks),
+            ] {
+                if steps.is_empty() {
+                    continue;
+                }
+                menu = menu.header(title);
+                for (label, step) in steps {
+                    let dialog = dialog.clone();
+                    menu = menu.entry(label, None, move |_, cx| {
+                        let step = step.clone();
+                        dialog
+                            .update(cx, |this, cx| {
+                                this.update_draft(|draft| draft.edited.before_launch.push(step), cx)
+                            })
+                            .log_err();
+                    });
+                }
+            }
+            menu
+        });
+        DropdownMenu::new("add-step", "Add", menu)
+            .style(DropdownStyle::Outlined)
+            .tab_index(0)
+    }
+
+    /// Run and Debug, which save first.
+    fn render_start_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.form.as_ref().map(|form| &form.draft);
+        let can_run = !self.is_saving
+            && shown.is_some_and(|draft| {
+                !matches!(draft.origin, Origin::Template { .. })
+                    && draft.edited.kind.is_some()
+                    && draft.edited.obstacle.is_none()
+            });
+        // A new one is known to the store only when it is saved.
+        let can_debug = can_run
+            && self
+                .shown_entry(cx)
+                .is_none_or(|entry| can_debug(self.store.read(cx), entry));
+        h_flex()
+            .gap(Metrics::get(cx).dialog_button_gap.rems())
+            .child(
+                Button::new("run-configurations-run", "Run")
+                    .for_dialog()
+                    .start_icon(Icon::new(IconName::PlayOutlined).color(Color::Success))
+                    .tab_index(0isize)
+                    .disabled(!can_run)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save(AfterSave::Run(Mode::Run), window, cx);
+                    })),
+            )
+            .child(
+                Button::new("run-configurations-debug", "Debug")
+                    .for_dialog()
+                    .start_icon(Icon::new(IconName::Debug))
+                    .tab_index(0isize)
+                    .disabled(!can_debug)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save(AfterSave::Run(Mode::Debug), window, cx);
+                    })),
+            )
+    }
+
+    fn move_step(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.update_draft(
+            |draft| {
+                let steps = &mut draft.edited.before_launch;
+                if from < steps.len() && to < steps.len() {
+                    steps.swap(from, to);
+                }
+            },
+            cx,
+        );
+    }
 }
 
-/// The steps before the launch, and which of them Feather leaves out.
-fn before_launch_lines(configuration: &RunConfiguration) -> Vec<(String, Color)> {
-    configuration
-        .before_launch
-        .iter()
-        .map(|step| match step {
-            BeforeLaunchStep::RunConfiguration(reference) => {
-                (format!("Run “{}”", reference.name), Color::Default)
-            }
-            BeforeLaunchStep::DoneByTool => {
-                ("Build (Cargo does this itself)".to_string(), Color::Muted)
-            }
-            BeforeLaunchStep::Unknown(name) => (
-                format!("{name} (Feather cannot do this and skips it)"),
-                Color::Warning,
-            ),
-        })
-        .collect()
+/// A step before the launch, and whether Feather leaves it out.
+fn describe_step(step: &BeforeLaunchStep) -> (String, Color) {
+    match step {
+        BeforeLaunchStep::RunConfiguration(reference) => {
+            (format!("Run “{}”", reference.name), Color::Default)
+        }
+        BeforeLaunchStep::Task(label) => (format!("Run the task “{label}”"), Color::Default),
+        BeforeLaunchStep::DoneByTool => {
+            ("Build (Cargo does this itself)".to_string(), Color::Muted)
+        }
+        BeforeLaunchStep::Unknown(name) => (
+            format!("{name} (Feather cannot do this and skips it)"),
+            Color::Warning,
+        ),
+    }
+}
+
+/// `name (1)`, or the next number that is free.
+fn unused_name(name: &str, names: &[String]) -> String {
+    let stem = name
+        .strip_suffix(')')
+        .and_then(|name| name.rsplit_once(" ("))
+        .filter(|(_, number)| number.parse::<usize>().is_ok())
+        .map_or(name, |(stem, _)| stem);
+    (1..=names.len() + 1)
+        .map(|number| format!("{stem} ({number})"))
+        .find(|name| !names.contains(name))
+        .unwrap_or_else(|| format!("{stem} (copy)"))
 }
 
 /// Whether a field means something next to the values of the others.
@@ -1245,7 +1911,7 @@ impl Render for RunConfigurationsDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
-                this.save(true, window, cx);
+                this.save(AfterSave::Close, window, cx);
             }))
             .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
@@ -1304,43 +1970,45 @@ impl Render for RunConfigurationsDialog {
                         }),
                 )
                 .footer(
-                    ModalFooter::new().end_slot(
-                        h_flex()
-                            .debug_selector(|| "run-configurations-buttons".into())
-                            .gap(Metrics::get(cx).dialog_button_gap.rems())
-                            .child(
-                                Button::new("run-configurations-cancel", "Cancel")
-                                    .for_dialog()
-                                    .tab_index(0isize)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(DismissEvent);
-                                    })),
-                            )
-                            .child(
-                                Button::new("run-configurations-apply", "Apply")
-                                    .for_dialog()
-                                    .tab_index(0isize)
-                                    .disabled(self.is_saving)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save(false, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("run-configurations-save", "OK")
-                                    .for_dialog()
-                                    .style(ButtonStyle::Filled)
-                                    .tab_index(0isize)
-                                    .loading(self.is_saving)
-                                    .disabled(self.is_saving)
-                                    .key_binding(KeyBinding::for_action(
-                                        &menu::SecondaryConfirm,
-                                        cx,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save(true, window, cx);
-                                    })),
-                            ),
-                    ),
+                    ModalFooter::new()
+                        .start_slot(self.render_start_buttons(cx))
+                        .end_slot(
+                            h_flex()
+                                .debug_selector(|| "run-configurations-buttons".into())
+                                .gap(Metrics::get(cx).dialog_button_gap.rems())
+                                .child(
+                                    Button::new("run-configurations-cancel", "Cancel")
+                                        .for_dialog()
+                                        .tab_index(0isize)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(DismissEvent);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("run-configurations-apply", "Apply")
+                                        .for_dialog()
+                                        .tab_index(0isize)
+                                        .disabled(self.is_saving)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save(AfterSave::Stay, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("run-configurations-save", "OK")
+                                        .for_dialog()
+                                        .style(ButtonStyle::Filled)
+                                        .tab_index(0isize)
+                                        .loading(self.is_saving)
+                                        .disabled(self.is_saving)
+                                        .key_binding(KeyBinding::for_action(
+                                            &menu::SecondaryConfirm,
+                                            cx,
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save(AfterSave::Close, window, cx);
+                                        })),
+                                ),
+                        ),
                 ),
             )
     }
@@ -1352,6 +2020,8 @@ impl RunConfigurationsDialog {
         let form = self.form.as_ref()?;
         let input = if label == "Name" {
             &form.name
+        } else if label == "Folder" {
+            &form.folder
         } else {
             &form
                 .fields
@@ -1368,5 +2038,67 @@ impl RunConfigurationsDialog {
 
     pub fn set_storage(&mut self, storage: Storage, cx: &mut Context<Self>) {
         self.update_draft(|draft| draft.storage = storage, cx);
+    }
+
+    /// The rows with their depths as spaces.
+    pub fn row_labels(&self, cx: &App) -> Vec<String> {
+        self.rows(cx)
+            .into_iter()
+            .map(|row| match row {
+                ListRow::Group { key, depth, .. } => {
+                    format!("{}[{}]", " ".repeat(depth), key.1.unwrap_or(key.0))
+                }
+                ListRow::Item { origin, depth } => format!(
+                    "{}{}",
+                    " ".repeat(depth),
+                    self.sorted_drafts(cx)
+                        .into_iter()
+                        .find(|(other, _)| *other == origin)
+                        .map(|(_, draft)| draft.edited.name)
+                        .unwrap_or_default()
+                ),
+            })
+            .collect()
+    }
+
+    pub fn copy_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy(window, cx);
+    }
+
+    pub fn move_into_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_folder(window, cx);
+    }
+
+    pub fn change_steps(
+        &mut self,
+        change: impl FnOnce(&mut Vec<BeforeLaunchStep>),
+        cx: &mut Context<Self>,
+    ) {
+        self.update_draft(|draft| change(&mut draft.edited.before_launch), cx);
+    }
+
+    pub fn show_template(
+        &mut self,
+        kind: RunConfigurationKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_templates(window, cx);
+        if let Some(worktree_id) = self.worktree_id(cx) {
+            self.select(&Origin::Template { worktree_id, kind }, window, cx);
+        }
+    }
+
+    pub fn add_of_kind(
+        &mut self,
+        kind: RunConfigurationKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add(kind, window, cx);
+    }
+
+    pub fn save_and_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(AfterSave::Run(Mode::Run), window, cx);
     }
 }

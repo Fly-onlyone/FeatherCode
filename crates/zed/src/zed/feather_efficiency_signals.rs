@@ -3,6 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use acp_thread::{AcpThread, ThreadStatus};
 use collections::HashSet;
 use feather_efficiency::{LanguageServerProcess, WorkSnapshot};
+use feather_run_window::RunPanel;
 use gpui::{App, Entity, EntityId, WeakEntity};
 use project::Project;
 use terminal::TaskStatus;
@@ -50,8 +51,8 @@ fn work_snapshot(agent_threads: &[WeakEntity<AcpThread>], cx: &App) -> WorkSnaps
 
     let mut seen_projects = HashSet::<EntityId>::default();
     let mut projects = Vec::<Entity<Project>>::new();
-    // Only terminals in the terminal panel and the editor panes belong to the user; the
-    // terminals of an agent's tool calls live in the agent's thread.
+    // Only terminals in the terminal panel, the Run window and the editor panes belong to the user;
+    // the terminals of an agent's tool calls live in the agent's thread.
     let mut user_terminals = Vec::<Entity<TerminalView>>::new();
     for window in cx.windows() {
         let Some(window) = window.downcast::<MultiWorkspace>() else {
@@ -71,6 +72,9 @@ fn work_snapshot(agent_threads: &[WeakEntity<AcpThread>], cx: &App) -> WorkSnaps
                 for pane in terminal_panel.read(cx).panes() {
                     user_terminals.extend(pane.read(cx).items_of_type::<TerminalView>());
                 }
+            }
+            if let Some(run_panel) = workspace.panel::<RunPanel>(cx) {
+                user_terminals.extend(run_panel.read(cx).terminals(cx));
             }
         }
     }

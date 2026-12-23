@@ -2,20 +2,22 @@
 
 use std::sync::Arc;
 
+use editor::RunnableAction;
 use fuzzy_nucleo::{StringMatchCandidate, StringMatchOptions};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Subscription,
     Task, WeakEntity, Window, rems,
 };
 use picker::{Picker, PickerDelegate};
-use ui::{ListItem, ListItemSpacing, ListSubHeader, Metrics, prelude::*};
+use ui::{ListItem, ListItemSpacing, ListSubHeader, Metrics, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
 
 use crate::{
     EditConfigurations,
+    context::{current_file, save_temporary, use_current_file},
     runner::{Mode, run},
-    store::{Entry, Place, RunStore, type_name},
+    store::{Entry, Place, RunStore, can_debug, type_name},
 };
 
 const WIDTH_REMS: f32 = 32.;
@@ -114,6 +116,8 @@ pub(crate) enum Row {
     },
     /// A file that cannot be read.
     Problem(SharedString),
+    /// Whatever file is in the active editor tab.
+    CurrentFile,
     Edit,
     RunTask,
 }
@@ -175,15 +179,18 @@ impl ListDelegate {
                 .problems()
                 .map(|problem| Row::Problem(problem.to_string().into())),
         );
-        self.rows.extend([Row::Edit, Row::RunTask]);
+        self.rows
+            .extend([Row::CurrentFile, Row::Edit, Row::RunTask]);
     }
 
     fn index_of_selected(&self, cx: &App) -> usize {
-        let selected = self.store.read(cx).selected().map(|entry| &entry.id);
+        let store = self.store.read(cx);
+        let selected = store.selected().map(|entry| &entry.id);
         self.rows
             .iter()
             .position(|row| match row {
                 Row::Configuration { entry, .. } => Some(&entry.id) == selected,
+                Row::CurrentFile => store.uses_current_file(),
                 _ => false,
             })
             .or_else(|| self.rows.iter().position(is_selectable))
@@ -195,12 +202,118 @@ impl ListDelegate {
             .update(cx, |_, cx| cx.emit(DismissEvent))
             .log_err();
     }
+
+    /// Selects what a row stands for and starts it in `mode`, if there is one.
+    fn choose(&self, row: Row, mode: Option<Mode>, window: &mut Window, cx: &mut App) {
+        let workspace = self.workspace.clone();
+        let store = self.store.clone();
+        // Deferred so that the list has given the focus back first.
+        window.defer(cx, move |window, cx| match row {
+            Row::Configuration { entry, .. } => {
+                store.update(cx, |store, cx| store.select(&entry.id, cx));
+                if let Some(mode) = mode {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            run(workspace, &store, &entry.id, mode, window, cx)
+                        })
+                        .log_err();
+                }
+            }
+            Row::CurrentFile => {
+                store.update(cx, |store, cx| store.select_current_file(cx));
+                let action = match mode {
+                    Some(Mode::Run) => RunnableAction::Run,
+                    Some(Mode::Debug) => RunnableAction::Debug,
+                    None => return,
+                };
+                workspace
+                    .update(cx, |workspace, cx| {
+                        use_current_file(workspace, action, false, window, cx)
+                    })
+                    .log_err();
+            }
+            Row::Edit => {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        crate::RunConfigurationsDialog::toggle(workspace, &store, window, cx)
+                    })
+                    .log_err();
+            }
+            Row::RunTask => {
+                if let Some(workspace) = workspace.upgrade() {
+                    let focus_handle = workspace.focus_handle(cx);
+                    focus_handle.dispatch_action(&zed_actions::Spawn::modal(), window, cx);
+                }
+            }
+            Row::Header(_) | Row::Problem(_) => {}
+        });
+    }
+
+    /// Run and Debug for one row, and Save for a temporary configuration.
+    fn row_buttons(&self, index: usize, row: &Row, cx: &mut Context<Picker<Self>>) -> AnyElement {
+        let can_debug = match row {
+            Row::Configuration { entry, .. } => can_debug(self.store.read(cx), entry),
+            _ => true,
+        };
+        let start = |id: &'static str, icon: IconName, color: Color, label: &'static str, mode| {
+            let row = row.clone();
+            IconButton::new((id, index), icon)
+                .icon_size(IconSize::Small)
+                .icon_color(color)
+                .aria_label(label)
+                .tooltip(Tooltip::text(label))
+                .on_click(cx.listener(move |picker, _, window, cx| {
+                    cx.stop_propagation();
+                    picker.delegate.dismiss(cx);
+                    picker.delegate.choose(row.clone(), Some(mode), window, cx);
+                }))
+        };
+        let save = match row {
+            Row::Configuration { entry, .. } if entry.is_temporary() => {
+                let id = entry.id.clone();
+                Some(
+                    IconButton::new(("save-configuration", index), IconName::Bookmark)
+                        .icon_size(IconSize::Small)
+                        .aria_label("Save Configuration")
+                        .tooltip(Tooltip::text("Save Configuration"))
+                        .on_click(cx.listener(move |picker, _, window, cx| {
+                            cx.stop_propagation();
+                            let store = picker.delegate.store.clone();
+                            let workspace = picker.delegate.workspace.clone();
+                            save_temporary(&store, &id, workspace, window, cx);
+                        })),
+                )
+            }
+            _ => None,
+        };
+        h_flex()
+            .flex_none()
+            .children(save)
+            .child(start(
+                "run-row",
+                IconName::PlayOutlined,
+                Color::Success,
+                "Run",
+                Mode::Run,
+            ))
+            .child(
+                start(
+                    "debug-row",
+                    IconName::Debug,
+                    Color::Default,
+                    "Debug",
+                    Mode::Debug,
+                )
+                .disabled(!can_debug),
+            )
+            .into_any_element()
+    }
 }
 
 fn is_selectable(row: &Row) -> bool {
     match row {
         Row::Configuration { entry, .. } => entry.can_run(),
-        Row::Edit | Row::RunTask => true,
+        Row::CurrentFile | Row::Edit | Row::RunTask => true,
         Row::Header(_) | Row::Problem(_) => false,
     }
 }
@@ -279,40 +392,12 @@ impl PickerDelegate for ListDelegate {
             return;
         };
         self.dismiss(cx);
-        let workspace = self.workspace.clone();
-        let store = self.store.clone();
         let mode = match (self.mode, secondary) {
             (ListMode::Select, false) => None,
             (ListMode::Select, true) | (ListMode::Run, false) => Some(Mode::Run),
             (ListMode::Run, true) => Some(Mode::Debug),
         };
-        // Deferred so that the list has given the focus back first.
-        window.defer(cx, move |window, cx| match row {
-            Row::Configuration { entry, .. } => {
-                store.update(cx, |store, cx| store.select(&entry.id, cx));
-                if let Some(mode) = mode {
-                    workspace
-                        .update(cx, |workspace, cx| {
-                            run(workspace, &store, &entry.id, mode, window, cx)
-                        })
-                        .log_err();
-                }
-            }
-            Row::Edit => {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        crate::RunConfigurationsDialog::toggle(workspace, &store, window, cx)
-                    })
-                    .log_err();
-            }
-            Row::RunTask => {
-                if let Some(workspace) = workspace.upgrade() {
-                    let focus_handle = workspace.focus_handle(cx);
-                    focus_handle.dispatch_action(&zed_actions::Spawn::modal(), window, cx);
-                }
-            }
-            Row::Header(_) | Row::Problem(_) => {}
-        });
+        self.choose(row, mode, window, cx);
     }
 
     fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
@@ -347,6 +432,11 @@ impl PickerDelegate for ListDelegate {
                 let can_run = entry.can_run();
                 let is_chosen =
                     self.store.read(cx).selected().map(|entry| &entry.id) == Some(&entry.id);
+                let buttons = self
+                    .rows
+                    .get(index)
+                    .filter(|_| can_run)
+                    .map(|row| self.row_buttons(index, row, cx));
                 item.disabled(!can_run)
                     .start_slot(kind_icon(entry))
                     .child(
@@ -369,11 +459,37 @@ impl PickerDelegate for ListDelegate {
                                     .truncate(),
                             ),
                     )
-                    .end_slot::<Icon>(is_chosen.then(|| {
-                        Icon::new(IconName::Check)
-                            .size(IconSize::Small)
-                            .color(Color::Accent)
-                    }))
+                    .end_slot(
+                        h_flex()
+                            .children(is_chosen.then(chosen_mark))
+                            .children(buttons),
+                    )
+                    .into_any_element()
+            }
+            Row::CurrentFile => {
+                let file = self
+                    .workspace
+                    .upgrade()
+                    .and_then(|workspace| current_file(workspace.read(cx), cx))
+                    .and_then(|path| Some(path.path.file_name()?.to_string()));
+                let is_chosen = self.store.read(cx).uses_current_file();
+                item.start_slot(Icon::new(IconName::File).color(Color::Muted))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Label::new("Current File"))
+                            .children(file.map(|file| {
+                                Label::new(file)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate()
+                            })),
+                    )
+                    .end_slot(
+                        h_flex()
+                            .children(is_chosen.then(chosen_mark))
+                            .child(self.row_buttons(index, &Row::CurrentFile, cx)),
+                    )
                     .into_any_element()
             }
             Row::Edit => item
@@ -410,9 +526,16 @@ impl PickerDelegate for ListDelegate {
     }
 }
 
-pub(crate) fn kind_icon(entry: &Entry) -> Icon {
+fn chosen_mark() -> Icon {
+    Icon::new(IconName::Check)
+        .size(IconSize::Small)
+        .color(Color::Accent)
+}
+
+/// The icon for the type of a configuration.
+pub fn kind_icon_name(entry: &Entry) -> IconName {
     use feather_idea::run_configuration::RunConfigurationKind as Kind;
-    let name = match entry.configuration.kind {
+    match entry.configuration.kind {
         Some(Kind::Cargo) => IconName::FileRust,
         Some(Kind::Python | Kind::Node | Kind::GoBuild) => IconName::FileCode,
         Some(Kind::Npm) => IconName::Box,
@@ -420,8 +543,11 @@ pub(crate) fn kind_icon(entry: &Entry) -> Icon {
         Some(Kind::GoTest) => IconName::Check,
         Some(Kind::Compound) => IconName::ListTree,
         None => IconName::CircleHelp,
-    };
-    Icon::new(name)
+    }
+}
+
+pub(crate) fn kind_icon(entry: &Entry) -> Icon {
+    Icon::new(kind_icon_name(entry))
         .size(IconSize::Small)
         .color(if entry.can_run() {
             Color::Muted

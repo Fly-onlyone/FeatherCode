@@ -91,6 +91,7 @@ members = [
     "crates/feather_local_history",
     "crates/feather_material",
     "crates/feather_run",
+    "crates/feather_run_window",
     "crates/feather_search",
     "crates/feather_sessions",
     "crates/feather_shell",
@@ -378,6 +379,7 @@ feather_import = { path = "crates/feather_import" }
 feather_local_history = { path = "crates/feather_local_history" }
 feather_material = { path = "crates/feather_material" }
 feather_run = { path = "crates/feather_run" }
+feather_run_window = { path = "crates/feather_run_window" }
 feather_search = { path = "crates/feather_search" }
 feather_sessions = { path = "crates/feather_sessions" }
 feather_shell = { path = "crates/feather_shell" }

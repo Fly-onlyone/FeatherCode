@@ -4,7 +4,7 @@ use anyhow::Result;
 use collections::HashMap;
 use editor::Editor;
 use feather_idea::run_configuration::{
-    ConfigurationReference, RunConfiguration, RunConfigurationKind,
+    BeforeLaunchStep, ConfigurationReference, RunConfiguration, RunConfigurationKind,
 };
 use fs::{FakeFs, Fs as _, RemoveOptions};
 use futures::channel::oneshot;
@@ -24,7 +24,7 @@ use crate::{
     Change, ConfigurationList, EditConfigurations, Entry, Mode, Place, RunConfigurationsDialog,
     RunStore, Storage,
     configuration_list::Row,
-    runner::{Plan, plan},
+    runner::{Plan, Step, plan},
 };
 
 /// Keeps what would have run, and lets a test say how it ended.
@@ -483,7 +483,7 @@ async fn test_plans(cx: &mut TestAppContext) {
             .map(|sequence| {
                 sequence
                     .iter()
-                    .map(|step| step.label.clone())
+                    .map(|step| step.label().to_string())
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>()
@@ -497,7 +497,10 @@ async fn test_plans(cx: &mut TestAppContext) {
     let second = fixture.plan("second", Mode::Debug, cx).unwrap();
     let modes = second.sequences[0]
         .iter()
-        .map(|step| step.mode)
+        .filter_map(|step| match step {
+            Step::Configuration(step) => Some(step.mode),
+            Step::Task { .. } => None,
+        })
         .collect::<Vec<_>>();
     assert_eq!(modes, [Mode::Run, Mode::Debug]);
 
@@ -844,6 +847,7 @@ async fn test_the_list_runs_and_debugs_by_keyboard(cx: &mut TestAppContext) {
                 Row::Header(title) => format!("[{title}]"),
                 Row::Configuration { label, .. } => label.to_string(),
                 Row::Problem(problem) => problem.to_string(),
+                Row::CurrentFile => "current file".to_string(),
                 Row::Edit => "edit".to_string(),
                 Row::RunTask => "task".to_string(),
             })
@@ -857,6 +861,7 @@ async fn test_the_list_runs_and_debugs_by_keyboard(cx: &mut TestAppContext) {
                 "Tomcat",
                 "[Temporary]",
                 "tried",
+                "current file",
                 "edit",
                 "task",
             ]
@@ -886,16 +891,122 @@ async fn test_the_list_runs_and_debugs_by_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_a_project_without_configurations_opens_the_list(cx: &mut TestAppContext) {
-    let (fixture, cx) = open(json!({ "a.rs": "" }), cx).await;
-    cx.simulate_keystrokes("shift-f10");
+async fn test_a_project_without_configurations_runs_the_open_file(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        json!({ "tools": { "build.py": "" }, "notes.md": "", "a.py": "" }),
+        cx,
+    )
+    .await;
+    cx.simulate_keystrokes("alt-shift-f10");
     cx.run_until_parked();
     list(&fixture, cx).read_with(cx, |list, cx| {
         assert_eq!(
             list.picker.read(cx).delegate.rows,
-            [Row::Edit, Row::RunTask]
+            [Row::CurrentFile, Row::Edit, Row::RunTask]
         );
     });
+    cx.simulate_keystrokes("escape");
+
+    // Without a file there is nothing to run, and with one that cannot run neither.
+    for file in [None, Some("notes.md")] {
+        if let Some(file) = file {
+            open_file(file, &fixture, cx).await;
+        }
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        assert!(fixture.terminals.running().is_empty());
+        assert_eq!(fixture.notifications(cx), 1);
+    }
+
+    open_file("tools/build.py", &fixture, cx).await;
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    assert_eq!(fixture.terminals.running(), ["build.py"]);
+    let task = fixture.terminals.finish("build.py", true, cx);
+    assert_eq!(task.cwd.as_deref(), Some(path!("/project/tools").as_ref()));
+    // It stays the current file that runs, and does not become the chosen configuration.
+    assert!(
+        fixture
+            .store
+            .read_with(cx, |store, _| store.has_chosen_current_file())
+    );
+    assert_eq!(fixture.names(cx), ["build.py"]);
+    open_file("a.py", &fixture, cx).await;
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    assert_eq!(fixture.terminals.running(), ["a.py"]);
+}
+
+async fn open_file(path: &str, fixture: &Fixture, cx: &mut VisualTestContext) {
+    fixture
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(
+                Path::new(path!("/project")).join(path),
+                workspace::OpenOptions::default(),
+                window,
+                cx,
+            )
+        })
+        .await
+        .expect("the file opens");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_the_chord_runs_the_file_without_a_choice(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        json!({ ".idea": { "workspace.xml": WORKSPACE }, "a.py": "" }),
+        cx,
+    )
+    .await;
+    open_file("a.py", &fixture, cx).await;
+    cx.simulate_keystrokes("ctrl-shift-f10");
+    cx.run_until_parked();
+    assert_eq!(fixture.terminals.running(), ["a.py"]);
+    // As in JetBrains IDEs, what was run this way is what Shift+F10 runs next.
+    assert_eq!(fixture.selected(cx).as_deref(), Some("a.py"));
+
+    cx.dispatch_action(crate::ModifyContext);
+    cx.run_until_parked();
+    let name = dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .read_with(cx, |dialog, cx| dialog.input("Name", cx))
+        .expect("it shows the configuration");
+    assert_eq!(name.read_with(cx, |name, cx| name.text(cx)), "a.py");
+}
+
+#[gpui::test]
+async fn test_a_task_runs_before_the_launch(cx: &mut TestAppContext) {
+    let step = "<option name=\"FeatherTask\" enabled=\"true\" task=\"generate\" />";
+    let missing = "<option name=\"FeatherTask\" enabled=\"true\" task=\"nowhere\" />";
+    let (fixture, cx) = open(
+        json!({ ".run": { "a.run.xml": project_file(
+            &[cargo("app", step), cargo("lost", missing)].join("\n")
+        ) } }),
+        cx,
+    )
+    .await;
+    fixture.project.update(cx, |project, cx| {
+        project.task_store().update(cx, |store, cx| {
+            store.task_inventory().unwrap().update(cx, |inventory, _| {
+                inventory
+                    .update_file_based_tasks(
+                        project::task_store::TaskSettingsLocation::Global(Path::new("tasks.json")),
+                        Some(r#"[{ "label": "generate", "command": "make" }]"#),
+                    )
+                    .unwrap();
+            });
+        });
+    });
+    fixture.run("app", Mode::Run, cx);
+    assert_eq!(fixture.terminals.running(), ["generate"]);
+    fixture.terminals.finish("generate", true, cx);
+    assert_eq!(fixture.terminals.running(), ["app"]);
+
+    fixture.run("lost", Mode::Run, cx);
+    assert_eq!(fixture.terminals.running(), ["app"]);
+    assert_eq!(fixture.notifications(cx), 1);
 }
 
 fn dialog(
@@ -931,8 +1042,8 @@ fn open_dialog(cx: &mut VisualTestContext) {
 async fn test_the_dialog_writes_only_what_was_changed(cx: &mut TestAppContext) {
     let (fixture, cx) = open(json!({ ".idea": { "workspace.xml": WORKSPACE } }), cx).await;
     open_dialog(cx);
-    // The arrows move in the list. The second one is of a type that has no fields here.
-    for (key, has_fields) in [("down", false), ("up", true)] {
+    // The arrows move in the list. The last one is of a type that has no fields here.
+    for (key, has_fields) in [("down", true), ("down", false), ("up", true), ("up", true)] {
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
         let field = dialog(&fixture, cx)
@@ -1071,6 +1182,165 @@ async fn test_a_temporary_configuration_is_saved_from_the_dialog(cx: &mut TestAp
             .is_some()
     );
     assert!(!fixture.entry("test 1", cx).is_temporary());
+}
+
+#[gpui::test]
+async fn test_the_dialog_groups_by_type_and_folder(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        json!({
+            ".idea": { "workspace.xml": WORKSPACE },
+            ".run": { "a.run.xml": project_file(&format!("{}\n{SCRIPT}", cargo("build", ""))) },
+        }),
+        cx,
+    )
+    .await;
+    open_dialog(cx);
+    let dialog = dialog(&fixture, cx).expect("the dialog is open");
+    assert_eq!(
+        dialog.read_with(cx, |dialog, cx| dialog.row_labels(cx)),
+        [
+            "[Cargo]",
+            " [Servers]",
+            "  serve",
+            " build",
+            " tried",
+            "[Shell Script]",
+            " script",
+            "[com.example.Tomcat]",
+            " Tomcat",
+        ]
+    );
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.move_into_new_folder(window, cx)
+    });
+    cx.run_until_parked();
+    type_into("Folder", "Web", &fixture, cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.text(".idea/workspace.xml").await.unwrap(),
+        WORKSPACE.replace("folderName=\"Servers\"", "folderName=\"Web\"")
+    );
+}
+
+#[gpui::test]
+async fn test_a_copy_keeps_what_feather_does_not_know(cx: &mut TestAppContext) {
+    let unknown = "<option name=\"ToolBeforeRunTask\" enabled=\"true\" actionId='X' />";
+    let (fixture, cx) = open(
+        json!({ ".run": { "a.run.xml": project_file(&cargo("app", unknown)) } }),
+        cx,
+    )
+    .await;
+    let before = fixture.text(".run/a.run.xml").await;
+    open_dialog(cx);
+    dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .update_in(cx, |dialog, window, cx| dialog.copy_shown(window, cx));
+    cx.run_until_parked();
+    type_into("Command", "test", &fixture, cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert_eq!(fixture.text(".run/a.run.xml").await, before);
+    let copy = fixture
+        .text(".run/app (1).run.xml")
+        .await
+        .expect("the copy has a file of its own");
+    assert!(copy.contains(unknown), "{copy}");
+    assert!(copy.contains("name=\"app (1)\"") && copy.contains("value=\"test\""));
+}
+
+#[gpui::test]
+async fn test_a_cancelled_copy_and_template_change_nothing(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(json!({ ".idea": { "workspace.xml": WORKSPACE } }), cx).await;
+    open_dialog(cx);
+    dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .update_in(cx, |dialog, window, cx| {
+            dialog.copy_shown(window, cx);
+            dialog.show_template(RunConfigurationKind::Cargo, window, cx);
+        });
+    cx.run_until_parked();
+    type_into("Command", "test", &fixture, cx);
+    for _ in 0..2 {
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+    }
+    assert!(dialog(&fixture, cx).is_none());
+    assert_eq!(
+        fixture.text(".idea/workspace.xml").await.as_deref(),
+        Some(WORKSPACE)
+    );
+}
+
+#[gpui::test]
+async fn test_new_configurations_start_with_the_template(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(json!({ ".idea": { "workspace.xml": WORKSPACE } }), cx).await;
+    open_dialog(cx);
+    dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .update_in(cx, |dialog, window, cx| {
+            dialog.show_template(RunConfigurationKind::Cargo, window, cx)
+        });
+    cx.run_until_parked();
+    type_into("Command", "clippy", &fixture, cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    let text = fixture.text(".idea/workspace.xml").await.unwrap();
+    assert!(text.contains("default=\"true\""), "{text}");
+    assert!(text.contains("<deployment><artifact  name = \"a\"/></deployment>"));
+    assert_eq!(fixture.names(cx), ["serve", "Tomcat", "tried"]);
+
+    open_dialog(cx);
+    let dialog = dialog(&fixture, cx).expect("the dialog is open");
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.add_of_kind(RunConfigurationKind::Cargo, window, cx)
+    });
+    let command = dialog
+        .read_with(cx, |dialog, cx| dialog.input("Command", cx))
+        .expect("a Cargo configuration has a command");
+    assert_eq!(
+        command.read_with(cx, |command, cx| command.text(cx)),
+        "clippy"
+    );
+}
+
+#[gpui::test]
+async fn test_the_dialog_changes_the_steps_and_runs(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        json!({ ".run": { "a.run.xml": project_file(
+            &[cargo("app", ""), cargo("prepare", "")].join("\n")
+        ) } }),
+        cx,
+    )
+    .await;
+    open_dialog(cx);
+    dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .update_in(cx, |dialog, window, cx| {
+            dialog.change_steps(
+                |steps| {
+                    steps.push(BeforeLaunchStep::RunConfiguration(ConfigurationReference {
+                        type_id: CARGO.into(),
+                        name: "prepare".into(),
+                    }))
+                },
+                cx,
+            );
+            dialog.save_and_run(window, cx);
+        });
+    cx.run_until_parked();
+    assert!(dialog(&fixture, cx).is_none());
+    assert!(
+        fixture
+            .text(".run/a.run.xml")
+            .await
+            .unwrap()
+            .contains("run_configuration_name=\"prepare\"")
+    );
+    assert_eq!(fixture.terminals.running(), ["prepare"]);
+    fixture.terminals.finish("prepare", true, cx);
+    assert_eq!(fixture.terminals.running(), ["app"]);
 }
 
 /// The editor inside a field, which the dialog only knows as a text field.

@@ -48,6 +48,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::action("HTTP Client", feather_http_ui::ToggleFocus),
         // Feather: no Collab Panel entry, collaboration is not initialised.
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
+        // Feather: the output of what the user runs.
+        MenuItem::action("Run Window", feather_run_window::ToggleFocus),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
     ];
 

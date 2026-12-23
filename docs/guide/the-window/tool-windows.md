@@ -12,6 +12,7 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | Commit | `Alt+0` | Your changes. See [Commit window](../git/commit.md). |
 | Bookmarks | `Alt+2` | Your bookmarks by file. |
 | Structure | `Alt+7` | The symbols of the current file. |
+| Run | `Alt+4` | The output of your programs and tests. See [The Run window](../run-and-debug/run-configurations.md#the-run-window). |
 | Terminal | `Alt+F12` | A shell. See [Terminal](../run-and-debug/terminal.md). |
 | Debugger | `Alt+5` | The debug session. See [Debugger](../run-and-debug/debugger.md). |
 | TODO | none | Comments with TODO or FIXME. |

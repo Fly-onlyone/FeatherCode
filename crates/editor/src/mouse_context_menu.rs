@@ -246,7 +246,7 @@ pub fn deploy_context_menu(
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
             });
 
-        ui::ContextMenu::build(window, cx, |menu, _window, _cx| {
+        ui::ContextMenu::build(window, cx, |menu, _window, cx| {
             let builder = menu
                 .on_blur_subscription(Subscription::new(|| {}))
                 .when(run_to_cursor, |builder| {
@@ -303,6 +303,8 @@ pub fn deploy_context_menu(
                 .action("Copy and Trim", Box::new(CopyAndTrim))
                 .action("Paste", Box::new(Paste))
                 .separator()
+                // Feather: Run and Debug for what is at the caret.
+                .map(|menu| crate::feather_run_menu::add_run_entries(menu, editor, cx))
                 .action_disabled_when(
                     !has_reveal_target,
                     ui::utils::reveal_in_file_manager_label(false),
