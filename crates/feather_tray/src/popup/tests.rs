@@ -6,7 +6,7 @@ use feather_update::{InstallerChecksum, Sha256Digest};
 use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture};
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
-use super::*;
+use super::{page::RowKey, *};
 
 #[derive(Default)]
 struct FakeState {
@@ -21,6 +21,8 @@ struct FakeState {
     download_error: Option<&'static str>,
     releases_error: Option<&'static str>,
     pinned: Vec<Project>,
+    /// Recent projects besides the one that there always is.
+    more_recent: Vec<&'static str>,
     starts_with_windows: bool,
     opened: Vec<OpenTarget>,
     started: Vec<PreparedChange>,
@@ -152,8 +154,18 @@ impl TrayBackend for FakeBackend {
     }
 
     fn projects(&self) -> Result<Vec<Project>> {
-        let mut projects = self.state().pinned.clone();
-        projects.push(project("recent project", false));
+        let state = self.state();
+        let mut projects = state.pinned.clone();
+        for name in std::iter::once("recent project").chain(state.more_recent.iter().copied()) {
+            let recent = project(name, false);
+            if !state
+                .pinned
+                .iter()
+                .any(|pinned| pinned.folders == recent.folders)
+            {
+                projects.push(recent);
+            }
+        }
         Ok(projects)
     }
 
@@ -250,6 +262,37 @@ fn press_enter(cx: &mut VisualTestContext) {
     cx.simulate_event(KeyUpEvent { keystroke });
 }
 
+fn row_keys(popup: &Entity<TrayPopup>, cx: &mut VisualTestContext) -> Vec<RowKey> {
+    popup.read_with(cx, |popup, _| {
+        popup.rows.iter().map(|row| row.key().clone()).collect()
+    })
+}
+
+fn project_key(name: &str) -> RowKey {
+    RowKey::Project(project(name, false).folders)
+}
+
+fn opened_project(name: &str) -> OpenTarget {
+    OpenTarget::Project(project(name, false).folders)
+}
+
+/// A menu takes the focus in the second frame after it opens.
+fn draw_menu(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
+fn menu_is_open(popup: &Entity<TrayPopup>, cx: &mut VisualTestContext) -> bool {
+    popup.update(cx, |popup, _| {
+        popup.rows.iter().any(page::Row::is_menu_open)
+    })
+}
+
 fn ask_to_change(popup: &Entity<TrayPopup>, version: &str, cx: &mut VisualTestContext) {
     popup.update_in(cx, |popup, window, cx| {
         popup.ask_to_change(release(version), window, cx);
@@ -298,6 +341,15 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
         popup.update(cx, |popup, cx| popup.show_page(page, cx));
         cx.run_until_parked();
     }
+    popup.update_in(cx, |popup, window, cx| {
+        popup.set_shows_older_versions(true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        row_keys(&popup, cx),
+        [RowKey::OlderVersion(release("0.1.0-pre.2").version)]
+    );
+    popup.update(cx, |popup, cx| popup.show_page(Page::Tools, cx));
     backend.state().agents = vec![agent(
         1,
         BackgroundAgentState::CommandsLeft {
@@ -330,20 +382,15 @@ fn the_keyboard_reaches_the_buttons(cx: &mut TestAppContext) {
     let backend = FakeBackend::new();
     let (popup, cx) = open_popup(&backend, Page::Tools, cx);
 
-    // The page buttons come first: Tools, then Projects.
-    cx.simulate_keystrokes("tab tab");
+    // The gear comes first, then the pages: Tools, then Projects.
+    cx.simulate_keystrokes("tab tab tab");
     press_enter(cx);
     popup.read_with(cx, |popup, _| assert_eq!(popup.page, Page::Projects));
 
-    // Settings, then the first project.
-    cx.simulate_keystrokes("tab tab");
+    // The search, the head of the section, then the first project.
+    cx.simulate_keystrokes("tab tab tab");
     press_enter(cx);
-    assert_eq!(
-        backend.state().opened,
-        [OpenTarget::Project(vec![PathBuf::from(
-            r"D:\recent project"
-        )])]
-    );
+    assert_eq!(backend.state().opened, [opened_project("recent project")]);
     assert!(
         cx.windows().is_empty(),
         "opening a project closes the popup"
@@ -716,8 +763,9 @@ fn the_keyboard_opens_and_stops_an_agent(cx: &mut TestAppContext) {
     let backend = backend_with_hidden_agents();
     let (_popup, cx) = open_popup(&backend, Page::Tools, cx);
 
-    // Three page buttons, the button that opens the IDE, the first agent and its Stop button.
-    cx.simulate_keystrokes("tab tab tab tab tab tab");
+    // The gear, two pages and the search, then the IDE's row with its update and its menu,
+    // then the first agent and its Stop button.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
     press_enter(cx);
     assert_eq!(backend.state().requests, [BackgroundRequest::Stop(1)]);
 
@@ -751,9 +799,234 @@ fn the_popup_opens_next_to_the_taskbar() {
         );
     }
 
+    // A screen of 1920 by 1080 at 200 percent is lower than the popup's own height.
+    let scaled = bounds(0., 0., 960., 540.);
+    assert_eq!(
+        popup_bounds(scaled, bounds(0., 0., 960., 516.), WINDOW_SIZE),
+        bounds(508., 12., 440., 492.)
+    );
+
     let small = bounds(0., 0., 300., 400.);
     assert_eq!(
         popup_bounds(small, small, popup),
         bounds(12., 12., 276., 376.)
     );
+}
+
+#[gpui::test]
+fn the_keyboard_switches_the_pages_and_the_arrows_walk_the_list(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    backend.state().more_recent = vec!["second project"];
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+
+    cx.simulate_keystrokes("ctrl-2");
+    popup.read_with(cx, |popup, _| assert_eq!(popup.page, Page::Projects));
+    cx.simulate_keystrokes("ctrl-1");
+    popup.read_with(cx, |popup, _| assert_eq!(popup.page, Page::Tools));
+
+    // The head, the first project, the second one, which is also the last, and back up.
+    cx.simulate_keystrokes("ctrl-2 down down down down up down");
+    press_enter(cx);
+    assert_eq!(backend.state().opened, [opened_project("second project")]);
+}
+
+#[gpui::test]
+fn pinned_projects_are_listed_first_and_the_focus_stays_with_its_project(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    backend.state().more_recent = vec!["second project"];
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+    assert_eq!(
+        row_keys(&popup, cx),
+        [
+            RowKey::Section,
+            project_key("recent project"),
+            project_key("second project")
+        ]
+    );
+
+    // Open, Open in New Window, Pin.
+    cx.simulate_keystrokes("down down down shift-f10");
+    draw_menu(cx);
+    cx.simulate_keystrokes("down down enter");
+    draw_menu(cx);
+
+    assert_eq!(backend.state().pinned, [project("second project", true)]);
+    assert_eq!(
+        row_keys(&popup, cx),
+        [
+            RowKey::Section,
+            project_key("second project"),
+            project_key("recent project")
+        ]
+    );
+    press_enter(cx);
+    assert_eq!(backend.state().opened, [opened_project("second project")]);
+}
+
+#[gpui::test]
+fn a_search_filters_the_projects(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    backend.state().pinned = vec![project("Pinned Shop", true)];
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("shopx");
+    assert!(row_keys(&popup, cx).is_empty(), "nothing matches");
+
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(row_keys(&popup, cx), [project_key("Pinned Shop")]);
+
+    cx.simulate_keystrokes("down");
+    press_enter(cx);
+    assert_eq!(backend.state().opened, [opened_project("Pinned Shop")]);
+}
+
+#[gpui::test]
+fn escape_closes_the_search_before_the_window(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("nothing like it");
+
+    cx.simulate_keystrokes("escape");
+    popup.read_with(cx, |popup, _| assert!(popup.search.is_none()));
+    assert_eq!(
+        row_keys(&popup, cx),
+        [RowKey::Section, project_key("recent project")]
+    );
+
+    cx.simulate_keystrokes("escape");
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn a_search_filters_the_tools(cx: &mut TestAppContext) {
+    let backend = backend_with_hidden_agents();
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("session 2");
+    assert_eq!(row_keys(&popup, cx), [RowKey::Agent(2)]);
+
+    cx.simulate_keystrokes("ctrl-backspace");
+    cx.simulate_input("feath");
+    assert_eq!(row_keys(&popup, cx), [RowKey::Ide]);
+}
+
+#[gpui::test]
+fn the_section_of_the_projects_folds(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+
+    cx.simulate_keystrokes("down");
+    press_enter(cx);
+    assert_eq!(row_keys(&popup, cx), [RowKey::Section]);
+
+    // A search shows what it finds all the same.
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("recent");
+    assert_eq!(row_keys(&popup, cx), [project_key("recent project")]);
+
+    cx.simulate_keystrokes("escape down");
+    press_enter(cx);
+    assert_eq!(
+        row_keys(&popup, cx),
+        [RowKey::Section, project_key("recent project")]
+    );
+}
+
+#[gpui::test]
+fn escape_closes_the_menu_before_the_window(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+
+    cx.simulate_keystrokes("down down menu");
+    draw_menu(cx);
+    assert!(menu_is_open(&popup, cx));
+
+    cx.simulate_keystrokes("escape");
+    draw_menu(cx);
+    assert!(!menu_is_open(&popup, cx));
+    assert_eq!(cx.windows().len(), 1);
+
+    cx.simulate_keystrokes("escape");
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn the_menu_of_a_project_opens_it_in_a_new_window(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (_popup, cx) = open_popup(&backend, Page::Projects, cx);
+
+    cx.simulate_keystrokes("down down shift-f10");
+    draw_menu(cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.state().opened,
+        [OpenTarget::ProjectInNewWindow(
+            project("recent project", false).folders
+        )]
+    );
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn the_menu_of_a_project_copies_its_path(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (_popup, cx) = open_popup(&backend, Page::Projects, cx);
+
+    cx.simulate_keystrokes("down down shift-f10");
+    draw_menu(cx);
+    cx.simulate_keystrokes("end enter");
+    draw_menu(cx);
+
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(r"D:\recent project".to_string())
+    );
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn the_menu_of_the_ide_leads_to_the_older_versions(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+
+    // Open, IDE Settings, Show in Explorer, Older Versions.
+    cx.simulate_keystrokes("down shift-f10");
+    draw_menu(cx);
+    cx.simulate_keystrokes("down down down enter");
+    draw_menu(cx);
+    assert_eq!(
+        row_keys(&popup, cx),
+        [RowKey::OlderVersion(release("0.1.0-pre.2").version)]
+    );
+
+    cx.simulate_keystrokes("down");
+    press_enter(cx);
+    popup.read_with(cx, |popup, _| {
+        assert!(matches!(
+            &popup.activity,
+            Activity::Confirm(change) if change.is_roll_back
+        ));
+    });
+
+    // Back from the question to the versions, from there to the tools, then away.
+    cx.simulate_keystrokes("escape escape");
+    popup.read_with(cx, |popup, _| assert!(!popup.shows_older_versions));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn the_dot_follows_whether_the_ide_runs(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    popup.read_with(cx, |popup, _| assert!(!popup.ide_is_running));
+
+    backend.state().ide_is_running = true;
+    pass_time(2, cx);
+    popup.read_with(cx, |popup, _| assert!(popup.ide_is_running));
 }

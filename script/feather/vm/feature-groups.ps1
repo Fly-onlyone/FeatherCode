@@ -1562,13 +1562,29 @@ function Open-TrayPopup {
     [pscustomobject]@{ Since = $since; Window = $script:popup; Alive = [bool](Get-TrayPopupWindow); Crashes = @(Get-TrayCrashes $since) }
 }
 
-# A click beside the page buttons gives the popup the keyboard without pressing
-# anything; from there the second Tab stop is "Projects".
+# A click on the middle of the header, between the name and the gear, gives the
+# popup the keyboard without pressing anything.
+function Set-TrayFocus {
+    param($Window)
+    Send-Click -X ([int](($Window.Left + $Window.Right) / 2)) -Y ($Window.Top + 28)
+}
+
 function Show-TrayProjects {
     param($Window)
-    Send-Click -X ($Window.Right - 30) -Y ($Window.Top + 25)
-    Send-Keys "tab", "tab", "enter"
+    Set-TrayFocus $Window
+    Send-Keys "ctrl+2"
     Wait-ScreenSettled -TimeoutSec 4 -What "the Projects page"
+}
+
+# The list of older versions is the fourth entry of the menu of Feather's row,
+# which is the first row of the Tools page.
+function Show-TrayOlderVersions {
+    param($Window)
+    Set-TrayFocus $Window
+    Send-Keys "down", "shift+f10"
+    Wait-ScreenSettled -TimeoutSec 4 -What "the menu of Feather"
+    Send-Keys "down", "down", "down", "enter"
+    Wait-ScreenSettled -TimeoutSec 4 -What "the older versions"
 }
 
 # A project in the IDE's database and no IDE running.
@@ -1618,8 +1634,8 @@ function Invoke-TrayGroup {
         if ($popup.Alive) {
             Show-TrayProjects $popup.Window
             Add-Picture "tray-projects"
-            # Escape goes back to the first page, a second one closes.
-            Send-Keys "esc", "esc"
+            # No menu and no search is open, so this closes the window.
+            Send-Keys "esc"
             $closed = Wait-Step "the popup closes" 6 { -not @(Get-TrayProcesses | Where-Object { $_.Popup }).Count }
         }
         $crashes = @(Get-TrayCrashes $popup.Since)
@@ -1651,7 +1667,7 @@ function Invoke-TrayUpdateGroup {
         Set-Check $true "opened before: $($script:openedProjects -join ', ')"
     }
 
-    Invoke-Step -Id "T6.4.1" -Title "The popup with the installed version and the published builds" -Expect "it stays open and lists the releases of GitHub beside the installed version" -LimitSec 75 {
+    Invoke-Step -Id "T6.4.1" -Title "The popup with the installed version and the published builds" -Expect "it stays open, shows the installed version and whether it is current, and lists the older releases of GitHub" -LimitSec 90 {
         # Asked from the guest as the popup asks, so that no internet is not read as a fault of the app.
         $code = @'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -1672,9 +1688,13 @@ try {
         $online = $asked -match '(?m)^network=yes'
         $popup = Open-TrayPopup -Arguments "--popup"
         Add-Picture "tray-versions"
+        if ($popup.Alive -and $online) {
+            Show-TrayOlderVersions $popup.Window
+            Add-Picture "tray-older-versions"
+        }
         $crashes = @(Get-TrayCrashes $popup.Since)
         $status = if (-not $popup.Alive -or $crashes) { "fail" } elseif (-not $online) { "inconclusive" } else { "note" }
-        $expected = if ($online) { "GitHub gave the guest: $($releases -join ', '); read the picture: 'Version $installed', the older of these with 'Go Back to This', and 'is available' or 'up to date'" }
+        $expected = if ($online) { "GitHub gave the guest: $($releases -join ', '); read the pictures: in tray-versions 'Version $installed' with 'is available' or 'Up to date', in tray-older-versions the older of these with 'Go Back to This'" }
         else { "the guest has no way to GitHub ($(($asked -split "`r?`n" | Where-Object { $_ -like 'network=*' }) -join '')), so the list cannot be judged" }
         Set-Verdict -Status $status -Observed "window: $([bool]$popup.Window); still there after it was drawn: $($popup.Alive); crash entries: $($crashes.Count); installed $installed. $expected" `
             -Output (($crashes + (Get-TrayLog)) -join "`n")
@@ -1689,7 +1709,7 @@ try {
         if ($window) {
             Show-TrayProjects $window
             Add-Picture "tray-update-projects"
-            Send-Keys "esc", "esc"
+            Send-Keys "esc"
             $closed = Wait-Step "the popup closes" 6 { -not (Get-TrayPopupWindow) }
         }
         $crashes = @(Get-TrayCrashes $since)

@@ -24,6 +24,9 @@ pub enum OpenTarget {
     Ide,
     IdeSettings,
     Project(Vec<PathBuf>),
+    ProjectInNewWindow(Vec<PathBuf>),
+    /// Shows a folder of a project in Explorer.
+    ProjectFolder(PathBuf),
     InstallFolder,
     Uninstaller,
 }
@@ -171,6 +174,10 @@ impl TrayBackend for SystemBackend {
             OpenTarget::Ide => self.installation.open_command(),
             OpenTarget::IdeSettings => self.installation.open_settings_command(),
             OpenTarget::Project(folders) => self.installation.open_project_command(&folders),
+            OpenTarget::ProjectInNewWindow(folders) => {
+                self.installation.open_in_new_window_command(&folders)
+            }
+            OpenTarget::ProjectFolder(folder) => installation::show_in_explorer_command(&folder)?,
             OpenTarget::InstallFolder => self.installation.show_folder_command()?,
             OpenTarget::Uninstaller => self.installation.uninstall_command()?,
         };

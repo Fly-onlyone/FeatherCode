@@ -26,6 +26,6 @@ The [tray application](../tray.md) shows when a new version is available. Click 
 
 ## Go back to an older version
 
-In the tray window, find **Older versions** and click **Go Back to This**. Recent projects and window layouts return to how they were when you left that version, if Feather saved a copy. It keeps copies for the last few versions.
+In the tray window, open the **⋮** menu of Feather, choose **Older Versions…** and click **Go Back to This** beside a version. Recent projects and window layouts return to how they were when you left that version, if Feather saved a copy. It keeps copies for the last few versions.
 
 Feather does not install the version you left by itself again. It waits for a release that is newer than that one. To get the version back earlier, choose **Check for Updates**, or click **Update** in the tray window.

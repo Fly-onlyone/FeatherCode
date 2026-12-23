@@ -2,8 +2,9 @@
 //! and what can be seen and asked of it while it runs.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
+    os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
     process::Command,
     ptr, slice,
@@ -184,12 +185,14 @@ impl Installation {
         command
     }
 
+    pub fn open_in_new_window_command(&self, paths: &[PathBuf]) -> Command {
+        let mut command = new_std_command(self.command_line_program());
+        command.arg("--new").args(paths);
+        command
+    }
+
     pub fn show_folder_command(&self) -> Result<Command> {
-        let windows_folder =
-            std::env::var_os("SystemRoot").context("the Windows folder is not known")?;
-        let mut command = new_std_command(PathBuf::from(windows_folder).join("explorer.exe"));
-        command.arg(&self.folder);
-        Ok(command)
+        show_in_explorer_command(&self.folder)
     }
 
     /// The uninstaller asks before it removes anything.
@@ -211,7 +214,7 @@ impl Installation {
     /// nothing.
     pub fn installer_command(&self, installer: &Path, log_path: &Path) -> Command {
         let option = |name: &str, path: &Path| {
-            let mut option = std::ffi::OsString::from(name);
+            let mut option = OsString::from(name);
             option.push(path);
             option
         };
@@ -234,6 +237,19 @@ pub fn database_backups() -> DatabaseBackups {
 
 pub fn database_path() -> PathBuf {
     db::db_path(paths::database_dir(), *release_channel::RELEASE_CHANNEL)
+}
+
+pub fn show_in_explorer_command(folder: &Path) -> Result<Command> {
+    let windows_folder =
+        std::env::var_os("SystemRoot").context("the Windows folder is not known")?;
+    let mut command = new_std_command(PathBuf::from(windows_folder).join("explorer.exe"));
+    // Explorer takes a comma for the start of another argument unless the path is quoted, and
+    // Rust only quotes an argument that has a space.
+    let mut quoted = OsString::from("\"");
+    quoted.push(folder);
+    quoted.push("\"");
+    command.raw_arg(quoted);
+    Ok(command)
 }
 
 /// Starts a program that this one does not wait for.
@@ -429,6 +445,20 @@ mod tests {
             arguments(&command),
             [r"D:\My Projects\Größe & Co", r"D:\other"]
         );
+    }
+
+    #[test]
+    fn a_new_window_is_asked_for_before_the_folders() {
+        let command =
+            installation().open_in_new_window_command(&[PathBuf::from(r"D:\My Projects\shop")]);
+        assert_eq!(arguments(&command), ["--new", r"D:\My Projects\shop"]);
+    }
+
+    #[test]
+    fn explorer_gets_a_folder_with_a_comma_as_one_path() -> Result<()> {
+        let command = show_in_explorer_command(Path::new(r"D:\shop,old"))?;
+        assert_eq!(arguments(&command), [r#""D:\shop,old""#]);
+        Ok(())
     }
 
     #[test]

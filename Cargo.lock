@@ -7039,6 +7039,7 @@ dependencies = [
  "gpui_http_client",
  "gpui_platform",
  "log",
+ "menu",
  "paths",
  "release_channel",
  "reqwest_client",

@@ -1,6 +1,7 @@
 //! The window that opens from the icon.
 
 mod page;
+mod search;
 #[cfg(test)]
 mod tests;
 
@@ -13,9 +14,9 @@ use feather_material::AssetsWithFallback;
 use feather_update::{AvailableRelease, UpdateHold};
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
-    App, AppContext as _, Application, AsyncApp, Bounds, Context, FocusHandle, Focusable,
-    KeyBinding, Pixels, Size, Subscription, Task, WeakEntity, Window, WindowBounds, WindowKind,
-    WindowOptions, actions, point, px, size,
+    App, AppContext as _, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity,
+    FocusHandle, Focusable, KeyBinding, Pixels, Point, ScrollHandle, Size, Subscription, Task,
+    WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, actions, point, px, size,
 };
 use semver::Version;
 use settings::{Settings as _, SettingsStore};
@@ -24,6 +25,7 @@ use theme_settings::ThemeSettings;
 use ui::SharedString;
 use util::ResultExt as _;
 
+use self::search::SearchField;
 use crate::{
     POPUP_MUTEX,
     backend::{OpenTarget, PreparedChange, SystemBackend, TrayBackend},
@@ -39,16 +41,24 @@ actions!(
         FocusNext,
         /// Moves the focus to the previous control.
         FocusPrevious,
-        /// Goes back, or closes the window.
-        Dismiss
+        /// Closes the menu or the search, goes back, or closes the window.
+        Dismiss,
+        /// Shows the tools.
+        ShowTools,
+        /// Shows the projects.
+        ShowProjects,
+        /// Filters the shown page.
+        StartSearch,
+        /// Opens the menu of the focused row.
+        ShowMenu
     ]
 );
 
 const KEY_CONTEXT: &str = "FeatherTray";
 /// At the default size of the interface font. The window grows with the font.
 const WINDOW_SIZE: Size<Pixels> = Size {
-    width: px(400.),
-    height: px(560.),
+    width: px(440.),
+    height: px(700.),
 };
 const DEFAULT_FONT_SIZE: Pixels = px(16.);
 const LARGEST_SCALE: f32 = 1.5;
@@ -135,6 +145,23 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrevious, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-1", ShowTools, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-2", ShowProjects, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-f", StartSearch, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-f10", ShowMenu, Some(KEY_CONTEXT)),
+        KeyBinding::new("menu", ShowMenu, Some(KEY_CONTEXT)),
+        KeyBinding::new("down", menu::SelectNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("up", menu::SelectPrevious, Some(KEY_CONTEXT)),
+        // The popup does not load the IDE's keymap, which has the keys of the menus.
+        KeyBinding::new("down", menu::SelectNext, Some("menu")),
+        KeyBinding::new("up", menu::SelectPrevious, Some("menu")),
+        KeyBinding::new("tab", menu::SelectNext, Some("menu")),
+        KeyBinding::new("shift-tab", menu::SelectPrevious, Some("menu")),
+        KeyBinding::new("home", menu::SelectFirst, Some("menu")),
+        KeyBinding::new("end", menu::SelectLast, Some("menu")),
+        KeyBinding::new("enter", menu::Confirm, Some("menu")),
+        KeyBinding::new("space", menu::Confirm, Some("menu")),
+        KeyBinding::new("escape", menu::Cancel, Some("menu")),
     ]);
 }
 
@@ -252,7 +279,7 @@ struct VersionChange {
     has_database_copy: bool,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Activity {
     Idle,
     /// Waits for the user's answer.
@@ -287,10 +314,24 @@ struct Closing {
     now_button: &'static str,
 }
 
+struct Search {
+    field: Entity<SearchField>,
+    _changes: Subscription,
+}
+
 pub struct TrayPopup {
     backend: Arc<dyn TrayBackend>,
     focus_handle: FocusHandle,
     page: Page,
+    /// Whether the list of the older versions is shown in place of the Tools page.
+    shows_older_versions: bool,
+    projects_folded: bool,
+    search: Option<Search>,
+    /// The rows that the last drawing has made focusable, in their order.
+    rows: Vec<page::Row>,
+    /// Of the list of the shown page. Only one of them is shown at a time.
+    list_scroll: ScrollHandle,
+    ide_is_running: bool,
     installed_version: Loadable<Version>,
     releases: Loadable<Vec<AvailableRelease>>,
     update_hold: Option<UpdateHold>,
@@ -341,6 +382,12 @@ impl TrayPopup {
             backend,
             focus_handle,
             page,
+            shows_older_versions: false,
+            projects_folded: false,
+            search: None,
+            rows: Vec::new(),
+            list_scroll: ScrollHandle::new(),
+            ide_is_running: false,
             installed_version: Loadable::Loading,
             releases: Loadable::Loading,
             update_hold: None,
@@ -399,13 +446,16 @@ impl TrayPopup {
     fn watch_background_agents(backend: Arc<dyn TrayBackend>, cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
-                let agents = cx
+                let (agents, ide_is_running) = cx
                     .background_spawn({
                         let backend = backend.clone();
-                        async move { backend.background_agents() }
+                        async move { (backend.background_agents(), backend.ide_is_running()) }
                     })
                     .await;
-                let shown = this.update(cx, |this, cx| this.show_background_agents(agents, cx));
+                let shown = this.update(cx, |this, cx| {
+                    this.show_background_agents(agents, cx);
+                    this.show_running(ide_is_running, cx);
+                });
                 if shown.is_err() {
                     // The popup is gone.
                     return;
@@ -436,6 +486,21 @@ impl TrayPopup {
         };
         if self.background_agents != agents {
             self.background_agents = agents;
+            cx.notify();
+        }
+    }
+
+    fn show_running(&mut self, ide_is_running: Result<bool>, cx: &mut Context<Self>) {
+        let ide_is_running = match ide_is_running {
+            Ok(ide_is_running) => ide_is_running,
+            // Only the dot depends on it, and this is asked every few seconds.
+            Err(error) => {
+                log::debug!("failed to find out whether Feather is open: {error:#}");
+                false
+            }
+        };
+        if self.ide_is_running != ide_is_running {
+            self.ide_is_running = ide_is_running;
             cx.notify();
         }
     }
@@ -486,14 +551,169 @@ impl TrayPopup {
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
         window.focus_next(cx);
+        self.scroll_to_focused_row(window, cx);
     }
 
     fn focus_previous(&mut self, _: &FocusPrevious, window: &mut Window, cx: &mut Context<Self>) {
         window.focus_prev(cx);
+        self.scroll_to_focused_row(window, cx);
+    }
+
+    fn focused_row(&self, window: &Window, cx: &App) -> Option<usize> {
+        let focused = window.focused(cx)?;
+        self.rows.iter().position(|row| row.is_focused_by(&focused))
+    }
+
+    fn scroll_to_focused_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self
+            .focused_row(window, cx)
+            .and_then(|index| self.rows.get(index)?.item());
+        if let Some(item) = item {
+            self.list_scroll.scroll_to_item(item);
+            cx.notify();
+        }
+    }
+
+    fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match self.focused_row(window, cx) {
+            Some(index) => (index + 1).min(self.rows.len().saturating_sub(1)),
+            None => 0,
+        };
+        self.focus_row(next, window, cx);
+    }
+
+    fn select_previous(
+        &mut self,
+        _: &menu::SelectPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = match self.focused_row(window, cx) {
+            Some(index) => index.saturating_sub(1),
+            None => self.rows.len().saturating_sub(1),
+        };
+        self.focus_row(previous, window, cx);
+    }
+
+    fn focus_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(index) {
+            window.focus(row.focus_handle(), cx);
+            self.scroll_to_focused_row(window, cx);
+        }
+    }
+
+    fn show_menu(&mut self, _: &ShowMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self
+            .focused_row(window, cx)
+            .and_then(|index| self.rows.get(index))
+        {
+            row.show_menu(window, cx);
+        }
+    }
+
+    /// Returns whether a menu was open.
+    fn close_menus(&self, cx: &mut App) -> bool {
+        let mut was_open = false;
+        for row in &self.rows {
+            was_open |= row.close_menu(cx);
+        }
+        was_open
+    }
+
+    fn show_tools(&mut self, _: &ShowTools, _: &mut Window, cx: &mut Context<Self>) {
+        if self.activity == Activity::Idle {
+            self.show_page(Page::Tools, cx);
+        }
+    }
+
+    fn show_projects(&mut self, _: &ShowProjects, _: &mut Window, cx: &mut Context<Self>) {
+        if self.activity == Activity::Idle {
+            self.show_page(Page::Projects, cx);
+        }
+    }
+
+    fn start_search(&mut self, _: &StartSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activity != Activity::Idle {
+            return;
+        }
+        // The settings have nothing to filter.
+        if self.page == Page::Settings {
+            self.show_page(Page::Tools, cx);
+        }
+        let field = match &self.search {
+            Some(search) => search.field.clone(),
+            None => {
+                let field = cx.new(SearchField::new);
+                let changes = cx.observe(&field, |this, _, cx| {
+                    this.scroll_to_start();
+                    cx.notify();
+                });
+                self.search = Some(Search {
+                    field: field.clone(),
+                    _changes: changes,
+                });
+                field
+            }
+        };
+        window.focus(&field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = None;
+        self.scroll_to_start();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// What the shown page is filtered by, or nothing.
+    fn query(&self, cx: &App) -> String {
+        self.search
+            .as_ref()
+            .map(|search| search.field.read(cx).text().trim().to_string())
+            .unwrap_or_default()
+    }
+
+    fn scroll_to_start(&self) {
+        self.list_scroll.set_offset(Point::default());
+    }
+
+    fn set_shows_older_versions(
+        &mut self,
+        shows: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shows_older_versions = shows;
+        self.scroll_to_start();
+        // The focused row or button is gone.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn toggle_projects_folded(&mut self, cx: &mut Context<Self>) {
+        self.projects_folded = !self.projects_folded;
+        cx.notify();
+    }
+
+    fn copy_path(&self, project: &Project, cx: &App) {
+        let paths = project
+            .folders
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(paths));
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         match self.activity {
+            // A menu with the focus takes Escape itself. This is for one that has not got it yet.
+            Activity::Idle if self.close_menus(cx) => {}
+            Activity::Idle if self.search.is_some() => self.close_search(window, cx),
+            Activity::Idle if self.shows_older_versions => {
+                self.set_shows_older_versions(false, window, cx);
+            }
             Activity::Idle => window.remove_window(),
             Activity::Confirm(_)
             | Activity::ConfirmUninstall
@@ -509,6 +729,11 @@ impl TrayPopup {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.problem = None;
+        self.shows_older_versions = false;
+        if page == Page::Settings {
+            self.search = None;
+        }
+        self.scroll_to_start();
         if page == Page::Tools && self.releases_task.is_none() {
             self.releases_task = Some(Self::fetch_releases(self.backend.clone(), cx));
         }

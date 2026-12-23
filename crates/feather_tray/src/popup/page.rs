@@ -1,47 +1,120 @@
 use feather_background::{BackgroundAgent, BackgroundAgentState, BackgroundRequest};
-use ui::{ButtonLike, Divider, ProgressBar, Switch, ToggleState, Tooltip, prelude::*};
+use feather_update::AvailableRelease;
+use gpui::{
+    Action, Anchor, Entity, FocusHandle, FontWeight, Hsla, Role, Stateful, WeakEntity, img, point,
+    transparent_black,
+};
+use semver::Version;
+use ui::{
+    ButtonLike, ContextMenu, Metrics, PopoverMenu, PopoverMenuHandle, ProgressBar, Switch,
+    ToggleState, Tooltip, WithScrollbar as _, focus_ring, hover_state_layer, prelude::*,
+};
+use util::ResultExt as _;
 
-use super::{Activity, Loadable, Page, TrayPopup, VersionChange};
+use super::{
+    Activity, Loadable, Page, ShowProjects, ShowTools, StartSearch, TrayPopup, VersionChange,
+};
 use crate::{backend::OpenTarget, projects::Project};
 
 /// Tab stops with the same index follow the order in which they are drawn.
 const TAB_INDEX: isize = 0;
+const LOGO: &str = "images/feather_logo.png";
+/// The least height of a row, in pixels at the usual font size.
+const ROW_HEIGHT: f32 = 58.;
+
+/// What a row stands for. Its focus and its menu stay with it when the list changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RowKey {
+    Ide,
+    Agent(u64),
+    /// The head of the projects, which folds them.
+    Section,
+    Project(Vec<std::path::PathBuf>),
+    OlderVersion(Version),
+}
+
+/// A row that the arrow keys reach.
+#[derive(Clone)]
+pub(super) struct Row {
+    key: RowKey,
+    main: FocusHandle,
+    more: FocusHandle,
+    menu: PopoverMenuHandle<ContextMenu>,
+    /// Its place in the list that scrolls, if it is in one.
+    item: Option<usize>,
+}
+
+impl Row {
+    #[cfg(test)]
+    pub(super) fn key(&self) -> &RowKey {
+        &self.key
+    }
+
+    pub(super) fn focus_handle(&self) -> &FocusHandle {
+        &self.main
+    }
+
+    pub(super) fn is_focused_by(&self, focused: &FocusHandle) -> bool {
+        self.main == *focused || self.more == *focused
+    }
+
+    pub(super) fn item(&self) -> Option<usize> {
+        self.item
+    }
+
+    pub(super) fn show_menu(&self, window: &mut Window, cx: &mut App) {
+        self.menu.show(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_menu_open(&self) -> bool {
+        self.menu.is_deployed()
+    }
+
+    /// Returns whether it was open.
+    pub(super) fn close_menu(&self, cx: &mut App) -> bool {
+        let was_open = self.menu.is_deployed();
+        if was_open {
+            self.menu.hide(cx);
+        }
+        was_open
+    }
+}
 
 impl Render for TrayPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
         let is_idle = self.activity == Activity::Idle;
-        let content = match &self.activity {
-            Activity::Idle => match self.page {
-                Page::Tools => self.render_tools(cx),
-                Page::Projects => self.render_projects(cx),
-                Page::Settings => self.render_settings(cx),
-            },
-            Activity::Confirm(change) => Self::render_question(change, cx),
-            Activity::Downloading { version, fraction } => Self::render_work(
-                format!("Downloading Feather {version}…"),
-                "The download is checked before it is installed.",
-                *fraction,
-                true,
-                cx,
-            ),
-            Activity::WaitingForIde => Self::render_work(
+        let inset = Metrics::get(cx).popup_inset.rems();
+        let previous_rows = std::mem::take(&mut self.rows);
+        let content = match self.activity.clone() {
+            Activity::Idle => {
+                let query = self.query(cx);
+                match self.page {
+                    Page::Tools => self.render_tools(&previous_rows, None, &query, window, cx),
+                    Page::Projects => self.render_projects(&previous_rows, &query, window, cx),
+                    Page::Settings => vec![self.render_settings(cx)],
+                }
+            }
+            Activity::Downloading { version, fraction } => {
+                self.render_tools(&previous_rows, Some((version, fraction)), "", window, cx)
+            }
+            Activity::Confirm(change) => vec![Self::render_question(&change, cx)],
+            Activity::WaitingForIde => vec![Self::render_work(
                 "Waiting for Feather to close…".to_string(),
                 "Feather may ask about unsaved files. Nothing is changed if you cancel there.",
-                None,
                 true,
                 cx,
-            ),
-            Activity::WaitingForAgents(count) => self.render_waiting_for_agents(*count, cx),
-            Activity::ConfirmUninstall => Self::render_uninstall_question(cx),
-            Activity::Starting => Self::render_work(
+            )],
+            Activity::WaitingForAgents(count) => vec![self.render_waiting_for_agents(count, cx)],
+            Activity::ConfirmUninstall => vec![Self::render_uninstall_question(cx)],
+            Activity::Starting => vec![Self::render_work(
                 "Starting the installer…".to_string(),
                 "This window closes in a moment.",
-                None,
                 false,
                 cx,
-            ),
-            Activity::Stopped(reason) => Self::render_stopped(reason.clone(), cx),
+            )],
+            Activity::Stopped(reason) => vec![Self::render_stopped(reason, cx)],
         };
 
         v_flex()
@@ -51,193 +124,432 @@ impl Render for TrayPopup {
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::show_tools))
+            .on_action(cx.listener(Self::show_projects))
+            .on_action(cx.listener(Self::start_search))
+            .on_action(cx.listener(Self::show_menu))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
             .size_full()
+            .p(inset)
+            .gap(inset)
             .font(ui_font)
             .text_ui(cx)
             .text_color(cx.theme().colors().text)
-            .bg(cx.theme().colors().elevated_surface_background)
+            .bg(cx.theme().colors().background)
             .border_1()
             .border_color(cx.theme().colors().border)
-            .when(is_idle, |this| this.child(self.render_page_buttons(cx)))
-            .child(content)
+            .child(self.render_header(cx))
+            .when(is_idle, |this| this.child(self.render_bar(cx)))
+            .child(v_flex().flex_1().min_h_0().gap(inset).children(content))
     }
 }
 
 impl TrayPopup {
-    fn render_page_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
-            .p_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .children(
-                [
-                    (Page::Tools, "Tools"),
-                    (Page::Projects, "Projects"),
-                    (Page::Settings, "Settings"),
-                ]
-                .map(|(page, title)| {
-                    Button::new(title, title)
-                        .size(ButtonSize::Large)
-                        .toggle_state(self.page == page)
-                        .tab_index(TAB_INDEX)
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
-                }),
+            .flex_none()
+            .h(rems_from_px(40_f32))
+            .px_2()
+            .gap_2()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(logo(28.))
+                    .child(Headline::new("Feather").size(HeadlineSize::Small)),
             )
+            .when(self.activity == Activity::Idle, |this| {
+                this.child(
+                    IconButton::new("tray-settings", IconName::Settings)
+                        .size(ButtonSize::Large)
+                        .toggle_state(self.page == Page::Settings)
+                        .aria_label("Settings")
+                        .tooltip(Tooltip::text("Settings"))
+                        .tab_index(TAB_INDEX)
+                        .on_click(cx.listener(|this, _, _, cx| this.show_page(Page::Settings, cx))),
+                )
+            })
             .into_any_element()
     }
 
-    fn render_tools(&self, cx: &mut Context<Self>) -> AnyElement {
-        let installed_version: SharedString = match &self.installed_version {
+    fn render_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .h(rems_from_px(44_f32))
+            .px(Metrics::get(cx).popup_inset.rems())
+            .gap_1()
+            .rounded_lg()
+            .bg(card_color(cx))
+            .child(self.render_tab(
+                Page::Tools,
+                "Tools",
+                "Switch to tools",
+                "Ctrl+1",
+                &ShowTools,
+                cx,
+            ))
+            .child(self.render_tab(
+                Page::Projects,
+                "Projects",
+                "Switch to projects",
+                "Ctrl+2",
+                &ShowProjects,
+                cx,
+            ))
+            .map(|this| match &self.search {
+                Some(search) => this
+                    .child(div().flex_1().min_w_0().child(search.field.clone()))
+                    .child(
+                        IconButton::new("close-search", IconName::Close)
+                            .size(ButtonSize::Large)
+                            .aria_label("Close Search")
+                            .tooltip(Tooltip::text("Close Search"))
+                            .tab_index(TAB_INDEX)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_search(window, cx);
+                            })),
+                    ),
+                None => this
+                    .child(div().flex_1())
+                    .when(self.page != Page::Settings, |this| {
+                        this.child(
+                            IconButton::new("search", IconName::MagnifyingGlass)
+                                .size(ButtonSize::Large)
+                                .aria_label("Search")
+                                .tooltip(Tooltip::for_action_title("Search", &StartSearch))
+                                .tab_index(TAB_INDEX)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_search(&StartSearch, window, cx);
+                                })),
+                        )
+                    }),
+            })
+            .into_any_element()
+    }
+
+    fn render_tab(
+        &self,
+        page: Page,
+        title: &'static str,
+        tooltip: &'static str,
+        shortcut: &'static str,
+        action: &dyn Action,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_selected = self.page == page;
+        let underline = if is_selected {
+            cx.theme().colors().text_accent
+        } else {
+            transparent_black()
+        };
+        let ring = focus_ring(cx);
+        h_flex()
+            .id(title)
+            .flex_none()
+            .h_full()
+            .px_2()
+            .border_b_2()
+            .border_color(underline)
+            .role(Role::Tab)
+            .aria_label(title)
+            .aria_selected(is_selected)
+            .aria_keyshortcuts(shortcut)
+            .tab_index(TAB_INDEX)
+            .cursor_pointer()
+            .focus_visible(move |style| style.shadow(vec![ring]))
+            .tooltip(Tooltip::for_action_title(tooltip, action))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
+            .child(Label::new(title).color(if is_selected {
+                Color::Default
+            } else {
+                Color::Muted
+            }))
+            .into_any_element()
+    }
+
+    /// The row of `key`, with the focus and the menu that it had in the last drawing.
+    fn row(&mut self, previous_rows: &[Row], key: RowKey, item: Option<usize>, cx: &App) -> Row {
+        let tab_stop = || cx.focus_handle().tab_index(TAB_INDEX).tab_stop(true);
+        let mut row = previous_rows
+            .iter()
+            .find(|row| row.key == key)
+            .cloned()
+            .unwrap_or_else(|| Row {
+                main: tab_stop(),
+                more: tab_stop(),
+                menu: PopoverMenuHandle::default(),
+                item,
+                key,
+            });
+        row.item = item;
+        self.rows.push(row.clone());
+        row
+    }
+
+    fn newer_release(&self) -> Option<AvailableRelease> {
+        let installed_version = self.installed_version.loaded()?;
+        feather_update::newer_release(self.releases.loaded()?, installed_version).cloned()
+    }
+
+    fn older_releases(&self) -> Vec<AvailableRelease> {
+        let Some(installed_version) = self.installed_version.loaded() else {
+            return Vec::new();
+        };
+        self.releases
+            .loaded()
+            .into_iter()
+            .flatten()
+            .filter(|release| {
+                release.version < *installed_version
+                    && !feather_update::is_same_version(&release.version, installed_version)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The installed IDE and the agents, or the older versions. `download` is the version that
+    /// is on its way, and the part of it that has arrived.
+    fn render_tools(
+        &mut self,
+        previous_rows: &[Row],
+        download: Option<(Version, Option<f32>)>,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.shows_older_versions && download.is_none() {
+            return vec![self.render_older_versions(previous_rows, query, window, cx)];
+        }
+        let shows_ide = matches_query(query, &["Feather"]);
+        let agents: Vec<BackgroundAgent> = if download.is_some() {
+            Vec::new()
+        } else {
+            self.background_agents
+                .iter()
+                .filter(|agent| {
+                    matches_query(query, &[&agent.session, &agent.agent, &agent.project])
+                })
+                .cloned()
+                .collect()
+        };
+        if !shows_ide && agents.is_empty() {
+            return vec![render_note(
+                format!("No tool matches “{query}”.").into(),
+                Color::Muted,
+                cx,
+            )];
+        }
+
+        let mut cards = Vec::new();
+        if shows_ide {
+            let notes = self.render_update_notes(download.as_ref(), cx);
+            cards.push(
+                card(cx)
+                    .flex_none()
+                    .child(section_title("Installed"))
+                    .child(self.render_ide_row(previous_rows, download.as_ref(), cx))
+                    .children(notes)
+                    .children(self.render_problem())
+                    .into_any_element(),
+            );
+        }
+        if !agents.is_empty() {
+            let rows = agents
+                .iter()
+                .enumerate()
+                .map(|(index, agent)| self.render_agent(previous_rows, index, agent, cx))
+                .collect::<Vec<_>>();
+            cards.push(
+                card(cx)
+                    .min_h(rems_from_px(104_f32))
+                    .child(section_title("Working in the background"))
+                    .child(
+                        v_flex()
+                            .id("agents")
+                            .min_h_0()
+                            .children(rows)
+                            .vertical_scrollbar_for(&self.list_scroll, window, cx),
+                    )
+                    .into_any_element(),
+            );
+        }
+        cards
+    }
+
+    fn render_ide_row(
+        &mut self,
+        previous_rows: &[Row],
+        download: Option<&(Version, Option<f32>)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_installed = self.installed_version.loaded().is_some();
+        let is_downloading = download.is_some();
+        let can_open = is_installed && !is_downloading;
+        let newer_release = self.newer_release().filter(|_| !is_downloading);
+        let version_line: SharedString = match &self.installed_version {
             Loadable::Loading => "Looking for the installed version…".into(),
             Loadable::Loaded(version) => format!("Version {version}").into(),
             Loadable::Failed(error) => error.clone(),
         };
-        let is_installed = self.installed_version.loaded().is_some();
+        let status_line: Option<SharedString> = match (download, &self.releases) {
+            (Some((version, _)), _) => Some(format!("Downloading Feather {version}…").into()),
+            _ if !is_installed => None,
+            (None, Loadable::Loading) => Some("Checking for updates…".into()),
+            // Told below the row, with the reason.
+            (None, Loadable::Failed(_)) => None,
+            (None, Loadable::Loaded(_)) => Some(match &newer_release {
+                Some(release) => format!("{} is available", release.version).into(),
+                None => "Up to date".into(),
+            }),
+        };
+        let lines = std::iter::once(version_line.clone())
+            .chain(status_line.clone())
+            .collect::<Vec<_>>();
 
-        v_flex()
-            .id("tools")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_4()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(Headline::new("Feather").size(HeadlineSize::Small))
-                            .child(Label::new(installed_version).color(Color::Muted)),
-                    )
-                    .child(
-                        Button::new("open-ide", "Open")
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Large)
-                            .disabled(!is_installed)
-                            .tab_index(TAB_INDEX)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open(OpenTarget::Ide, window, cx);
-                            })),
-                    ),
-            )
-            .children(self.render_problem())
-            .children(self.render_background_agents(cx))
-            .child(self.render_update(cx))
-            .children(self.render_older_versions(cx))
-            .child(Divider::horizontal())
-            .child(
-                h_flex().flex_wrap().gap_1().children(
-                    [
-                        ("IDE Settings", OpenTarget::IdeSettings),
-                        ("Show in Explorer", OpenTarget::InstallFolder),
-                        ("Uninstall…", OpenTarget::Uninstaller),
-                    ]
-                    .map(|(title, target)| {
-                        Button::new(title, title)
-                            .size(ButtonSize::Large)
-                            .disabled(!is_installed)
-                            .tab_index(TAB_INDEX)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if target == OpenTarget::Uninstaller {
-                                    this.ask_to_uninstall(window, cx);
-                                } else {
-                                    this.open(target.clone(), window, cx);
-                                }
-                            }))
-                    }),
-                ),
-            )
+        let is_running = self.ide_is_running;
+        let icon = div()
+            .relative()
+            .flex_none()
+            .child(logo(40.))
+            .when(is_running, |this| {
+                this.child(
+                    div()
+                        .id("running")
+                        .absolute()
+                        .right(px(-2.))
+                        .bottom(px(-2.))
+                        .size(rems_from_px(13_f32))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(card_color(cx))
+                        .bg(cx.theme().status().success)
+                        .role(Role::Image)
+                        .aria_label("Feather is running")
+                        .tooltip(Tooltip::text("Feather is running")),
+                )
+            });
+        let meta: SharedString = lines.join("\n").into();
+        let text = row_text(name_label("Feather".into()), lines);
+        let row = can_open.then(|| self.row(previous_rows, RowKey::Ide, None, cx));
+        let main = match &row {
+            Some(row) => {
+                let mut label = format!("Open Feather, {version_line}");
+                if is_running {
+                    label.push_str(", running");
+                }
+                if let Some(status_line) = &status_line {
+                    label.push_str(", ");
+                    label.push_str(status_line);
+                }
+                row_button("ide-row", &row.main, label, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open(OpenTarget::Ide, window, cx);
+                    }))
+                    .tooltip(move |_, cx| Tooltip::with_meta("Feather", None, meta.clone(), cx))
+                    .child(icon)
+                    .child(text)
+                    .into_any_element()
+            }
+            None => h_flex()
+                .id("ide-row")
+                .flex_1()
+                .min_w_0()
+                .gap_3()
+                .px_2()
+                .py_1()
+                .tooltip(move |_, cx| Tooltip::with_meta("Feather", None, meta.clone(), cx))
+                .child(icon)
+                .child(text)
+                .into_any_element(),
+        };
+
+        row_frame(cx)
+            .child(main)
+            .when_some(newer_release, |this, release| {
+                let version = release.version.clone();
+                this.child(
+                    Button::new("update", "Update")
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Large)
+                        .aria_label(format!("Update to version {version}"))
+                        .tooltip(Tooltip::text(format!("Update to {version}")))
+                        .tab_index(TAB_INDEX)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_to_change(release.clone(), window, cx);
+                        })),
+                )
+            })
+            .when(is_downloading, |this| {
+                this.child(Self::render_cancel_button("Cancel", cx))
+            })
+            .when_some(row, |this, row| this.child(self.render_ide_menu(&row, cx)))
             .into_any_element()
     }
 
-    fn render_problem(&self) -> Option<AnyElement> {
-        let problem = self.problem.clone()?;
-        Some(Label::new(problem).color(Color::Error).into_any_element())
-    }
-
-    fn render_background_agents(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.background_agents.is_empty() {
-            return None;
-        }
-        Some(
-            v_flex()
-                .gap_1()
-                .child(Label::new("Working in the background").color(Color::Muted))
-                .children(
-                    self.background_agents
-                        .iter()
-                        .map(|agent| Self::render_agent(agent, cx)),
-                )
-                .child(Divider::horizontal())
-                .into_any_element(),
+    fn render_ide_menu(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let popup = cx.weak_entity();
+        let has_older_versions = !self.older_releases().is_empty();
+        render_more(
+            row,
+            "ide-menu",
+            "Feather",
+            move |window, cx| {
+                build_menu(window, cx, |menu| {
+                    let menu = menu_entry(menu, "Open", &popup, |popup, window, cx| {
+                        popup.open(OpenTarget::Ide, window, cx);
+                    });
+                    let menu = menu_entry(menu, "IDE Settings", &popup, |popup, window, cx| {
+                        popup.open(OpenTarget::IdeSettings, window, cx);
+                    });
+                    let menu = menu_entry(menu, "Show in Explorer", &popup, |popup, window, cx| {
+                        popup.open(OpenTarget::InstallFolder, window, cx);
+                    });
+                    let menu = menu.when(has_older_versions, |menu| {
+                        menu_entry(menu, "Older Versions…", &popup, |popup, window, cx| {
+                            popup.set_shows_older_versions(true, window, cx);
+                        })
+                    });
+                    menu_entry(
+                        menu.separator(),
+                        "Uninstall…",
+                        &popup,
+                        |popup, window, cx| popup.ask_to_uninstall(window, cx),
+                    )
+                })
+            },
+            cx,
         )
     }
 
-    fn render_agent(agent: &BackgroundAgent, cx: &mut Context<Self>) -> AnyElement {
-        let id = agent.id;
-        let origin = format!("{} · {}", agent.agent, agent.project);
-        let state = state_in_words(&agent.state);
-        h_flex()
-            .gap_1()
-            .child(
-                div().flex_1().min_w_0().child(
-                    ButtonLike::new(("background-agent", id))
-                        .full_width()
-                        .height(rems(3.75).into())
-                        .aria_label(format!(
-                            "Open {}, {} in {}, {state}",
-                            agent.session, agent.agent, agent.project
-                        ))
-                        .tab_index(TAB_INDEX)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.send_to_ide(BackgroundRequest::Open(id), window, cx);
-                        }))
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .text_left()
-                                .child(Label::new(agent.session.clone()).single_line().truncate())
-                                .child(
-                                    Label::new(origin)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                )
-                                .child(
-                                    Label::new(state)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .single_line()
-                                        .truncate(),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                Button::new(("stop-agent", id), "Stop")
-                    .size(ButtonSize::Large)
-                    .aria_label(format!("Stop {}", agent.session))
-                    .tab_index(TAB_INDEX)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.send_to_ide(BackgroundRequest::Stop(id), window, cx);
-                    })),
-            )
-            .into_any_element()
-    }
-
-    fn render_update(&self, cx: &mut Context<Self>) -> AnyElement {
-        let releases = match &self.releases {
-            Loadable::Loading => {
-                return Label::new("Checking for updates…")
-                    .color(Color::Muted)
-                    .into_any_element();
-            }
-            Loadable::Failed(error) => {
-                return v_flex()
+    /// What there is to say below the row of the IDE.
+    fn render_update_notes(
+        &self,
+        download: Option<&(Version, Option<f32>)>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut notes = Vec::new();
+        let note = |text: &'static str| {
+            div()
+                .px_2()
+                .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+                .into_any_element()
+        };
+        if let Some((_, fraction)) = download {
+            notes.extend(fraction.map(|fraction| {
+                div()
+                    .px_2()
+                    .child(ProgressBar::new("download-progress", fraction, 1.0, cx))
+                    .into_any_element()
+            }));
+            notes.push(note("The download is checked before it is installed."));
+            return notes;
+        }
+        if let Loadable::Failed(error) = &self.releases {
+            notes.push(
+                v_flex()
+                    .px_2()
+                    .py_1()
                     .gap_1()
                     .items_start()
                     .child(Label::new("Could not check for updates.").color(Color::Warning))
@@ -253,166 +565,299 @@ impl TrayPopup {
                             .tab_index(TAB_INDEX)
                             .on_click(cx.listener(|this, _, _, cx| this.fetch_releases_again(cx))),
                     )
-                    .into_any_element();
-            }
-            Loadable::Loaded(releases) => releases,
-        };
-        let Some(installed_version) = self.installed_version.loaded() else {
-            return div().into_any_element();
-        };
-        let Some(release) = feather_update::newer_release(releases, installed_version).cloned()
-        else {
-            return Label::new("Feather is up to date.")
-                .color(Color::Muted)
-                .into_any_element();
-        };
-        let is_held_back = self
-            .update_hold
-            .as_ref()
-            .is_some_and(|hold| hold.holds_back(&release.version));
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_between()
-                    .child(Label::new(format!(
-                        "Version {} is available",
-                        release.version
-                    )))
-                    .child(
-                        Button::new("update", "Update")
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Large)
-                            .tab_index(TAB_INDEX)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask_to_change(release.clone(), window, cx);
-                            })),
-                    ),
-            )
-            .when(is_held_back, |this| {
-                this.child(
-                    Label::new("You went back, so Feather will not install it by itself.")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-            })
-            .into_any_element()
+                    .into_any_element(),
+            );
+        }
+        let is_held_back = self.newer_release().is_some_and(|release| {
+            self.update_hold
+                .as_ref()
+                .is_some_and(|hold| hold.holds_back(&release.version))
+        });
+        if is_held_back {
+            notes.push(note(
+                "You went back, so Feather will not install it by itself.",
+            ));
+        }
+        notes
     }
 
-    fn render_older_versions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let installed_version = self.installed_version.loaded()?;
-        let older = self
-            .releases
-            .loaded()?
-            .iter()
-            .filter(|release| {
-                release.version < *installed_version
-                    && !feather_update::is_same_version(&release.version, installed_version)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        if older.is_empty() {
-            return None;
-        }
+    fn render_problem(&self) -> Option<AnyElement> {
+        let problem = self.problem.clone()?;
         Some(
-            v_flex()
-                .gap_1()
-                .child(Label::new("Older versions").color(Color::Muted))
-                .children(older.into_iter().enumerate().map(|(index, release)| {
-                    h_flex()
-                        .gap_2()
-                        .justify_between()
-                        .child(Label::new(release.version.to_string()))
-                        .child(
-                            Button::new(("roll-back", index), "Go Back to This")
-                                .size(ButtonSize::Large)
-                                .aria_label(format!("Go back to version {}", release.version))
-                                .tab_index(TAB_INDEX)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.ask_to_change(release.clone(), window, cx);
-                                })),
-                        )
-                }))
+            div()
+                .flex_none()
+                .px_2()
+                .child(Label::new(problem).color(Color::Error))
                 .into_any_element(),
         )
     }
 
-    fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
-        let projects = match &self.projects {
-            Loadable::Loading => {
-                return render_note("Looking for projects…".into(), Color::Muted);
-            }
-            Loadable::Failed(error) => return render_note(error.clone(), Color::Error),
-            Loadable::Loaded(projects) if projects.is_empty() => {
-                return render_note(
-                    "Folders that you open in Feather appear here.".into(),
-                    Color::Muted,
-                );
-            }
-            Loadable::Loaded(projects) => projects,
-        };
-        v_flex()
-            .id("projects")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_2()
-            .gap_1()
-            .children(self.render_problem())
-            .children(
-                projects
-                    .iter()
-                    .enumerate()
-                    .map(|(index, project)| Self::render_project(index, project.clone(), cx)),
+    fn render_agent(
+        &mut self,
+        previous_rows: &[Row],
+        index: usize,
+        agent: &BackgroundAgent,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = agent.id;
+        let row = self.row(previous_rows, RowKey::Agent(id), Some(index), cx);
+        let session = SharedString::from(agent.session.clone());
+        let origin: SharedString = format!("{} · {}", agent.agent, agent.project).into();
+        let state: SharedString = state_in_words(&agent.state).into();
+        let label = format!(
+            "Open {}, {} in {}, {state}",
+            agent.session, agent.agent, agent.project
+        );
+        let meta: SharedString = format!("{origin}\n{state}").into();
+        row_frame(cx)
+            .child(
+                row_button(("background-agent", id), &row.main, label, cx)
+                    .tooltip({
+                        let session = session.clone();
+                        move |_, cx| Tooltip::with_meta(session.clone(), None, meta.clone(), cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.send_to_ide(BackgroundRequest::Open(id), window, cx);
+                    }))
+                    .child(row_text(name_label(session), [origin, state])),
+            )
+            .child(
+                Button::new(("stop-agent", id), "Stop")
+                    .size(ButtonSize::Large)
+                    .aria_label(format!("Stop {}", agent.session))
+                    .tab_index(TAB_INDEX)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.send_to_ide(BackgroundRequest::Stop(id), window, cx);
+                    })),
             )
             .into_any_element()
     }
 
-    fn render_project(index: usize, project: Project, cx: &mut Context<Self>) -> AnyElement {
-        let name = project.name();
-        let is_pinned = project.pinned;
-        let pin_title = if is_pinned { "Unpin" } else { "Pin" };
-        let folders = project.folders.clone();
-        h_flex()
-            .gap_1()
+    fn render_older_versions(
+        &mut self,
+        previous_rows: &[Row],
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let releases = self
+            .older_releases()
+            .into_iter()
+            .filter(|release| matches_query(query, &[&release.version.to_string()]))
+            .collect::<Vec<_>>();
+        let note: Option<SharedString> = match releases.is_empty() {
+            false => None,
+            true if query.is_empty() => Some("There is no older version.".into()),
+            true => Some(format!("No version matches “{query}”.").into()),
+        };
+        let rows = releases
+            .into_iter()
+            .enumerate()
+            .map(|(index, release)| {
+                let key = RowKey::OlderVersion(release.version.clone());
+                let row = self.row(previous_rows, key, Some(index), cx);
+                let label = format!("Go back to version {}", release.version);
+                row_frame(cx)
+                    .child(
+                        row_button(("older-version", index), &row.main, label, cx)
+                            .justify_between()
+                            .child(name_label(release.version.to_string().into()))
+                            .child(Label::new("Go Back to This").color(Color::Accent))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask_to_change(release.clone(), window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        card(cx)
+            .min_h_0()
             .child(
-                div().flex_1().min_w_0().child(
-                    ButtonLike::new(("project", index))
-                        .full_width()
-                        .height(rems(2.75).into())
-                        .aria_label(format!("Open {name}"))
-                        .tab_index(TAB_INDEX)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open(OpenTarget::Project(folders.clone()), window, cx);
-                        }))
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .text_left()
-                                .child(Label::new(name).truncate())
-                                .child(
-                                    Label::new(project.location())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                ),
-                        ),
-                ),
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(
+                        IconButton::new("leave-older-versions", IconName::ArrowLeft)
+                            .size(ButtonSize::Large)
+                            .aria_label("Back")
+                            .tooltip(Tooltip::text("Back"))
+                            .tab_index(TAB_INDEX)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_shows_older_versions(false, window, cx);
+                            })),
+                    )
+                    .child(Label::new("Older versions").color(Color::Muted)),
             )
+            .children(note.map(|note| div().p_2().child(Label::new(note).color(Color::Muted))))
             .child(
-                IconButton::new(("pin", index), IconName::Pin)
-                    .size(ButtonSize::Large)
-                    .toggle_state(is_pinned)
-                    .aria_label(pin_title)
-                    .tooltip(Tooltip::text(pin_title))
-                    .tab_index(TAB_INDEX)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_pinned(&project, !is_pinned, cx);
-                    })),
+                v_flex()
+                    .id("older-versions")
+                    .min_h_0()
+                    .children(rows)
+                    .vertical_scrollbar_for(&self.list_scroll, window, cx),
             )
+            .children(self.render_problem())
             .into_any_element()
+    }
+
+    fn render_projects(
+        &mut self,
+        previous_rows: &[Row],
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let projects = match &self.projects {
+            Loadable::Loading => {
+                return vec![render_note(
+                    "Looking for projects…".into(),
+                    Color::Muted,
+                    cx,
+                )];
+            }
+            Loadable::Failed(error) => {
+                return vec![render_note(error.clone(), Color::Error, cx)];
+            }
+            Loadable::Loaded(projects) if projects.is_empty() => {
+                return vec![render_note(
+                    "Folders that you open in Feather appear here.".into(),
+                    Color::Muted,
+                    cx,
+                )];
+            }
+            Loadable::Loaded(projects) => projects
+                .iter()
+                .filter(|project| matches_query(query, &[&project.name(), &project.location()]))
+                .cloned()
+                .collect::<Vec<_>>(),
+        };
+        if projects.is_empty() {
+            return vec![render_note(
+                format!("No project matches “{query}”.").into(),
+                Color::Muted,
+                cx,
+            )];
+        }
+        // A search shows what it finds, also in a folded section.
+        let is_folded = self.projects_folded && query.is_empty();
+        let header = self.render_section_header(previous_rows, is_folded, query.is_empty(), cx);
+        let rows: Vec<AnyElement> = if is_folded {
+            Vec::new()
+        } else {
+            projects
+                .into_iter()
+                .enumerate()
+                .map(|(index, project)| self.render_project(previous_rows, index, project, cx))
+                .collect()
+        };
+
+        vec![
+            card(cx)
+                .min_h_0()
+                .children(self.render_problem())
+                .child(
+                    v_flex()
+                        .id("projects")
+                        .min_h_0()
+                        .child(header)
+                        .children(rows)
+                        .vertical_scrollbar_for(&self.list_scroll, window, cx),
+                )
+                .into_any_element(),
+        ]
+    }
+
+    fn render_section_header(
+        &mut self,
+        previous_rows: &[Row],
+        is_folded: bool,
+        can_fold: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = h_flex()
+            .id("local-projects")
+            .flex_none()
+            .h(rems_from_px(32_f32))
+            .px_2()
+            .gap_1()
+            .rounded(Metrics::get(cx).popup_row_radius.rems())
+            .child(
+                Icon::new(if is_folded {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(IconSize::Small)
+                .color(Color::Muted),
+            )
+            .child(Label::new("Local").color(Color::Muted));
+        if !can_fold {
+            return title.into_any_element();
+        }
+        let row = self.row(previous_rows, RowKey::Section, Some(0), cx);
+        let hover = hover_state_layer(card_color(cx), cx);
+        let ring = focus_ring(cx);
+        title
+            .track_focus(&row.main)
+            .role(Role::Button)
+            .aria_label("Local")
+            .aria_expanded(!is_folded)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.shadow(vec![ring]))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_projects_folded(cx)))
+            .into_any_element()
+    }
+
+    fn render_project(
+        &mut self,
+        previous_rows: &[Row],
+        index: usize,
+        project: Project,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // The head of the section is the first item of the list.
+        let key = RowKey::Project(project.folders.clone());
+        let row = self.row(previous_rows, key, Some(index + 1), cx);
+        let name = SharedString::from(project.name());
+        let location = SharedString::from(project.location());
+        let is_pinned = project.pinned;
+        let pinned = if is_pinned { ", pinned" } else { "" };
+        let label = format!("Open {name}{pinned}, {location}");
+        let folders = project.folders.clone();
+        let title = h_flex()
+            .gap_1()
+            .min_w_0()
+            .child(div().min_w_0().child(name_label(name.clone())))
+            .when(is_pinned, |this| {
+                this.child(
+                    Icon::new(IconName::Pin)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+            });
+        let main = row_button(("project", index), &row.main, label, cx)
+            .tooltip({
+                let name = name.clone();
+                let location = location.clone();
+                move |_, cx| Tooltip::with_meta(name.clone(), None, location.clone(), cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open(OpenTarget::Project(folders.clone()), window, cx);
+            }))
+            .child(logo(36.))
+            .child(row_text(title, [location]));
+
+        let popup = cx.weak_entity();
+        let menu = render_more(
+            &row,
+            ("project-menu", index),
+            &name,
+            move |window, cx| build_project_menu(&project, &popup, window, cx),
+            cx,
+        );
+        row_frame(cx).child(main).child(menu).into_any_element()
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -421,13 +866,12 @@ impl TrayPopup {
         } else {
             ToggleState::Unselected
         };
-        v_flex()
-            .flex_1()
-            .p_4()
-            .gap_3()
-            .children(self.render_problem())
+        card(cx)
+            .flex_none()
+            .child(section_title("Settings"))
             .child(
                 h_flex()
+                    .p_2()
                     .gap_2()
                     .justify_between()
                     .child(
@@ -449,6 +893,7 @@ impl TrayPopup {
                             })),
                     ),
             )
+            .children(self.render_problem())
             .into_any_element()
     }
 
@@ -483,7 +928,7 @@ impl TrayPopup {
             accept.to_string()
         };
         let change = change.clone();
-        render_message(title, notes)
+        render_message(title, notes, cx)
             .child(
                 h_flex()
                     .gap_2()
@@ -505,14 +950,10 @@ impl TrayPopup {
     fn render_work(
         title: String,
         note: &'static str,
-        fraction: Option<f32>,
         can_cancel: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        render_message(title, vec![note])
-            .children(
-                fraction.map(|fraction| ProgressBar::new("download-progress", fraction, 1.0, cx)),
-            )
+        render_message(title, vec![note], cx)
             .when(can_cancel, |this| {
                 this.child(
                     h_flex()
@@ -539,6 +980,7 @@ impl TrayPopup {
                 "Feather closes when the work in its closed windows is done. You can also end \
                  the agents now. Their conversations are saved first.",
             ],
+            cx,
         )
         .child(
             h_flex()
@@ -563,6 +1005,7 @@ impl TrayPopup {
                 "Agents still work in closed windows of Feather. Feather is closed first, and \
                  the uninstaller starts when they are done.",
             ],
+            cx,
         )
         .child(
             h_flex()
@@ -583,7 +1026,7 @@ impl TrayPopup {
     }
 
     fn render_stopped(reason: SharedString, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+        card(cx)
             .flex_1()
             .justify_center()
             .p_4()
@@ -615,16 +1058,203 @@ fn state_in_words(state: &BackgroundAgentState) -> String {
     }
 }
 
-fn render_note(text: SharedString, color: Color) -> AnyElement {
+/// Whether one of the texts holds what is searched for, in any case of letters.
+fn matches_query(query: &str, texts: &[&str]) -> bool {
+    let query = query.to_lowercase();
+    query.is_empty()
+        || texts
+            .iter()
+            .any(|text| text.to_lowercase().contains(&query))
+}
+
+/// The cards are lighter than the ground of the window, in dark themes and in light ones.
+fn card_color(cx: &App) -> Hsla {
+    cx.theme().colors().elevated_surface_background
+}
+
+fn card(cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .p(Metrics::get(cx).popup_inset.rems())
+        .gap_1()
+        .rounded_lg()
+        .bg(card_color(cx))
+}
+
+fn section_title(title: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px_2()
+        .py_1()
+        .child(Label::new(title).color(Color::Muted))
+}
+
+fn logo(size: f32) -> impl IntoElement {
+    img(LOGO).flex_none().size(rems_from_px(size))
+}
+
+/// A row of a list. The pointer fills the whole of it, its buttons included.
+fn row_frame(cx: &App) -> Div {
+    let hover = hover_state_layer(card_color(cx), cx);
+    h_flex()
+        .w_full()
+        .flex_none()
+        .min_h(rems_from_px(ROW_HEIGHT))
+        .gap_1()
+        .pr_1()
+        .rounded(Metrics::get(cx).popup_row_radius.rems())
+        .hover(move |style| style.bg(hover))
+}
+
+/// The part of a row that a click or Enter opens.
+fn row_button(
+    id: impl Into<ElementId>,
+    focus_handle: &FocusHandle,
+    label: String,
+    cx: &App,
+) -> Stateful<Div> {
+    let ring = focus_ring(cx);
+    h_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .self_stretch()
+        .gap_3()
+        .px_2()
+        .py_1()
+        .rounded(Metrics::get(cx).popup_row_radius.rems())
+        .track_focus(focus_handle)
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .focus_visible(move |style| style.shadow(vec![ring]))
+}
+
+fn name_label(name: SharedString) -> Label {
+    Label::new(name).weight(FontWeight::BOLD).truncate()
+}
+
+fn row_text(title: impl IntoElement, lines: impl IntoIterator<Item = SharedString>) -> Div {
     v_flex()
         .flex_1()
+        .min_w_0()
+        .child(title)
+        .children(lines.into_iter().map(|line| {
+            Label::new(line)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate()
+        }))
+}
+
+/// The button with three dots at the end of a row, and its menu.
+fn render_more(
+    row: &Row,
+    id: impl Into<ElementId>,
+    name: &str,
+    menu: impl Fn(&mut Window, &mut App) -> Entity<ContextMenu> + 'static,
+    cx: &App,
+) -> AnyElement {
+    let color = cx.theme().colors().icon_muted;
+    PopoverMenu::new(id)
+        .with_handle(row.menu.clone())
+        .anchor(Anchor::TopRight)
+        .attach(Anchor::BottomRight)
+        .offset(point(px(0.), px(0.)))
+        .trigger_with_tooltip(
+            ButtonLike::new("more")
+                .size(ButtonSize::Large)
+                .width(rems_from_px(28_f32))
+                .aria_label(format!("More actions for {name}"))
+                .track_focus(&row.more)
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children((0..3).map(|_| div().size(px(3.)).rounded_full().bg(color))),
+                ),
+            Tooltip::text("More actions"),
+        )
+        .menu(move |window, cx| Some(menu(window, cx)))
+        .into_any_element()
+}
+
+fn build_menu(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl FnOnce(ContextMenu) -> ContextMenu,
+) -> Entity<ContextMenu> {
+    let menu = ContextMenu::build(window, cx, |menu, _, _| build(menu));
+    // A menu that the keyboard opened has its first entry marked, so that Enter means something.
+    if window.last_input_was_keyboard() {
+        menu.update(cx, |menu, cx| {
+            menu.select_first(&menu::SelectFirst, window, cx);
+        });
+    }
+    menu
+}
+
+fn menu_entry(
+    menu: ContextMenu,
+    label: &'static str,
+    popup: &WeakEntity<TrayPopup>,
+    run: impl Fn(&mut TrayPopup, &mut Window, &mut Context<TrayPopup>) + 'static,
+) -> ContextMenu {
+    let popup = popup.clone();
+    menu.entry(label, None, move |window, cx| {
+        popup
+            .update(cx, |popup, cx| run(popup, window, cx))
+            .log_err();
+    })
+}
+
+fn build_project_menu(
+    project: &Project,
+    popup: &WeakEntity<TrayPopup>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    build_menu(window, cx, |menu| {
+        let folders = project.folders.clone();
+        let menu = menu_entry(menu, "Open", popup, move |popup, window, cx| {
+            popup.open(OpenTarget::Project(folders.clone()), window, cx);
+        });
+        let folders = project.folders.clone();
+        let menu = menu_entry(
+            menu,
+            "Open in New Window",
+            popup,
+            move |popup, window, cx| {
+                popup.open(OpenTarget::ProjectInNewWindow(folders.clone()), window, cx);
+            },
+        );
+        let pinned_project = project.clone();
+        let title = if project.pinned { "Unpin" } else { "Pin" };
+        let menu = menu_entry(menu, title, popup, move |popup, _, cx| {
+            popup.set_pinned(&pinned_project, !pinned_project.pinned, cx);
+        });
+        let menu = menu.when_some(project.folders.first().cloned(), |menu, folder| {
+            menu_entry(menu, "Show in Explorer", popup, move |popup, window, cx| {
+                popup.open(OpenTarget::ProjectFolder(folder.clone()), window, cx);
+            })
+        });
+        let copied_project = project.clone();
+        menu_entry(menu, "Copy Path", popup, move |popup, _, cx| {
+            popup.copy_path(&copied_project, cx);
+        })
+    })
+}
+
+fn render_note(text: SharedString, color: Color, cx: &App) -> AnyElement {
+    card(cx)
+        .flex_none()
         .p_4()
         .child(Label::new(text).color(color))
         .into_any_element()
 }
 
-fn render_message(title: String, notes: Vec<&'static str>) -> Div {
-    v_flex()
+fn render_message(title: String, notes: Vec<&'static str>, cx: &App) -> Div {
+    card(cx)
         .flex_1()
         .justify_center()
         .p_4()
