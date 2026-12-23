@@ -50,8 +50,9 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
     notifications::NotifyTaskExt as _,
 };
-use zed_actions::git_panel::ToggleFocus;
+use zed_actions::{feather_merge::ShowConflicts, git_panel::ToggleFocus};
 
+const CONFLICTS: &str = "conflicts";
 const UNVERSIONED: &str = "unversioned";
 const LAST_COMMIT: &str = "last commit";
 const SHELVED_BEFORE: &str = "unshelved";
@@ -456,11 +457,31 @@ impl CommitPanel {
         let mut rows = Vec::new();
         let mut lists: Vec<_> = changes.lists().lists().iter().collect();
         lists.sort_by_key(|list| !list.is_active);
+        // Files with conflicts come first, whatever list they belong to.
+        let mut conflicts = Vec::new();
+        for list in &lists {
+            conflicts.extend(
+                changes
+                    .files_in(&list.id)
+                    .filter(|file| file.status.is_conflicted())
+                    .map(|file| (list.id.clone(), file)),
+            );
+        }
+        if !conflicts.is_empty() {
+            rows.push(Row::Group(CONFLICTS));
+            if !self.collapsed.contains(CONFLICTS) {
+                for (list, file) in conflicts {
+                    self.push_file(&mut rows, Some(list), file, changes);
+                }
+            }
+        }
         for list in lists {
             rows.push(Row::List(list.id.clone()));
             if !self.collapsed.contains(&list.id) {
                 for file in changes.files_in(&list.id) {
-                    self.push_file(&mut rows, Some(list.id.clone()), file, changes);
+                    if !file.status.is_conflicted() {
+                        self.push_file(&mut rows, Some(list.id.clone()), file, changes);
+                    }
                 }
             }
         }
@@ -1614,10 +1635,13 @@ impl CommitPanel {
                     let menu = match conflict {
                         Some(path) => {
                             let this = this.clone();
-                            menu.entry("Mark as Resolved", None, move |_, cx| {
-                                this.update(cx, |this, cx| this.mark_resolved(path.clone(), cx))
+                            menu.action("Resolve Conflicts…", Box::new(ShowConflicts))
+                                .entry("Mark as Resolved", None, move |_, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.mark_resolved(path.clone(), cx)
+                                    })
                                     .log_err();
-                            })
+                                })
                         }
                         None => menu,
                     };
@@ -1650,6 +1674,7 @@ impl CommitPanel {
                 Row::ShelvedFile { .. } => menu
                     .action("Unshelve", Box::new(Unshelve))
                     .action("Show Diff", Box::new(Confirm)),
+                Row::Group(CONFLICTS) => menu.action("Resolve Conflicts…", Box::new(ShowConflicts)),
                 Row::Group(_) | Row::Note(_) | Row::CommittedFile(..) => {
                     menu.action("New Changelist…", Box::new(NewChangelist))
                 }
@@ -1961,7 +1986,12 @@ impl CommitPanel {
                 let Some(list) = changes.lists().list(id) else {
                     return div().into_any_element();
                 };
-                title(list.name.clone().into(), self.files_of_group(row, cx).len())
+                let count = self
+                    .files_of_group(row, cx)
+                    .into_iter()
+                    .filter(|file| !file.status.is_conflicted())
+                    .count();
+                title(list.name.clone().into(), count)
                     .when(
                         list.is_active && changes.lists().lists().len() > 1,
                         |this| {
@@ -1971,6 +2001,21 @@ impl CommitPanel {
                                     .color(Color::Accent),
                             )
                         },
+                    )
+                    .into_any_element()
+            }
+            Row::Group(CONFLICTS) => {
+                let count = changes.conflicted().count();
+                title("Merge Conflicts".into(), count)
+                    .child(
+                        Button::new("resolve-conflicts", "Resolve")
+                            .label_size(LabelSize::Small)
+                            .color(Color::Accent)
+                            .tab_index(0isize)
+                            .on_click(|_, window, cx| {
+                                cx.stop_propagation();
+                                window.dispatch_action(Box::new(ShowConflicts), cx);
+                            }),
                     )
                     .into_any_element()
             }

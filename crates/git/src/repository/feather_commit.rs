@@ -16,6 +16,9 @@ use std::{
 use util::{ResultExt as _, command::Stdio};
 use uuid::Uuid;
 
+mod conflicts;
+pub use conflicts::*;
+
 #[cfg(test)]
 mod tests;
 

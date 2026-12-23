@@ -1,0 +1,41 @@
+// Feather: the keys of the Conflicts dialog and of the merge window, loaded for every base keymap.
+[
+  {
+    "context": "ConflictsDialog",
+    "bindings": {
+      "escape": "menu::Cancel",
+    },
+  },
+  {
+    "context": "ConflictsDialog > ConflictsList",
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "shift-up": "feather_merge::ExtendSelectionUp",
+      "shift-down": "feather_merge::ExtendSelectionDown",
+      "ctrl-a": "feather_merge::SelectAllFiles",
+      "enter": "menu::Confirm",
+    },
+  },
+  {
+    "context": "FeatherMerge",
+    "bindings": {
+      "escape": "menu::Cancel",
+    },
+  },
+  {
+    "context": "FeatherMerge > Editor",
+    "bindings": {
+      "f7": "feather_merge::NextChange",
+      "shift-f7": "feather_merge::PreviousChange",
+      "ctrl-alt-r": "feather_merge::AcceptLeftSide",
+      "ctrl-alt-a": "feather_merge::AcceptRightSide",
+      "ctrl-alt-shift-r": "feather_merge::IgnoreLeftSide",
+      "ctrl-alt-shift-a": "feather_merge::IgnoreRightSide",
+      "ctrl-shift-tab": "feather_merge::FocusNextPane",
+      "ctrl-enter": "feather_merge::Apply",
+    },
+  },
+]

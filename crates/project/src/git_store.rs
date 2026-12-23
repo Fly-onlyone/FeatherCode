@@ -1,6 +1,7 @@
 mod conflict_set;
 pub mod diff_buffer_list;
 mod feather_commit;
+mod feather_jobs;
 mod feather_log;
 pub mod git_traversal;
 pub mod job_debug_queue;
@@ -1038,6 +1039,8 @@ pub enum GitStoreEvent {
     ConflictsUpdated,
     GlobalConfigurationUpdated,
     DiffBaseChanged(Option<RepositoryId>),
+    /// Feather: a job that can stop at conflicts has ended, with or without an error.
+    MayHaveConflicts(Entity<Repository>),
 }
 
 impl EventEmitter<RepositoryEvent> for Repository {}
@@ -7184,6 +7187,9 @@ impl Repository {
                         .ok();
 
                         result_tx.send(result).ok();
+                        // Feather: the Conflicts dialog opens after a job that stopped at conflicts.
+                        this.update(cx, |this, cx| this.report_finished_job(description, cx))
+                            .ok();
                     })
                 }),
             })

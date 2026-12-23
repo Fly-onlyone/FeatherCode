@@ -251,6 +251,12 @@ impl Changes {
         self.files.values().filter(|file| file.is_unversioned())
     }
 
+    pub fn conflicted(&self) -> impl Iterator<Item = &ChangedFile> {
+        self.files
+            .values()
+            .filter(|file| file.status.is_conflicted())
+    }
+
     /// The files of a changelist. A file with lines in several lists is in each of them.
     pub fn files_in(&self, list: &str) -> impl Iterator<Item = &ChangedFile> {
         self.files
@@ -1198,14 +1204,26 @@ impl Changes {
         }
         let saves = self.save_open_files(cx);
         let changed: HashSet<String> = self.files.keys().cloned().collect();
+        let repositories = self.repositories(cx);
         self.with_shelf(
-            move |shelf, fs, _| async move {
+            move |shelf, fs, mut cx| async move {
                 saves.await?;
                 let is_whole = files.is_none();
                 let files = files.unwrap_or_else(|| list.files.clone());
-                shelf
-                    .unshelve(fs.as_ref(), &files, |path| changed.contains(&key_of(path)))
-                    .await?;
+                let has_changes = |path: &Path| changed.contains(&key_of(path));
+                if let Err(error) = shelf.unshelve(fs.as_ref(), &files, has_changes).await {
+                    // The list stays on the shelf until the user has merged the files.
+                    return shelf
+                        .unshelve_with_conflicts(
+                            fs.as_ref(),
+                            &files,
+                            error,
+                            &repositories,
+                            has_changes,
+                            &mut cx,
+                        )
+                        .await;
+                }
                 if is_whole {
                     shelf.set_unshelved(fs.as_ref(), &list).await?;
                 }

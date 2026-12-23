@@ -121,6 +121,7 @@ fn label_of_git_job(description: &str) -> Option<&'static str> {
         "stash_entries" | "stash_staged" => "Before Git Stash",
         "pull" => "Before Git Pull",
         "bring_session_back" => "Before Taking Over an Agent Session",
+        "resolve conflicts" => "Before Resolving Conflicts",
         "feather_merge" => "Before Git Merge",
         "feather_continue" => "Before Continuing a Git Operation",
         "feather_skip" => "Before Skipping a Commit",
@@ -161,6 +162,7 @@ mod tests {
             "discard changes",
             "take shelved changes out",
             "bring_session_back",
+            "resolve conflicts",
         ] {
             assert!(label_of_git_job(job).is_some(), "{job}");
         }
@@ -174,6 +176,7 @@ mod tests {
             "feather_operation",
             "commit chosen changes",
             "read changes for the shelf",
+            "read conflicts",
         ] {
             assert!(label_of_git_job(job).is_none(), "{job}");
         }

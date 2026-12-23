@@ -1118,6 +1118,20 @@ impl Render for GitActions {
                         this.continue_operation(window, cx);
                     })),
             );
+            if !stopped.conflicted_files.is_empty() {
+                buttons = buttons.child(
+                    Button::new("resolve-conflicts", "Resolve Conflicts…")
+                        .label_size(LabelSize::Small)
+                        .tab_index(0isize)
+                        .disabled(is_running)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(zed_actions::feather_merge::ShowConflicts),
+                                cx,
+                            );
+                        }),
+                );
+            }
             if stopped.can_skip {
                 buttons = buttons.child(
                     Button::new("skip-commit", "Skip")

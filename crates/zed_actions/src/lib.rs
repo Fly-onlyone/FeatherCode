@@ -246,6 +246,19 @@ pub mod feather_clipboard {
     }
 }
 
+// Feather: the crate `feather_merge` handles this. The Commit window and the Git window offer it.
+pub mod feather_merge {
+    use gpui::actions;
+
+    actions!(
+        feather_merge,
+        [
+            /// Lists the files with conflicts and offers to resolve them.
+            ShowConflicts,
+        ]
+    );
+}
+
 // Feather: the crate `feather_sessions` handles these. They are here because the agent panel and
 // the list of threads, which that crate builds on, offer them too.
 pub mod feather_sessions {
