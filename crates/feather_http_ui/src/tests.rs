@@ -9,6 +9,7 @@ use crate::{
     document::{HttpDocument, document_of},
     response_view::{ResponseTab, ResponseView},
     store::{EntryState, HttpStore, RequestEntry},
+    toolbar::HttpToolbar,
 };
 use collections::HashMap;
 use editor::{Editor, GotoDefinitionKind, MultiBufferOffset, RunMarkState};
@@ -75,6 +76,10 @@ async fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = HttpClientPanel::new(workspace, window, cx);
         workspace.add_panel(panel.clone(), window, cx);
+        let pane = workspace.active_pane().clone();
+        let toolbar = pane.read(cx).toolbar().clone();
+        let bar = cx.new(|_| HttpToolbar::new());
+        toolbar.update(cx, |toolbar, cx| toolbar.add_item(bar, window, cx));
         panel
     });
     let fixture = Fixture {
@@ -120,6 +125,15 @@ impl Fixture {
             .await;
     }
 
+    fn is_bar_shown(&self, cx: &mut VisualTestContext) -> bool {
+        self.workspace.read_with(cx, |workspace, cx| {
+            let toolbar = workspace.active_pane().read(cx).toolbar().read(cx);
+            toolbar
+                .item_of_type::<HttpToolbar>()
+                .is_some_and(|bar| bar.read(cx).is_shown())
+        })
+    }
+
     async fn open_file(
         &self,
         text: &str,
@@ -133,6 +147,7 @@ impl Fixture {
             })
             .await
             .unwrap();
+        assert!(self.is_bar_shown(cx), "the bar is there with the file");
         let editor = item.downcast::<Editor>().unwrap();
         editor.update_in(cx, |editor, window, cx| {
             editor.set_text(text, window, cx);

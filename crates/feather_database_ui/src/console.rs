@@ -70,8 +70,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// Makes an editor of a `.sql` file one of a console.
-fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if !editor.mode().is_full() {
+pub fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !editor.mode().is_full() || editor.addon::<ConsoleAddon>().is_some() {
         return;
     }
     let Some(store) = editor

@@ -3,7 +3,8 @@
 
 use crate::{
     DatabasePanel, Execute, ResultsPanel,
-    console::{Console, console_of},
+    console::{self, Console, console_of},
+    console_toolbar::ConsoleToolbar,
     data_source_dialog::{DataSourceDialog, TextField},
     database_panel::{Group, NodeKey},
     password_prompt::PasswordPrompt,
@@ -19,7 +20,10 @@ use feather_database::{
     CellValue, CsvOptions, Editability, Engine, ExportFormat, NewValue, Password, TransactionMode,
     TransactionState,
 };
-use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext,
+};
 use project::{Project, trusted_worktrees};
 use serde_json::json;
 use settings::{KeymapFile, SettingsStore};
@@ -107,6 +111,10 @@ async fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         workspace.add_panel(panel.clone(), window, cx);
         let results = ResultsPanel::new(workspace, cx);
         workspace.add_panel(results.clone(), window, cx);
+        let pane = workspace.active_pane().clone();
+        let toolbar = pane.read(cx).toolbar().clone();
+        let bar = cx.new(|_| ConsoleToolbar::new());
+        toolbar.update(cx, |toolbar, cx| toolbar.add_item(bar, window, cx));
         (panel, results)
     });
     let fixture = Fixture {
@@ -226,6 +234,15 @@ impl Fixture {
                 !view.is_loading() && (view.editability().is_some() || view.error().is_some())
             })
         });
+    }
+
+    fn is_bar_shown(&self, cx: &mut VisualTestContext) -> bool {
+        self.workspace.read_with(cx, |workspace, cx| {
+            let toolbar = workspace.active_pane().read(cx).toolbar().read(cx);
+            toolbar
+                .item_of_type::<ConsoleToolbar>()
+                .is_some_and(|bar| bar.read(cx).is_shown())
+        })
     }
 
     /// Opens `work.sql` with this text, bound to the shop.
@@ -464,6 +481,43 @@ async fn test_a_project_without_trust_connects_to_nothing(cx: &mut TestAppContex
     assert!(!fixture.store.read_with(cx, |store, _| {
         store.sources().any(|source| source.is_connected())
     }));
+}
+
+#[gpui::test]
+async fn test_a_console_of_the_project_has_its_bar_and_its_data_source(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let queries = fixture.directory.path().join(".idea").join("queries");
+    let fs = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.app_state().fs.as_fake());
+    fs.insert_tree(&queries, json!({ "shop.sql": "SELECT 1;" }))
+        .await;
+    assert!(!fixture.is_bar_shown(cx));
+
+    let shop = fixture.shop(cx);
+    cx.update(|window, cx| {
+        console::open_console(&fixture.store, shop.clone(), None, false, window, cx)
+    })
+    .await
+    .unwrap();
+    assert!(fixture.is_bar_shown(cx));
+
+    cx.run_until_parked();
+    let editor = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_item(cx)
+            .and_then(|item| item.act_as::<Editor>(cx))
+            .expect("the console is open")
+    });
+    let console = editor
+        .read_with(cx, |editor, _| console_of(editor))
+        .expect("the file is a console");
+    let source = console.read_with(cx, |console, cx| {
+        console
+            .session()
+            .map(|session| session.read(cx).source.clone())
+    });
+    assert_eq!(source, Some(shop));
 }
 
 #[gpui::test]

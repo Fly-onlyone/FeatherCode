@@ -3,7 +3,7 @@
 
 use crate::{
     CancelStatement, Execute,
-    console::{Console, console_of},
+    console::{Console, attach, console_of},
     store::{Level, SourceId},
 };
 use editor::Editor;
@@ -23,6 +23,11 @@ pub struct ConsoleToolbar {
 impl ConsoleToolbar {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    pub fn is_shown(&self) -> bool {
+        self.console.is_some()
     }
 
     /// Draws again when the console, its session or the data sources change.
@@ -198,6 +203,11 @@ impl ToolbarItemView for ConsoleToolbar {
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
         let editor = active_pane_item.and_then(|item| item.act_as::<Editor>(cx));
+        // A new editor is shown before `observe_new` runs, and nothing asks for the place of the
+        // bar again afterwards.
+        if let Some(editor) = &editor {
+            editor.update(cx, attach);
+        }
         let console = editor
             .as_ref()
             .and_then(|editor| console_of(editor.read(cx)));

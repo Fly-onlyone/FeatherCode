@@ -911,7 +911,7 @@ impl ResponseView {
             let index = banners.len();
             let banner = Self::banner(severity, text.into()).when_some(place, |this, place| {
                 this.action_slot(
-                    Button::new(("go-to-problem", index), "Go to the Place")
+                    Button::new(("go-to-problem", index), "Go to Line")
                         .label_size(LabelSize::Small)
                         .tab_index(0isize)
                         .on_click(cx.listener(move |this, _, window, cx| {

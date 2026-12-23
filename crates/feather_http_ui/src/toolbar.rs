@@ -3,7 +3,7 @@
 use crate::{
     CancelRequests, ConvertCurl, CopyAsCurl, LoadGrpcServices, OpenEnvironmentFile,
     OpenPrivateEnvironmentFile, PasteCurl, RunAllRequests, RunRequest, ShowHistory,
-    document::{HttpDocument, document_of},
+    document::{HttpDocument, attach, document_of},
     new_request::{EXAMPLES, insert_request},
 };
 use editor::Editor;
@@ -26,6 +26,11 @@ pub struct HttpToolbar {
 impl HttpToolbar {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    pub fn is_shown(&self) -> bool {
+        self.document.is_some()
     }
 
     fn environments_menu(
@@ -147,6 +152,11 @@ impl ToolbarItemView for HttpToolbar {
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
         let editor = active_pane_item.and_then(|item| item.act_as::<Editor>(cx));
+        // A new editor is shown before `observe_new` runs, and nothing asks for the place of the
+        // bar again afterwards.
+        if let Some(editor) = &editor {
+            editor.update(cx, attach);
+        }
         let document = editor
             .as_ref()
             .and_then(|editor| document_of(editor.read(cx)));

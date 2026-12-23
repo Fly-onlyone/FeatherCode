@@ -136,8 +136,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// Makes an editor of a `.http` or `.rest` file one of a document.
-fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if !editor.mode().is_full() {
+pub fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !editor.mode().is_full() || editor.addon::<HttpAddon>().is_some() {
         return;
     }
     let Some(store) = editor

@@ -185,6 +185,15 @@ impl Source {
     }
 }
 
+/// One spelling for each file: a path that was joined from parts can hold both separators, and
+/// the path of an open file holds only the one of the system.
+fn binding_key(path: &Path) -> String {
+    path.components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl DatabaseStore {
     /// The store of a project, which lives as long as somebody holds it.
     pub fn of_project(project: &Entity<Project>, cx: &mut App) -> Entity<Self> {
@@ -984,7 +993,7 @@ impl DatabaseStore {
     }
 
     pub fn binding(&self, path: &Path) -> Option<(SourceId, Option<String>)> {
-        let binding = self.bindings.get(&*path.to_string_lossy())?;
+        let binding = self.bindings.get(&binding_key(path))?;
         let source = self
             .sources()
             .find(|source| source.data.id == binding.source)?;
@@ -1001,7 +1010,7 @@ impl DatabaseStore {
     }
 
     pub fn unbind(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.bindings.remove(&*path.to_string_lossy());
+        self.bindings.remove(&binding_key(path));
         for worktree_id in self
             .roots
             .iter()
@@ -1021,7 +1030,7 @@ impl DatabaseStore {
         cx: &mut Context<Self>,
     ) {
         self.bindings.insert(
-            path.to_string_lossy().into_owned(),
+            binding_key(path),
             Binding {
                 source: source.id.to_string(),
                 schema,
