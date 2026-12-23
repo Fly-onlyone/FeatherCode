@@ -5,7 +5,7 @@ use crate::{SetAuthor, ToggleAmend};
 use anyhow::{Context as _, Result, ensure};
 use git::repository::{RepoPath, UnpushedCommit};
 use gpui::{App, Context, Entity, WeakEntity, Window};
-use ui::{ContextMenu, prelude::*};
+use ui::ContextMenu;
 use util::ResultExt as _;
 
 pub(super) struct Amend {

@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use git::repository::{LogSource, RepoPath};
 use git_ui::{git_graph::open_or_reuse_graph, git_panel::feather_commit_window::open_file_changes};
-use gpui::{App, ClipboardItem, Context, Entity, PromptLevel, Task, Window};
+use gpui::{App, ClipboardItem, Context, Entity, Focusable as _, PromptLevel, Task, Window};
 use project::git_store::Repository;
 use std::path::Path;
 use ui::ContextMenu;
