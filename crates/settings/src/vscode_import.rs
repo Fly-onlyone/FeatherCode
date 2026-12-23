@@ -225,6 +225,7 @@ impl VsCodeSettings {
             outline_panel: self.outline_panel_settings_content(),
             todo: None,
             bookmarks_panel: None,
+            hierarchy_panel: None,
             database: None,
             http_client: None,
             preview_tabs: self.preview_tabs_settings_content(),

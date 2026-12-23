@@ -58,4 +58,14 @@
       "backspace": "feather_agent_sessions::DeleteSelected",
     },
   },
+  // Feather: the File Structure popup.
+  {
+    "context": "FeatherStructure > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-a": "feather_structure::SortAlphabetically",
+      "alt-v": "feather_structure::SortByVisibility",
+      "alt-f": "feather_structure::ShowFields",
+    },
+  },
 ]

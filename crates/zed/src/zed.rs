@@ -784,6 +784,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let todo_panel = feather_todo::TodoPanel::load(workspace_handle.clone(), cx.clone());
         let bookmarks_panel =
             feather_bookmarks::BookmarksPanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: the Hierarchy tool window.
+        let hierarchy_panel =
+            feather_hierarchy::HierarchyPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the database tools.
         let database_panel =
             feather_database_ui::DatabasePanel::load(workspace_handle.clone(), cx.clone());
@@ -829,6 +832,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(bookmarks_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(hierarchy_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_results_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
@@ -3957,6 +3961,7 @@ mod tests {
             "DatabaseResultsPanel",
             "DebugPanel",
             "GitPanel",
+            "HierarchyPanel",
             "HttpClientPanel",
             "OutlinePanel",
             "ProjectPanel",
@@ -6524,11 +6529,13 @@ mod tests {
                 "feather_bookmarks",
                 "feather_database",
                 "feather_editor",
+                "feather_hierarchy",
                 "feather_http",
                 "feather_run",
                 "feather_search",
                 "feather_sessions",
                 "feather_shell",
+                "feather_structure",
                 "feather_templates",
                 "feather_todo",
                 "feather_tool_window",

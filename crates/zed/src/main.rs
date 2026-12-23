@@ -776,6 +776,8 @@ fn main() {
         feather_local_history::init(app_state.fs.clone(), cx);
         feather_todo::init(cx);
         feather_bookmarks::init(cx);
+        // Feather: the Hierarchy tool window.
+        feather_hierarchy::init(cx);
         feather_database_ui::init(cx);
         feather_http_ui::init(cx);
         feather_templates::init(app_state.fs.clone(), cx);

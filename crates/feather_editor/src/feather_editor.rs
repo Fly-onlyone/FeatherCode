@@ -118,7 +118,7 @@ mod tests {
         AppContext as _, ClipboardItem, Entity, KeyContext, Keystroke, TestAppContext,
         VisualTestContext,
     };
-    use language::{Language, LanguageConfig, LanguageMatcher, Point};
+    use language::{Language, LanguageConfig, LanguageMatcher};
     use project::{Project, ProjectPath};
     use serde_json::json;
     use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore};
@@ -358,50 +358,6 @@ mod tests {
             assert_eq!(texts.first().map(String::as_str), Some("20"));
             assert_eq!(texts.iter().filter(|text| *text == "20").count(), 1);
             assert_eq!(texts.last().map(String::as_str), Some("10"));
-        });
-    }
-
-    #[gpui::test]
-    async fn test_recent_locations_goes_back_to_a_line(cx: &mut TestAppContext) {
-        let text = (1..=60)
-            .map(|line| format!("line {line}\n"))
-            .collect::<String>();
-        let (workspace, cx) = open_project(json!({ "notes.txt": text, "other.txt": "" }), cx).await;
-        open_file("notes.txt", &workspace, cx).await;
-        let editor = active_editor(&workspace, cx);
-        editor.update_in(cx, |editor, window, cx| {
-            editor.go_to_singleton_buffer_point(Point::new(30, 0), window, cx);
-        });
-        open_file("other.txt", &workspace, cx).await;
-
-        cx.dispatch_action(ToggleRecentLocations);
-        cx.run_until_parked();
-        let popup = active_popup(&workspace, cx);
-        popup.read_with(cx, |popup, cx| {
-            let delegate = &popup.picker.read(cx).delegate;
-            assert_eq!(
-                delegate.visible_labels().first().map(String::as_str),
-                Some("notes.txt:31")
-            );
-            assert_eq!(
-                delegate
-                    .choices
-                    .first()
-                    .map(|choice| choice.detail.to_string()),
-                Some("line 31".to_string())
-            );
-        });
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-
-        let editor = active_editor(&workspace, cx);
-        editor.update(cx, |editor, cx| {
-            assert_eq!(editor.title(cx), "notes.txt");
-            let cursor = editor
-                .selections
-                .newest::<Point>(&editor.display_snapshot(cx))
-                .head();
-            assert_eq!(cursor.row, 30);
         });
     }
 

@@ -114,6 +114,8 @@ extensions_ui.workspace = true
 feather_agent_sessions.workspace = true
 feather_background.workspace = true
 feather_bookmarks.workspace = true
+# Feather: the Hierarchy tool window.
+feather_hierarchy.workspace = true
 feather_database_ui.workspace = true
 feather_editor.workspace = true
 feather_efficiency.workspace = true

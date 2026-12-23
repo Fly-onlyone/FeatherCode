@@ -1,20 +1,27 @@
 //! Recent Files, and the two columns of tool windows and files that it shares with the Switcher.
 
+use std::collections::HashSet;
+
 use editor::{Editor, EditorEvent};
 use fuzzy_nucleo::{StringMatchCandidate, StringMatchOptions};
 use gpui::{
     App, Context, DismissEvent, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Render, ScrollHandle, Stateful, Subscription, WeakEntity, Window, rems,
+    Render, ScrollHandle, Stateful, Subscription, TaskExt as _, WeakEntity, Window, rems,
 };
 use project::ProjectPath;
-use ui::{Divider, ListItem, ListItemSpacing, Metrics, prelude::*};
+use ui::{Checkbox, Divider, ListItem, ListItemSpacing, Metrics, prelude::*};
 use util::ResultExt as _;
 use workspace::{
-    ModalView, Workspace, dock::Dock, item::ItemHandle, notifications::NotifyTaskExt as _,
+    ModalView, SaveIntent, Workspace, dock::Dock, item::ItemHandle,
+    notifications::NotifyTaskExt as _,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
-use crate::{SelectLeftColumn, SelectRightColumn, ToggleRecentFiles, sources::recent_files};
+use crate::{
+    PickToolWindow, RemoveRecentEntry, SelectLeftColumn, SelectRightColumn, ToggleRecentFiles,
+    recent_locations::{edited_files, toggle_recent_locations},
+    sources::recent_files,
+};
 
 pub(crate) const POPUP_WIDTH_REMS: f32 = 44.;
 const TOOL_WINDOW_COLUMN_WIDTH_REMS: f32 = 15.;
@@ -26,14 +33,18 @@ pub(crate) enum Target {
         dock: Entity<Dock>,
         panel_id: EntityId,
     },
+    RecentLocations,
     File(ProjectPath),
     Tab(Box<dyn ItemHandle>),
 }
 
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub name: SharedString,
     pub detail: SharedString,
     pub icon: Option<Icon>,
+    /// The key that picks a tool window, as IntelliJ chooses it.
+    pub mnemonic: Option<char>,
     pub target: Target,
 }
 
@@ -106,6 +117,31 @@ impl ColumnEntries {
         self.scroll_handle.scroll_to_item(position);
     }
 
+    pub fn by_mnemonic(&self, mnemonic: char) -> Option<Target> {
+        self.entries
+            .iter()
+            .find(|entry| entry.mnemonic == Some(mnemonic))
+            .map(|entry| entry.target.clone())
+    }
+
+    /// Takes the selected entry off the list.
+    pub fn remove_selected(&mut self) {
+        let Some(index) = self.visible.get(self.selected).copied() else {
+            return;
+        };
+        if index >= self.entries.len() {
+            return;
+        }
+        self.entries.remove(index);
+        self.visible.retain(|visible| *visible != index);
+        for visible in &mut self.visible {
+            if *visible > index {
+                *visible -= 1;
+            }
+        }
+        self.select(self.selected.min(self.visible.len().saturating_sub(1)));
+    }
+
     fn step(&mut self, forward: bool) {
         let count = self.visible.len();
         if count == 0 {
@@ -166,6 +202,11 @@ impl TwoColumns {
         }
     }
 
+    pub fn set_files(&mut self, files: Vec<Entry>, query: &str) {
+        self.files = ColumnEntries::new(files);
+        self.filter(query);
+    }
+
     pub fn filter(&mut self, query: &str) {
         self.tool_windows.filter(query);
         self.files.filter(query);
@@ -223,6 +264,13 @@ impl TwoColumns {
                         .spacing(ListItemSpacing::Sparse)
                         .toggle_state(self.focused == column && position == entries.selected)
                         .start_slot::<Icon>(entry.icon.clone().map(|icon| icon.color(Color::Muted)))
+                        .when_some(entry.mnemonic, |this, mnemonic| {
+                            this.end_slot(
+                                Label::new(mnemonic.to_string())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .gap_2()
@@ -261,27 +309,119 @@ impl TwoColumns {
 /// Must not run while the workspace is being updated, as in an action handler of the workspace:
 /// a panel may read the workspace to describe itself, as the terminal does, and that panics.
 pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Entry> {
-    workspace
-        .all_docks()
-        .into_iter()
-        .flat_map(|dock| {
-            dock.read(cx)
-                .panels()
-                .filter(|panel| panel.enabled(cx) && !panel.shown_in_tabs(cx))
-                .filter_map(|panel| {
-                    Some(Entry {
-                        name: panel.icon_tooltip(window, cx)?.into(),
-                        detail: SharedString::default(),
-                        icon: Some(Icon::new(panel.icon(window, cx)?)),
-                        target: Target::ToolWindow {
-                            dock: dock.clone(),
-                            panel_id: panel.panel_id(),
-                        },
-                    })
+    let mut entries = Vec::new();
+    for dock in workspace.all_docks() {
+        for panel in dock.read(cx).panels() {
+            if !panel.enabled(cx) || panel.shown_in_tabs(cx) {
+                continue;
+            }
+            let (Some(name), Some(icon)) = (panel.icon_tooltip(window, cx), panel.icon(window, cx))
+            else {
+                continue;
+            };
+            let digit = window
+                .bindings_for_action(&*panel.toggle_action(window, cx))
+                .iter()
+                .filter_map(|binding| match binding.keystrokes() {
+                    [keystroke] if keystroke.modifiers().alt => {
+                        let mut characters = keystroke.inner().key.chars();
+                        characters
+                            .next()
+                            .filter(|key| key.is_ascii_digit() && characters.next().is_none())
+                    }
+                    _ => None,
                 })
-                .collect::<Vec<_>>()
+                .next();
+            entries.push(Entry {
+                name: name.into(),
+                detail: SharedString::default(),
+                icon: Some(Icon::new(icon)),
+                mnemonic: digit,
+                target: Target::ToolWindow {
+                    dock: dock.clone(),
+                    panel_id: panel.panel_id(),
+                },
+            });
+        }
+    }
+    assign_mnemonics(&mut entries);
+    entries
+}
+
+/// Gives each entry without a digit of its own the first free capital of its name, and else the
+/// first free digit or letter.
+fn assign_mnemonics(entries: &mut [Entry]) {
+    let mut taken = entries
+        .iter()
+        .filter_map(|entry| entry.mnemonic)
+        .collect::<HashSet<_>>();
+    for entry in entries.iter_mut().filter(|entry| entry.mnemonic.is_none()) {
+        let mnemonic = entry
+            .name
+            .chars()
+            .filter(char::is_ascii_uppercase)
+            .chain('0'..='9')
+            .chain('A'..='Z')
+            .find(|key| !taken.contains(key));
+        entry.mnemonic = mnemonic;
+        taken.extend(mnemonic);
+    }
+}
+
+fn file_entries(workspace: &Workspace, cx: &App) -> Vec<Entry> {
+    recent_files(workspace, cx)
+        .into_iter()
+        .map(|file| Entry {
+            icon: Some(file.icon(cx)),
+            name: file.name,
+            detail: file.directory,
+            mnemonic: None,
+            target: Target::File(file.project_path),
         })
         .collect()
+}
+
+/// Closes the tabs of a file in all panes, and once they are gone takes it out of the history.
+pub(crate) fn remove_recent_file(
+    workspace: &Entity<Workspace>,
+    project_path: ProjectPath,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let closing = workspace.update(cx, |workspace, cx| {
+        let mut closing = Vec::new();
+        for pane in workspace.panes().to_vec() {
+            let items = pane
+                .read(cx)
+                .items()
+                .filter(|item| item.project_path(cx).as_ref() == Some(&project_path))
+                .map(|item| item.item_id())
+                .collect::<Vec<_>>();
+            for item_id in items {
+                closing.push(pane.update(cx, |pane, cx| {
+                    pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
+                }));
+            }
+        }
+        closing
+    });
+    let workspace = workspace.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            for task in closing {
+                task.await?;
+            }
+            workspace.update_in(cx, |workspace, window, cx| {
+                // A file whose changes the user wanted to keep open stays in the list.
+                let still_open = workspace
+                    .items(cx)
+                    .any(|item| item.project_path(cx).as_ref() == Some(&project_path));
+                if !still_open {
+                    workspace.forget_recent_path(&project_path, window, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
 }
 
 /// Opens what was picked. The popup must be dismissed before this is called.
@@ -296,6 +436,16 @@ pub(crate) fn open_target(
             // Deferred so that the popup has given the focus back before the panel takes it.
             window.defer(cx, move |window, cx| {
                 show_tool_window(&dock, panel_id, window, cx)
+            });
+        }
+        Target::RecentLocations => {
+            let weak_workspace = workspace.clone();
+            window.defer(cx, move |window, cx| {
+                weak_workspace
+                    .update(cx, |workspace, cx| {
+                        toggle_recent_locations(workspace, window, cx)
+                    })
+                    .log_err();
             });
         }
         Target::File(project_path) => {
@@ -351,6 +501,9 @@ fn show_tool_window(dock: &Entity<Dock>, panel_id: EntityId, window: &mut Window
 pub(crate) struct RecentFiles {
     workspace: WeakEntity<Workspace>,
     pub columns: TwoColumns,
+    /// All recent files, of which "Show edited only" leaves some out.
+    all_files: Vec<Entry>,
+    pub edited_only: bool,
     query_editor: Entity<Editor>,
     _query_subscription: Subscription,
 }
@@ -378,8 +531,9 @@ pub(crate) fn register(workspace: &mut Workspace) {
 impl RecentFiles {
     fn toggle(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
         let can_open = workspace.update(cx, |workspace, cx| {
-            if workspace.active_modal::<Self>(cx).is_some() {
-                workspace.hide_modal(window, cx);
+            // The chord a second time shows the edited files only, and back.
+            if let Some(recent_files) = workspace.active_modal::<Self>(cx) {
+                recent_files.update(cx, |recent_files, cx| recent_files.toggle_edited_only(cx));
                 return false;
             }
             !workspace.has_active_modal(window, cx) || workspace.hide_modal(window, cx)
@@ -388,16 +542,15 @@ impl RecentFiles {
             return;
         }
 
-        let tool_windows = tool_window_entries(workspace.read(cx), window, cx);
-        let files = recent_files(workspace.read(cx), cx)
-            .into_iter()
-            .map(|file| Entry {
-                icon: Some(file.icon(cx)),
-                name: file.name,
-                detail: file.directory,
-                target: Target::File(file.project_path),
-            })
-            .collect();
+        let mut tool_windows = tool_window_entries(workspace.read(cx), window, cx);
+        tool_windows.push(Entry {
+            name: "Recent Locations".into(),
+            detail: SharedString::default(),
+            icon: Some(Icon::new(IconName::Code)),
+            mnemonic: None,
+            target: Target::RecentLocations,
+        });
+        let files = file_entries(workspace.read(cx), cx);
         let weak_workspace = workspace.downgrade();
 
         workspace.update(cx, |workspace, cx| {
@@ -419,12 +572,69 @@ impl RecentFiles {
                 );
                 RecentFiles {
                     workspace: weak_workspace,
+                    all_files: files.clone(),
                     columns: TwoColumns::new(tool_windows, files),
+                    edited_only: false,
                     query_editor,
                     _query_subscription: query_subscription,
                 }
             });
         });
+    }
+
+    fn toggle_edited_only(&mut self, cx: &mut Context<Self>) {
+        self.edited_only = !self.edited_only;
+        let files = if self.edited_only {
+            let edited = edited_files(cx);
+            self.all_files
+                .iter()
+                .filter(
+                    |entry| matches!(&entry.target, Target::File(path) if edited.contains(path)),
+                )
+                .cloned()
+                .collect()
+        } else {
+            self.all_files.clone()
+        };
+        let query = self.query_editor.read(cx).text(cx);
+        self.columns.set_files(files, &query);
+        cx.notify();
+    }
+
+    fn remove_entry(&mut self, _: &RemoveRecentEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.columns.focused != Column::Files {
+            return;
+        }
+        let Some(Target::File(project_path)) = self.columns.selected_target() else {
+            return;
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        self.all_files
+            .retain(|entry| !matches!(&entry.target, Target::File(path) if *path == project_path));
+        self.columns.files.remove_selected();
+        cx.notify();
+        window.defer(cx, move |window, cx| {
+            remove_recent_file(&workspace, project_path, window, cx)
+        });
+    }
+
+    fn pick_tool_window(
+        &mut self,
+        action: &PickToolWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = action.0.chars().next().and_then(|key| {
+            self.columns
+                .tool_windows
+                .by_mnemonic(key.to_ascii_uppercase())
+        });
+        if let Some(target) = target {
+            cx.emit(DismissEvent);
+            open_target(target, &self.workspace, window, cx);
+        }
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,6 +684,8 @@ impl Render for RecentFiles {
             .elevation_3(cx)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::remove_entry))
+            .on_action(cx.listener(Self::pick_tool_window))
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.step(false, cx)))
             // A single-line editor passes these on, and keymaps bind the arrows to them.
@@ -489,7 +701,13 @@ impl Render for RecentFiles {
                 h_flex()
                     .h_9()
                     .px(Metrics::get(cx).popup_inset.doubled().rems())
-                    .child(div().flex_1().child(self.query_editor.clone())),
+                    .gap_2()
+                    .child(div().flex_1().child(self.query_editor.clone()))
+                    .child(
+                        Checkbox::new("feather-edited-files", self.edited_only.into())
+                            .label("Show edited only")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_edited_only(cx))),
+                    ),
             )
             .child(Divider::horizontal())
             .child(self.columns.render(Self::click, cx))

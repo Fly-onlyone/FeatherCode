@@ -447,6 +447,9 @@ pub struct SettingsContent {
     /// The Bookmarks tool window.
     pub bookmarks_panel: Option<BookmarksPanelSettingsContent>,
 
+    /// The Hierarchy tool window.
+    pub hierarchy_panel: Option<HierarchyPanelSettingsContent>,
+
     /// The database tools: the Database and the Database Results tool windows.
     pub database: Option<DatabaseSettingsContent>,
 
@@ -602,6 +605,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, todo,
         bookmarks_panel, database, http_client, project_panel,
+        hierarchy_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
         which_key, vim, modeline_lines, feature_flags, instrumentation,
@@ -1749,6 +1753,27 @@ pub struct BookmarksPanelSettingsContent {
     /// Default: 300
     pub default_width: Option<PixelSetting>,
     /// Default height of the Bookmarks tool window in pixels when docked to the bottom.
+    ///
+    /// Default: 300
+    pub default_height: Option<PixelSetting>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct HierarchyPanelSettingsContent {
+    /// Whether to show the button of the Hierarchy tool window, once a hierarchy was built.
+    ///
+    /// Default: true
+    pub button: Option<bool>,
+    /// Where to dock the Hierarchy tool window: right or bottom.
+    ///
+    /// Default: right
+    pub dock: Option<DockPosition>,
+    /// Default width of the Hierarchy tool window in pixels when docked to the right.
+    ///
+    /// Default: 360
+    pub default_width: Option<PixelSetting>,
+    /// Default height of the Hierarchy tool window in pixels when docked to the bottom.
     ///
     /// Default: 300
     pub default_height: Option<PixelSetting>,

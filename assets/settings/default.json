@@ -1116,6 +1116,17 @@
     // A response with more kilobytes is shown without formatting and highlighting.
     "formatting_limit": 1024,
   },
+  // Feather: the Hierarchy tool window.
+  "hierarchy_panel": {
+    // Whether to show the button of the Hierarchy tool window, once a hierarchy was built.
+    "button": true,
+    // Where to dock it. Can be 'right' or 'bottom'.
+    "dock": "right",
+    // Default width when docked to the right.
+    "default_width": 360,
+    // Default height when docked to the bottom.
+    "default_height": 300,
+  },
   // Feather: the Bookmarks tool window.
   "bookmarks_panel": {
     // Whether to show the button of the Bookmarks tool window.

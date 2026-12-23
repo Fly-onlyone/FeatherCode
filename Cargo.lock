@@ -6529,12 +6529,16 @@ name = "feather_bookmarks"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "db",
  "editor",
  "feather_shell",
  "gpui",
  "language",
  "menu",
  "project",
+ "project_panel",
+ "schemars 1.0.4",
+ "serde",
  "serde_json",
  "settings",
  "text",
@@ -6611,6 +6615,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "editor",
+ "feather_search",
  "fuzzy_nucleo",
  "gpui",
  "language",
@@ -6657,6 +6662,26 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "feather_hierarchy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editor",
+ "feather_shell",
+ "gpui",
+ "language",
+ "log",
+ "lsp",
+ "menu",
+ "project",
+ "serde_json",
+ "settings",
+ "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]
@@ -6892,17 +6917,24 @@ name = "feather_search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel 2.5.0",
  "command_palette",
  "command_palette_hooks",
+ "db",
  "editor",
  "file_icons",
  "futures 0.3.34",
  "fuzzy_nucleo",
+ "git",
+ "git_ui",
  "gpui",
  "language",
  "menu",
  "picker",
+ "picker_preview",
  "project",
+ "schemars 1.0.4",
+ "serde",
  "serde_json",
  "settings",
  "terminal_view",
@@ -7060,6 +7092,8 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "picker",
+ "picker_preview",
  "project",
  "serde_json",
  "settings",
@@ -14004,6 +14038,7 @@ dependencies = [
 name = "outline"
 version = "0.1.0"
 dependencies = [
+ "db",
  "editor",
  "futures 0.3.34",
  "fuzzy_nucleo",
@@ -24603,6 +24638,7 @@ dependencies = [
  "feather_database_ui",
  "feather_editor",
  "feather_efficiency",
+ "feather_hierarchy",
  "feather_http_ui",
  "feather_local_history",
  "feather_material",
