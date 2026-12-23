@@ -155,10 +155,11 @@ impl TerminalAgent {
         format!("{} in Terminal", self.name)
     }
 
-    /// The title that the agent gave its terminal. `None` for what says nothing about the
-    /// conversation: a shell puts its own program or path there before the agent does.
+    /// The title that the agent gave its terminal, without the spinner or star in front of it.
+    /// `None` for what says nothing about the conversation: a shell puts its own program or path
+    /// there before the agent does.
     pub fn title_from_agent<'a>(&self, title: &'a str) -> Option<&'a str> {
-        let title = title.trim();
+        let title = without_leading_signs(title.trim());
         let is_from_agent = !title.is_empty()
             && title != "Terminal"
             && title != self.name_in_terminal()
@@ -350,6 +351,29 @@ impl TerminalAgent {
             ),
             (PROGRAM_VARIABLE.to_string(), program),
         ])
+    }
+}
+
+/// Feather shows what an agent does with its own icon.
+fn without_leading_signs(title: &str) -> &str {
+    let is_sign = |character: char| {
+        matches!(
+            character,
+            '*' | '·' | '•' | '∗' | '⋆' | '○' | '●' | '★' | '☆' | '⏺'
+                | '◐'..='◓'
+                | '✢'..='❋'
+                | '\u{2800}'..='\u{28FF}'
+                | '\u{FE0F}'
+        )
+    };
+    let rest =
+        title.trim_start_matches(|character| character.is_whitespace() || is_sign(character));
+    // Without a space after it, a sign is part of a word, as in "*.rs".
+    let cut = title.strip_suffix(rest).unwrap_or_default();
+    if rest.is_empty() || cut.ends_with(char::is_whitespace) {
+        rest
+    } else {
+        title
     }
 }
 
@@ -773,9 +797,17 @@ mod tests {
         ] {
             assert_eq!(agent.title_from_agent(title), None, "{title:?}");
         }
+        for (title, shown) in [
+            ("✳ Claude Code", "Claude Code"),
+            ("⠋ Fix the login", "Fix the login"),
+            ("✳️ Ready", "Ready"),
+            ("· ✶ Refactor", "Refactor"),
+            ("*.rs cleanup", "*.rs cleanup"),
+        ] {
+            assert_eq!(agent.title_from_agent(title), Some(shown), "{title:?}");
+        }
+        assert_eq!(agent.title_from_agent("✳ "), None);
         for title in [
-            "✳ Claude Code",
-            "⠋ Fix the login",
             "Fix the bash script",
             "/plan the change",
             "shop — fix the tests",

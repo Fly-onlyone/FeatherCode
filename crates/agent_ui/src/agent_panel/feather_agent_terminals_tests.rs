@@ -230,11 +230,9 @@ async fn test_a_session_has_the_name_of_its_agent_until_the_agent_sets_a_title(
     assert_eq!(titles(cx), named("Claude Code"));
     set_title(r"C:\WINDOWS\system32\cmd.exe - claude.cmd", cx);
     assert_eq!(titles(cx), named("Claude Code"));
+    // The spinner of the agent is no part of the name, in the tab, the list or anywhere else.
     set_title("✳ Fix the login", cx);
-    assert_eq!(
-        titles(cx),
-        ("✳ Fix the login".to_string(), "Fix the login".to_string())
-    );
+    assert_eq!(titles(cx), named("Fix the login"));
     set_title("powershell.exe", cx);
     assert_eq!(titles(cx).1, "Fix the login");
 
@@ -244,7 +242,7 @@ async fn test_a_session_has_the_name_of_its_agent_until_the_agent_sets_a_title(
     });
     cx.run_until_parked();
     set_title("⠋ Another task", cx);
-    assert_eq!(titles(cx), ("⠋ Login".to_string(), "Login".to_string()));
+    assert_eq!(titles(cx), named("Login"));
 
     // What an earlier run saved from the shell.
     let mut saved = panel
@@ -321,6 +319,31 @@ async fn test_the_state_is_shown_with_one_toast_for_each_event(cx: &mut TestAppC
     assert!(toasts(cx).is_empty());
     report(&panel, hidden, ReportedState::Done, cx);
     assert!(toasts(cx).pop().unwrap().contains("Finished"));
+}
+
+#[gpui::test]
+async fn test_the_time_of_the_last_activity_is_kept(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| SessionStore::init_global(cx));
+    cx.run_until_parked();
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let active_at = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let store = SessionStore::global(cx).read(cx);
+            store
+                .extras(SessionConversation::Terminal(terminal_id))
+                .active_at
+        })
+    };
+
+    // That an agent is there says nothing about what it did.
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(active_at(cx), None);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    let began = active_at(cx).unwrap();
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    assert!(active_at(cx).unwrap() >= began);
 }
 
 #[gpui::test]

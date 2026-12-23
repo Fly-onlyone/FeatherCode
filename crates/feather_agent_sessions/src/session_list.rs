@@ -489,7 +489,9 @@ impl SessionList {
                         .agent
                         .as_ref()
                         .and_then(|agent| agent.conversation.clone()),
-                    time: metadata.created_at,
+                    time: extras.active_at.map_or(metadata.created_at, |active| {
+                        active.max(metadata.created_at)
+                    }),
                     archived: extras.terminal_archived,
                     work: work(&conversation),
                     extras,
