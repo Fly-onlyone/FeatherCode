@@ -363,6 +363,7 @@ mod tests {
             });
         });
         let fs = FakeFs::new(cx.executor());
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
         fs.insert_tree(path!("/first"), json!({ "a.txt": "" }))
             .await;
         fs.insert_tree(path!("/second"), json!({ "b.txt": "" }))

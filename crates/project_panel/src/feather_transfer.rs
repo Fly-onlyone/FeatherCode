@@ -225,7 +225,7 @@ async fn search_usages(
                 ));
                 usages
                     .locations
-                    .entry(location.buffer.clone())
+                    .entry(location.buffer)
                     .or_default()
                     .push(range);
             }
