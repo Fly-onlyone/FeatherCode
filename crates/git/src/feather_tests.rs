@@ -1324,6 +1324,8 @@ async fn test_log_without_merged_commits_and_without_merges(cx: &mut TestAppCont
     repository.git(&["switch", "main"]);
     repository.commit("main.txt", "main\n", "main");
     repository.git(&["merge", "--no-edit", "-m", "merge side", "side"]);
+    // The log starts at every branch, so a branch that is still there shows its own commits.
+    repository.git(&["branch", "--delete", "side"]);
 
     let first_parent = LogFilter {
         first_parent: true,

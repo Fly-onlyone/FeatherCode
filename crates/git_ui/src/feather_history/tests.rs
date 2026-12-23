@@ -10,7 +10,7 @@ use ::fs::RealFs;
 use gpui::{TestAppContext, VisualTestContext};
 use pretty_assertions::assert_eq;
 use project::trusted_worktrees::{self, DbTrustedPaths, PathTrust, TrustedWorktrees};
-use settings::{KeybindSource, KeymapFile};
+use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile};
 use std::{fs, path::Path};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
@@ -166,6 +166,11 @@ pub(crate) async fn open<'a>(
         language_model::init(cx);
         editor::init(cx);
         crate::init(cx);
+        // Enter, for example, has its meaning from there.
+        cx.bind_keys(
+            KeymapFile::load_asset_allow_partial_failure(DEFAULT_KEYMAP_PATH, cx)
+                .expect("the default keys load"),
+        );
         cx.bind_keys(
             KeymapFile::load_asset(
                 "keymaps/feather/git_history.json",
@@ -371,13 +376,25 @@ async fn test_some_files_are_extracted_with_the_keyboard(cx: &mut TestAppContext
     cx.run_until_parked();
     cx.simulate_keystrokes("ctrl-enter");
     assert!(modal.read_with(cx, |modal, _| modal.error().is_some()));
-    cx.simulate_keystrokes("tab down space");
+    cx.simulate_keystrokes("tab");
+    modal.update_in(cx, |modal, window, _| {
+        assert!(modal.list_focus_handle.is_focused(window));
+    });
+    cx.simulate_keystrokes("down space");
+    modal.read_with(cx, |modal, _| {
+        let chosen: Vec<bool> = modal
+            .files
+            .iter()
+            .map(|(_, is_chosen)| *is_chosen)
+            .collect();
+        assert_eq!(chosen, [false, true]);
+    });
     modal.update_in(cx, |modal, window, cx| {
         modal.confirm(&Confirm, window, cx);
+        assert_eq!(modal.error(), None);
     });
-    wait_for(cx, "the new commit", |_| {
-        subjects(root) == ["only two", "both", "base"]
-    });
+    project.wait_until_idle(cx);
+    assert_eq!(subjects(root), ["only two", "both", "base"]);
     assert_eq!(
         git(root, &["show", "--format=", "--name-only", "HEAD"]),
         "two.txt"

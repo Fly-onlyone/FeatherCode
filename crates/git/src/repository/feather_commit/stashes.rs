@@ -1,7 +1,11 @@
 //! The stashes of a repository. Each one is named by its commit and not by its number, because the
 //! numbers change with every stash that is added or removed.
 
-use super::{FeatherGit, history::unmerged_files, records, run};
+use super::{
+    FeatherGit,
+    history::{ensure_no_unmerged_files, unmerged_files},
+    records, run,
+};
 use crate::repository::{GitBinary, RepoPath};
 use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashMap;
@@ -106,7 +110,7 @@ impl FeatherGit {
         Ok(files)
     }
 
-    /// Puts the changes of a stash into the files. Git refuses when it would overwrite others.
+    /// Puts the changes of a stash into the files. It refuses when others would be overwritten.
     pub async fn take_stash(
         &self,
         sha: &str,
@@ -115,6 +119,16 @@ impl FeatherGit {
     ) -> Result<UnstashOutcome> {
         self.ensure_stash_can_be_used()?;
         let git = self.stash_git(environment);
+        // Conflicts from before would look as if this stash had made them, and the user would drop it.
+        ensure_no_unmerged_files(&git).await?;
+        let new_files = self
+            .stashed_files(sha, environment)
+            .await?
+            .into_iter()
+            .filter(|file| matches!(file.status, 'A' | '?'))
+            .map(|file| file.path.as_unix_str().to_string())
+            .collect();
+        self.ensure_no_file_in_the_way(&git, &new_files).await?;
         let stash = name_of_stash(&git, sha).await?;
         let command = if removes_it { "pop" } else { "apply" };
         match run(&git, &["stash", command, "--quiet", &stash], None).await {
@@ -182,12 +196,7 @@ impl FeatherGit {
     ) -> Result<()> {
         self.ensure_stash_can_be_used()?;
         let git = self.stash_git(environment);
-        let conflicts = unmerged_files(&git).await?;
-        ensure!(
-            conflicts.is_empty(),
-            "Resolve the conflicts in these files first:\n{}",
-            conflicts.into_iter().collect::<Vec<_>>().join("\n")
-        );
+        ensure_no_unmerged_files(&git).await?;
         let before = stashes(&git).await?;
         let mut arguments = vec!["stash", "push"];
         if stash.keep_index {

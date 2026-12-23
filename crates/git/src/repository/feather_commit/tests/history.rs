@@ -182,6 +182,66 @@ async fn test_the_first_commit_can_be_reworded(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_the_first_commit_can_be_dropped(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 0, cx);
+    let history = repository.history().await;
+    let change = repository
+        .changed(history.drop_commits(&[repository.sha("HEAD~3")]))
+        .await;
+    assert_eq!(repository.subjects(), ["three", "two", "one"]);
+    assert_eq!(repository.run(&["ls-files"]), "one.txt\nthree.txt\ntwo.txt");
+    assert_eq!(repository.status(), "");
+    repository.take_back(&change).await.unwrap();
+    assert_eq!(repository.read("base.txt"), b"base\n");
+    assert_eq!(repository.status(), "");
+}
+
+#[gpui::test]
+async fn test_commits_in_another_encoding_stay_readable(cx: &mut TestAppContext) {
+    for encoding in ["encoding ISO-8859-1\n", ""] {
+        let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
+        repository.run(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+        let mut raw = format!(
+            "tree {}\nparent {}\n",
+            repository.sha("HEAD^{tree}"),
+            repository.sha("HEAD~1")
+        )
+        .into_bytes();
+        raw.extend_from_slice(
+            b"author Ren\xe9 <rene@example.com> 1700000000 +0100\ncommitter Test <test@example.com> 1700000000 +0100\n",
+        );
+        raw.extend_from_slice(encoding.as_bytes());
+        raw.extend_from_slice(b"\ncaf\xe9\n");
+        let git = repository.git.git(&repository.environment, None);
+        let old = run(
+            &git,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            Some(&raw),
+        )
+        .await
+        .unwrap();
+        let old = String::from_utf8(old).unwrap();
+        repository.run(&["update-ref", "refs/heads/main", old.trim()]);
+
+        let history = repository.history().await;
+        assert_eq!(history.commits[0].author_name, "René");
+        assert_eq!(history.commits[0].message, "café");
+        repository
+            .changed(history.reword(&repository.sha("HEAD~1"), "zwölf".into()))
+            .await;
+        assert_eq!(
+            repository.run(&[
+                "log",
+                "--max-count=2",
+                "--encoding=UTF-8",
+                "--format=%an, %s, %e"
+            ]),
+            "René, café, \nTest, zwölf,"
+        );
+    }
+}
+
+#[gpui::test]
 async fn test_dropping_a_commit_changes_only_its_files(cx: &mut TestAppContext) {
     let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
     repository.write("base.txt", "base\nunsaved\n");
@@ -274,6 +334,68 @@ async fn test_a_file_that_git_does_not_know_is_never_overwritten(cx: &mut TestAp
     assert_eq!(repository.read("base.txt"), b"mine\n");
     assert_eq!(repository.state().0, before.0);
     assert_eq!(repository.run(&["stash", "list"]).trim(), "");
+}
+
+#[gpui::test]
+async fn test_an_ignored_file_is_never_overwritten(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(
+        &[
+            ("base.txt", "base\n", "base"),
+            ("local.txt", "shared\n", "add local"),
+        ],
+        1,
+        cx,
+    );
+    repository.run(&["rm", "--quiet", "local.txt"]);
+    repository.write(".gitignore", "local.txt\n");
+    repository.commit_all("ignore local");
+    repository.write("later.txt", "later\n");
+    repository.commit_all("later");
+    repository.write("local.txt", "mine\n");
+    let before = repository.state();
+
+    let history = repository.history().await;
+    let error = repository
+        .edit(history.drop_commits(&[repository.sha("HEAD~1")]))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("local.txt"), "{error:#}");
+    assert_eq!(repository.read("local.txt"), b"mine\n");
+
+    // Git's own rebase goes through the commit that has the file.
+    let mut steps = history.steps_from(&repository.sha("HEAD~2")).unwrap();
+    steps[0].kind = StepKind::Edit;
+    let error = repository.edit(history.rebase(steps)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("local.txt"), "{error:#}");
+    assert_eq!(repository.read("local.txt"), b"mine\n");
+    assert_eq!(repository.state(), before);
+}
+
+#[gpui::test]
+async fn test_a_staged_version_that_does_not_fit_stays_in_the_stash(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(
+        &[
+            ("a.txt", "base\n", "base"),
+            ("a.txt", "one\n", "one"),
+            ("b.txt", "b\n", "b"),
+        ],
+        1,
+        cx,
+    );
+    repository.write("a.txt", "only staged\n");
+    repository.run(&["add", "a.txt"]);
+    repository.write("a.txt", "one\n");
+    let history = repository.history().await;
+    let change = repository
+        .changed(history.drop_commits(&[repository.sha("HEAD~1")]))
+        .await;
+    let warning = change.warning.unwrap();
+    assert!(warning.contains("a.txt"), "{warning}");
+    assert_eq!(repository.subjects(), ["b", "base"]);
+    assert_eq!(
+        repository.run(&["show", "stash@{0}^2:a.txt"]),
+        "only staged"
+    );
 }
 
 #[gpui::test]
@@ -408,6 +530,95 @@ async fn test_a_conflict_that_is_solved_ends_with_the_chosen_messages(cx: &mut T
     assert_eq!(repository.sha("HEAD"), old_head);
     assert_eq!(repository.read("a.txt"), b"three\n");
     assert_eq!(repository.status(), "");
+}
+
+#[gpui::test]
+async fn test_only_what_the_rebase_did_can_be_taken_back(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&SAME_LINE, 1, cx);
+    let old_head = repository.sha("HEAD");
+    let finished = || {
+        repository
+            .git
+            .finished_rebase(&old_head, &repository.environment)
+    };
+    let history = repository.history().await;
+    repository
+        .edit(history.drop_commits(&[repository.sha("HEAD~1")]))
+        .await
+        .unwrap();
+    assert_eq!(finished().await.unwrap(), None);
+    repository.write("a.txt", "solved\n");
+    repository.run(&["add", "a.txt"]);
+    repository.run(&["-c", "core.editor=:", "rebase", "--continue"]);
+    assert!(finished().await.unwrap().is_some());
+
+    // Another branch must not be moved to where this one was.
+    repository.run(&["checkout", "--quiet", "-b", "other"]);
+    assert_eq!(finished().await.unwrap(), None);
+    // A commit after the rebase would be lost.
+    repository.run(&["checkout", "--quiet", "main"]);
+    repository.write("late.txt", "late\n");
+    repository.commit_all("late");
+    assert_eq!(finished().await.unwrap(), None);
+}
+
+#[gpui::test]
+async fn test_a_rebase_that_a_hook_refuses_changes_nothing(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
+    repository.write_hook("pre-rebase", "echo not today >&2\nexit 1");
+    repository.write("base.txt", "unsaved\n");
+    repository.write("staged.txt", "staged\n");
+    repository.run(&["add", "staged.txt"]);
+    let status = repository.status();
+    let old_head = repository.sha("HEAD");
+
+    let history = repository.history().await;
+    let mut steps = history.steps_from(&repository.sha("HEAD~2")).unwrap();
+    steps[1].kind = StepKind::Edit;
+    let error = repository.edit(history.rebase(steps)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("not today"), "{error:#}");
+    assert_eq!(repository.git.unfinished_operation(), None);
+    assert_eq!(repository.sha("HEAD"), old_head);
+    assert_eq!(repository.read("base.txt"), b"unsaved\n");
+    assert_eq!(repository.status(), status);
+    assert_eq!(repository.run(&["stash", "list"]), "");
+}
+
+#[gpui::test]
+async fn test_a_rebase_does_not_forget_what_is_staged(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
+    repository.write("base.txt", "staged\n");
+    repository.run(&["add", "base.txt"]);
+    repository.write("base.txt", "staged and more\n");
+    let before = repository.state();
+    let history = repository.history().await;
+    let mut steps = history.steps_from(&repository.sha("HEAD~2")).unwrap();
+    steps[1].kind = StepKind::Edit;
+    let error = repository.edit(history.rebase(steps)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("base.txt"), "{error:#}");
+    assert_eq!(repository.state(), before);
+    assert_eq!(repository.run(&["show", ":base.txt"]), "staged");
+}
+
+#[gpui::test]
+async fn test_a_rebase_that_a_hook_stops_can_be_aborted(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
+    let old_head = repository.sha("HEAD");
+    repository.write_hook("prepare-commit-msg", "exit 1");
+    repository.write("base.txt", "unsaved\n");
+    repository.write("staged.txt", "staged\n");
+    repository.run(&["add", "staged.txt"]);
+    let status = repository.status();
+    let history = repository.history().await;
+    let mut steps = history.steps_from(&repository.sha("HEAD~2")).unwrap();
+    steps[0].kind = StepKind::Drop;
+    steps[2].kind = StepKind::Edit;
+    let outcome = repository.edit(history.rebase(steps)).await.unwrap();
+    assert!(matches!(outcome, HistoryOutcome::Stopped { .. }));
+    repository.run(&["rebase", "--abort"]);
+    assert_eq!(repository.sha("HEAD"), old_head);
+    assert_eq!(repository.status(), status);
+    assert_eq!(repository.read("base.txt"), b"unsaved\n");
 }
 
 #[gpui::test]

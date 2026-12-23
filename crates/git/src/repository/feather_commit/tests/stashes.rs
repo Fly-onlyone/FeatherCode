@@ -158,6 +158,72 @@ async fn test_a_stash_that_conflicts_is_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_conflicts_from_before_are_not_those_of_another_stash(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_base(cx);
+    repository.write("a.txt", "first\n");
+    let first = repository.stash(named("first")).await;
+    repository.write("b.txt", "second\n");
+    let second = repository
+        .stash(NewStash {
+            include_untracked: true,
+            ..named("second")
+        })
+        .await;
+    repository.write("a.txt", "other\n");
+    repository.commit_all("other");
+    let take = |stash: String| {
+        let repository = &repository;
+        async move {
+            repository
+                .git
+                .take_stash(&stash, true, &repository.environment)
+                .await
+        }
+    };
+    assert!(matches!(
+        take(first).await.unwrap(),
+        UnstashOutcome::Conflicts(_)
+    ));
+    // Who is told that the second one conflicts, too, drops it and loses it.
+    let error = take(second).await.unwrap_err();
+    assert!(error.to_string().contains("a.txt"), "{error}");
+    assert_eq!(repository.stash_messages().len(), 2);
+}
+
+#[gpui::test]
+async fn test_a_stash_does_not_overwrite_files_that_git_does_not_track(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_base(cx);
+    repository.write("a.txt", "changed\n");
+    repository.write("unknown.txt", "stashed\n");
+    repository.write("ignored.txt", "stashed\n");
+    repository.run(&["add", "ignored.txt"]);
+    let stash = repository
+        .stash(NewStash {
+            include_untracked: true,
+            ..named("work")
+        })
+        .await;
+    repository.write(".git/info/exclude", "ignored.txt\n");
+    repository.write("unknown.txt", "mine\n");
+    repository.write("ignored.txt", "mine\n");
+    let error = repository
+        .git
+        .take_stash(&stash, true, &repository.environment)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("unknown.txt") && error.contains("ignored.txt"),
+        "{error}"
+    );
+    assert_eq!(repository.read("unknown.txt"), b"mine\n");
+    assert_eq!(repository.read("ignored.txt"), b"mine\n");
+    // Nothing is half done.
+    assert_eq!(repository.read("a.txt"), b"base\n");
+    assert_eq!(repository.stash_messages().len(), 1);
+}
+
+#[gpui::test]
 async fn test_a_branch_from_a_stash_starts_where_the_stash_was_made(cx: &mut TestAppContext) {
     let repository = TestRepository::with_base(cx);
     let base = repository.run(&["rev-parse", "HEAD"]);

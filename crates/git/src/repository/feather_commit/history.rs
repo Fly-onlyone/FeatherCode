@@ -4,8 +4,8 @@
 //! working tree, a conflict or a stop for an edit, is done by Git's own rebase.
 
 use super::{
-    FeatherGit, INDEX_LOCK_ATTEMPTS, INDEX_LOCK_DELAY, TemporaryFiles, UnfinishedOperation, head,
-    push_entry, raw_changes, records, refresh_index, run,
+    FeatherGit, INDEX_LOCK_ATTEMPTS, INDEX_LOCK_DELAY, MAXIMUM_PATH_ARGUMENTS, TemporaryFiles,
+    UnfinishedOperation, head, push_entry, raw_changes, records, refresh_index, run,
 };
 use crate::{
     feather_operations::{STOPPED_TO_EDIT, short_reference},
@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use collections::{HashMap, HashSet};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, io::ErrorKind};
 use util::command::Stdio;
 use uuid::Uuid;
 
@@ -24,6 +24,8 @@ const FIELD_SEPARATOR: char = '\u{1f}';
 const MARK_FORMAT: &str = "%ae %at %s";
 const NOT_TRUSTED: &str =
     "This project is not trusted, so Feather does not change its commits. Trust it first.";
+/// Without this Git would mark what Feather writes with the encoding of the user's settings.
+const WRITES_UTF_8: &str = "i18n.commitEncoding=UTF-8";
 const BRANCH_MOVED: &str = "The branch has changed in the meantime. Look at the log again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,7 +316,6 @@ struct RawCommit {
     author_email: String,
     /// Seconds and the time zone, as Git writes them.
     author_date: String,
-    encoding: Option<String>,
     message: Vec<u8>,
 }
 
@@ -396,23 +397,11 @@ impl FeatherGit {
         )
         .await?;
         for record in records(&output) {
-            let record = String::from_utf8_lossy(record);
-            let mut fields = record.splitn(6, FIELD_SEPARATOR);
-            let (
-                Some(sha),
-                Some(parents),
-                Some(author_name),
-                Some(author_email),
-                Some(timestamp),
-                Some(message),
-            ) = (
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-            )
+            let fields: Vec<String> = record
+                .splitn(6, |byte| *byte == FIELD_SEPARATOR as u8)
+                .map(decoded)
+                .collect();
+            let [sha, parents, author_name, author_email, timestamp, message] = fields.as_slice()
             else {
                 bail!("Git listed a commit in an unknown form");
             };
@@ -667,7 +656,6 @@ impl FeatherGit {
             .await?;
         let extracted = RawCommit {
             message: message.into_bytes(),
-            encoding: None,
             ..old
         };
         let mut new_head = writer
@@ -866,9 +854,54 @@ impl FeatherGit {
 
     /// Like a checkout: Git refuses when it would overwrite something that is not committed.
     async fn move_files(&self, git: &GitBinary, from: &str, to: &str) -> Result<()> {
+        let new_files = changed_files(git, &["--diff-filter=A", from, to]).await?;
+        self.ensure_no_file_in_the_way(git, &new_files).await?;
         self.run_with_index_lock(git, &["read-tree", "-m", "-u", from, to])
             .await?;
         Ok(())
+    }
+
+    /// Git overwrites a file that it ignores without a word. So the files that it does not track are
+    /// looked up at the places of `paths`, before anything changes.
+    pub(super) async fn ensure_no_file_in_the_way(
+        &self,
+        git: &GitBinary,
+        paths: &BTreeSet<String>,
+    ) -> Result<()> {
+        let mut occupied = BTreeSet::new();
+        for path in paths {
+            occupied.extend(self.occupied_place(path).await);
+        }
+        let occupied: Vec<&str> = occupied.into_iter().collect();
+        let mut files = BTreeSet::new();
+        for places in occupied.chunks(MAXIMUM_PATH_ARGUMENTS) {
+            let mut arguments = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+            arguments.extend(places.iter().copied());
+            let output = run(git, &arguments, None).await?;
+            files.extend(records(&output).map(decoded));
+        }
+        ensure!(
+            files.is_empty(),
+            "These files are not in Git and would be overwritten. Move them away first:\n{}",
+            files.into_iter().collect::<Vec<_>>().join("\n")
+        );
+        Ok(())
+    }
+
+    /// What is on the disk where a file would be written: something with the same name, or a file
+    /// where one of its folders has to be.
+    async fn occupied_place<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let folders = path.match_indices('/').map(|(end, _)| end);
+        for end in folders.chain([path.len()]) {
+            let place = path.get(..end)?;
+            let metadata = smol::fs::symlink_metadata(self.working_directory.join(place))
+                .await
+                .ok()?;
+            if !metadata.is_dir() || end == path.len() {
+                return Some(place);
+            }
+        }
+        None
     }
 
     /// Another program can hold the lock of the index for a moment.
@@ -915,16 +948,36 @@ impl FeatherGit {
         if with_index.status.success() {
             return Ok(None);
         }
-        let output = if String::from_utf8_lossy(&with_index.stderr).contains("Try without --index")
-        {
-            git.build_command(&["stash", "pop", "--quiet"])
+        let fits_only_unstaged =
+            String::from_utf8_lossy(&with_index.stderr).contains("Try without --index");
+        // What is staged of such a file is nowhere but in the stash.
+        let partly_staged = if fits_only_unstaged {
+            let index = format!("{stash}^2");
+            let staged = changed_files(git, &[&format!("{stash}^1"), &index]).await?;
+            let unstaged = changed_files(git, &[&index, stash]).await?;
+            staged.intersection(&unstaged).cloned().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let output = if fits_only_unstaged {
+            let command = if partly_staged.is_empty() {
+                "pop"
+            } else {
+                "apply"
+            };
+            git.build_command(&["stash", command, "--quiet"])
                 .output()
                 .await?
         } else {
             with_index
         };
         if output.status.success() {
-            return Ok(None);
+            return Ok((!partly_staged.is_empty()).then(|| {
+                format!(
+                    "Your uncommitted changes are back, but what was staged of these files does not fit the new commits, so nothing is staged any more:\n{}\n\nThe staged version is still in the stash.",
+                    partly_staged.join("\n")
+                )
+            }));
         }
         let conflicts = unmerged_files(git).await?;
         ensure!(
@@ -952,6 +1005,40 @@ impl FeatherGit {
         previous: &str,
         reason: String,
     ) -> Result<HistoryOutcome> {
+        // Git writes the files of every commit on the way, also of those that come and go.
+        let revisions = match &range.base {
+            Some(base) => format!("{base}..{previous}"),
+            None => previous.to_string(),
+        };
+        let written = run(
+            git,
+            &[
+                "-c",
+                "log.showRoot=true",
+                "log",
+                "--format=",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                &revisions,
+                "--",
+            ],
+            None,
+        )
+        .await?;
+        self.ensure_no_file_in_the_way(git, &records(&written).map(decoded).collect())
+            .await?;
+
+        // The stash of a rebase comes back without what was staged.
+        let staged = changed_files(git, &["--cached"]).await?;
+        let unstaged = changed_files(git, &[]).await?;
+        let partly_staged: Vec<&str> = staged.intersection(&unstaged).map(String::as_str).collect();
+        ensure!(
+            partly_staged.is_empty(),
+            "This needs Git's rebase, and that would forget which part of the changes in these files is staged. Commit, stash or unstage them first:\n{}",
+            partly_staged.join("\n")
+        );
+
         let mut todo = String::new();
         for group in groups_of(steps) {
             let Some((first, followers)) = group.split_first() else {
@@ -973,7 +1060,7 @@ impl FeatherGit {
                 let mark = mark_of(git, &first.sha).await?;
                 todo.push_str(&format!(
                     // The user can skip the commit, and then the message is for no other one.
-                    "exec test \"$(git log --max-count=1 --format='{MARK_FORMAT}' | git hash-object --stdin)\" != {mark} || git cat-file blob {message} | git commit --amend --quiet --allow-empty --no-verify --cleanup=whitespace -F -\n"
+                    "exec test \"$(git log --max-count=1 --format='{MARK_FORMAT}' | git hash-object --stdin)\" != {mark} || git cat-file blob {message} | git -c {WRITES_UTF_8} commit --amend --quiet --allow-empty --no-verify --cleanup=whitespace -F -\n"
                 ));
                 if first.kind == StepKind::Edit {
                     todo.push_str("break\n");
@@ -987,7 +1074,8 @@ impl FeatherGit {
             // A message that could not be written must not be forgotten.
             "rebase.rescheduleFailedExec=true",
             "-c",
-            "rebase.missingCommitsCheck=ignore",
+            // The list names every commit. One that it does not have was made in the last moment.
+            "rebase.missingCommitsCheck=error",
             "rebase",
             "--interactive",
             "--autostash",
@@ -995,6 +1083,7 @@ impl FeatherGit {
             "--empty=drop",
         ];
         arguments.push(range.base.as_deref().unwrap_or("--root"));
+        ensure!(head(git).await?.as_deref() == Some(previous), BRANCH_MOVED);
         let output = git
             .build_command(&arguments)
             // Git gives this command to a shell, with the name of its own list at the end.
@@ -1010,6 +1099,11 @@ impl FeatherGit {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        if !output.status.success()
+            && let Some(warning) = self.bring_back_autostash(git).await?
+        {
+            bail!("{}\n\n{warning}", readable(&printed));
+        }
         // Git also ends without an error when it stops for an edit.
         if self.unfinished_operation() == Some(UnfinishedOperation::Rebase) {
             return Ok(HistoryOutcome::Stopped {
@@ -1048,7 +1142,27 @@ impl FeatherGit {
         }))
     }
 
-    /// What a rebase that had stopped has done by now, so that it can still be taken back.
+    /// Before version 2.47 Git leaves the uncommitted changes in a file of its own when a hook
+    /// refuses the rebase, and that also looks like a rebase that waits.
+    async fn bring_back_autostash(&self, git: &GitBinary) -> Result<Option<String>> {
+        let folder = self.git_directory.join("rebase-merge");
+        if folder.join("head-name").exists() {
+            return Ok(None);
+        }
+        let stash = match smol::fs::read_to_string(folder.join("autostash")).await {
+            Ok(stash) => stash,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("The uncommitted changes cannot be found"),
+        };
+        // This puts them into the list of the stashes.
+        run(git, &["rebase", "--quit"], None).await?;
+        self.bring_back(git, stash.trim())
+            .await
+            .context("Your uncommitted changes are in the stash \"autostash\"")
+    }
+
+    /// What a rebase that had stopped has done by now, so that it can still be taken back. `None`
+    /// also when the branch got something else afterwards, because that would be lost.
     pub async fn finished_rebase(
         &self,
         previous: &str,
@@ -1061,11 +1175,41 @@ impl FeatherGit {
         let Some(current) = head(&git).await? else {
             return Ok(None);
         };
-        if current == previous {
+        let Some(branch) = checked_out_branch(&git).await? else {
+            return Ok(None);
+        };
+        // A rebase moves the branch once, at its end.
+        let moves = text(
+            &git,
+            &[
+                "reflog",
+                "show",
+                "--max-count=2",
+                "--format=%H%x1f%gs",
+                &format!("refs/heads/{branch}"),
+                "--",
+            ],
+            None,
+        )
+        .await?;
+        let moves: Vec<(&str, &str)> = moves
+            .lines()
+            .filter_map(|line| line.split_once(FIELD_SEPARATOR))
+            .collect();
+        let is_finished_rebase = matches!(
+            moves.as_slice(),
+            [(after, reason), (before, _)]
+                if *after == current
+                    && *before == previous
+                    && reason
+                        .split_once(':')
+                        .is_some_and(|(action, _)| action.ends_with("(finish)"))
+        );
+        if !is_finished_rebase || current == previous {
             return Ok(None);
         }
         Ok(Some(HistoryChange {
-            branch: checked_out_branch(&git).await?,
+            branch: Some(branch),
             moves_files: tree_of(&git, &current).await? != tree_of(&git, previous).await?,
             previous: previous.to_string(),
             current,
@@ -1152,7 +1296,6 @@ impl Writer<'_> {
             let mut commit = read_raw_commit(self.git, &first.sha).await?;
             if let Some(message) = &first.message {
                 commit.message = message.clone().into_bytes();
-                commit.encoding = None;
             }
             let parent = tip.as_ref().map(|tip| tip.commit.as_str());
             place.commit = self.write(&place.tree, parent, &commit).await?;
@@ -1205,15 +1348,7 @@ impl Writer<'_> {
             environment.insert(name.to_string(), value);
         }
         let git = self.feather_git.git(&environment, None);
-        let encoding = commit
-            .encoding
-            .as_ref()
-            .map(|encoding| format!("i18n.commitEncoding={encoding}"));
-        let mut arguments = Vec::new();
-        if let Some(encoding) = &encoding {
-            arguments.extend(["-c", encoding.as_str()]);
-        }
-        arguments.extend(["commit-tree", tree]);
+        let mut arguments = vec!["-c", WRITES_UTF_8, "commit-tree", tree];
         if let Some(parent) = parent {
             arguments.extend(["-p", parent]);
         }
@@ -1341,12 +1476,37 @@ async fn tree_of(git: &GitBinary, commit: &str) -> Result<String> {
 }
 
 async fn subject_of(git: &GitBinary, commit: &str) -> Result<String> {
-    text(
+    let subject = run(
         git,
-        &["log", "--max-count=1", "--format=%s", commit, "--"],
+        &[
+            "log",
+            "--max-count=1",
+            "--encoding=UTF-8",
+            "--format=%s",
+            commit,
+            "--",
+        ],
         None,
     )
-    .await
+    .await?;
+    Ok(decoded(subject.trim_ascii()))
+}
+
+/// Git stores any bytes. Those that are no UTF-8 it takes for Latin-1, too.
+fn decoded(bytes: &[u8]) -> String {
+    match str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),
+    }
+}
+
+/// The names of the files that `git diff` finds with these arguments.
+async fn changed_files(git: &GitBinary, compared: &[&str]) -> Result<BTreeSet<String>> {
+    let mut arguments = vec!["diff", "--name-only", "--no-renames", "-z"];
+    arguments.extend(compared);
+    arguments.push("--");
+    let output = run(git, &arguments, None).await?;
+    Ok(records(&output).map(decoded).collect())
 }
 
 async fn mark_of(git: &GitBinary, commit: &str) -> Result<String> {
@@ -1426,7 +1586,7 @@ pub(super) async fn unmerged_files(git: &GitBinary) -> Result<BTreeSet<String>> 
         .collect())
 }
 
-async fn ensure_no_unmerged_files(git: &GitBinary) -> Result<()> {
+pub(super) async fn ensure_no_unmerged_files(git: &GitBinary) -> Result<()> {
     let files = unmerged_files(git).await?;
     ensure!(
         files.is_empty(),
@@ -1517,13 +1677,34 @@ async fn read_raw_commit(git: &GitBinary, commit: &str) -> Result<RawCommit> {
         .windows(2)
         .position(|bytes| bytes == b"\n\n")
         .context("Git's commit has no message")?;
-    let headers = String::from_utf8_lossy(raw.get(..end).unwrap_or_default()).into_owned();
+    let headers = raw.get(..end).unwrap_or_default();
     let field = |name: &str| {
         headers
-            .lines()
-            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+            .split(|byte| *byte == b'\n')
+            .find_map(|line| line.strip_prefix(name.as_bytes())?.strip_prefix(b" "))
     };
-    let author = field("author").context("Git's commit has no author")?;
+    let author = decoded(field("author").context("Git's commit has no author")?);
+    let raw_name_is_utf_8 = field("author").is_some_and(|author| str::from_utf8(author).is_ok());
+    let mut message = raw.get(end + 2..).unwrap_or_default().to_vec();
+    let mut converted_name = None;
+    if field("encoding").is_some() {
+        let converted = run(
+            git,
+            &[
+                "log",
+                "--max-count=1",
+                "--encoding=UTF-8",
+                "--format=format:%an%x00%B",
+                commit,
+                "--",
+            ],
+            None,
+        )
+        .await?;
+        let mut fields = converted.splitn(2, |byte| *byte == 0);
+        converted_name = fields.next().map(decoded);
+        message = fields.next().unwrap_or_default().to_vec();
+    }
     let (name, rest) = author
         .split_once('<')
         .context("the author has no address")?;
@@ -1531,10 +1712,12 @@ async fn read_raw_commit(git: &GitBinary, commit: &str) -> Result<RawCommit> {
         .rsplit_once('>')
         .context("the address of the author has no end")?;
     Ok(RawCommit {
-        author_name: name.trim().to_string(),
+        // On Windows Git writes names in UTF-8, whatever the encoding of the commit is.
+        author_name: converted_name
+            .filter(|_| name.is_ascii() || !raw_name_is_utf_8)
+            .unwrap_or_else(|| name.trim().to_string()),
         author_email: email.to_string(),
         author_date: date.trim().to_string(),
-        encoding: field("encoding").map(str::to_string),
-        message: raw.get(end + 2..).unwrap_or_default().to_vec(),
+        message,
     })
 }
