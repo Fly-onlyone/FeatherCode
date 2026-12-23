@@ -1730,7 +1730,7 @@ $script:KeyCodes = @{
     "left" = 0x25; "up" = 0x26; "right" = 0x27; "down" = 0x28; "insert" = 0x2D; "delete" = 0x2E
     "win" = 0x5B; "f1" = 0x70; "f2" = 0x71; "f3" = 0x72; "f4" = 0x73; "f5" = 0x74; "f6" = 0x75
     "f7" = 0x76; "f8" = 0x77; "f9" = 0x78; "f10" = 0x79; "f11" = 0x7A; "f12" = 0x7B
-    "equals" = 0xBB; "minus" = 0xBD; "backtick" = 0xC0; "menu" = 0x5D
+    "equals" = 0xBB; "minus" = 0xBD; "backtick" = 0xC0; "menu" = 0x5D; "period" = 0xBE
 }
 
 # Press keys on the guest's keyboard. Each argument is one key or a chord
