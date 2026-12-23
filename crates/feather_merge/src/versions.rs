@@ -136,7 +136,7 @@ impl Version {
                 let text = encoding.decode_without_bom_handling(bytes).0.into_owned();
                 (text, encoding, false)
             })
-            .filter(|(text, encoding, has_bom)| is_faithful(text, *encoding, *has_bom));
+            .filter(|(text, encoding, has_bom)| is_faithful(text, encoding, *has_bom));
         let (mut text, encoding, has_bom) = match decoded {
             Some(decoded) => decoded,
             None => {
