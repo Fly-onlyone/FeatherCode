@@ -14,7 +14,7 @@ Press `Ctrl+K` or `Alt+0`. Changelists and the shelf are the same as in your Jet
 {% step %}
 ### Tick the changes
 
-Tick files with `Space`. To commit only a part of a file, open the file in the list and tick single changes. Some files can only be chosen as a whole.
+Tick files, folders or changelists with `Space`. To commit only a part of a file, press `Ctrl+D` and tick chunks or single lines in the difference. New, deleted and binary files can only be chosen as a whole.
 {% endstep %}
 
 {% step %}
@@ -30,15 +30,39 @@ Press `Ctrl+Enter`. To commit and push, press `Ctrl+Alt+K`.
 {% endstep %}
 {% endstepper %}
 
-To change the last commit, press `Alt+M` for **Amend**. **Commit Options** (`Alt+Shift+O`) has **Sign Off** and **Skip Hooks This Time**. Git hooks run as usual. There are no other checks before a commit, such as reformatting or code analysis.
+To change the last commit, press `Alt+M` for **Amend**. The list beside it offers the earlier commits that are not pushed. Git runs no hooks for an earlier commit.
+
+**Commit Options** (`Alt+Shift+O`) has:
+
+* **Author…**, **Sign Off** and **Skip Hooks This Time**,
+* **Reformat Code** and **Optimize Imports**, which run before the commit. Files that you commit in part are left as they are,
+* **Check TODO**, which stops the commit when your changes add a TODO comment. Your message stays. Press **Commit Anyway** to go on.
 
 What you staged outside Feather stays staged.
+
+## Differences
+
+`Ctrl+D` opens the difference of the selected file. The left side is the last commit, the right side is your file, and you can edit it there. While the tab is visible, it follows the selection in the list.
+
+The first checkbox of a chunk is for the whole chunk, the others are for single lines. They are the same ticks as in the list. When you edit a chunk, only that chunk loses its tick.
+
+| To | Press in the difference |
+| --- | --- |
+| Next or previous difference | `F7` or `Shift+F7` |
+| Next or previous file | `Alt+Shift+Right` or `Alt+Shift+Left` |
+| Tick the selected lines | `Alt+I` |
+| Tick the chunk | `Alt+Shift+I` |
+| Open the file | `F4` |
+
+At the last difference, press `F7` twice to go to the next file. The toolbar switches between one and two columns, ignores whitespace, and highlights words, characters or only lines. Feather remembers these choices.
 
 ## Changelists
 
 | To | Press in the list |
 | --- | --- |
 | New changelist | `Alt+Insert` |
+| Add a new file to Git | `Ctrl+Alt+A` |
+| Delete a file | `Delete` |
 | Move a change to another list | `Alt+Shift+M` |
 | Rename | `F2` |
 | Show the difference | `Ctrl+D` |
@@ -49,9 +73,15 @@ What you staged outside Feather stays staged.
 **Roll Back** throws away the changes since the last commit. Feather asks first. New files go to the recycle bin.
 {% endhint %}
 
+**View Options** in the toolbar groups the files by directory, module or repository. The menu of a new file has **Git Ignore**.
+
 ## Shelf
 
-To put changes aside, tick them, right-click and choose **Shelve Ticked Changes…**. Open the shelf with `Ctrl+2`, select an entry and press **Unshelve**. `Ctrl+1` goes back to the changes. Shelved changes are kept in `.idea/shelf`, unless your project names another folder.
+To put changes aside, right-click them and choose **Shelve Changes…**. `Ctrl+Shift+H` shelves the ticked changes without a question. Open the shelf with `Ctrl+2`, select an entry and press **Unshelve…** to choose a changelist. `Ctrl+Alt+U` puts the changes back without a question. `Ctrl+1` goes back to the changes. Shelved changes are kept in `.idea/shelf`, unless your project names another folder.
+
+## Patches
+
+The button **Patches** in the toolbar creates a patch from the selected changes and applies a patch from a file or from the clipboard. Feather lists the files first. When one part of a patch has no place, nothing is changed.
 
 ## Use the simple Git panel
 

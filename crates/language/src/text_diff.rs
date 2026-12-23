@@ -215,6 +215,25 @@ pub fn word_diff_ranges(
     (old_ranges, new_ranges)
 }
 
+/// Feather: like [`word_diff_ranges`], but for single characters.
+pub fn char_diff_ranges(old_text: &str, new_text: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let mut input: InternedInput<&str> = InternedInput::default();
+    input.update_before(tokenize_chars(old_text));
+    input.update_after(tokenize_chars(new_text));
+
+    let mut old_ranges = Vec::new();
+    let mut new_ranges = Vec::new();
+    diff_internal(&input, &mut |old_byte_range, new_byte_range, _, _| {
+        if !old_byte_range.is_empty() {
+            old_ranges.push(old_byte_range);
+        }
+        if !new_byte_range.is_empty() {
+            new_ranges.push(new_byte_range);
+        }
+    });
+    (old_ranges, new_ranges)
+}
+
 /// Computes character-level diff between two strings.
 ///
 /// Usually, you should use `text_diff`, which performs a word-wise diff.

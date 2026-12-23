@@ -70,6 +70,8 @@ use workspace::{
     item::{Item, ItemEvent, TabTooltipContent},
 };
 
+// Feather: the menu of a changed file.
+mod feather_file_menu;
 mod feather_selection;
 
 use feather_selection::FeatherGraph;
@@ -337,6 +339,7 @@ impl ChangedFileEntry {
         commit_sha: SharedString,
         repository: WeakEntity<Repository>,
         workspace: WeakEntity<Workspace>,
+        git_graph: WeakEntity<GitGraph>,
         cx: &App,
     ) -> AnyElement {
         let file_name = self.file_name.clone();
@@ -367,6 +370,21 @@ impl ChangedFileEntry {
                     format!("{}/{}", dir_path, file_name).into()
                 };
                 move |_, cx| Tooltip::with_meta("View Changes", None, meta.clone(), cx)
+            })
+            // Feather: the menu of a changed file.
+            .on_secondary_mouse_down({
+                let entry = self.clone();
+                let commit_sha = commit_sha.clone();
+                move |event, window, cx| {
+                    feather_file_menu::open_file_menu(
+                        &git_graph,
+                        entry.clone(),
+                        commit_sha.clone(),
+                        event.position,
+                        window,
+                        cx,
+                    );
+                }
             })
             .on_click({
                 let entry = self.clone();
@@ -1291,7 +1309,7 @@ pub fn open_or_reuse_graph(
     open_or_reuse_graph_in_editor(workspace, repo_id, git_store, log_source, sha, window, cx);
 }
 
-pub(crate) fn open_or_reuse_graph_in_editor(
+pub fn open_or_reuse_graph_in_editor(
     workspace: &mut Workspace,
     repo_id: RepositoryId,
     git_store: Entity<GitStore>,
@@ -3746,6 +3764,7 @@ impl GitGraph {
                                                                 commit_sha.clone(),
                                                                 repository.clone(),
                                                                 workspace.clone(),
+                                                                git_graph.clone(),
                                                                 cx,
                                                             )
                                                         }
@@ -3762,6 +3781,7 @@ impl GitGraph {
                                                         commit_sha.clone(),
                                                         repository.clone(),
                                                         workspace.clone(),
+                                                        git_graph.clone(),
                                                         cx,
                                                     )
                                                 }
@@ -5128,6 +5148,13 @@ impl Item for GitGraph {
     }
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
+        // Feather: the history of a file up to a commit.
+        if let LogSource::Filtered(filter) = &self.log_source
+            && let Some(path) = &filter.path
+        {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            return SharedString::from(name.to_string());
+        }
         if let LogSource::Path(path) = &self.log_source {
             return path
                 .as_ref()

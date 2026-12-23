@@ -11,6 +11,35 @@ use util::ResultExt as _;
 const NAMESPACE: &str = "feather_vcs_messages";
 const HISTORY_LENGTH: usize = 25;
 
+/// How the changed files are grouped below their changelist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grouping {
+    pub by_folder: bool,
+    pub by_module: bool,
+    pub by_repository: bool,
+}
+
+impl Default for Grouping {
+    /// What a JetBrains IDE starts with.
+    fn default() -> Self {
+        Self {
+            by_folder: true,
+            by_module: true,
+            by_repository: true,
+        }
+    }
+}
+
+/// What happens to the ticked files before a commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitChecks {
+    pub reformats: bool,
+    pub organizes_imports: bool,
+    pub looks_for_todos: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitMessages {
     /// The newest first.
@@ -21,6 +50,12 @@ pub struct CommitMessages {
     drafts: BTreeMap<String, String>,
     #[serde(default)]
     signs_off: bool,
+    #[serde(default)]
+    checks: CommitChecks,
+    #[serde(default)]
+    grouping: Grouping,
+    #[serde(default)]
+    shows_unshelved: bool,
 }
 
 impl CommitMessages {
@@ -84,6 +119,30 @@ impl CommitMessages {
 
     pub fn set_signs_off(&mut self, signs_off: bool) {
         self.signs_off = signs_off;
+    }
+
+    pub fn checks(&self) -> CommitChecks {
+        self.checks
+    }
+
+    pub fn set_checks(&mut self, checks: CommitChecks) {
+        self.checks = checks;
+    }
+
+    pub fn grouping(&self) -> Grouping {
+        self.grouping
+    }
+
+    pub fn set_grouping(&mut self, grouping: Grouping) {
+        self.grouping = grouping;
+    }
+
+    pub fn shows_unshelved(&self) -> bool {
+        self.shows_unshelved
+    }
+
+    pub fn set_shows_unshelved(&mut self, shows_unshelved: bool) {
+        self.shows_unshelved = shows_unshelved;
     }
 }
 

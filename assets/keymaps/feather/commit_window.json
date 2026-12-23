@@ -11,6 +11,7 @@
       "alt-m": "feather_vcs::ToggleAmend",
       "alt-shift-o": "feather_vcs::ShowCommitOptions",
       "alt-insert": "feather_vcs::NewChangelist",
+      "ctrl-shift-h": "feather_vcs::ShelveSilently",
     },
   },
   {
@@ -32,6 +33,12 @@
       "delete": "feather_vcs::DeleteSelected",
       "ctrl-alt-z": "feather_vcs::Rollback",
       "alt-shift-m": "feather_vcs::MoveToChangelist",
+      "ctrl-alt-a": "feather_vcs::AddToGit",
+      "ctrl-shift-u": "feather_vcs::Unshelve",
+      "ctrl-alt-u": "feather_vcs::UnshelveSilently",
+      "ctrl-f5": "feather_vcs::RefreshChanges",
+      "ctrl-=": "feather_vcs::ExpandAll",
+      "ctrl--": "feather_vcs::CollapseAll",
       "menu": "feather_vcs::OpenContextMenu",
       "shift-f10": "feather_vcs::OpenContextMenu",
       "tab": "feather_vcs::FocusMessage",
@@ -47,6 +54,20 @@
       "escape": "feather_vcs::FocusChanges",
       "ctrl-enter": "feather_vcs::Commit",
       "alt-down": "feather_vcs::ShowMessageHistory",
+    },
+  },
+  {
+    // The differences that the Commit window opens.
+    "context": "CommitDiff > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f7": "editor::GoToHunk",
+      "shift-f7": "editor::GoToPreviousHunk",
+      "alt-shift-right": "feather_vcs::CompareNextFile",
+      "alt-shift-left": "feather_vcs::ComparePreviousFile",
+      "f4": "feather_vcs::JumpToSource",
+      "alt-i": "feather_vcs::ToggleLinesIncluded",
+      "alt-shift-i": "feather_vcs::ToggleChunkIncluded",
     },
   },
 ]

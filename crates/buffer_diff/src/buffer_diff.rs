@@ -1,8 +1,12 @@
+// Feather: the options of a diff view.
+mod feather_diff_options;
+
+pub use feather_diff_options::{DiffViewOptions, HighlightedDifferences, IgnoredWhitespace};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imara_diff::{Algorithm, Diff, InternedInput, sources::lines};
 use language::{
     Capability, DiffOptions, Language, LanguageName, LanguageRegistry,
-    language_settings::LanguageSettings, word_diff_ranges,
+    language_settings::LanguageSettings,
 };
 use rope::Rope;
 use std::{
@@ -26,6 +30,8 @@ pub struct BufferDiff {
     secondary_diff: Option<Entity<BufferDiff>>,
     buffer_snapshot: text::BufferSnapshot,
     operations: Option<Arc<dyn DiffOperations>>,
+    // Feather: only a diff that a view has for itself has other options than the default ones.
+    view_options: DiffViewOptions,
 }
 
 pub trait DiffOperations {
@@ -1211,10 +1217,21 @@ fn build_diff_options(
         })
 }
 
+#[cfg(test)]
 fn compute_hunks(
     diff_base: Option<(Arc<str>, Rope)>,
     buffer: &text::BufferSnapshot,
     diff_options: Option<DiffOptions>,
+) -> SumTree<InternalDiffHunk> {
+    compute_hunks_with_options(diff_base, buffer, diff_options, DiffViewOptions::default())
+}
+
+// Feather: this was `compute_hunks`, which upstream's tests call without the options of a view.
+fn compute_hunks_with_options(
+    diff_base: Option<(Arc<str>, Rope)>,
+    buffer: &text::BufferSnapshot,
+    diff_options: Option<DiffOptions>,
+    view_options: DiffViewOptions,
 ) -> SumTree<InternalDiffHunk> {
     let mut tree = SumTree::new(buffer);
 
@@ -1239,10 +1256,16 @@ fn compute_hunks(
             return tree;
         }
 
-        let diff = diff_lines(diff_base.as_ref(), buffer_text.as_str());
-        let mut sink = HunkSink::new(&diff_base, &diff_base_rope, buffer, diff_options.as_ref());
-        for hunk in diff.hunks() {
-            sink.process_change(hunk.before, hunk.after);
+        let changed_lines = view_options.changed_lines(diff_base.as_ref(), buffer_text.as_str());
+        let mut sink = HunkSink::new(
+            &diff_base,
+            &diff_base_rope,
+            buffer,
+            diff_options.as_ref(),
+            view_options,
+        );
+        for (before, after) in changed_lines {
+            sink.process_change(before, after);
         }
         for hunk in sink.finish() {
             tree.push(hunk, buffer);
@@ -1288,6 +1311,7 @@ struct HunkSink<'a> {
     diff_base_rope: &'a Rope,
     buffer: &'a text::BufferSnapshot,
     diff_options: Option<&'a DiffOptions>,
+    view_options: DiffViewOptions,
     old_line_offsets: Vec<usize>,
     hunks: Vec<InternalDiffHunk>,
 }
@@ -1298,12 +1322,14 @@ impl<'a> HunkSink<'a> {
         diff_base_rope: &'a Rope,
         buffer: &'a text::BufferSnapshot,
         diff_options: Option<&'a DiffOptions>,
+        view_options: DiffViewOptions,
     ) -> Self {
         let old_line_offsets = Self::compute_line_offsets(diff_base);
         Self {
             diff_base_rope,
             buffer,
             diff_options,
+            view_options,
             old_line_offsets,
             hunks: Vec::new(),
         }
@@ -1349,7 +1375,7 @@ impl HunkSink<'_> {
                 .collect();
             let buffer_text: String = self.buffer.text_for_range(buffer_range.clone()).collect();
 
-            let (base_word_diffs, buffer_word_diffs_relative) = word_diff_ranges(
+            let (base_word_diffs, buffer_word_diffs_relative) = self.view_options.changed_parts(
                 &base_text,
                 &buffer_text,
                 DiffOptions {
@@ -1642,6 +1668,7 @@ impl BufferDiff {
             buffer_snapshot: buffer.clone(),
             secondary_diff: None,
             operations: None,
+            view_options: DiffViewOptions::default(),
         }
     }
 
@@ -1657,6 +1684,7 @@ impl BufferDiff {
             buffer_snapshot: buffer.clone(),
             secondary_diff: None,
             operations: None,
+            view_options: DiffViewOptions::default(),
         }
     }
 
@@ -1695,6 +1723,7 @@ impl BufferDiff {
             buffer_snapshot: buffer.clone(),
             secondary_diff: None,
             operations: None,
+            view_options: DiffViewOptions::default(),
         }
     }
 
@@ -1723,6 +1752,12 @@ impl BufferDiff {
         ));
         this.set_snapshot(update, cx);
         this
+    }
+
+    /// Feather: must be called before the first diff is computed.
+    pub fn set_view_options(&mut self, view_options: DiffViewOptions) {
+        debug_assert!(self.diff_snapshot.is_none());
+        self.view_options = view_options;
     }
 
     pub fn set_secondary_diff(&mut self, diff: Entity<BufferDiff>) {
@@ -2005,6 +2040,7 @@ impl BufferDiff {
         let buffer_snapshot = buffer.clone();
         let base_text_snapshot = base_text_snapshot.clone();
         let base_text_exists = base_text.is_some();
+        let view_options = self.view_options;
         let unchanged_hunks = self.diff_snapshot.as_ref().and_then(|diff_snapshot| {
             if diff_snapshot.base_text_exists == base_text_exists
                 && diff_snapshot.base_text.version() == base_text_snapshot.version()
@@ -2020,13 +2056,14 @@ impl BufferDiff {
             let hunks = if let Some(unchanged_hunks) = unchanged_hunks {
                 unchanged_hunks
             } else if let Some(base_text) = base_text {
-                compute_hunks(
+                compute_hunks_with_options(
                     Some((base_text, base_text_snapshot.as_rope().clone())),
                     &buffer,
                     diff_options,
+                    view_options,
                 )
             } else {
-                compute_hunks(None, &buffer, diff_options)
+                compute_hunks_with_options(None, &buffer, diff_options, view_options)
             };
 
             BufferDiffUpdate {

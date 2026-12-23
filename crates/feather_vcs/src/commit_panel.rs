@@ -1,20 +1,38 @@
 //! The Commit window: the changes of the project in their changelists, the commit message below
 //! them, and the shelf in a second tab.
 
+mod amend;
+mod checks;
+mod file_actions;
+mod patches;
+mod toolbar;
+mod tree;
+
+use self::{
+    amend::Amend,
+    file_actions::{IgnoreFile, add_copy_path},
+    tree::{GroupKey, GroupKind, collapse_key},
+};
 use crate::{
-    CollapseSelected, Commit, CommitAndPush, DeleteSelected, ExpandSelected, FocusChanges,
-    MoveToChangelist, NewChangelist, OpenContextMenu, OpenSelectedFile, RenameSelected, Rollback,
-    SetActiveChangelist, Shelve, ShowCommitOptions, ShowCommitOutput, ShowCommitTab,
-    ShowMessageHistory, ShowShelfTab, ToggleAmend, ToggleTicked, Unshelve,
+    AddToGit, ApplyPatch, ApplyPatchFromClipboard, CollapseSelected, Commit, CommitAndPush,
+    CommitSelected, CopyAsPatch, CreatePatch, DeleteFiles, DeleteSelected, ExpandSelected,
+    FocusChanges, ImportPatches, MoveToChangelist, NewChangelist, OpenContextMenu,
+    OpenSelectedFile, RefreshChanges, RenameSelected, Rollback, SetActiveChangelist, SetAuthor,
+    Shelve, ShelveSilently, ShowCommitOptions, ShowCommitOutput, ShowCommitTab, ShowHistory,
+    ShowMessageHistory, ShowShelfTab, ToggleAmend, ToggleTicked, Unshelve, UnshelveSilently,
     changelists::ChangeKind,
-    changes::{ChangedFile, Changes, ChangesEvent, CommitReport, joined_state},
-    messages::CommitMessages,
+    changes::{
+        ChangedFile, Changes, ChangesEvent, ChosenChanges, CommitReport, CommitRequest,
+        joined_state,
+    },
+    messages::{CommitChecks, CommitMessages},
     name_modal::NameModal,
     patch::{self, PatchKind},
     shelf::{ShelvedFile, ShelvedList},
+    unshelve_modal::{UnshelveModal, UnshelveRequest, UnshelveTarget},
 };
-use anyhow::Result;
-use collections::HashSet;
+use anyhow::{Context as _, Result};
+use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent, file_status_label_color};
 use file_icons::FileIcons;
 use git::{
@@ -22,14 +40,14 @@ use git::{
     status::{FileStatus, StatusCode},
 };
 use git_ui::git_panel::feather_commit_window::{
-    CommitWindowSettings, open_file_changes, push_in_turn, uses_commit_window,
+    CommitWindowSettings, push_in_turn, uses_commit_window,
 };
 use git_ui_core::{askpass_modal::AskPassModal, notifications::open_output};
 use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
-    Render, ScrollStrategy, SharedString, Subscription, Task, TaskExt as _,
-    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, px, uniform_list,
+    Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity,
+    Window, anchored, deferred, point, px, uniform_list,
 };
 use language::Buffer;
 use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
@@ -48,7 +66,6 @@ use util::ResultExt as _;
 use workspace::{
     HideStatusItem, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
-    notifications::NotifyTaskExt as _,
 };
 use zed_actions::git_panel::ToggleFocus;
 
@@ -58,6 +75,7 @@ const SHELVED_BEFORE: &str = "unshelved";
 const SHELF_DELETED: &str = "deleted";
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const MAXIMUM_MENU_LINE: usize = 60;
+const MAXIMUM_NAMES: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelTab {
@@ -70,6 +88,11 @@ pub(crate) enum Row {
     /// A changelist by its identifier, or one of the groups that are not changelists.
     List(String),
     Group(&'static str),
+    /// A repository, a module or a folder with changed files.
+    Folder {
+        key: GroupKey,
+        name: SharedString,
+    },
     File {
         /// `None` for an unversioned file.
         list: Option<String>,
@@ -94,11 +117,8 @@ pub(crate) struct Notice {
     pub is_error: bool,
     pub text: SharedString,
     pub details: Option<String>,
-}
-
-struct Amend {
-    previous_text: String,
-    files: Vec<(char, RepoPath)>,
+    /// The checks stopped the commit, and the user can go on. Holds whether it is pushed then.
+    pub commit_anyway: Option<bool>,
 }
 
 struct OpenMenu {
@@ -116,6 +136,9 @@ pub struct CommitPanel {
     list_focus_handle: FocusHandle,
     pub(crate) tab: PanelTab,
     pub(crate) rows: Vec<Row>,
+    /// How deep each row is.
+    levels: Vec<usize>,
+    files_of_groups: HashMap<GroupKey, Vec<String>>,
     pub(crate) selected: Option<usize>,
     collapsed: HashSet<String>,
     expanded: HashSet<(Option<String>, String)>,
@@ -129,7 +152,12 @@ pub struct CommitPanel {
     /// What Git proposed for a merge or the like, so that it is proposed only once.
     suggestion: Option<SharedString>,
     amend: Option<Amend>,
+    /// For the next commit only, like skipping the hooks.
+    author: Option<(String, String)>,
     skip_hooks: bool,
+    /// What the checks before the current commit did.
+    check_notes: Vec<String>,
+    opening_differences: Task<()>,
     pub(crate) busy: Option<&'static str>,
     pub(crate) notice: Option<Notice>,
     scroll_handle: UniformListScrollHandle,
@@ -165,6 +193,20 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &git::Amend, window, cx| {
         start_commit_message(workspace, true, window, cx);
     });
+    // The panel handles these itself when it has the focus.
+    workspace.register_action(|workspace, action: &ApplyPatch, window, cx| {
+        if let Some(panel) = workspace.focus_panel::<CommitPanel>(window, cx) {
+            panel.update(cx, |panel, cx| panel.apply_patch(action, window, cx));
+        }
+    });
+    workspace.register_action(|workspace, action: &ApplyPatchFromClipboard, window, cx| {
+        if let Some(panel) = workspace.focus_panel::<CommitPanel>(window, cx) {
+            panel.update(cx, |panel, cx| {
+                panel.apply_patch_from_clipboard(action, window, cx)
+            });
+        }
+    });
+    crate::git_menu::register(workspace);
 }
 
 fn start_commit_message(
@@ -263,6 +305,8 @@ impl CommitPanel {
                 list_focus_handle: cx.focus_handle(),
                 tab: PanelTab::Commit,
                 rows: Vec::new(),
+                levels: Vec::new(),
+                files_of_groups: HashMap::default(),
                 selected: None,
                 collapsed: [SHELVED_BEFORE, SHELF_DELETED]
                     .into_iter()
@@ -277,7 +321,10 @@ impl CommitPanel {
                 message_list: String::new(),
                 suggestion: None,
                 amend: None,
+                author: None,
                 skip_hooks: false,
+                check_notes: Vec::new(),
+                opening_differences: Task::ready(()),
                 busy: None,
                 notice: None,
                 scroll_handle: UniformListScrollHandle::new(),
@@ -379,58 +426,6 @@ impl CommitPanel {
         }));
     }
 
-    pub(crate) fn toggle_amend(
-        &mut self,
-        _: &ToggleAmend,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(amend) = self.amend.take() {
-            self.set_message(&amend.previous_text, window, cx);
-            self.rebuild_rows(cx);
-            return;
-        }
-        let message = self
-            .project
-            .read(cx)
-            .active_repository(cx)
-            .and_then(|repository| repository.read(cx).head_commit.clone())
-            .map(|commit| commit.message);
-        let Some(message) = message else {
-            self.show_error("There is no commit to amend.", cx);
-            return;
-        };
-        self.amend = Some(Amend {
-            previous_text: self.message(cx),
-            files: Vec::new(),
-        });
-        self.set_message(message.trim_end(), window, cx);
-        let files = self
-            .changes
-            .update(cx, |changes, cx| changes.files_of_last_commit(cx));
-        cx.spawn(async move |this, cx| {
-            let files = files.await;
-            this.update(cx, |this, cx| {
-                match files {
-                    Ok(files) => {
-                        if let Some(amend) = &mut this.amend {
-                            amend.files = files;
-                        }
-                    }
-                    Err(error) => this.show_error(format!("{error:#}"), cx),
-                }
-                this.rebuild_rows(cx);
-            })
-            .log_err();
-        })
-        .detach();
-        self.rebuild_rows(cx);
-    }
-
-    pub(crate) fn is_amending(&self) -> bool {
-        self.amend.is_some()
-    }
-
     // Rows
 
     pub(crate) fn set_tab(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
@@ -451,10 +446,26 @@ impl CommitPanel {
             .selected
             .and_then(|index| self.rows.get(index))
             .cloned();
-        self.rows = match self.tab {
-            PanelTab::Commit => self.change_rows(cx),
-            PanelTab::Shelf => self.shelf_rows(cx),
-        };
+        match self.tab {
+            PanelTab::Commit => {
+                let rows = self.change_rows(false, cx);
+                self.rows = rows.rows;
+                self.levels = rows.levels;
+                self.files_of_groups = rows.files_of_groups;
+            }
+            PanelTab::Shelf => {
+                self.rows = self.shelf_rows(cx);
+                self.levels = self
+                    .rows
+                    .iter()
+                    .map(|row| match row {
+                        Row::ShelvedFile { .. } | Row::Note(_) => 1,
+                        _ => 0,
+                    })
+                    .collect();
+                self.files_of_groups.clear();
+            }
+        }
         self.selected = selected_row
             .and_then(|selected| self.rows.iter().position(|row| *row == selected))
             .or(self
@@ -464,71 +475,6 @@ impl CommitPanel {
         cx.notify();
     }
 
-    fn change_rows(&self, cx: &App) -> Vec<Row> {
-        let changes = self.changes.read(cx);
-        let mut rows = Vec::new();
-        let mut lists: Vec<_> = changes.lists().lists().iter().collect();
-        lists.sort_by_key(|list| !list.is_active);
-        for list in lists {
-            rows.push(Row::List(list.id.clone()));
-            if !self.collapsed.contains(&list.id) {
-                for file in changes.files_in(&list.id) {
-                    self.push_file(&mut rows, Some(list.id.clone()), file, changes);
-                }
-            }
-        }
-        if changes.unversioned().next().is_some() {
-            rows.push(Row::Group(UNVERSIONED));
-            if !self.collapsed.contains(UNVERSIONED) {
-                for file in changes.unversioned() {
-                    self.push_file(&mut rows, None, file, changes);
-                }
-            }
-        }
-        if let Some(amend) = &self.amend {
-            rows.push(Row::Group(LAST_COMMIT));
-            if !self.collapsed.contains(LAST_COMMIT) {
-                rows.extend(
-                    amend
-                        .files
-                        .iter()
-                        .map(|(status, path)| Row::CommittedFile(*status, path.clone())),
-                );
-            }
-        }
-        rows
-    }
-
-    fn push_file(
-        &self,
-        rows: &mut Vec<Row>,
-        list: Option<String>,
-        file: &ChangedFile,
-        changes: &Changes,
-    ) {
-        let path = file.path.clone();
-        rows.push(Row::File {
-            list: list.clone(),
-            path: path.clone(),
-        });
-        if !self.expanded.contains(&(list.clone(), path.clone())) {
-            return;
-        }
-        if changes.is_loading_lines(&path) {
-            rows.push(Row::Note("Loading…".into()));
-        } else if changes.hunks(&path).is_none() {
-            rows.push(Row::Note("This file can only be chosen as a whole.".into()));
-        } else {
-            for index in changes.hunks_in(&path, list.as_deref()) {
-                rows.push(Row::Hunk {
-                    list: list.clone(),
-                    path: path.clone(),
-                    index,
-                });
-            }
-        }
-    }
-
     fn shelf_rows(&self, cx: &App) -> Vec<Row> {
         let shelved = self.changes.read(cx).shelved();
         let mut rows = Vec::new();
@@ -536,7 +482,8 @@ impl CommitPanel {
         for list in shelved.iter().filter(is_new) {
             self.push_shelved(&mut rows, list);
         }
-        let is_old = |list: &&ShelvedList| !list.is_deleted && list.is_unshelved;
+        let shows_unshelved = self.messages.shows_unshelved();
+        let is_old = |list: &&ShelvedList| shows_unshelved && !list.is_deleted && list.is_unshelved;
         let is_deleted = |list: &&ShelvedList| list.is_deleted;
         let groups: [(&'static str, Vec<&ShelvedList>); 2] = [
             (SHELVED_BEFORE, shelved.iter().filter(is_old).collect()),
@@ -590,26 +537,31 @@ impl CommitPanel {
         }
     }
 
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
         self.select(self.selected.map_or(0, |index| index + 1), cx);
+        self.follow_selection(window, cx);
     }
 
-    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
         self.select(self.selected.map_or(0, |index| index.saturating_sub(1)), cx);
+        self.follow_selection(window, cx);
     }
 
-    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_first(&mut self, _: &SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
         self.select(0, cx);
+        self.follow_selection(window, cx);
     }
 
-    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_last(&mut self, _: &SelectLast, window: &mut Window, cx: &mut Context<Self>) {
         self.select(self.rows.len().saturating_sub(1), cx);
+        self.follow_selection(window, cx);
     }
 
     fn is_open(&self, row: &Row) -> Option<bool> {
         match row {
             Row::List(id) => Some(!self.collapsed.contains(id)),
             Row::Group(group) => Some(!self.collapsed.contains(*group)),
+            Row::Folder { key, .. } => Some(!self.collapsed.contains(&collapse_key(key))),
             Row::File { list, path } => Some(self.expanded.contains(&(list.clone(), path.clone()))),
             Row::Shelved(list) => Some(self.expanded_shelves.contains(list)),
             Row::Hunk { .. } | Row::Note(_) | Row::CommittedFile(..) | Row::ShelvedFile { .. } => {
@@ -623,6 +575,9 @@ impl CommitPanel {
             Some(Row::List(id)) => set_contained(&mut self.collapsed, id, !is_open),
             Some(Row::Group(group)) => {
                 set_contained(&mut self.collapsed, group.to_string(), !is_open)
+            }
+            Some(Row::Folder { key, .. }) => {
+                set_contained(&mut self.collapsed, collapse_key(&key), !is_open)
             }
             Some(Row::File { list, path }) => {
                 if is_open {
@@ -657,19 +612,14 @@ impl CommitPanel {
             self.set_open(index, false, cx);
             return;
         }
-        let level = |row: &Row| match row {
-            Row::List(_) | Row::Group(_) => 0,
-            Row::File { .. } | Row::Shelved(_) | Row::CommittedFile(..) => 1,
-            Row::Hunk { .. } | Row::Note(_) | Row::ShelvedFile { .. } => 2,
-        };
-        let Some(own_level) = self.rows.get(index).map(level) else {
+        let Some(own_level) = self.levels.get(index).copied() else {
             return;
         };
         let parent = self
-            .rows
+            .levels
             .iter()
             .take(index)
-            .rposition(|row| level(row) < own_level);
+            .rposition(|level| *level < own_level);
         if let Some(parent) = parent {
             self.select(parent, cx);
         }
@@ -682,6 +632,13 @@ impl CommitPanel {
         match row {
             Row::List(id) => changes.files_in(id).collect(),
             Row::Group(UNVERSIONED) => changes.unversioned().collect(),
+            Row::Folder { key, .. } => self
+                .files_of_groups
+                .get(key)
+                .into_iter()
+                .flatten()
+                .filter_map(|path| changes.file(path))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -690,11 +647,8 @@ impl CommitPanel {
     pub(crate) fn tick_of(&self, row: &Row, cx: &App) -> Option<ToggleState> {
         let changes = self.changes.read(cx);
         match row {
-            Row::List(_) | Row::Group(UNVERSIONED) => {
-                let list = match row {
-                    Row::List(id) => Some(id.as_str()),
-                    _ => None,
-                };
+            Row::List(_) | Row::Folder { .. } | Row::Group(UNVERSIONED) => {
+                let list = list_of_group(row);
                 let files = self.files_of_group(row, cx);
                 (!files.is_empty()).then(|| {
                     joined_state(
@@ -717,7 +671,7 @@ impl CommitPanel {
         let changes = self.changes.read(cx);
         match row {
             Row::File { path, .. } | Row::Hunk { path, .. } => changes.is_forced(path),
-            Row::List(_) => {
+            Row::List(_) | Row::Folder { .. } => {
                 let files = self.files_of_group(row, cx);
                 !files.is_empty() && files.iter().all(|file| changes.is_forced(&file.path))
             }
@@ -748,10 +702,7 @@ impl CommitPanel {
                 changes.set_ticked(path, list.as_deref(), is_ticked, cx)
             }),
             _ => {
-                let list = match &row {
-                    Row::List(id) => Some(id.clone()),
-                    _ => None,
-                };
+                let list = list_of_group(&row).map(str::to_string);
                 let paths: Vec<String> = self
                     .files_of_group(&row, cx)
                     .into_iter()
@@ -779,6 +730,17 @@ impl CommitPanel {
             is_error: true,
             text: text.into(),
             details: None,
+            commit_anyway: None,
+        });
+        cx.notify();
+    }
+
+    fn show_success(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(Notice {
+            is_error: false,
+            text: text.into(),
+            details: None,
+            commit_anyway: None,
         });
         cx.notify();
     }
@@ -822,15 +784,45 @@ impl CommitPanel {
             self.editor.focus_handle(cx).focus(window, cx);
             return;
         }
-        let is_amended = self.amend.is_some();
+        let Some(chosen) = self.chosen_for_commit(cx) else {
+            return;
+        };
+        self.check_notes.clear();
+        // Git commits the result of a merge as it is, so the checks must not change it.
+        let is_unfinished = self.changes.read(cx).operations().next().is_some();
+        if self.messages.checks() != CommitChecks::default() && !is_unfinished {
+            self.check_before_commit(chosen, is_pushed, window, cx);
+        } else {
+            self.commit_ticked(is_pushed, window, cx);
+        }
+    }
+
+    fn chosen_for_commit(&mut self, cx: &mut Context<Self>) -> Option<Vec<ChosenChanges>> {
         let mut chosen = self.changes.read(cx).chosen();
-        if chosen.is_empty() && is_amended {
+        if chosen.is_empty() && self.is_amending() {
             chosen.extend(self.changes.read(cx).active_repository(cx));
         }
         if chosen.is_empty() {
             self.show_error("Tick the changes to commit first.", cx);
+            return None;
+        }
+        Some(chosen)
+    }
+
+    /// Commits without any more checks.
+    pub(crate) fn commit_ticked(
+        &mut self,
+        is_pushed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
             return;
         }
+        let message = self.message(cx);
+        let Some(chosen) = self.chosen_for_commit(cx) else {
+            return;
+        };
         let repositories: Vec<Entity<Repository>> = chosen
             .iter()
             .map(|changes| changes.repository.clone())
@@ -839,15 +831,24 @@ impl CommitPanel {
             .into_iter()
             .map(|changes| (changes, self.askpass_delegate(window, cx)))
             .collect();
-        let options = CommitOptions {
-            amend: is_amended,
-            signoff: self.messages.signs_off(),
-            allow_empty: false,
-            no_verify: self.skip_hooks,
+        let request = CommitRequest {
+            message: message.clone(),
+            options: CommitOptions {
+                amend: self.is_amending(),
+                signoff: self.messages.signs_off(),
+                allow_empty: false,
+                no_verify: self.skip_hooks,
+            },
+            author: self.author.clone(),
+            target: self
+                .amend
+                .as_ref()
+                .and_then(|amend| amend.target.as_ref())
+                .map(|target| target.sha.clone()),
         };
-        let task = self.changes.update(cx, |changes, cx| {
-            changes.commit(chosen, message.clone(), options, cx)
-        });
+        let task = self
+            .changes
+            .update(cx, |changes, cx| changes.commit(chosen, request, cx));
         self.busy = Some("Committing…");
         self.notice = None;
         cx.notify();
@@ -877,6 +878,7 @@ impl CommitPanel {
                             is_error: true,
                             text: format!("Nothing was committed. {first_line}").into(),
                             details: Some(text.to_string()),
+                            commit_anyway: None,
                         });
                         if let Some(notice) = &mut this.notice
                             && text.starts_with("The commit in ")
@@ -901,6 +903,8 @@ impl CommitPanel {
     ) {
         self.messages.remember(message);
         self.skip_hooks = false;
+        self.author = None;
+        let check_notes = std::mem::take(&mut self.check_notes);
         match self.amend.take() {
             Some(amend) => self.set_message(&amend.previous_text, window, cx),
             None => {
@@ -934,6 +938,7 @@ impl CommitPanel {
             .iter()
             .map(|(_, outcome)| outcome.output.as_str())
             .chain(problems.iter().copied())
+            .chain(check_notes.iter().map(String::as_str))
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
@@ -949,6 +954,7 @@ impl CommitPanel {
             }
             .into(),
             details: (!details.is_empty()).then_some(details),
+            commit_anyway: None,
         });
         self.rebuild_rows(cx);
     }
@@ -1006,6 +1012,7 @@ impl CommitPanel {
         match self.selected_row()? {
             Row::List(id) => Some(id.clone()),
             Row::File { list, .. } | Row::Hunk { list, .. } => list.clone(),
+            Row::Folder { key, .. } => key.list.clone(),
             _ => None,
         }
     }
@@ -1129,7 +1136,9 @@ impl CommitPanel {
                     .update(cx, |changes, cx| changes.delete_list(id, cx));
                 self.run("Writing the changelists…", task, cx);
             }
-            Some(Row::File { .. }) => self.rollback(&Rollback, window, cx),
+            Some(Row::File { .. } | Row::Folder { .. }) => {
+                self.ask_to_delete(&DeleteFiles, window, cx)
+            }
             Some(Row::Shelved(file)) => {
                 let Some(list) = self.shelved_list(&file, cx).cloned() else {
                     return;
@@ -1197,7 +1206,13 @@ impl CommitPanel {
             return;
         };
         let task = match &row {
-            Row::List(from) => {
+            Row::List(from)
+            | Row::Folder {
+                key: GroupKey {
+                    list: Some(from), ..
+                },
+                ..
+            } => {
                 let paths = self
                     .files_of_group(&row, cx)
                     .into_iter()
@@ -1268,19 +1283,7 @@ impl CommitPanel {
         };
         match self.rows.get(index).cloned() {
             Some(Row::File { path, .. } | Row::Hunk { path, .. }) => {
-                let Some(file) = self.changes.read(cx).file(&path).cloned() else {
-                    return;
-                };
-                open_file_changes(
-                    file.repository,
-                    file.repo_path,
-                    file.status,
-                    file.diff_stat,
-                    self.workspace.clone(),
-                    window,
-                    cx,
-                )
-                .detach_and_notify_err(self.workspace.clone(), window, cx);
+                self.show_file(&path, true, window, cx);
             }
             Some(Row::ShelvedFile { list, index }) => {
                 let shelved = self
@@ -1304,32 +1307,6 @@ impl CommitPanel {
                 }
             }
             None => {}
-        }
-    }
-
-    fn open_selected_file(
-        &mut self,
-        _: &OpenSelectedFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Row::File { path, .. } | Row::Hunk { path, .. }) = self.selected_row().cloned()
-        else {
-            return;
-        };
-        let project_path = self.changes.read(cx).file(&path).and_then(|file| {
-            file.repository
-                .read(cx)
-                .repo_path_to_project_path(&file.repo_path, cx)
-        });
-        if let Some(project_path) = project_path {
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    workspace
-                        .open_path(project_path, None, true, window, cx)
-                        .detach_and_log_err(cx);
-                })
-                .log_err();
         }
     }
 
@@ -1383,37 +1360,29 @@ impl CommitPanel {
     }
 
     fn rollback(&mut self, _: &Rollback, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.selected_row().cloned() else {
-            return;
+        let paths = match self.selected_row() {
+            // Lines are rolled back in the differences.
+            Some(Row::Hunk { .. }) | None => Vec::new(),
+            Some(_) => self.selected_paths(cx),
         };
-        let paths: Vec<String> = match &row {
-            Row::File { path, .. } => vec![path.clone()],
-            Row::List(_) => self
-                .files_of_group(&row, cx)
-                .into_iter()
-                .map(|file| file.path.clone())
-                .collect(),
-            _ => Vec::new(),
-        };
+        self.ask_to_roll_back(paths, window, cx);
+    }
+
+    pub(crate) fn ask_to_roll_back(
+        &mut self,
+        paths: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let changes = self.changes.read(cx);
         let files: Vec<&ChangedFile> = paths.iter().filter_map(|path| changes.file(path)).collect();
         if files.is_empty() {
             return;
         }
-        let names = files
-            .iter()
-            .take(10)
-            .map(|file| file.repo_path.as_unix_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let more = if files.len() > 10 {
-            format!("\nand {} more", files.len() - 10)
-        } else {
-            String::new()
-        };
+        let names = names_of(files.iter().map(|file| file.repo_path.as_unix_str()));
         let has_new = files.iter().any(|file| file.kind == ChangeKind::Added);
         let detail = format!(
-            "The changes since the last commit are lost{}:\n{names}{more}",
+            "The changes since the last commit are lost{}:\n{names}",
             if has_new {
                 ", and new files go to the recycle bin"
             } else {
@@ -1449,12 +1418,21 @@ impl CommitPanel {
     // Shelf
 
     pub(crate) fn shelve(&mut self, _: &Shelve, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.changes.read(cx).chosen().is_empty() {
+            self.show_error("Tick the changes to shelve first.", cx);
             return;
         }
-        let chosen = self.changes.read(cx).chosen();
-        if chosen.is_empty() {
-            self.show_error("Tick the changes to shelve first.", cx);
+        self.ask_to_shelve(None, window, cx);
+    }
+
+    /// Shelves these files as a whole, or what is ticked.
+    fn ask_to_shelve(
+        &mut self,
+        paths: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
             return;
         }
         let name = self
@@ -1469,10 +1447,32 @@ impl CommitPanel {
             "Shelve Changes",
             "Shelve",
             &name,
-            move |this, name, cx| this.shelve_as(name, cx),
+            move |this, name, cx| match paths {
+                None => this.shelve_as(name, cx),
+                Some(paths) => {
+                    let task = this.changes.update(cx, |changes, cx| {
+                        let chosen = changes.whole_files(&paths);
+                        changes.shelve(chosen, name, cx)
+                    });
+                    this.run("Shelving…", task, cx);
+                }
+            },
             window,
             cx,
         );
+    }
+
+    /// Takes the name of the active changelist and asks nothing.
+    fn shelve_silently(&mut self, _: &ShelveSilently, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        if self.changes.read(cx).chosen().is_empty() {
+            self.show_error("Tick the changes to shelve first.", cx);
+            return;
+        }
+        let name = self.changes.read(cx).lists().active().name.clone();
+        self.shelve_as(name, cx);
     }
 
     pub(crate) fn shelve_as(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1483,19 +1483,21 @@ impl CommitPanel {
         self.run("Shelving…", task, cx);
     }
 
-    pub(crate) fn unshelve(&mut self, _: &Unshelve, _: &mut Window, cx: &mut Context<Self>) {
+    /// The shelved list of the selected row, and its files when only a part of them is chosen.
+    fn selected_shelved(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(ShelvedList, Option<Vec<ShelvedFile>>)> {
         if self.busy.is_some() {
-            return;
+            return None;
         }
         let (Some(Row::Shelved(file)) | Some(Row::ShelvedFile { list: file, .. })) =
             self.selected_row().cloned()
         else {
             self.show_error("Select shelved changes first.", cx);
-            return;
+            return None;
         };
-        let Some(list) = self.shelved_list(&file, cx).cloned() else {
-            return;
-        };
+        let list = self.shelved_list(&file, cx).cloned()?;
         let ticked: Vec<ShelvedFile> = list
             .files
             .iter()
@@ -1510,10 +1512,98 @@ impl CommitPanel {
             }
             _ => None,
         };
-        self.ticked_shelved.retain(|(list, _)| *list != file);
-        let task = self
-            .changes
-            .update(cx, |changes, cx| changes.unshelve(list, part, cx));
+        Some((list, part))
+    }
+
+    /// Asks for the changelist first.
+    pub(crate) fn unshelve(&mut self, _: &Unshelve, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((list, part)) = self.selected_shelved(cx) else {
+            return;
+        };
+        let mut lists: Vec<_> = self.changes.read(cx).lists().lists().iter().collect();
+        lists.sort_by_key(|list| !list.is_active);
+        let lists = lists
+            .into_iter()
+            .map(|list| (list.id.clone(), list.name.clone()))
+            .collect();
+        let this = cx.weak_entity();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                UnshelveModal::open(
+                    workspace,
+                    list,
+                    part,
+                    lists,
+                    move |request, _, cx| {
+                        this.update(cx, |this, cx| this.unshelve_as(request, cx))
+                            .log_err();
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .log_err();
+    }
+
+    /// The changes go to the changelist that they came from, or to the active one.
+    pub(crate) fn unshelve_silently(
+        &mut self,
+        _: &UnshelveSilently,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((list, files)) = self.selected_shelved(cx) else {
+            return;
+        };
+        let lists = self.changes.read(cx).lists();
+        let target = lists
+            .lists()
+            .iter()
+            .find(|other| other.name == list.description)
+            .unwrap_or_else(|| lists.active())
+            .id
+            .clone();
+        let request = UnshelveRequest {
+            list: list.file,
+            files,
+            target: UnshelveTarget::Existing(target),
+            is_removed: true,
+        };
+        self.unshelve_as(request, cx);
+    }
+
+    pub(crate) fn unshelve_as(&mut self, request: UnshelveRequest, cx: &mut Context<Self>) {
+        let Some(list) = self.shelved_list(&request.list, cx).cloned() else {
+            self.show_error("These changes are not on the shelf any more.", cx);
+            return;
+        };
+        self.ticked_shelved
+            .retain(|(list, _)| *list != request.list);
+        let changes = self.changes.clone();
+        let task = cx.spawn(async move |_, cx| {
+            let target = match request.target {
+                UnshelveTarget::Existing(id) => id,
+                UnshelveTarget::New(name) => {
+                    changes
+                        .update(cx, |changes, cx| changes.create_list(name.clone(), cx))
+                        .await?;
+                    changes
+                        .read_with(cx, |changes, _| {
+                            let lists = changes.lists().lists();
+                            lists
+                                .iter()
+                                .find(|list| list.name == name.trim())
+                                .map(|list| list.id.clone())
+                        })
+                        .context("The new changelist was not created")?
+                }
+            };
+            changes
+                .update(cx, |changes, cx| {
+                    changes.unshelve(list, request.files, Some(target), request.is_removed, cx)
+                })
+                .await
+        });
         self.run("Unshelving…", task, cx);
     }
 
@@ -1603,27 +1693,16 @@ impl CommitPanel {
                 .cloned(),
             _ => None,
         };
-        let is_unversioned = matches!(&row, Row::File { list: None, .. });
+        let files = self.selected_files(cx);
+        // The order and the texts are those of a JetBrains IDE.
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
             let menu = menu.context(focus_handle);
             match row {
-                Row::List(_) => add_move(
-                    menu.action("New Changelist…", Box::new(NewChangelist))
-                        .action("Rename…", Box::new(RenameSelected))
-                        .action("Set Active", Box::new(SetActiveChangelist))
-                        .action("Delete", Box::new(DeleteSelected)),
-                    lists,
-                    this,
-                )
-                .separator()
-                .action("Shelve Ticked Changes…", Box::new(Shelve))
-                .action("Rollback…", Box::new(Rollback)),
-                Row::File { .. } | Row::Hunk { .. } => {
-                    let is_hunk = matches!(row, Row::Hunk { .. });
-                    let menu = menu
-                        .action("Show Diff", Box::new(Confirm))
-                        .action("Open File", Box::new(OpenSelectedFile))
-                        .separator();
+                Row::List(_)
+                | Row::Folder { .. }
+                | Row::Group(UNVERSIONED)
+                | Row::File { .. }
+                | Row::Hunk { .. } => {
                     let menu = match conflict {
                         Some(path) => {
                             let this = this.clone();
@@ -1634,38 +1713,37 @@ impl CommitPanel {
                         }
                         None => menu,
                     };
-                    let menu = if is_unversioned {
-                        menu
-                    } else {
-                        add_move(menu, lists, this)
-                    };
-                    let menu = menu.action("Shelve Ticked Changes…", Box::new(Shelve));
-                    if is_hunk {
-                        menu
-                    } else {
-                        menu.action("Rollback…", Box::new(Rollback))
-                    }
+                    add_file_entries(menu, &row, &files, lists, this)
                 }
                 Row::Shelved(_) => {
                     let menu = menu
-                        .action("Unshelve", Box::new(Unshelve))
-                        .action("Show Diff", Box::new(Confirm))
-                        .action("Rename…", Box::new(RenameSelected));
+                        .action("Unshelve…", Box::new(Unshelve))
+                        .action("Unshelve Silently", Box::new(UnshelveSilently));
                     let menu = match deleted_shelf {
-                        Some(list) => menu.entry("Restore to the Shelf", None, move |_, cx| {
+                        Some(list) => menu.entry("Restore", None, move |_, cx| {
                             this.update(cx, |this, cx| this.restore_shelved(list.clone(), cx))
                                 .log_err();
                         }),
                         None => menu,
                     };
-                    menu.action("Delete", Box::new(DeleteSelected))
+                    menu.action("Show Diff", Box::new(Confirm))
+                        .action("Create Patch…", Box::new(CreatePatch))
+                        .action("Copy as Patch to Clipboard", Box::new(CopyAsPatch))
+                        .action("Import Patches…", Box::new(ImportPatches))
+                        .separator()
+                        .action("Rename…", Box::new(RenameSelected))
+                        .action("Delete…", Box::new(DeleteSelected))
                 }
                 Row::ShelvedFile { .. } => menu
-                    .action("Unshelve", Box::new(Unshelve))
-                    .action("Show Diff", Box::new(Confirm)),
-                Row::Group(_) | Row::Note(_) | Row::CommittedFile(..) => {
+                    .action("Unshelve…", Box::new(Unshelve))
+                    .action("Unshelve Silently", Box::new(UnshelveSilently))
+                    .action("Show Diff", Box::new(Confirm))
+                    .action("Create Patch…", Box::new(CreatePatch))
+                    .action("Copy as Patch to Clipboard", Box::new(CopyAsPatch)),
+                Row::Group(LAST_COMMIT) | Row::Note(_) | Row::CommittedFile(..) => {
                     menu.action("New Changelist…", Box::new(NewChangelist))
                 }
+                Row::Group(_) => menu.action("Import Patches…", Box::new(ImportPatches)),
             }
         });
         self.open_menu(menu, position, window, cx);
@@ -1742,44 +1820,95 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<ContextMenu>> {
-        let (signs_off, skips_hooks) = this
-            .read_with(cx, |this, _| (this.messages.signs_off(), this.skip_hooks))
+        let (signs_off, skips_hooks, checks, focus_handle) = this
+            .read_with(cx, |this, _| {
+                (
+                    this.messages.signs_off(),
+                    this.skip_hooks,
+                    this.messages.checks(),
+                    this.list_focus_handle.clone(),
+                )
+            })
             .log_err()?;
         Some(ContextMenu::build(window, cx, move |menu, _, _| {
             let sign_off = this.clone();
             let skip_hooks = this.clone();
-            menu.toggleable_entry(
-                "Sign Off",
-                signs_off,
-                IconPosition::Start,
-                None,
-                move |_, cx| {
-                    sign_off
-                        .update(cx, |this, cx| {
-                            this.messages.set_signs_off(!signs_off);
-                            this.save_messages_later(cx);
-                            cx.notify();
-                        })
+            let entries = [
+                (
+                    "Reformat Code",
+                    checks.reformats,
+                    CommitChecks {
+                        reformats: !checks.reformats,
+                        ..checks
+                    },
+                ),
+                (
+                    "Optimize Imports",
+                    checks.organizes_imports,
+                    CommitChecks {
+                        organizes_imports: !checks.organizes_imports,
+                        ..checks
+                    },
+                ),
+                (
+                    "Check TODO",
+                    checks.looks_for_todos,
+                    CommitChecks {
+                        looks_for_todos: !checks.looks_for_todos,
+                        ..checks
+                    },
+                ),
+            ];
+            let menu = menu
+                .context(focus_handle)
+                .header("Git")
+                .action("Author…", Box::new(SetAuthor));
+            let menu = menu
+                .toggleable_entry(
+                    "Sign Off",
+                    signs_off,
+                    IconPosition::Start,
+                    None,
+                    move |_, cx| {
+                        sign_off
+                            .update(cx, |this, cx| {
+                                this.messages.set_signs_off(!signs_off);
+                                this.save_messages_later(cx);
+                                cx.notify();
+                            })
+                            .log_err();
+                    },
+                )
+                .toggleable_entry(
+                    "Skip Hooks This Time",
+                    skips_hooks,
+                    IconPosition::Start,
+                    None,
+                    move |_, cx| {
+                        skip_hooks
+                            .update(cx, |this, cx| {
+                                this.skip_hooks = !skips_hooks;
+                                cx.notify();
+                            })
+                            .log_err();
+                    },
+                )
+                .separator()
+                .header("Commit Checks");
+            entries.into_iter().fold(menu, |menu, (label, is_on, new)| {
+                let this = this.clone();
+                menu.toggleable_entry(label, is_on, IconPosition::Start, None, move |_, cx| {
+                    this.update(cx, |this, cx| this.set_checks(new, cx))
                         .log_err();
-                },
-            )
-            .toggleable_entry(
-                "Skip Hooks This Time",
-                skips_hooks,
-                IconPosition::Start,
-                None,
-                move |_, cx| {
-                    skip_hooks
-                        .update(cx, |this, cx| {
-                            this.skip_hooks = !skips_hooks;
-                            cx.notify();
-                        })
-                        .log_err();
-                },
-            )
-            .separator()
-            .action("Shelve Ticked Changes…", Box::new(Shelve))
+                })
+            })
         }))
+    }
+
+    pub(crate) fn set_checks(&mut self, checks: CommitChecks, cx: &mut Context<Self>) {
+        self.messages.set_checks(checks);
+        self.save_messages_later(cx);
+        cx.notify();
     }
 
     // Drawing
@@ -1835,6 +1964,13 @@ impl CommitPanel {
             .on_action(cx.listener(Self::toggle_ticked))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::open_selected_file))
+            .on_action(cx.listener(Self::commit_selected))
+            .on_action(cx.listener(Self::add_selected))
+            .on_action(cx.listener(Self::ask_to_delete))
+            .on_action(cx.listener(Self::create_patch))
+            .on_action(cx.listener(Self::copy_as_patch))
+            .on_action(cx.listener(Self::show_history))
+            .on_action(cx.listener(Self::unshelve_silently))
             .on_action(cx.listener(Self::open_context_menu))
             .on_action(cx.listener(Self::rename_selected))
             .on_action(cx.listener(Self::delete_selected))
@@ -1879,12 +2015,7 @@ impl CommitPanel {
         let row = self.rows.get(index)?;
         let is_selected = self.selected == Some(index);
         let is_focused = is_selected && self.list_focus_handle.is_focused(window);
-        let level: f32 = match row {
-            Row::List(_) | Row::Group(_) => 0.,
-            Row::Shelved(_) => 0.,
-            Row::File { .. } | Row::CommittedFile(..) | Row::ShelvedFile { .. } => 1.,
-            Row::Hunk { .. } | Row::Note(_) => 2.,
-        };
+        let level = self.levels.get(index).copied().unwrap_or_default() as f32;
         let colors = cx.theme().colors();
         let (hover, selection) = (colors.element_hover, colors.element_selected);
         let metrics = Metrics::get(cx);
@@ -1939,6 +2070,8 @@ impl CommitPanel {
                     this.list_focus_handle.focus(window, cx);
                     if event.click_count() > 1 {
                         this.open_selected(&Confirm, window, cx);
+                    } else {
+                        this.follow_selection(window, cx);
                     }
                 }))
                 .on_mouse_down(
@@ -2012,16 +2145,34 @@ impl CommitPanel {
                 };
                 title(text.into(), count).into_any_element()
             }
+            Row::Folder { key, name } => h_flex()
+                .min_w_0()
+                .gap(icon_gap)
+                .child(
+                    Icon::new(match key.kind {
+                        GroupKind::Repository => IconName::GitBranch,
+                        GroupKind::Module => IconName::Box,
+                        GroupKind::Folder => IconName::Folder,
+                    })
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+                )
+                .child(title(
+                    name.clone(),
+                    self.files_of_groups.get(key).map_or(0, Vec::len),
+                ))
+                .into_any_element(),
             Row::File { path, .. } => {
                 let Some(file) = changes.file(path) else {
                     return div().into_any_element();
                 };
+                let grouping = self.messages.grouping();
                 let folder = file
                     .repo_path
                     .parent()
                     .map(|folder| folder.as_unix_str().to_string())
-                    .filter(|folder| !folder.is_empty());
-                let folder = if changes.has_several_repositories(cx) {
+                    .filter(|folder| !folder.is_empty() && !grouping.by_folder);
+                let folder = if changes.has_several_repositories(cx) && !grouping.by_repository {
                     let name = file.repository.read(cx).display_name();
                     Some(match folder {
                         Some(folder) => format!("{name}/{folder}"),
@@ -2185,6 +2336,7 @@ impl CommitPanel {
             (IconName::Check, Color::Success, status.success_background)
         };
         let has_details = notice.details.is_some();
+        let commit_anyway = notice.commit_anyway;
         Some(
             h_flex()
                 .id("commit-notice")
@@ -2204,6 +2356,16 @@ impl CommitPanel {
                         .overflow_y_scroll()
                         .child(Label::new(notice.text.clone()).size(LabelSize::Small)),
                 )
+                .when_some(commit_anyway, |this, is_pushed| {
+                    this.child(
+                        Button::new("commit-anyway", "Commit Anyway")
+                            .label_size(LabelSize::Small)
+                            .tab_index(0isize)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.commit_ticked(is_pushed, window, cx)
+                            })),
+                    )
+                })
                 .when(has_details, |this| {
                     this.child(
                         Button::new("commit-details", "Show Output")
@@ -2245,6 +2407,43 @@ impl CommitPanel {
                 .menu(move |window, cx| Self::message_history_menu(this.clone(), window, cx))
                 .anchor(Anchor::BottomRight)
         };
+        let amended = self.can_choose_amended().then(|| {
+            let this = this.clone();
+            PopoverMenu::new("amended-commit-menu")
+                .trigger_with_tooltip(
+                    Button::new("amended-commit", self.amended_label())
+                        .label_size(LabelSize::Small)
+                        .tab_index(0isize)
+                        .end_icon(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                    Tooltip::text("Choose the commit to amend"),
+                )
+                .menu(move |window, cx| Self::amended_commit_menu(this.clone(), window, cx))
+                .anchor(Anchor::BottomLeft)
+        });
+        let author = self.author.as_ref().map(|(name, _)| {
+            h_flex()
+                .gap_0p5()
+                .child(
+                    Label::new(format!("By {name}"))
+                        .size(LabelSize::Small)
+                        .color(Color::Accent)
+                        .truncate(),
+                )
+                .child(
+                    IconButton::new("remove-author", IconName::Close)
+                        .icon_size(IconSize::XSmall)
+                        .aria_label("Remove the author")
+                        .tab_index(0isize)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.author = None;
+                            cx.notify();
+                        })),
+                )
+        });
         let options = PopoverMenu::new("commit-options-menu")
             .trigger_with_tooltip(
                 ToolWindowHeader::button("commit-options", IconName::Settings)
@@ -2266,15 +2465,22 @@ impl CommitPanel {
                 h_flex()
                     .justify_between()
                     .child(
-                        Checkbox::new("commit-amend", self.amend.is_some().into())
-                            .label("Amend")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_amend(&ToggleAmend, window, cx)
-                            })),
+                        h_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                Checkbox::new("commit-amend", self.amend.is_some().into())
+                                    .label("Amend")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_amend(&ToggleAmend, window, cx)
+                                    })),
+                            )
+                            .children(amended),
                     )
                     .child(
                         h_flex()
                             .gap_1()
+                            .children(author)
                             .when(self.messages.signs_off(), |this| {
                                 this.child(
                                     Label::new("Signed off")
@@ -2363,7 +2569,7 @@ impl CommitPanel {
             .border_t_1()
             .border_color(cx.theme().colors().border)
             .child(
-                Button::new("unshelve", "Unshelve")
+                Button::new("unshelve", "Unshelve…")
                     .for_dialog()
                     .style(ButtonStyle::Filled)
                     .disabled(self.busy.is_some())
@@ -2394,6 +2600,146 @@ fn set_contained<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, item: T, is_cont
     }
 }
 
+/// The list whose ticks a row with several files is about.
+fn list_of_group(row: &Row) -> Option<&str> {
+    match row {
+        Row::List(id) => Some(id),
+        Row::Folder { key, .. } => key.list.as_deref(),
+        _ => None,
+    }
+}
+
+/// The names for a question, one in each line.
+fn names_of<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    let mut text = names
+        .iter()
+        .take(MAXIMUM_NAMES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if names.len() > MAXIMUM_NAMES {
+        text.push_str(&format!("\nand {} more", names.len() - MAXIMUM_NAMES));
+    }
+    text
+}
+
+fn add_file_entries(
+    menu: ContextMenu,
+    row: &Row,
+    files: &[ChangedFile],
+    lists: Vec<(String, String)>,
+    this: WeakEntity<CommitPanel>,
+) -> ContextMenu {
+    let is_list = matches!(row, Row::List(_));
+    let is_hunk = matches!(row, Row::Hunk { .. });
+    let is_empty = files.is_empty();
+    let is_unversioned = !is_empty && files.iter().all(ChangedFile::is_unversioned);
+    let is_deleted = files.iter().all(|file| file.status.is_deleted());
+    let single = match files {
+        [file] if !is_list => Some(file),
+        _ => None,
+    };
+
+    let menu = menu.action_disabled_when(
+        is_empty,
+        if files.len() == 1 {
+            "Commit File…"
+        } else {
+            "Commit Files…"
+        },
+        Box::new(CommitSelected),
+    );
+    let menu = if is_unversioned {
+        menu
+    } else {
+        menu.action_disabled_when(is_empty || is_hunk, "Rollback…", Box::new(Rollback))
+    };
+    let menu = if is_unversioned {
+        menu
+    } else {
+        add_move(menu, lists, this.clone())
+    };
+    let menu = match single {
+        Some(file) => add_copy_path(
+            menu.action("Show Diff", Box::new(Confirm))
+                .action_disabled_when(is_deleted, "Jump to Source", Box::new(OpenSelectedFile)),
+            file,
+        ),
+        None => menu,
+    }
+    .separator()
+    .action_disabled_when(is_empty || is_deleted, "Delete…", Box::new(DeleteFiles));
+    let menu = if is_unversioned {
+        let to_gitignore = this.clone();
+        let to_exclude = this.clone();
+        menu.action("Add to VCS", Box::new(AddToGit))
+            .submenu("Git Ignore", move |menu, _, _| {
+                let to_gitignore = to_gitignore.clone();
+                let to_exclude = to_exclude.clone();
+                menu.entry("Add to .gitignore…", None, move |window, cx| {
+                    to_gitignore
+                        .update(cx, |this, cx| {
+                            this.ask_to_ignore(IgnoreFile::Gitignore, window, cx)
+                        })
+                        .log_err();
+                })
+                .entry("Add to .git/info/exclude…", None, move |window, cx| {
+                    to_exclude
+                        .update(cx, |this, cx| {
+                            this.ask_to_ignore(IgnoreFile::Exclude, window, cx)
+                        })
+                        .log_err();
+                })
+            })
+    } else {
+        menu
+    };
+    let menu = menu
+        .separator()
+        .action("New Changelist…", Box::new(NewChangelist));
+    let menu = if is_list {
+        menu.action("Edit Changelist…", Box::new(RenameSelected))
+            .action("Delete Changelist", Box::new(DeleteSelected))
+            .action("Set Active Changelist", Box::new(SetActiveChangelist))
+    } else {
+        menu
+    };
+    let menu = menu
+        .action_disabled_when(
+            is_empty,
+            "Create Patch from Local Changes…",
+            Box::new(CreatePatch),
+        )
+        .action_disabled_when(
+            is_empty,
+            "Copy as Patch to Clipboard",
+            Box::new(CopyAsPatch),
+        );
+    let menu = if is_hunk {
+        menu.action("Shelve Ticked Changes…", Box::new(Shelve))
+    } else {
+        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+        menu.item(
+            ui::ContextMenuEntry::new("Shelve Changes…")
+                .disabled(is_empty)
+                .handler(move |window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.ask_to_shelve(Some(paths.clone()), window, cx)
+                    })
+                    .log_err();
+                }),
+        )
+    };
+    let menu = menu.separator().action("Refresh", Box::new(RefreshChanges));
+    match single {
+        Some(file) if !file.is_unversioned() => menu
+            .separator()
+            .action("Show History", Box::new(ShowHistory)),
+        _ => menu,
+    }
+}
+
 fn add_lists(
     menu: ContextMenu,
     lists: Vec<(String, String)>,
@@ -2417,7 +2763,7 @@ fn add_move(
     if lists.is_empty() {
         return menu;
     }
-    menu.submenu("Move to Changelist", move |menu, _, _| {
+    menu.submenu("Move to Another Changelist…", move |menu, _, _| {
         add_lists(menu, lists.clone(), panel.clone())
     })
 }
@@ -2596,6 +2942,15 @@ impl Render for CommitPanel {
             .on_action(cx.listener(Self::toggle_amend))
             .on_action(cx.listener(Self::new_changelist))
             .on_action(cx.listener(Self::shelve))
+            .on_action(cx.listener(Self::shelve_silently))
+            .on_action(cx.listener(Self::refresh_changes))
+            .on_action(cx.listener(Self::expand_all))
+            .on_action(cx.listener(Self::collapse_all))
+            .on_action(cx.listener(Self::show_view_options))
+            .on_action(cx.listener(Self::apply_patch))
+            .on_action(cx.listener(Self::apply_patch_from_clipboard))
+            .on_action(cx.listener(Self::import_patches))
+            .on_action(cx.listener(Self::ask_for_author))
             .on_action(cx.listener(Self::show_message_history))
             .on_action(cx.listener(Self::show_commit_options))
             .on_action(cx.listener(Self::show_commit_output))
@@ -2615,6 +2970,7 @@ impl Render for CommitPanel {
                 this.editor.focus_handle(cx).focus(window, cx);
             }))
             .child(self.render_tabs(cx))
+            .child(self.render_toolbar(cx))
             .children(self.render_operations(cx))
             .child(self.render_rows(cx))
             .children(self.render_notice(cx))
@@ -2635,4 +2991,4 @@ impl Render for CommitPanel {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

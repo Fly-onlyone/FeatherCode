@@ -28,6 +28,8 @@ mod emmet_ext;
 mod feather_bracket_scope;
 // Feather: opens a component of `.idea/feather.xml`.
 mod feather_component;
+pub mod feather_git_menu;
+mod feather_gutter_checks;
 mod feather_indent_backgrounds;
 mod feather_review;
 mod feather_run_marks;
@@ -118,6 +120,7 @@ pub use element::{
     file_status_label_color, render_breadcrumb_text,
 };
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
+pub use feather_gutter_checks::GutterChecks;
 pub use feather_review::{ReviewComment, ReviewLocation};
 pub use feather_run_marks::{RunMark, RunMarkState};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
@@ -822,6 +825,11 @@ pub trait Addon: 'static {
         Vec::new()
     }
 
+    /// Feather: checkboxes in the gutter.
+    fn gutter_checks(&self) -> Option<Rc<dyn GutterChecks>> {
+        None
+    }
+
     fn to_any(&self) -> &dyn std::any::Any;
 
     fn to_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -1292,6 +1300,8 @@ pub struct EditorSnapshot {
     show_breakpoints: Option<bool>,
     show_bookmarks: Option<bool>,
     git_blame_gutter_max_author_length: Option<usize>,
+    // Feather: see `feather_gutter_checks`.
+    gutter_checks_width: Pixels,
     pub display_snapshot: DisplaySnapshot,
     pub placeholder_display_snapshot: Option<DisplaySnapshot>,
     is_focused: bool,
@@ -3195,6 +3205,7 @@ impl Editor {
             show_bookmarks: self.show_bookmarks,
             show_breakpoints: self.show_breakpoints,
             git_blame_gutter_max_author_length,
+            gutter_checks_width: self.gutter_checks_width(cx),
             scroll_anchor: self.scroll_manager.shared_scroll_anchor(cx),
             display_snapshot,
             placeholder_display_snapshot: self
@@ -12611,6 +12622,8 @@ impl EditorSnapshot {
                         ch_advance * max_char_count
                             + renderer.blame_entry_non_text_width(window, cx)
                     });
+            // Feather: the checkboxes of a diff are in the same column.
+            let git_blame_entries_width = self.blame_column_width(git_blame_entries_width);
 
             let is_singleton = self.buffer_snapshot().is_singleton();
 

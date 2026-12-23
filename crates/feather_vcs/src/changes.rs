@@ -3,6 +3,8 @@
 
 use crate::{
     changelists::{ChangeKind, ChangeLists, ListedLines, lists_of_ranges},
+    modules::{self, Module},
+    patch::FilePatch,
     shelf::{
         ChosenLines, FileToShelve, Shelf, ShelvedFile, ShelvedList, VersionToShelve, join_renamed,
         read_if_exists, write_all,
@@ -16,7 +18,7 @@ use futures::lock::Mutex;
 use git::{
     repository::{
         AskPassDelegate, ChosenCommit, ChosenFile, CommitOptions, CommitOutcome, FileHunks,
-        RepoPath, UnfinishedOperation,
+        HunkPart, RepoPath, UnfinishedOperation, UnpushedCommit,
     },
     status::{DiffStat, FileStatus, StatusCode},
 };
@@ -57,12 +59,23 @@ impl ChangedFile {
     }
 }
 
-/// A hunk by its text, so that it is still the same one after an edit somewhere else in the file.
+/// A hunk by its text and by its place in the last commit, so that it is still the same one after
+/// an edit somewhere else in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct HunkKey {
     text: u64,
-    /// Which one, when a file has several hunks with the same text.
-    number: usize,
+    old_start: usize,
+}
+
+type TickedHunks = HashMap<HunkKey, HunkPart>;
+
+/// A line of a changed file, counted from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChangedLine {
+    /// In the last commit.
+    Old(usize),
+    /// In the file on disk.
+    New(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +94,7 @@ enum LoadedLines {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tick {
     Whole,
-    Hunks(HashSet<HunkKey>),
+    Hunks(TickedHunks),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +115,31 @@ pub struct ChosenChanges {
 struct ChosenChange {
     file: ChangedFile,
     /// `None` for the whole file.
-    hunks: Option<HashSet<HunkKey>>,
+    hunks: Option<TickedHunks>,
+}
+
+impl ChosenChanges {
+    pub fn files(&self) -> impl Iterator<Item = &ChangedFile> {
+        self.files.iter().map(|change| &change.file)
+    }
+
+    /// The files of which only some lines are chosen.
+    pub fn partial_files(&self) -> impl Iterator<Item = &ChangedFile> {
+        self.files
+            .iter()
+            .filter(|change| change.hunks.is_some())
+            .map(|change| &change.file)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct CommitRequest {
+    pub message: String,
+    pub options: CommitOptions,
+    /// The name and the address, when they are not the ones that Git knows.
+    pub author: Option<(String, String)>,
+    /// The commit that is amended, when it is not the last one.
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -124,6 +161,9 @@ pub struct Changes {
     /// Git has answered for these at least once. Before that, a missing change means nothing.
     scanned: HashSet<RepositoryId>,
     shelved: Vec<ShelvedList>,
+    modules: Vec<Module>,
+    /// The changelists that files go to as soon as Git shows a change of them.
+    expected: HashMap<String, String>,
     edit_lock: Arc<Mutex<()>>,
     pending_edits: usize,
     line_loads: HashMap<String, Task<()>>,
@@ -180,6 +220,8 @@ impl Changes {
             operations: HashMap::default(),
             scanned: HashSet::default(),
             shelved: Vec::new(),
+            modules: Vec::new(),
+            expected: HashMap::default(),
             edit_lock: Arc::default(),
             pending_edits: 0,
             line_loads: HashMap::default(),
@@ -213,14 +255,47 @@ impl Changes {
         for id in ids {
             self.load_repository(id, cx);
         }
-        self.reload_lists(cx).detach();
-        self.reload_shelf(cx).detach();
+        self.reload_files(cx);
     }
 
-    /// Reads what another program may have written: the changelists and the shelf.
+    /// Reads what another program may have written: the changelists, the shelf and the modules.
     pub fn reload_files(&mut self, cx: &mut Context<Self>) {
         self.reload_lists(cx).detach();
         self.reload_shelf(cx).detach();
+        self.reload_modules(cx);
+    }
+
+    /// Asks Git again, and reads the files of the project.
+    pub fn refresh_everything(&mut self, cx: &mut Context<Self>) {
+        for repository in self.repositories(cx) {
+            repository.update(cx, |repository, cx| repository.rescan(cx));
+        }
+        self.reload_files(cx);
+    }
+
+    fn reload_modules(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let fs = self.fs.clone();
+        let macros = self.macros();
+        cx.spawn(async move |this, cx| {
+            let modules = modules::read(fs.as_ref(), &root, &macros).await;
+            this.update(cx, |this, cx| {
+                // The files are only grouped by the modules, so an error is no reason to stop.
+                let modules = modules.log_err().unwrap_or_default();
+                if this.modules != modules {
+                    this.modules = modules;
+                    cx.notify();
+                }
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    pub fn modules(&self) -> &[Module] {
+        &self.modules
     }
 
     pub fn root(&self) -> Option<&Path> {
@@ -311,7 +386,39 @@ impl Changes {
         for path in loaded {
             self.load_lines(&path, cx);
         }
+        self.move_expected_files(cx);
         cx.notify();
+    }
+
+    /// Puts files into the list that was chosen for them before Git had seen their change.
+    fn move_expected_files(&mut self, cx: &mut Context<Self>) {
+        if self.expected.is_empty() {
+            return;
+        }
+        let mut lists: BTreeMap<String, Vec<(String, ChangeKind)>> = BTreeMap::default();
+        for file in self.files.values().filter(|file| !file.is_unversioned()) {
+            if let Some(list) = self.expected.remove(&file.path) {
+                lists
+                    .entry(list)
+                    .or_default()
+                    .push((file.path.clone(), file.kind));
+            }
+        }
+        if lists.is_empty() {
+            return;
+        }
+        self.edit_lists(
+            move |changelists| {
+                for (list, files) in &lists {
+                    for (path, kind) in files {
+                        changelists.move_file(path, *kind, list)?;
+                    }
+                }
+                Ok(())
+            },
+            cx,
+        )
+        .detach_and_log_err(cx);
     }
 
     fn load_repository(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
@@ -749,14 +856,12 @@ impl Changes {
     }
 
     fn adopt_lines(&mut self, path: String, lines: Option<Lines>, cx: &mut Context<Self>) {
-        if let Some(Tick::Hunks(ticked)) = self.ticks.get_mut(&path) {
-            // A hunk that was edited is another one, and nobody has ticked it.
-            let keys = lines
-                .as_ref()
-                .map_or(&[][..], |lines| lines.keys.as_slice());
-            ticked.retain(|key| keys.contains(key));
+        if let Some(Tick::Hunks(ticked)) = self.ticks.get(&path) {
+            let ticked = ticks_after_reload(ticked, self.loaded_lines(&path), lines.as_ref());
             if ticked.is_empty() {
                 self.ticks.remove(&path);
+            } else {
+                self.ticks.insert(path.clone(), Tick::Hunks(ticked));
             }
         }
         self.lines.insert(path, LoadedLines::Loaded(lines));
@@ -780,22 +885,12 @@ impl Changes {
         match self.ticks.get(path) {
             None => ToggleState::Unselected,
             Some(Tick::Whole) => ToggleState::Selected,
-            Some(Tick::Hunks(ticked)) => {
-                let Some(lines) = self.loaded_lines(path) else {
-                    return ToggleState::Indeterminate;
-                };
-                let hunks = self.hunks_in(path, list);
-                let count = hunks
-                    .iter()
-                    .filter(|index| {
-                        lines
-                            .keys
-                            .get(**index)
-                            .is_some_and(|key| ticked.contains(key))
-                    })
-                    .count();
-                state_of(count, hunks.len())
-            }
+            Some(Tick::Hunks(_)) if self.loaded_lines(path).is_none() => ToggleState::Indeterminate,
+            Some(Tick::Hunks(_)) => joined_state(
+                self.hunks_in(path, list)
+                    .into_iter()
+                    .map(|index| self.tick_of_hunk(path, index)),
+            ),
         }
     }
 
@@ -803,15 +898,139 @@ impl Changes {
         if self.is_forced(path) {
             return ToggleState::Selected;
         }
-        let is_ticked = match self.ticks.get(path) {
+        match self.ticks.get(path) {
+            None => ToggleState::Unselected,
+            Some(Tick::Whole) => ToggleState::Selected,
+            Some(Tick::Hunks(ticked)) => {
+                let part = self
+                    .loaded_lines(path)
+                    .and_then(|lines| lines.keys.get(index))
+                    .and_then(|key| ticked.get(key));
+                match part {
+                    None => ToggleState::Unselected,
+                    Some(HunkPart::Whole) => ToggleState::Selected,
+                    Some(HunkPart::Lines { .. }) => ToggleState::Indeterminate,
+                }
+            }
+        }
+    }
+
+    /// The hunk that a line belongs to, and the position of the line in its side of the hunk.
+    pub fn hunk_at(&self, path: &str, line: ChangedLine) -> Option<(usize, usize)> {
+        let hunks = &self.hunks(path)?.hunks;
+        let range = |index: usize| {
+            hunks.get(index).map(|hunk| match line {
+                ChangedLine::Old(_) => hunk.old.clone(),
+                ChangedLine::New(_) => hunk.new.clone(),
+            })
+        };
+        let (ChangedLine::Old(row) | ChangedLine::New(row)) = line;
+        // The hunks are in the order of the file.
+        let index = hunks.partition_point(|hunk| match line {
+            ChangedLine::Old(row) => hunk.old.end <= row,
+            ChangedLine::New(row) => hunk.new.end <= row,
+        });
+        let range = range(index)?;
+        range.contains(&row).then(|| (index, row - range.start))
+    }
+
+    pub fn is_line_ticked(&self, path: &str, line: ChangedLine) -> Option<bool> {
+        let (index, position) = self.hunk_at(path, line)?;
+        if self.is_forced(path) {
+            return Some(true);
+        }
+        Some(match self.ticks.get(path) {
             None => false,
             Some(Tick::Whole) => true,
-            Some(Tick::Hunks(ticked)) => self
-                .loaded_lines(path)
-                .and_then(|lines| lines.keys.get(index))
-                .is_some_and(|key| ticked.contains(key)),
+            Some(Tick::Hunks(ticked)) => {
+                let key = self.loaded_lines(path)?.keys.get(index)?;
+                match (ticked.get(key), line) {
+                    (None, _) => false,
+                    (Some(HunkPart::Whole), _) => true,
+                    (Some(HunkPart::Lines { old, .. }), ChangedLine::Old(_)) => {
+                        old.contains(&position)
+                    }
+                    (Some(HunkPart::Lines { new, .. }), ChangedLine::New(_)) => {
+                        new.contains(&position)
+                    }
+                }
+            }
+        })
+    }
+
+    pub fn set_line_ticked(
+        &mut self,
+        path: &str,
+        line: ChangedLine,
+        is_ticked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((index, position)) = self.hunk_at(path, line) else {
+            return;
         };
-        is_ticked.into()
+        let Some((key, old_count, new_count)) = self.loaded_lines(path).and_then(|lines| {
+            let hunk = lines.hunks.hunks.get(index)?;
+            Some((*lines.keys.get(index)?, hunk.old.len(), hunk.new.len()))
+        }) else {
+            return;
+        };
+        let mut ticked = self.ticked_hunks(path);
+        let (mut old, mut new) = match ticked.remove(&key) {
+            None => (BTreeSet::new(), BTreeSet::new()),
+            Some(HunkPart::Whole) => ((0..old_count).collect(), (0..new_count).collect()),
+            Some(HunkPart::Lines { old, new }) => (old, new),
+        };
+        let side = match line {
+            ChangedLine::Old(_) => &mut old,
+            ChangedLine::New(_) => &mut new,
+        };
+        if is_ticked {
+            side.insert(position);
+        } else {
+            side.remove(&position);
+        }
+        if old.len() == old_count && new.len() == new_count {
+            ticked.insert(key, HunkPart::Whole);
+        } else if !old.is_empty() || !new.is_empty() {
+            ticked.insert(key, HunkPart::Lines { old, new });
+        }
+        self.store_ticked_hunks(path, ticked, cx);
+    }
+
+    /// The ticks of a file hunk by hunk, also when the whole file is ticked.
+    fn ticked_hunks(&self, path: &str) -> TickedHunks {
+        match self.ticks.get(path) {
+            None => HashMap::default(),
+            Some(Tick::Whole) => self
+                .loaded_lines(path)
+                .map(|lines| {
+                    lines
+                        .keys
+                        .iter()
+                        .map(|key| (*key, HunkPart::Whole))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Some(Tick::Hunks(ticked)) => ticked.clone(),
+        }
+    }
+
+    fn store_ticked_hunks(&mut self, path: &str, ticked: TickedHunks, cx: &mut Context<Self>) {
+        let is_whole = self.loaded_lines(path).is_some_and(|lines| {
+            lines
+                .keys
+                .iter()
+                .all(|key| ticked.get(key) == Some(&HunkPart::Whole))
+        });
+        if ticked.is_empty() {
+            self.ticks.remove(path);
+        } else if is_whole && !self.lists.is_split(path) {
+            // The whole file, also with the edits that are still to come.
+            self.ticks.insert(path.to_string(), Tick::Whole);
+        } else {
+            self.ticks.insert(path.to_string(), Tick::Hunks(ticked));
+        }
+        cx.notify();
     }
 
     pub fn set_ticked(
@@ -842,31 +1061,24 @@ impl Changes {
         is_ticked: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(lines) = self.loaded_lines(path) else {
+        let Some(key) = self
+            .loaded_lines(path)
+            .and_then(|lines| lines.keys.get(index))
+            .copied()
+        else {
             return;
         };
-        let keys: HashSet<HunkKey> = lines.keys.iter().copied().collect();
-        let Some(key) = lines.keys.get(index).copied() else {
-            return;
-        };
-        let mut ticked = match self.ticks.get(path) {
-            None => HashSet::default(),
-            Some(Tick::Whole) => keys.clone(),
-            Some(Tick::Hunks(ticked)) => ticked.clone(),
-        };
+        let mut ticked = self.ticked_hunks(path);
         if is_ticked {
-            ticked.insert(key);
+            ticked.insert(key, HunkPart::Whole);
         } else {
             ticked.remove(&key);
         }
-        if ticked.is_empty() {
-            self.ticks.remove(path);
-        } else if ticked == keys && !self.lists.is_split(path) {
-            // The whole file, also with the edits that are still to come.
-            self.ticks.insert(path.to_string(), Tick::Whole);
-        } else {
-            self.ticks.insert(path.to_string(), Tick::Hunks(ticked));
-        }
+        self.store_ticked_hunks(path, ticked, cx);
+    }
+
+    pub fn clear_ticks(&mut self, cx: &mut Context<Self>) {
+        self.ticks.clear();
         cx.notify();
     }
 
@@ -887,13 +1099,27 @@ impl Changes {
 
     /// What the ticks choose, for each repository.
     pub fn chosen(&self) -> Vec<ChosenChanges> {
+        self.chosen_by(|file| match self.ticks.get(&file.path) {
+            _ if self.is_forced(&file.path) => Some(None),
+            None => None,
+            Some(Tick::Whole) => Some(None),
+            Some(Tick::Hunks(ticked)) => Some(Some(ticked.clone())),
+        })
+    }
+
+    /// These files as a whole, whatever is ticked.
+    pub fn whole_files(&self, paths: &[String]) -> Vec<ChosenChanges> {
+        self.chosen_by(|file| paths.contains(&file.path).then_some(None))
+    }
+
+    fn chosen_by(
+        &self,
+        choose: impl Fn(&ChangedFile) -> Option<Option<TickedHunks>>,
+    ) -> Vec<ChosenChanges> {
         let mut repositories: BTreeMap<RepositoryId, ChosenChanges> = BTreeMap::default();
         for file in self.files.values() {
-            let hunks = match self.ticks.get(&file.path) {
-                _ if self.is_forced(&file.path) => None,
-                None => continue,
-                Some(Tick::Whole) => None,
-                Some(Tick::Hunks(ticked)) => Some(ticked.clone()),
+            let Some(hunks) = choose(file) else {
+                continue;
             };
             repositories
                 .entry(file.repository_id)
@@ -928,15 +1154,19 @@ impl Changes {
     pub fn commit(
         &mut self,
         chosen: Vec<(ChosenChanges, AskPassDelegate)>,
-        message: String,
-        options: CommitOptions,
+        request: CommitRequest,
         cx: &mut Context<Self>,
     ) -> Task<Result<CommitReport>> {
-        if message.trim().is_empty() {
+        if request.message.trim().is_empty() {
             return Task::ready(Err(anyhow!("Write a commit message first.")));
         }
         if chosen.is_empty() {
             return Task::ready(Err(anyhow!("Choose the changes to commit first.")));
+        }
+        if request.target.is_some() && chosen.len() > 1 {
+            return Task::ready(Err(anyhow!(
+                "Tick only changes of the repository whose commit is amended."
+            )));
         }
         cx.spawn(async move |this, cx| {
             let mut report = CommitReport::default();
@@ -944,7 +1174,7 @@ impl Changes {
                 let name = chosen
                     .repository
                     .read_with(cx, |repository, _| repository.display_name().to_string());
-                let result = commit_one(&chosen, message.clone(), options, askpass, cx).await;
+                let result = commit_one(&chosen, request.clone(), askpass, cx).await;
                 match result {
                     Ok(outcome) => {
                         this.update(cx, |this, cx| this.forget_ticks(&chosen, cx))?;
@@ -969,6 +1199,55 @@ impl Changes {
             }
             Ok(report)
         })
+    }
+
+    /// The lines of each chosen file that a commit adds or changes. `None` stands for all lines of a
+    /// new file. Files that are deleted or are not text are left out.
+    pub fn added_lines(
+        &self,
+        chosen: ChosenChanges,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<(ChangedFile, Option<BTreeSet<usize>>)>>> {
+        let repository = chosen.repository.clone();
+        let lines = repository.update(cx, |repository, _| {
+            repository.feather_job(
+                "read lines for the commit checks",
+                None,
+                move |git, environment| async move {
+                    let mut files = Vec::new();
+                    for change in chosen.files {
+                        let kind = change.file.kind;
+                        if kind == ChangeKind::Added {
+                            files.push((change.file, None));
+                            continue;
+                        }
+                        if kind == ChangeKind::Deleted {
+                            continue;
+                        }
+                        let path = change.file.repo_path.clone();
+                        let Some(hunks) = git.hunks(&path, &environment).await? else {
+                            continue;
+                        };
+                        let mut lines = BTreeSet::new();
+                        for (key, hunk) in keys_of(&hunks).iter().zip(&hunks.hunks) {
+                            let part = match &change.hunks {
+                                None => Some(&HunkPart::Whole),
+                                Some(ticked) => ticked.get(key),
+                            };
+                            match part {
+                                None => {}
+                                Some(HunkPart::Whole) => lines.extend(hunk.new.clone()),
+                                Some(HunkPart::Lines { new, .. }) => lines
+                                    .extend(new.iter().map(|position| hunk.new.start + position)),
+                            }
+                        }
+                        files.push((change.file, Some(lines)));
+                    }
+                    Ok(files)
+                },
+            )
+        });
+        cx.spawn(async move |_, _| lines.await?)
     }
 
     fn forget_ticks(&mut self, chosen: &ChosenChanges, cx: &mut Context<Self>) {
@@ -1042,9 +1321,11 @@ impl Changes {
         })
     }
 
-    /// The files of the last commit of the active repository, for an amended commit.
-    pub fn files_of_last_commit(
+    /// The files of a commit of the active repository, for an amended commit. `None` stands for the
+    /// last one.
+    pub fn files_of_commit(
         &self,
+        commit: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<(char, RepoPath)>>> {
         let Some(repository) = self.project.read(cx).active_repository(cx) else {
@@ -1052,10 +1333,26 @@ impl Changes {
         };
         let files = repository.update(cx, |repository, _| {
             repository.feather_job("read last commit", None, |git, environment| async move {
-                git.files_of_last_commit(&environment).await
+                let commit = commit.as_deref().unwrap_or("HEAD");
+                git.files_of_commit(commit, &environment).await
             })
         });
         cx.spawn(async move |_, _| files.await?)
+    }
+
+    /// The commits of the active repository that can be amended, the newest first.
+    pub fn unpushed_commits(&self, cx: &mut Context<Self>) -> Task<Result<Vec<UnpushedCommit>>> {
+        let Some(repository) = self.project.read(cx).active_repository(cx) else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let commits = repository.update(cx, |repository, _| {
+            repository.feather_job(
+                "list commits that are not pushed",
+                None,
+                |git, environment| async move { git.unpushed_commits(&environment).await },
+            )
+        });
+        cx.spawn(async move |_, _| commits.await?)
     }
 
     // Shelf
@@ -1186,33 +1483,194 @@ impl Changes {
         )
     }
 
-    /// `files` is `None` for the whole list.
+    /// `files` is `None` for the whole list, which leaves the shelf when `is_removed`. The files go
+    /// to the changelist `target`, or to the active one.
     pub fn unshelve(
         &mut self,
         list: ShelvedList,
         files: Option<Vec<ShelvedFile>>,
+        target: Option<String>,
+        is_removed: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         if let Some(problem) = &list.problem {
             return Task::ready(Err(anyhow!("This list cannot be read: {problem}")));
         }
+        let is_removed = is_removed && files.is_none();
+        let files = files.unwrap_or_else(|| list.files.clone());
+        self.put_back(files, target, is_removed.then_some(list), cx)
+    }
+
+    /// Applies patches whose paths start at the project folder: all of them, or none.
+    pub fn apply(
+        &mut self,
+        patches: Vec<FilePatch>,
+        target: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let files = patches.into_iter().map(ShelvedFile::Text).collect();
+        self.put_back(files, target, None, cx)
+    }
+
+    fn put_back(
+        &mut self,
+        files: Vec<ShelvedFile>,
+        target: Option<String>,
+        applied_list: Option<ShelvedList>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
         let saves = self.save_open_files(cx);
         let changed: HashSet<String> = self.files.keys().cloned().collect();
+        let this = cx.weak_entity();
+        let worktree_store = self.project.read(cx).worktree_store();
         self.with_shelf(
-            move |shelf, fs, _| async move {
+            move |shelf, fs, mut cx| async move {
                 saves.await?;
-                let is_whole = files.is_none();
-                let files = files.unwrap_or_else(|| list.files.clone());
-                shelf
+                let paths = shelf.paths_of(&files)?;
+                let kept = cx.update(|cx| {
+                    project::feather_local_history::before_files_change(
+                        "Before Applying a Patch",
+                        paths,
+                        &worktree_store,
+                        cx,
+                    )
+                });
+                kept.await;
+                let written = shelf
                     .unshelve(fs.as_ref(), &files, |path| changed.contains(&key_of(path)))
                     .await?;
-                if is_whole {
+                if let Some(list) = applied_list {
                     shelf.set_unshelved(fs.as_ref(), &list).await?;
+                }
+                if let Some(target) = target {
+                    this.update(&mut cx, |this, _| {
+                        this.expected.clear();
+                        // A file with changes of its own stays in its list.
+                        this.expected.extend(
+                            written
+                                .iter()
+                                .map(|path| key_of(path))
+                                .filter(|path| !changed.contains(path))
+                                .map(|path| (path, target.clone())),
+                        );
+                    })?;
                 }
                 Ok(())
             },
             cx,
         )
+    }
+
+    /// The changes as patches whose paths start at the project folder.
+    pub fn patches_of(
+        &mut self,
+        chosen: Vec<ChosenChanges>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<FilePatch>>> {
+        if chosen.is_empty() {
+            return Task::ready(Err(anyhow!("Choose the changes for the patch first.")));
+        }
+        let shelf = self.load_shelf(cx);
+        let fs = self.fs.clone();
+        cx.spawn(async move |_, cx| {
+            let (shelf, _) = shelf
+                .await?
+                .context("A patch needs a project folder on this computer.")?;
+            let mut files = Vec::new();
+            for changes in &chosen {
+                let read = read_chosen(changes, &fs, cx).await?;
+                files.extend(join_renamed(
+                    read.into_iter().map(|(_, file)| file).collect(),
+                ));
+            }
+            shelf.patches_of(&files)
+        })
+    }
+
+    /// The difference between two versions of a file of the project, `None` for no file.
+    pub fn patch_between(
+        &self,
+        path: PathBuf,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<FilePatch>> {
+        let shelf = self.load_shelf(cx);
+        cx.spawn(async move |_, _| {
+            let (shelf, _) = shelf
+                .await?
+                .context("A patch needs a project folder on this computer.")?;
+            shelf.patch_between(&path, before, after)
+        })
+    }
+
+    /// Where a patch from anywhere starts: finds the folder that its paths fit to.
+    pub fn locate_patches(
+        &self,
+        patches: Vec<FilePatch>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<FilePatch>>> {
+        let shelf = self.load_shelf(cx);
+        let fs = self.fs.clone();
+        cx.spawn(async move |_, _| {
+            let (shelf, _) = shelf
+                .await?
+                .context("A patch needs a project folder on this computer.")?;
+            shelf.locate(fs.as_ref(), patches).await
+        })
+    }
+
+    /// Puts patches on the shelf without applying them.
+    pub fn import_patches(
+        &mut self,
+        lists: Vec<(String, Vec<FilePatch>)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.with_shelf(
+            move |shelf, fs, _| async move {
+                for (name, patches) in &lists {
+                    shelf.import(fs.as_ref(), name, patches).await?;
+                }
+                Ok(())
+            },
+            cx,
+        )
+    }
+
+    /// Writes a file of the project after its old content went into Local History.
+    pub fn write_file(
+        &mut self,
+        path: PathBuf,
+        content: Option<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let saves = self.save_open_files(cx);
+        let worktree_store = self.project.read(cx).worktree_store();
+        let fs = self.fs.clone();
+        cx.spawn(async move |this, cx| {
+            saves.await?;
+            let kept = cx.update(|cx| {
+                project::feather_local_history::before_files_change(
+                    "Before Getting a File from Git",
+                    vec![path.clone()],
+                    &worktree_store,
+                    cx,
+                )
+            });
+            kept.await;
+            let original = read_if_exists(fs.as_ref(), &path).await?;
+            write_all(
+                fs.as_ref(),
+                &[(path.clone(), content)],
+                &[(path, original)].into(),
+            )
+            .await?;
+            this.update(cx, |this, cx| {
+                for repository in this.repositories(cx) {
+                    repository.update(cx, |repository, cx| repository.rescan(cx));
+                }
+            })
+        })
     }
 
     /// Any open file can be one that the shelf changes.
@@ -1281,8 +1739,7 @@ impl Changes {
 
 async fn commit_one(
     chosen: &ChosenChanges,
-    message: String,
-    options: CommitOptions,
+    request: CommitRequest,
     askpass: AskPassDelegate,
     cx: &mut AsyncApp,
 ) -> Result<CommitOutcome> {
@@ -1301,22 +1758,21 @@ async fn commit_one(
                         Some(ticked) => {
                             let (hunks, chosen) =
                                 find_ticked(&path, git.hunks(&path, &environment).await?, &ticked)?;
-                            Some(hunks.compose(|index| chosen.contains(&index)))
+                            Some(hunks.compose_parts(&chosen))
                         }
                     };
                     files.push(ChosenFile { path, content });
                 }
-                git.commit(
-                    ChosenCommit {
-                        message,
-                        author: None,
-                        options,
-                        files,
-                    },
-                    askpass,
-                    &environment,
-                )
-                .await
+                let commit = ChosenCommit {
+                    message: request.message,
+                    author: request.author,
+                    options: request.options,
+                    files,
+                };
+                match request.target {
+                    Some(target) => git.amend_commit(&target, commit, &environment).await,
+                    None => git.commit(commit, askpass, &environment).await,
+                }
             },
         )
     });
@@ -1340,8 +1796,8 @@ async fn save_chosen(chosen: &ChosenChanges, cx: &mut AsyncApp) -> Result<()> {
 fn find_ticked(
     path: &RepoPath,
     hunks: Option<FileHunks>,
-    ticked: &HashSet<HunkKey>,
-) -> Result<(FileHunks, BTreeSet<usize>)> {
+    ticked: &TickedHunks,
+) -> Result<(FileHunks, BTreeMap<usize, HunkPart>)> {
     let changed = || {
         format!(
             "{} has changed since its lines were ticked. Check the ticks and try again.",
@@ -1349,11 +1805,10 @@ fn find_ticked(
         )
     };
     let hunks = hunks.with_context(changed)?;
-    let chosen: BTreeSet<usize> = keys_of(&hunks)
+    let chosen: BTreeMap<usize, HunkPart> = keys_of(&hunks)
         .iter()
         .enumerate()
-        .filter(|(_, key)| ticked.contains(key))
-        .map(|(index, _)| index)
+        .filter_map(|(index, key)| Some((index, ticked.get(key)?.clone())))
         .collect();
     ensure!(chosen.len() == ticked.len(), changed());
     Ok((hunks, chosen))
@@ -1573,7 +2028,6 @@ pub fn joined_state(states: impl IntoIterator<Item = ToggleState>) -> ToggleStat
 }
 
 fn keys_of(hunks: &FileHunks) -> Vec<HunkKey> {
-    let mut counts: HashMap<u64, usize> = HashMap::default();
     hunks
         .hunks
         .iter()
@@ -1581,11 +2035,37 @@ fn keys_of(hunks: &FileHunks) -> Vec<HunkKey> {
             let mut hasher = DefaultHasher::new();
             hunks.old_text(hunk).hash(&mut hasher);
             hunk.new_text.hash(&mut hasher);
-            let text = hasher.finish();
-            let count = counts.entry(text).or_default();
-            let number = *count;
-            *count += 1;
-            HunkKey { text, number }
+            HunkKey {
+                text: hasher.finish(),
+                old_start: hunk.old.start,
+            }
+        })
+        .collect()
+}
+
+/// A hunk that was edited is another one, and nobody has ticked it. The others keep their ticks.
+fn ticks_after_reload(
+    ticked: &TickedHunks,
+    previous: Option<&Lines>,
+    lines: Option<&Lines>,
+) -> TickedHunks {
+    let Some(lines) = lines else {
+        return HashMap::default();
+    };
+    let is_same_commit = previous.is_none_or(|previous| previous.hunks.old == lines.hunks.old);
+    ticked
+        .iter()
+        .filter_map(|(key, part)| {
+            let key = if is_same_commit {
+                lines.keys.iter().find(|other| *other == key)?
+            } else {
+                // Another commit moves the hunks. The text tells which one it is only when it is
+                // there once.
+                let mut same_text = lines.keys.iter().filter(|other| other.text == key.text);
+                let found = same_text.next()?;
+                same_text.next().is_none().then_some(found)?
+            };
+            Some((*key, part.clone()))
         })
         .collect()
 }

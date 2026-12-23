@@ -12,7 +12,7 @@ const POLL_COUNT: usize = 1500;
 
 #[allow(clippy::disallowed_methods)]
 #[track_caller]
-fn run_git(directory: &Path, arguments: &[&str]) -> String {
+pub(crate) fn run_git(directory: &Path, arguments: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(arguments)
         .current_dir(directory)
@@ -28,7 +28,7 @@ fn run_git(directory: &Path, arguments: &[&str]) -> String {
         .to_string()
 }
 
-fn repository_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+pub(crate) fn repository_with(files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     run_git(root, &["init", "--quiet", "-b", "main"]);
@@ -51,24 +51,24 @@ fn repository_with(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 #[track_caller]
-fn write(root: &Path, path: &str, content: &str) {
+pub(crate) fn write(root: &Path, path: &str, content: &str) {
     let path = root.join(path);
     std_fs::create_dir_all(path.parent().unwrap()).unwrap();
     std_fs::write(path, content).unwrap();
 }
 
 #[track_caller]
-fn read(root: &Path, path: &str) -> String {
+pub(crate) fn read(root: &Path, path: &str) -> String {
     std_fs::read_to_string(root.join(path)).unwrap()
 }
 
-fn numbered_lines(count: usize) -> String {
+pub(crate) fn numbered_lines(count: usize) -> String {
     (1..=count)
         .map(|number| format!("line {number}\n"))
         .collect()
 }
 
-fn init_test(cx: &mut TestAppContext) {
+pub(crate) fn init_test(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         AppState::test(cx);
@@ -87,7 +87,7 @@ fn init_test(cx: &mut TestAppContext) {
     });
 }
 
-async fn open_panel<'a>(
+pub(crate) async fn open_panel<'a>(
     root: &Path,
     cx: &'a mut TestAppContext,
 ) -> (
@@ -111,7 +111,7 @@ async fn open_panel<'a>(
 
 /// Git, the disk and the file watcher answer in real time.
 #[track_caller]
-fn wait_for(
+pub(crate) fn wait_for(
     panel: &Entity<CommitPanel>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -130,7 +130,7 @@ fn wait_for(
     panic!("waited too long for {what}: {state}");
 }
 
-fn file_names(panel: &CommitPanel) -> Vec<String> {
+pub(crate) fn file_names(panel: &CommitPanel) -> Vec<String> {
     panel
         .rows
         .iter()
@@ -425,7 +425,7 @@ async fn shelved_changes_leave_and_come_back(cx: &mut TestAppContext) {
         panel.set_tab(PanelTab::Shelf, cx);
         assert!(matches!(panel.rows.as_slice(), [Row::Shelved(_)]));
         panel.selected = Some(0);
-        panel.unshelve(&Unshelve, window, cx);
+        panel.unshelve_silently(&UnshelveSilently, window, cx);
     });
     wait_for(&panel, cx, "the changes from the shelf", |panel, cx| {
         panel.busy.is_none()
@@ -582,5 +582,343 @@ async fn the_list_is_driven_by_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     cx.update(|window, cx| {
         assert!(panel.read(cx).editor.focus_handle(cx).is_focused(window));
+    });
+}
+
+fn panel_rows(panel: &CommitPanel) -> Vec<(usize, String)> {
+    panel
+        .rows
+        .iter()
+        .zip(&panel.levels)
+        .map(|(row, level)| {
+            let name = match row {
+                Row::List(_) => "list".to_string(),
+                Row::Group(name) => name.to_string(),
+                Row::Folder { name, .. } => format!("{name}/"),
+                Row::File { path, .. } => path.rsplit('/').next().unwrap().to_string(),
+                other => format!("{other:?}"),
+            };
+            (*level, name)
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn files_are_grouped_by_folder(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[
+        ("a/b/one.txt", "one\n"),
+        ("a/b/two.txt", "one\n"),
+        ("root.txt", "one\n"),
+    ]);
+    let root = directory.path();
+    for path in ["a/b/one.txt", "a/b/two.txt", "root.txt", "new/file.txt"] {
+        write(root, path, "changed\n");
+    }
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel).len() == 4
+    });
+    let expected = [
+        (0, "list"),
+        (1, "a/b/"),
+        (2, "one.txt"),
+        (2, "two.txt"),
+        (1, "root.txt"),
+        (0, UNVERSIONED),
+        (1, "new/"),
+        (2, "file.txt"),
+    ]
+    .map(|(level, name)| (level, name.to_string()));
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel_rows(panel), expected);
+        // The tick of a folder is the tick of its files.
+        panel.toggle_row(1, cx);
+        assert_eq!(
+            panel.tick_of(&panel.rows[2].clone(), cx),
+            Some(ToggleState::Selected)
+        );
+        assert_eq!(
+            panel.tick_of(&panel.rows[0].clone(), cx),
+            Some(ToggleState::Indeterminate)
+        );
+        panel.set_open(1, false, cx);
+        assert_eq!(file_names(panel), ["root.txt", "file.txt"]);
+        assert_eq!(panel.files_in_order(cx).len(), 4);
+
+        let grouping = crate::messages::Grouping {
+            by_folder: false,
+            ..Default::default()
+        };
+        panel.set_grouping(grouping, cx);
+        assert_eq!(
+            file_names(panel),
+            ["one.txt", "two.txt", "root.txt", "file.txt"]
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_new_todo_stops_the_commit_and_keeps_the_message(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("a.txt", "TODO: old\n")]);
+    let root = directory.path();
+    write(root, "a.txt", "TODO: old\nTODO: new\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    panel.update(cx, |panel, cx| {
+        panel.set_checks(
+            CommitChecks {
+                looks_for_todos: true,
+                ..CommitChecks::default()
+            },
+            cx,
+        );
+    });
+    tick_file(&panel, "a.txt", cx);
+    let notice = commit(&panel, "With a comment", cx);
+    assert_eq!(notice.commit_anyway, Some(false));
+    let details = notice.details.unwrap();
+    assert!(details.contains("a.txt, line 2: TODO: new"), "{details}");
+    assert!(!details.contains("old"), "{details}");
+    assert_eq!(run_git(root, &["log", "--format=%s"]), "base");
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.message(cx), "With a comment");
+        assert!(panel.changes.read(cx).has_ticks());
+    });
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.commit_ticked(false, window, cx)
+    });
+    wait_for(&panel, cx, "the commit", |panel, _| {
+        panel.busy.is_none() && panel.notice.is_some()
+    });
+    assert_eq!(
+        run_git(root, &["log", "--format=%s"]),
+        "With a comment\nbase"
+    );
+}
+
+#[gpui::test]
+async fn an_earlier_commit_is_amended_with_another_author(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("a.txt", "one\n")]);
+    let root = directory.path();
+    write(root, "b.txt", "one\n");
+    run_git(root, &["add", "b.txt"]);
+    run_git(root, &["commit", "--quiet", "-m", "second"]);
+    write(root, "a.txt", "two\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, cx| {
+        file_names(panel) == ["a.txt"]
+            && panel
+                .project
+                .read(cx)
+                .active_repository(cx)
+                .is_some_and(|repository| repository.read(cx).head_commit.is_some())
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_message("draft", window, cx);
+        panel.toggle_amend(&ToggleAmend, window, cx);
+    });
+    wait_for(&panel, cx, "the commits", |panel, _| {
+        panel.can_choose_amended()
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        assert_eq!(panel.message(cx), "second");
+        panel.amend_commit_at(1, window, cx);
+        assert_eq!(panel.message(cx), "base");
+        panel.author = Some(amend::parse_author("Some Body <some@example.com>").unwrap());
+    });
+    tick_file(&panel, "a.txt", cx);
+    let notice = commit(&panel, "better base", cx);
+    assert!(!notice.is_error, "{notice:?}");
+    assert_eq!(
+        run_git(root, &["log", "--format=%an: %s"]),
+        "Test: second\nSome Body: better base"
+    );
+    assert_eq!(run_git(root, &["show", "HEAD~1:a.txt"]), "two");
+    assert_eq!(run_git(root, &["status", "--porcelain"]), "");
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.message(cx), "draft");
+        assert_eq!(panel.author, None);
+    });
+
+    for text in ["", "Name", "<a@b>", "Name <>", "Name <a> <b>"] {
+        assert!(amend::parse_author(text).is_err(), "{text}");
+    }
+}
+
+#[gpui::test]
+async fn a_cancelled_question_changes_nothing(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("a.txt", "one\n")]);
+    let root = directory.path();
+    write(root, "a.txt", "two\n");
+    write(root, "new.txt", "new\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt", "new.txt"]
+    });
+    let select = |name: &str, cx: &mut VisualTestContext| {
+        panel.update(cx, |panel, _| {
+            panel.selected = Some(index_of_file(panel, name));
+        });
+    };
+
+    select("a.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.rollback(&Rollback, window, cx)
+    });
+    assert!(cx.pending_prompt().unwrap().1.contains("a.txt"));
+    cx.simulate_prompt_answer("Cancel");
+    select("new.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.delete_selected(&DeleteSelected, window, cx)
+    });
+    assert!(cx.pending_prompt().unwrap().1.contains("new.txt"));
+    cx.simulate_prompt_answer("Cancel");
+    panel.update_in(cx, |panel, window, cx| {
+        panel.ask_to_ignore(IgnoreFile::Gitignore, window, cx)
+    });
+    assert!(cx.pending_prompt().unwrap().1.contains("new.txt"));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(read(root, "a.txt"), "two\n");
+    assert_eq!(read(root, "new.txt"), "new\n");
+    assert!(!root.join(".gitignore").exists());
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.ask_to_ignore(IgnoreFile::Exclude, window, cx)
+    });
+    cx.simulate_prompt_answer("Add");
+    wait_for(&panel, cx, "the ignored file", |panel, _| {
+        panel.busy.is_none() && file_names(panel) == ["a.txt"]
+    });
+    assert_eq!(read(root, "new.txt"), "new\n");
+}
+
+#[gpui::test]
+async fn a_patch_is_applied_as_a_whole_or_not_at_all(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("a.txt", "one\n"), ("b.txt", "one\n")]);
+    let root = directory.path();
+    write(root, "a.txt", "two\n");
+    write(root, "b.txt", "two\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt", "b.txt"]
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selected = Some(0);
+        panel.copy_as_patch(&CopyAsPatch, window, cx);
+    });
+    wait_for(&panel, cx, "the patch", |panel, _| panel.notice.is_some());
+    let patch = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
+    assert!(patch.contains("+++ b/a.txt"), "{patch}");
+    // Git itself understands the patch.
+    write(root, ".git/feather.patch", &patch);
+    run_git(
+        root,
+        &["apply", "--reverse", "--check", ".git/feather.patch"],
+    );
+
+    // One of the two files has other lines now, so the other one is not changed either.
+    write(root, "a.txt", "one\n");
+    write(root, "b.txt", "other\n");
+    let apply = |cx: &mut VisualTestContext| {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.notice = None;
+            panel.ask_to_apply(&patch, window, cx)
+        });
+        for _ in 0..POLL_COUNT {
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                break;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert!(detail.contains("a.txt\nb.txt"), "{detail}");
+        cx.simulate_prompt_answer("Apply");
+        cx.run_until_parked();
+    };
+    apply(cx);
+    wait_for(&panel, cx, "the refusal", |panel, _| {
+        panel.busy.is_none() && panel.notice.is_some()
+    });
+    panel.read_with(cx, |panel, _| {
+        let notice = panel.notice.as_ref().unwrap();
+        assert!(
+            notice.is_error && notice.text.contains("b.txt"),
+            "{notice:?}"
+        );
+    });
+    assert_eq!(read(root, "a.txt"), "one\n");
+    assert_eq!(read(root, "b.txt"), "other\n");
+
+    write(root, "b.txt", "one\n");
+    apply(cx);
+    for _ in 0..POLL_COUNT {
+        cx.run_until_parked();
+        if read(root, "b.txt") == "two\n" {
+            break;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    assert_eq!(read(root, "a.txt"), "two\n");
+    assert_eq!(read(root, "b.txt"), "two\n");
+}
+
+#[gpui::test]
+async fn unshelved_changes_go_to_the_chosen_changelist(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("a.txt", "one\n"), ("b.txt", "one\n")]);
+    let root = directory.path();
+    write(root, "a.txt", "two\n");
+    write(root, "b.txt", "two\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt", "b.txt"]
+    });
+    tick_file(&panel, "a.txt", cx);
+    panel.update(cx, |panel, cx| panel.shelve_as("Later".into(), cx));
+    wait_for(&panel, cx, "the shelf", |panel, cx| {
+        panel.busy.is_none()
+            && panel.changes.read(cx).shelved().len() == 1
+            && file_names(panel) == ["b.txt"]
+    });
+    panel.update(cx, |panel, cx| {
+        let list = panel.changes.read(cx).shelved()[0].file.clone();
+        panel.unshelve_as(
+            UnshelveRequest {
+                list,
+                files: None,
+                target: UnshelveTarget::New("Later".into()),
+                is_removed: false,
+            },
+            cx,
+        );
+    });
+    wait_for(&panel, cx, "the changelist", |panel, cx| {
+        let lists = panel.changes.read(cx).lists();
+        panel.busy.is_none()
+            && lists.lists().iter().any(|list| {
+                list.name == "Later" && list.files.keys().any(|path| path.ends_with("/a.txt"))
+            })
+            && lists
+                .active()
+                .files
+                .keys()
+                .all(|path| path.ends_with("/b.txt"))
+    });
+    assert_eq!(read(root, "a.txt"), "two\n");
+    panel.read_with(cx, |panel, cx| {
+        assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
     });
 }

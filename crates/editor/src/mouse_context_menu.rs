@@ -217,6 +217,15 @@ pub fn deploy_context_menu(
                         .is_some()
                 });
 
+        // Feather: the submenu "Git".
+        let git_menu_target = workspace::Item::active_project_path(editor, cx)
+            .and_then(|path| {
+                crate::feather_git_menu::GitMenuTarget::for_path(project.read(cx), &path, cx)
+            })
+            .map(|target| crate::feather_git_menu::GitMenuTarget {
+                has_selection: has_selections,
+                ..target
+            });
         // Feather: the submenu of Local History.
         let has_local_history =
             project::feather_local_history::is_available(project.read(cx), cx) && has_reveal_target;
@@ -329,6 +338,16 @@ pub fn deploy_context_menu(
                     "View File History",
                     Box::new(git::FileHistory),
                 )
+                .when_some(git_menu_target, |builder, target| {
+                    let focus = focus.clone();
+                    builder.submenu("Git", move |menu, _, _| {
+                        let menu = match &focus {
+                            Some(focus) => menu.context(focus.clone()),
+                            None => menu,
+                        };
+                        crate::feather_git_menu::add_git_entries(menu, target)
+                    })
+                })
                 .when(has_local_history, |builder| {
                     let focus = focus.clone();
                     builder.submenu("Local History", move |menu, _, _| {

@@ -3,12 +3,16 @@
 
 mod changelists;
 mod changes;
+mod commit_diff;
 mod commit_panel;
 mod file_text;
+mod git_menu;
 mod messages;
+mod modules;
 mod name_modal;
 mod patch;
 mod shelf;
+mod unshelve_modal;
 
 pub use commit_panel::CommitPanel;
 
@@ -52,7 +56,7 @@ actions!(
         NewChangelist,
         /// Renames the selected changelist or shelved changes.
         RenameSelected,
-        /// Deletes the selected changelist or shelved changes, or rolls the selected file back.
+        /// Deletes the selected changelist, shelved changes or files. Files go to the recycle bin.
         DeleteSelected,
         /// Makes the selected changelist the one that new changes go to.
         SetActiveChangelist,
@@ -62,8 +66,54 @@ actions!(
         Rollback,
         /// Puts the ticked changes on the shelf.
         Shelve,
-        /// Puts shelved changes back into the project.
+        /// Puts shelved changes back into the project, after asking for the changelist.
         Unshelve,
+        /// Puts the ticked changes on the shelf without asking for a name.
+        ShelveSilently,
+        /// Puts shelved changes back into the changelist that they came from.
+        UnshelveSilently,
+        /// Asks Git for the changes again.
+        RefreshChanges,
+        /// Opens all changelists and folders.
+        ExpandAll,
+        /// Closes all changelists and folders.
+        CollapseAll,
+        /// Shows by what the changes are grouped.
+        ShowViewOptions,
+        /// Ticks only the selected files and moves to the message.
+        CommitSelected,
+        /// Tells Git to track the selected files.
+        AddToGit,
+        /// Moves the selected files to the recycle bin.
+        DeleteFiles,
+        /// Shows the commits that changed the selected file.
+        ShowHistory,
+        /// Writes the selected changes into a patch file.
+        CreatePatch,
+        /// Copies the selected changes as a patch.
+        CopyAsPatch,
+        /// Applies a patch file to the project.
+        ApplyPatch,
+        /// Applies the patch in the clipboard to the project.
+        ApplyPatchFromClipboard,
+        /// Puts patch files on the shelf.
+        ImportPatches,
+        /// Asks for the author of the next commit.
+        SetAuthor,
+        /// Shows the differences of the next changed file.
+        CompareNextFile,
+        /// Shows the differences of the changed file before this one.
+        ComparePreviousFile,
+        /// Opens the file at the line of the differences.
+        JumpToSource,
+        /// Ticks the chunk at the caret for the commit, or takes the tick away.
+        ToggleChunkIncluded,
+        /// Ticks the selected lines for the commit, or takes the ticks away.
+        ToggleLinesIncluded,
+        /// Ticks the file of the differences for the commit, or takes the tick away.
+        ToggleFileIncluded,
+        /// Hides or shows the lines around the differences.
+        ToggleUnchangedLines,
     ]
 );
 
