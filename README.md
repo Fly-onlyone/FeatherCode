@@ -11,6 +11,8 @@
 
 Feather runs on 64-bit Windows 11. It is not affiliated with or endorsed by JetBrains.
 
+**[User guide](docs/guide/README.md)**: install, first project, coming from a JetBrains IDE, databases, HTTP client, agents and troubleshooting.
+
 ## Contents
 
 - [Install](#install)
@@ -43,7 +45,7 @@ Feather updates itself from later releases. The tray application can go back to 
 - **The Git log as a tool window.** Alt+9 opens the graph with its branches, filters for text, author, date and path that Git itself applies, and the actions of the log: check out, cherry-pick, revert, reset, merge, rebase, compare and push up to a commit. Whatever can lose work asks first and names the files, and an operation that stops at a conflict can be continued, skipped or aborted.
 - **Debugger, terminal and Git built in.** Debugging runs on the Debug Adapter Protocol; the terminal and the Commit window are part of the window.
 - **Commits as in JetBrains IDEs.** Tick files or single changes in changelists, commit them with hooks, amend, sign-off and a message history, or put them on the shelf. Changelists and shelf are the ones of your JetBrains IDE, in both directions. What you staged elsewhere stays staged. `"git_panel": { "commit_window": false }` brings back the Git panel.
-- **Database tools.** The data sources of `.idea/dataSources.xml` for PostgreSQL, MySQL, MariaDB and SQLite, with their tables and columns in a tree. Consoles run the statement at the cursor (Ctrl+Enter), complete names from the schema and can hold a transaction open. Results appear in a grid that you filter, sort, edit and export; changes are shown as SQL and written only when you submit them. Passwords stay in Windows Credential Manager, and nothing connects by itself or in a project you do not trust.
+- **Database tools.** The data sources of `.idea/dataSources.xml` for PostgreSQL, MySQL, MariaDB and SQLite, with their tables and columns in a tree. Consoles run the statement at the cursor (Ctrl+Enter), complete names from the schema and can hold a transaction open. Results appear in a grid that you filter, sort, edit and export; Preview shows your changes as SQL, and nothing is written until you submit them. Passwords stay in Windows Credential Manager, and nothing connects by itself or in a project you do not trust.
 - **HTTP client.** Runs the `.http` and `.rest` files of JetBrains IDEs: requests with variables, environments, tests and scripts, GraphQL, WebSocket, gRPC and event streams. A mark beside each request sends it, and the HTTP Client window shows the formatted response with its headers, times, tests and redirects. Request files complete variables, headers and script functions, and a cURL command becomes a request. Scripts cannot start programs or read your files, and nothing is sent from a project you do not trust.
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure. An agent without work ends after ten minutes to free its memory, and your next message continues the same conversation.
 - **Agents in a terminal.** Claude Code, Codex, Gemini CLI, GitHub Copilot CLI and OpenCode also start in a terminal of the agent panel when they are installed. Claude Code and Codex show there whether they work, wait for you or are done, with the same notifications, and continue their conversation after a restart.
