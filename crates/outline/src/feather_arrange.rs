@@ -170,6 +170,12 @@ mod tests {
     use super::*;
 
     fn item(depth: usize, text: &str) -> OutlineItem<usize> {
+        // A parser marks the name of a function, which is what it is sorted by.
+        let name_ranges = text
+            .find('(')
+            .and_then(|end| Some(text[..end].rfind(' ')? + 1..end))
+            .into_iter()
+            .collect();
         OutlineItem {
             depth,
             range: 0..0,
@@ -177,7 +183,7 @@ mod tests {
             source_range_for_text: 0..0,
             text: text.to_string().into(),
             highlight_ranges: Vec::new(),
-            name_ranges: Vec::new(),
+            name_ranges,
             body_range: None,
             annotation_range: None,
         }

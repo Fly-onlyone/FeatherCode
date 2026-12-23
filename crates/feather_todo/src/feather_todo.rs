@@ -226,7 +226,7 @@ impl TodoPanel {
                 tree: FileTree::default(),
                 scope: Scope::Project,
                 chosen_scope: ChosenScope::default(),
-                open_files: HashSet::new(),
+                open_files: HashSet::default(),
                 group_by_directory: false,
                 grouped: Vec::new(),
                 preview: None,
