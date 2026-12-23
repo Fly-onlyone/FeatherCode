@@ -2123,6 +2123,8 @@ impl Workspace {
         cx.emit(Event::WorkspaceCreated(weak_handle.clone()));
         let modal_layer = cx.new(|_| ModalLayer::new());
         let toast_layer = cx.new(|_| ToastLayer::new());
+        // Feather: a workspace in the background shows its modals and toasts in the one on screen.
+        feather_session_tabs::register_layers(cx.entity_id(), &modal_layer, &toast_layer, cx);
         cx.subscribe(
             &modal_layer,
             |_, _, _: &modal_layer::ModalOpenedEvent, cx| {
@@ -5364,6 +5366,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Feather: a workspace that is not on the screen shows its items in the one that is.
+        if let Some(presenter) = self.presenter() {
+            window.defer(cx, move |window, cx| {
+                presenter.update(cx, |presenter, cx| {
+                    presenter.add_item_to_center(item, window, cx);
+                });
+            });
+            return true;
+        }
         if let Some(center_pane) = self.last_active_center_pane.clone() {
             if let Some(center_pane) = center_pane.upgrade() {
                 center_pane.update(cx, |pane, cx| {
@@ -5386,6 +5397,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // Feather: a workspace that is not on the screen shows its items in the one that is.
+        if let Some(presenter) = self.presenter() {
+            window.defer(cx, move |window, cx| {
+                presenter.update(cx, |presenter, cx| {
+                    presenter.add_item_to_active_pane(
+                        item,
+                        destination_index,
+                        focus_item,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            return;
+        }
         self.add_item(
             self.active_pane.clone(),
             item,
@@ -5501,6 +5527,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+        let project_path: ProjectPath = path.into();
+        // Feather: a workspace that is not on the screen shows its files in the one that is.
+        if pane.is_none()
+            && let Some(opening) = self.open_in_presenter(&project_path, focus_item, window, cx)
+        {
+            return opening;
+        }
         let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
         let requested_pane = pane.unwrap_or_else(|| {
             self.last_active_center_pane.clone().unwrap_or_else(|| {
@@ -5512,7 +5545,6 @@ impl Workspace {
         });
 
         let workspace = self.weak_self.clone();
-        let project_path = path.into();
         let task = self.load_path(project_path.clone(), window, cx);
         window.spawn(cx, async move |cx| {
             let (project_entry_id, build_item) = task.await?;
@@ -9169,7 +9201,7 @@ impl Workspace {
     }
 
     pub fn active_modal<V: ManagedView + 'static>(&self, cx: &App) -> Option<Entity<V>> {
-        self.modal_layer.read(cx).active_modal()
+        self.shown_modal_layer(cx).read(cx).active_modal()
     }
 
     /// Toggles a modal of type `V`. If a modal of the same type is currently active,
@@ -9183,13 +9215,13 @@ impl Workspace {
     where
         B: FnOnce(&mut Window, &mut Context<V>) -> V,
     {
-        self.modal_layer.update(cx, |modal_layer, cx| {
+        self.shown_modal_layer(cx).update(cx, |modal_layer, cx| {
             modal_layer.toggle_modal(window, cx, build)
         })
     }
 
     pub fn hide_modal(&mut self, window: &mut Window, cx: &mut App) -> bool {
-        self.modal_layer
+        self.shown_modal_layer(cx)
             .update(cx, |modal_layer, cx| modal_layer.hide_modal(window, cx))
     }
 
@@ -9210,7 +9242,7 @@ impl Workspace {
     }
 
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {
-        self.toast_layer
+        self.shown_toast_layer(cx)
             .update(cx, |toast_layer, cx| toast_layer.toggle_toast(cx, entity))
     }
 

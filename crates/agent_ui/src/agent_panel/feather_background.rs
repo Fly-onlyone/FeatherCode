@@ -120,14 +120,32 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.load_session(conversation, true, window, cx)
+    }
+
+    /// Makes a session of this project the one that the panel shows, and starts its agent when it
+    /// does not run. Returns false when the session no longer exists.
+    pub(super) fn load_session(
+        &mut self,
+        conversation: SessionConversation,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let terminal_id = match conversation {
             SessionConversation::Thread(thread_id) => {
-                return self.show_thread(thread_id, window, cx);
+                return self.show_thread(thread_id, focus, window, cx);
             }
             SessionConversation::Terminal(terminal_id) => terminal_id,
         };
         if self.has_terminal(terminal_id) {
-            self.activate_terminal(terminal_id, true, window, cx);
+            self.activate_terminal(terminal_id, focus, window, cx);
+            return true;
+        }
+        if self.pending_terminal_spawn == Some(terminal_id) || self.starts_agent(terminal_id) {
+            if focus {
+                self.request_tab(conversation, true, window, cx);
+            }
             return true;
         }
         let saved = TerminalThreadMetadataStore::try_global(cx)
@@ -141,7 +159,7 @@ impl AgentPanel {
         }
         self.restore_terminal(
             metadata,
-            true,
+            focus,
             AgentThreadSource::AgentPanel,
             None,
             window,
@@ -226,7 +244,9 @@ impl AgentPanel {
 
     /// For a window that is shown again: a panel whose terminal ended starts as a new one does.
     pub fn window_shown_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_active {
+        if workspace::session_tabs_enabled(cx) {
+            self.continue_shown_sessions(window, cx);
+        } else if self.is_active {
             self.ensure_thread_initialized(window, cx);
         }
     }

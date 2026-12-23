@@ -3,8 +3,11 @@
 //! stays in its dock. A session can belong to a project of the window that is not on the screen.
 //! The workspace of such a project is held in the background.
 
-use crate::{Panel, Workspace};
-use gpui::{App, Context, Entity, Global, TaskExt as _, WeakEntity, Window};
+use crate::{ItemHandle, ModalLayer, OpenOptions, OpenVisible, Panel, ToastLayer, Workspace};
+use anyhow::{Result, anyhow};
+use collections::HashMap;
+use gpui::{App, Context, Entity, EntityId, Global, Task, TaskExt as _, WeakEntity, Window};
+use project::ProjectPath;
 
 /// What the list of sessions does in place of the threads sidebar.
 #[derive(Clone, Copy)]
@@ -52,7 +55,46 @@ pub(crate) fn show_list_for_sidebar(window: &mut Window, cx: &mut App) -> bool {
     )
 }
 
+/// The modals and the toasts of every workspace. A workspace in the background finds those of its
+/// presenter here, because the presenter itself can be in the middle of an update.
+#[derive(Default)]
+struct Layers(HashMap<EntityId, (WeakEntity<ModalLayer>, WeakEntity<ToastLayer>)>);
+
+impl Global for Layers {}
+
+pub(crate) fn register_layers(
+    workspace: EntityId,
+    modal_layer: &Entity<ModalLayer>,
+    toast_layer: &Entity<ToastLayer>,
+    cx: &mut App,
+) {
+    let layers = &mut cx.default_global::<Layers>().0;
+    layers.retain(|_, (modal_layer, _)| modal_layer.is_upgradable());
+    layers.insert(
+        workspace,
+        (modal_layer.downgrade(), toast_layer.downgrade()),
+    );
+}
+
 impl Workspace {
+    pub(crate) fn shown_modal_layer(&self, cx: &App) -> Entity<ModalLayer> {
+        self.presenter()
+            .and_then(|presenter| {
+                let layers = cx.try_global::<Layers>()?;
+                layers.0.get(&presenter.entity_id())?.0.upgrade()
+            })
+            .unwrap_or_else(|| self.modal_layer.clone())
+    }
+
+    pub(crate) fn shown_toast_layer(&self, cx: &App) -> Entity<ToastLayer> {
+        self.presenter()
+            .and_then(|presenter| {
+                let layers = cx.try_global::<Layers>()?;
+                layers.0.get(&presenter.entity_id())?.1.upgrade()
+            })
+            .unwrap_or_else(|| self.toast_layer.clone())
+    }
+
     /// Sets the workspace that shows what this one opens while it is not on the screen itself.
     pub fn set_presenter(&mut self, presenter: Option<WeakEntity<Workspace>>) {
         self.presenter = presenter;
@@ -96,6 +138,68 @@ impl Workspace {
         Some(panel)
     }
 
+    /// Shows the tab of a session in the pane that was used last, or where it is already. Without
+    /// `focus` it stays behind the tab that the user works in.
+    pub fn show_session_tab(
+        &mut self,
+        tab: Box<dyn ItemHandle>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_pane = self
+            .panes
+            .iter()
+            .find(|pane| pane.read(cx).index_for_item(tab.as_ref()).is_some())
+            .cloned();
+        let is_new = current_pane.is_none();
+        let pane = current_pane
+            .or_else(|| self.last_active_center_pane.as_ref()?.upgrade())
+            .unwrap_or_else(|| self.active_pane.clone());
+        let activates = focus || !pane.read(cx).has_focus(window, cx);
+        if is_new {
+            pane.update(cx, |pane, cx| {
+                pane.add_item_inner(tab, focus, focus, activates, None, window, cx);
+            });
+        } else if activates {
+            self.activate_item(tab.as_ref(), focus, focus, window, cx);
+        }
+    }
+
+    /// Opens a file where the user sees it. `None` when this workspace is on the screen, or has no
+    /// presenter.
+    pub(crate) fn open_in_presenter(
+        &self,
+        path: &ProjectPath,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Task<Result<Box<dyn ItemHandle>>>> {
+        let presenter = self.presenter()?.downgrade();
+        let project = self.project.read(cx);
+        let abs_path = project
+            .is_local()
+            .then(|| project.absolute_path(path, cx))
+            .flatten();
+        let Some(abs_path) = abs_path else {
+            return Some(Task::ready(Err(anyhow!(
+                "This file is not on this computer. Open its project to see it."
+            ))));
+        };
+        Some(window.spawn(cx, async move |cx| {
+            presenter
+                .update_in(cx, |presenter, window, cx| {
+                    let options = OpenOptions {
+                        focus: Some(focus),
+                        visible: Some(OpenVisible::None),
+                        ..OpenOptions::default()
+                    };
+                    presenter.open_abs_path(abs_path, options, window, cx)
+                })?
+                .await
+        }))
+    }
+
     pub(crate) fn enter_background(&mut self, presenter: WeakEntity<Workspace>) {
         // The next start does not restore a project that the user never opened.
         self.session_id.take();
@@ -117,8 +221,10 @@ mod tests {
     use super::*;
     use crate::{
         AppState, DockData, DockPosition, DockStructure, MultiWorkspace, OpenMode, PathList,
-        SerializedWorkspaceLocation, WorkspaceDb,
+        SerializedWorkspaceLocation, Toast, WorkspaceDb,
         dock::{PanelEvent, test::TestPanel},
+        item::test::TestItem,
+        notifications::NotificationId,
         persistence::model::{SerializedPane, SerializedPaneGroup, SerializedWorkspace},
         tests::init_test,
     };
@@ -344,6 +450,67 @@ mod tests {
         cx.run_until_parked();
         hidden.read_with(cx, |workspace, _| {
             assert_eq!(workspace.presenter().as_ref(), Some(&shown));
+        });
+    }
+
+    struct Question(gpui::FocusHandle);
+
+    impl gpui::EventEmitter<gpui::DismissEvent> for Question {}
+
+    impl gpui::Focusable for Question {
+        fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl crate::ModalView for Question {}
+
+    impl gpui::Render for Question {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            gpui::InteractiveElement::track_focus(gpui::div(), &self.0)
+        }
+    }
+
+    #[gpui::test]
+    async fn test_what_a_project_in_the_background_opens_is_on_the_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (multi_workspace, shown, cx) = open_window(cx).await;
+        let project = shown.read_with(cx, |workspace, _| workspace.project().clone());
+        let hidden = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
+            multi_workspace.hold_in_background(workspace.clone(), window, cx);
+            workspace
+        });
+        cx.run_until_parked();
+
+        // An action of the workspace on the screen can be what reaches the other one.
+        let id = NotificationId::named("message".into());
+        shown.update_in(cx, |_, window, cx| {
+            hidden.update(cx, |hidden, cx| {
+                let item = cx.new(TestItem::new);
+                hidden.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+                hidden.show_toast(Toast::new(id.clone(), "Look here"), cx);
+                hidden.toggle_modal(window, cx, |_, cx| Question(cx.focus_handle()));
+                assert!(hidden.active_modal::<Question>(cx).is_some());
+            });
+        });
+        cx.run_until_parked();
+        shown.update_in(cx, |shown, window, cx| {
+            assert_eq!(shown.items(cx).count(), 1);
+            assert!(shown.has_notification(&id));
+            assert!(shown.has_active_modal(window, cx));
+        });
+        hidden.update_in(cx, |hidden, window, cx| {
+            assert_eq!(hidden.items(cx).count(), 0);
+            assert!(!hidden.has_notification(&id));
+            assert!(!hidden.has_active_modal(window, cx));
+            hidden.dismiss_toast(&id, cx);
+            hidden.hide_modal(window, cx);
+        });
+        cx.run_until_parked();
+        shown.update_in(cx, |shown, window, cx| {
+            assert!(!shown.has_notification(&id));
+            assert!(!shown.has_active_modal(window, cx));
         });
     }
 

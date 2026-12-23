@@ -81,8 +81,9 @@ impl AgentContextSource {
     }
 
     pub(crate) fn from_focused(workspace: &Workspace, window: &Window, cx: &App) -> Option<Self> {
+        // Feather: the focus can be in a tab that shows a session of the panel.
         if let Some(agent_panel) = workspace.panel::<AgentPanel>(cx)
-            && agent_panel.focus_handle(cx).contains_focused(window, cx)
+            && agent_panel.read(cx).contains_focus(window, cx)
         {
             return None;
         }

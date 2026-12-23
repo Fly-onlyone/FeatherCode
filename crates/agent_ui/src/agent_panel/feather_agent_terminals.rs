@@ -746,6 +746,9 @@ impl AgentPanel {
                 store.report_total_cost(SessionConversation::Terminal(terminal_id), total, cx);
             });
         }
+        if matches!(report.state, ReportedState::Done | ReportedState::Failed) {
+            self.agent_finished(terminal_id, window, cx);
+        }
         let message = match report.state {
             ReportedState::Waiting if previous != state => Some("Waiting for your answer"),
             ReportedState::Done => Some("Finished"),
@@ -754,6 +757,14 @@ impl AgentPanel {
         };
         self.agent_state_changed(terminal_id, message, window, cx);
         self.hand_over_task(terminal_id, &terminal, cx);
+    }
+
+    /// The list of sessions marks what the user has not seen yet.
+    fn agent_finished(&self, terminal_id: TerminalId, window: &Window, cx: &mut App) {
+        let session = SessionConversation::Terminal(terminal_id);
+        if !self.is_session_shown(session, window, cx) {
+            mark_unread(session, cx);
+        }
     }
 
     /// Shows the state in the list of threads, and as a toast when the user has to know it.
@@ -843,6 +854,19 @@ impl AgentPanel {
             .agent
             .says_when_ready()
             .then_some(session.state.is_some())
+    }
+
+    /// Whether the terminal of an agent opens as soon as the agent is ready to start.
+    pub(super) fn starts_agent(&self, terminal_id: TerminalId) -> bool {
+        self.terminal_agents.sessions.contains_key(&terminal_id)
+            && !self.terminals.contains_key(&terminal_id)
+    }
+
+    pub(super) fn starts_agents(&self) -> bool {
+        self.terminal_agents
+            .sessions
+            .keys()
+            .any(|terminal_id| self.starts_agent(*terminal_id))
     }
 
     /// Whether the agent can show a question first that would swallow text.
@@ -976,6 +1000,9 @@ impl AgentPanel {
         let name = session.agent.name;
         if session.state.take().is_none() {
             return;
+        }
+        if was_busy {
+            self.agent_finished(terminal_id, window, cx);
         }
         log::info!("{name} ended without a report");
         let message = was_busy.then_some("Agent ended before it was done");

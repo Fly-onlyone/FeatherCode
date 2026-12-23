@@ -69,7 +69,23 @@ impl AgentDiffPane {
             .items_of_type::<AgentDiffPane>(cx)
             .find(|diff| diff.read(cx).thread == thread);
 
-        if let Some(existing_diff) = existing_diff {
+        // Feather: a workspace that is not on the screen shows its diffs in the one that is.
+        let diff_in_presenter = workspace.presenter().and_then(|presenter| {
+            let diff = presenter
+                .read(cx)
+                .items_of_type::<AgentDiffPane>(cx)
+                .find(|diff| diff.read(cx).thread == thread)?;
+            Some((presenter, diff))
+        });
+        if let Some((presenter, diff)) = diff_in_presenter {
+            let shown_diff = diff.clone();
+            window.defer(cx, move |window, cx| {
+                presenter.update(cx, |presenter, cx| {
+                    presenter.activate_item(&shown_diff, true, true, window, cx);
+                });
+            });
+            diff
+        } else if let Some(existing_diff) = existing_diff {
             workspace.activate_item(&existing_diff, true, true, window, cx);
             existing_diff
         } else {
@@ -631,10 +647,12 @@ impl Item for AgentDiffPane {
     fn save(
         &mut self,
         options: SaveOptions,
-        project: Entity<Project>,
+        _: Entity<Project>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // Feather: the pane can belong to another project than the thread.
+        let project = self.thread.read(cx).project().clone();
         self.editor.save(options, project, window, cx)
     }
 
@@ -650,10 +668,12 @@ impl Item for AgentDiffPane {
 
     fn reload(
         &mut self,
-        project: Entity<Project>,
+        _: Entity<Project>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // Feather: the pane can belong to another project than the thread.
+        let project = self.thread.read(cx).project().clone();
         self.editor.reload(project, window, cx)
     }
 

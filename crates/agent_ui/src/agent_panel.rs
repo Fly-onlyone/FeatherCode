@@ -48,6 +48,7 @@ pub use feather_background::PanelSession;
 pub use feather_session_tab::{
     AgentSessionTab, SessionProject, SessionTabHeader, load_project, open_session,
 };
+pub(crate) use feather_session_tab::{activate_for_session, mark_unread, report_thread_cost};
 pub use feather_sessions::{SessionConversation, TextDelivery};
 
 use crate::ExpandMessageEditor;
@@ -491,6 +492,8 @@ struct SerializedActiveThread {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: the sessions that were open as tabs come back.
+    workspace::register_serializable_item::<AgentSessionTab>(cx);
     cx.observe_new(
         |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
             workspace
@@ -528,12 +531,19 @@ pub fn init(cx: &mut App) {
                 .register_action(|workspace, _: &ExpandMessageEditor, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
                         workspace.focus_panel::<AgentPanel>(window, cx);
-                        panel.update(cx, |panel, cx| panel.expand_message_editor(window, cx));
+                        panel.update(cx, |panel, cx| {
+                            // Feather: a tab comes only after this.
+                            panel.start_first_session(window, cx);
+                            panel.expand_message_editor(window, cx)
+                        });
                     }
                 })
                 .register_action(|workspace, _: &OpenSettings, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                        workspace.focus_panel::<AgentPanel>(window, cx);
+                        // Feather: the settings do not need the tab of a session.
+                        if !workspace::session_tabs_enabled(cx) {
+                            workspace.focus_panel::<AgentPanel>(window, cx);
+                        }
                         panel.update(cx, |panel, cx| panel.open_configuration(window, cx));
                     }
                 })
@@ -555,7 +565,10 @@ pub fn init(cx: &mut App) {
                 })
                 .register_action(|workspace, action: &ManageSkills, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                        workspace.focus_panel::<AgentPanel>(window, cx);
+                        // Feather: the settings do not need the tab of a session.
+                        if !workspace::session_tabs_enabled(cx) {
+                            workspace.focus_panel::<AgentPanel>(window, cx);
+                        }
                         panel.update(cx, |panel, cx| panel.manage_skills(action, window, cx));
                     }
                 })
@@ -635,7 +648,10 @@ pub fn init(cx: &mut App) {
                 })
                 .register_action(|workspace, _: &LoadThreadFromClipboard, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                        workspace.focus_panel::<AgentPanel>(window, cx);
+                        // Feather: the thread opens its own tab as soon as it is loaded.
+                        if !workspace::session_tabs_enabled(cx) {
+                            workspace.focus_panel::<AgentPanel>(window, cx);
+                        }
                         panel.update(cx, |panel, cx| {
                             panel.load_thread_from_clipboard(window, cx);
                         });
@@ -783,11 +799,13 @@ pub fn init(cx: &mut App) {
                             return;
                         };
 
-                        if !agent_panel.focus_handle(cx).contains_focused(window, cx) {
+                        // Feather: the focus can be in a tab that shows a session of the panel.
+                        if !agent_panel.read(cx).contains_focus(window, cx) {
                             workspace.toggle_panel_focus::<AgentPanel>(window, cx);
                         }
 
                         agent_panel.update(cx, |panel, cx| {
+                            panel.start_first_session(window, cx);
                             panel.last_context_source = Some(source);
                             if let Some(conversation_view) = panel.active_conversation_view() {
                                 conversation_view.update(cx, |conversation_view, cx| {
@@ -1289,6 +1307,8 @@ pub struct AgentPanel {
     _settings_subscription: Subscription,
     retained_thread_subscriptions: HashMap<ThreadId, Subscription>,
     last_context_source: Option<AgentContextSource>,
+    // Feather: the tabs that show the sessions of the panel.
+    session_tabs: Vec<(SessionConversation, WeakEntity<AgentSessionTab>)>,
 
     is_active: bool,
 }
@@ -1508,6 +1528,9 @@ impl AgentPanel {
 
             let panel = workspace.update_in(cx, |workspace, window, cx| {
                 let panel = cx.new(|cx| Self::new(workspace, window, cx));
+                // Feather: a tab loads its session when the user sees it. Loading a project starts
+                // no agent.
+                let has_tabs = workspace::session_tabs_enabled(cx);
 
                 panel.update(cx, |panel, cx| {
                     let is_via_collab = panel.project.read(cx).is_via_collab();
@@ -1556,6 +1579,17 @@ impl AgentPanel {
                     });
                     if let Some(agent) = initial_agent {
                         panel.selected_agent = agent;
+                    }
+
+                    if has_tabs {
+                        let draft = serialized_panel
+                            .as_ref()
+                            .and_then(|panel| panel.new_draft_thread_id);
+                        if let Some(draft) = draft {
+                            feather_session_tab::forget_empty_draft(draft, cx);
+                        }
+                        cx.notify();
+                        return;
                     }
 
                     if let Some(metadata) = terminal_to_restore {
@@ -1660,6 +1694,17 @@ impl AgentPanel {
                 if this.remove_retained_thread(thread_id).is_some() {
                     cx.notify();
                 }
+                // Feather: its tab closes, and the next request for a tab must not bring it back.
+                if workspace::session_tabs_enabled(cx)
+                    && this.active_thread_id(cx) == Some(*thread_id)
+                {
+                    this.base_view = BaseView::Uninitialized;
+                    this._base_view_observation = None;
+                    this._thread_view_subscription = None;
+                    this._active_thread_focus_subscription = None;
+                    this.serialize(cx);
+                    cx.notify();
+                }
             },
         );
 
@@ -1714,6 +1759,7 @@ impl AgentPanel {
             _settings_subscription,
             retained_thread_subscriptions: HashMap::default(),
             last_context_source: None,
+            session_tabs: Vec::new(),
             is_active: false,
         };
 
@@ -2400,7 +2446,10 @@ impl AgentPanel {
                     this.terminal_rang(terminal_id, Some(message.clone().into()), window, cx)
                 }
                 TerminalEvent::CloseTerminal => {
-                    this.request_close_terminal_from_terminal_event(terminal_id, cx);
+                    // Feather: a tab follows its session, and the threads sidebar closes nothing.
+                    if !this.shell_ended(terminal_id, window, cx) {
+                        this.request_close_terminal_from_terminal_event(terminal_id, cx);
+                    }
                 }
                 TerminalEvent::BlinkChanged(_)
                 | TerminalEvent::OutputReplaced
@@ -2440,6 +2489,10 @@ impl AgentPanel {
         self.persist_terminal_metadata(terminal_id, cx);
         self.emit_terminal_thread_started(terminal_id, source, cx);
         if select {
+            // Feather: a tab that waits for the terminal has the focus only if the user left it
+            // there.
+            let has_tab = self.has_session_tab(SessionConversation::Terminal(terminal_id));
+            let focus = focus && !has_tab;
             self.set_base_view(BaseView::Terminal { terminal_id }, focus, window, cx);
         }
         cx.emit(AgentPanelEvent::EntryChanged);
@@ -2917,7 +2970,8 @@ impl AgentPanel {
                         let Some(workspace) = workspace.upgrade() else {
                             return;
                         };
-                        multi_workspace.activate(workspace.clone(), None, window, cx);
+                        // Feather: a tab shows the session, whatever project the window shows.
+                        activate_for_session(multi_workspace, &workspace, window, cx);
                         workspace.update(cx, |workspace, cx| {
                             workspace.reveal_panel::<AgentPanel>(window, cx);
                             if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
@@ -3007,6 +3061,11 @@ impl AgentPanel {
     }
 
     fn active_terminal_visible(&self, terminal_id: TerminalId, window: &Window, cx: &App) -> bool {
+        // Feather: the session can be in a tab.
+        if workspace::session_tabs_enabled(cx) {
+            let session = SessionConversation::Terminal(terminal_id);
+            return self.is_session_shown(session, window, cx);
+        }
         if !window.is_window_active() {
             return false;
         }
@@ -3106,7 +3165,8 @@ impl AgentPanel {
         let draft = self.ensure_draft(source, window, cx);
         if let BaseView::AgentThread { conversation_view } = &self.base_view {
             if conversation_view.entity_id() == draft.entity_id() {
-                if focus {
+                // Feather: the draft can be in a tab.
+                if focus && !self.request_tab_of_shown_session(window, cx) {
                     self.activation_focus_handle(cx).focus(window, cx);
                 }
                 return;
@@ -3731,6 +3791,11 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: the menu can be in a tab.
+        if workspace::session_tabs_enabled(cx) {
+            self.toggle_menu_of_tab(window, cx);
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         self.agent_panel_menu_handle.toggle(window, cx);
     }
@@ -4402,7 +4467,11 @@ impl AgentPanel {
         let mut potential_removals = self
             .retained_threads
             .iter()
-            .filter(|(_id, view)| {
+            .filter(|(id, view)| {
+                // Feather: a tab keeps its thread.
+                if self.has_session_tab(SessionConversation::Thread(**id)) {
+                    return false;
+                }
                 let view = view.read(cx);
                 if view.has_pending_selections() || view.has_saved_input() {
                     return false;
@@ -4459,7 +4528,8 @@ impl AgentPanel {
 
         self.refresh_base_view_subscriptions(window, cx);
 
-        if focus {
+        // Feather: the session can be in a tab, which takes the focus itself.
+        if focus && !self.request_tab_of_shown_session(window, cx) {
             self.activation_focus_handle(cx).focus(window, cx);
         }
         cx.emit(AgentPanelEvent::ActiveViewChanged);
@@ -4617,6 +4687,10 @@ impl AgentPanel {
         // Check if the active view already holds this thread.
         if let BaseView::AgentThread { conversation_view } = &self.base_view {
             if conversation_view.read(cx).thread_id == thread_id {
+                // Feather: the panel can hold it without a tab.
+                if focus {
+                    self.request_tab_of_shown_session(window, cx);
+                }
                 cx.emit(AgentPanelEvent::ActiveViewChanged);
                 return;
             }
@@ -5254,6 +5328,15 @@ impl Panel for AgentPanel {
         AgentSettings::get_global(cx).enabled(cx)
     }
 
+    // Feather: the panel only owns the sessions as soon as they have tabs.
+    fn shown_in_tabs(&self, _: &App) -> bool {
+        true
+    }
+
+    fn show_in_tab(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_current_session(focus, window, cx);
+    }
+
     fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
         Some(workspace::HideStatusItem::new(|settings| {
             settings.agent.get_or_insert_default().button = Some(false);
@@ -5481,7 +5564,11 @@ impl AgentPanel {
             initialized = true;
         }
 
-        if let Some(initial_content) = initialization.initial_content {
+        // Feather: a text that waits to be sent stays in its tab.
+        let initial_content = initialization
+            .initial_content
+            .filter(|_| !workspace::session_tabs_enabled(cx));
+        if let Some(initial_content) = initial_content {
             let thread = self.create_agent_thread_with_server(
                 initialization.agent,
                 None,
@@ -5758,23 +5845,36 @@ impl AgentPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let focus_handle = self.focus_handle(cx);
+        self.render_options_menu(
+            self.active_conversation_view().cloned(),
+            matches!(self.visible_surface(), VisibleSurface::Terminal(_)),
+            self.focus_handle(cx),
+            self.agent_panel_menu_handle.clone(),
+            cx,
+        )
+    }
+
+    // Feather: the tabs of the sessions have this menu too, each for its own session.
+    fn render_options_menu(
+        &self,
+        conversation_view: Option<Entity<ConversationView>>,
+        showing_terminal: bool,
+        focus_handle: FocusHandle,
+        menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         // Resolve menu shortcuts at the thread root; the active editor can
         // shadow panel-level commands such as ManageSkills.
-        let menu_action_context = match &self.base_view {
-            BaseView::AgentThread { conversation_view } => conversation_view
-                .read(cx)
-                .active_thread()
-                .map(|thread| thread.read(cx).focus_handle.clone())
-                .unwrap_or_else(|| focus_handle.clone()),
-            _ => focus_handle.clone(),
-        };
-        let showing_terminal = matches!(self.visible_surface(), VisibleSurface::Terminal(_));
-
-        let conversation_view = match &self.base_view {
-            BaseView::AgentThread { conversation_view } => Some(conversation_view.clone()),
-            _ => None,
-        };
+        let menu_action_context = conversation_view
+            .as_ref()
+            .and_then(|conversation_view| {
+                conversation_view
+                    .read(cx)
+                    .active_thread()
+                    .map(|thread| thread.read(cx).focus_handle.clone())
+            })
+            .unwrap_or_else(|| focus_handle.clone());
+        let has_tabs = workspace::session_tabs_enabled(cx);
 
         let can_regenerate_thread_title =
             conversation_view.as_ref().is_some_and(|conversation_view| {
@@ -5789,14 +5889,11 @@ impl AgentPanel {
             conversation_view.read(cx).has_user_submitted_prompt(cx)
         });
 
-        let has_auth_methods = match &self.base_view {
-            BaseView::AgentThread { conversation_view } => {
-                conversation_view.read(cx).has_auth_methods()
-            }
-            _ => false,
-        };
-        let supports_logout = self
-            .active_conversation_view()
+        let has_auth_methods = conversation_view
+            .as_ref()
+            .is_some_and(|conversation_view| conversation_view.read(cx).has_auth_methods());
+        let supports_logout = conversation_view
+            .as_ref()
             .is_some_and(|conversation_view| conversation_view.read(cx).supports_logout());
 
         let project_agents_md_path = project_agents_md_path(&self.project, true, cx);
@@ -5822,7 +5919,7 @@ impl AgentPanel {
                 },
             )
             .anchor(Anchor::TopRight)
-            .with_handle(self.agent_panel_menu_handle.clone())
+            .with_handle(menu_handle)
             .menu({
                 move |window, cx| {
                     Some(ContextMenu::build(window, cx, |mut menu, _window, cx| {
@@ -5958,10 +6055,12 @@ impl AgentPanel {
                                 .action("Profiles", Box::new(ManageProfiles::default()));
                         }
 
-                        menu = menu
-                            .action("Settings", Box::new(OpenSettings))
-                            .separator()
-                            .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
+                        menu = menu.action("Settings", Box::new(OpenSettings));
+                        if !has_tabs {
+                            menu = menu
+                                .separator()
+                                .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
+                        }
 
                         let auth_status = conversation_view
                             .as_ref()
@@ -6756,6 +6855,31 @@ impl AgentPanel {
         key_context.add("AgentPanel");
         key_context
     }
+
+    fn render_terminal(
+        terminal_view: Entity<TerminalView>,
+        search_bar: Option<Entity<BufferSearchBar>>,
+        cx: &App,
+    ) -> Div {
+        v_flex()
+            .size_full()
+            .when_some(search_bar, |this, search_bar| {
+                this.when(!search_bar.read(cx).is_dismissed(), |this| {
+                    this.child(
+                        v_flex()
+                            .group("toolbar")
+                            .relative()
+                            .py(DynamicSpacing::Base06.rems(cx))
+                            .px(DynamicSpacing::Base08.rems(cx))
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .bg(cx.theme().colors().toolbar_background)
+                            .child(search_bar),
+                    )
+                })
+            })
+            .child(terminal_view)
+    }
 }
 
 impl Render for AgentPanel {
@@ -6829,24 +6953,8 @@ impl Render for AgentPanel {
                         .active_terminal_id()
                         .and_then(|terminal_id| self.terminals.get(&terminal_id))
                         .and_then(|terminal| terminal.search_bar.clone());
-                    let terminal_content = v_flex()
-                        .size_full()
-                        .when_some(search_bar, |this, search_bar| {
-                            this.when(!search_bar.read(cx).is_dismissed(), |this| {
-                                this.child(
-                                    v_flex()
-                                        .group("toolbar")
-                                        .relative()
-                                        .py(DynamicSpacing::Base06.rems(cx))
-                                        .px(DynamicSpacing::Base08.rems(cx))
-                                        .border_b_1()
-                                        .border_color(cx.theme().colors().border_variant)
-                                        .bg(cx.theme().colors().toolbar_background)
-                                        .child(search_bar),
-                                )
-                            })
-                        })
-                        .child(terminal_view.clone());
+                    let terminal_content =
+                        Self::render_terminal(terminal_view.clone(), search_bar, cx);
 
                     parent
                         .child(terminal_content)
