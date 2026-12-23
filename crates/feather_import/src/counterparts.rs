@@ -1086,7 +1086,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "Vcs.UpdateProject",
         &["control T"],
-        &[target(IN_WORKSPACE, "git::Pull")],
+        &[target(IN_WORKSPACE, "git::UpdateProject")],
     ),
     entry(
         "Git.Branches",

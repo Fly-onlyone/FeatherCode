@@ -982,6 +982,14 @@ impl TitleBar {
     ) -> Option<AnyElement> {
         let workspace = self.workspace.upgrade()?;
 
+        // Feather: the widget shows the incoming and outgoing commits of the branch.
+        let (incoming, outgoing) = repository
+            .read(cx)
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.upstream.as_ref()?.tracking.status())
+            .map_or((0, 0), |status| (status.behind, status.ahead));
+
         let (branch_name, icon_info, is_detached_head) = {
             let repo = repository.read(cx);
 
@@ -1131,12 +1139,7 @@ impl TitleBar {
                         } else {
                             format!("Currently Checked Out: {}", branch_tooltip_label)
                         };
-                        Tooltip::with_meta(
-                            "Branch & Stash",
-                            Some(&zed_actions::git::Branch),
-                            meta,
-                            cx,
-                        )
+                        Tooltip::with_meta("Git Branch", Some(&zed_actions::git::Branch), meta, cx)
                     })
                     .anchor(gpui::Anchor::TopLeft)
             })
@@ -1147,6 +1150,10 @@ impl TitleBar {
         }
 
         let show_separator = worktree_button.is_some() && branch_picker.is_some();
+        let arrows = branch_picker
+            .is_some()
+            .then(|| render_tracking_arrows(incoming, outgoing))
+            .flatten();
 
         Some(
             h_flex()
@@ -1161,6 +1168,7 @@ impl TitleBar {
                     )
                 })
                 .children(branch_picker)
+                .children(arrows)
                 .into_any_element(),
         )
     }
@@ -1504,6 +1512,38 @@ fn delta_checkout_identity<'a>(
         .ordered_pairs()
         .find(|(_, folder)| folder.as_path() == folder_path)?;
     Some((source_path, worktree_name))
+}
+
+/// Feather: the arrows beside the branch name, as of the last fetch.
+fn render_tracking_arrows(incoming: u32, outgoing: u32) -> Option<AnyElement> {
+    if incoming == 0 && outgoing == 0 {
+        return None;
+    }
+    let count = |icon: IconName, color: Color, count: u32| {
+        h_flex()
+            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+            .child(
+                Label::new(count.to_string())
+                    .size(LabelSize::XSmall)
+                    .color(color),
+            )
+    };
+    Some(
+        h_flex()
+            .id("branch-tracking-arrows")
+            .gap_1()
+            .px_1()
+            .when(incoming > 0, |this| {
+                this.child(count(IconName::ArrowDownRight, Color::Accent, incoming))
+            })
+            .when(outgoing > 0, |this| {
+                this.child(count(IconName::ArrowUpRight, Color::Success, outgoing))
+            })
+            .tooltip(Tooltip::text(format!(
+                "{incoming} incoming and {outgoing} outgoing commits"
+            )))
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

@@ -138,7 +138,9 @@
       "ctrl-shift-f10": "feather_run::RunContext",
       "ctrl-shift-f9": "feather_run::DebugContext",
       "shift-f11": "editor::ViewBookmarks",
-      "ctrl-t": "git::Pull",
+      // Update Project. The branches have JetBrains' Ctrl+Shift+` too, which opened a new terminal.
+      "ctrl-t": "git::UpdateProject",
+      "ctrl-shift-`": "git::Branch",
       "alt-`": "git::Branch",
       "alt-2": "feather_bookmarks::ToggleFocus",
       // Feather: the Find and Problems tool windows, their results, and Replace in Files.

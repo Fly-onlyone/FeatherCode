@@ -25,12 +25,25 @@ impl CommitView {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
+        let (from, old_name) = (from.to_string(), from.display_short());
+        Self::open_comparison_of(from, old_name, to, repository, workspace, window, cx)
+    }
+
+    /// Like `open_comparison`, from anything that names a commit, such as a branch.
+    pub(crate) fn open_comparison_of(
+        from: String,
+        old_name: String,
+        to: Option<Oid>,
+        repository: Entity<Repository>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
         let request = GitRequest::Compare {
-            from: from.to_string(),
+            from,
             to: to.map(|commit| commit.to_string()),
         };
         let response = repository.update(cx, |repository, cx| repository.ask_git(request, cx));
-        let old_name = from.display_short();
         let new_name = to.map_or_else(
             || FILES_ON_DISK.to_string(),
             |commit| commit.display_short(),

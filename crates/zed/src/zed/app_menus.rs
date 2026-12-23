@@ -6,59 +6,28 @@ use terminal_view::terminal_panel;
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
-    let mut view_items = vec![
-        MenuItem::action(
-            "Zoom In",
-            zed_actions::IncreaseBufferFontSize { persist: false },
-        ),
-        MenuItem::action(
-            "Zoom Out",
-            zed_actions::DecreaseBufferFontSize { persist: false },
-        ),
-        MenuItem::action(
-            "Reset Zoom",
-            zed_actions::ResetBufferFontSize { persist: false },
-        ),
-        MenuItem::action(
-            "Reset All Zoom",
-            zed_actions::ResetAllZoom { persist: false },
-        ),
-        MenuItem::separator(),
-        MenuItem::action("Toggle Left Dock", workspace::ToggleLeftDock),
-        MenuItem::action("Toggle Right Dock", workspace::ToggleRightDock),
-        MenuItem::action("Toggle Bottom Dock", workspace::ToggleBottomDock),
-        MenuItem::action("Toggle All Docks", workspace::ToggleAllDocks),
-        MenuItem::submenu(Menu {
-            name: "Editor Layout".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("Split Up", workspace::SplitUp::default()),
-                MenuItem::action("Split Down", workspace::SplitDown::default()),
-                MenuItem::action("Split Left", workspace::SplitLeft::default()),
-                MenuItem::action("Split Right", workspace::SplitRight::default()),
-            ],
-        }),
-        MenuItem::separator(),
-        MenuItem::action("Project Panel", project_panel::ToggleFocus),
-        // Feather: the JetBrains names of the tool windows.
+    // Feather: the menus of JetBrains IDEs, in their order, with what Feather has a function for.
+    let mut tool_windows = vec![
+        MenuItem::action("Project", project_panel::ToggleFocus),
+        MenuItem::action("Commit", git_panel::ToggleFocus),
         MenuItem::action("Structure", outline_panel::ToggleFocus),
         MenuItem::action("Bookmarks", feather_bookmarks::ToggleFocus),
+        MenuItem::separator(),
+        MenuItem::action("Run", feather_run_window::ToggleFocus),
+        MenuItem::action("Debug", debug_panel::ToggleFocus),
+        MenuItem::action("Terminal", terminal_panel::Toggle),
+        MenuItem::action("Git", git_ui::feather_git_window::ToggleFocus),
         MenuItem::action("TODO", feather_todo::ToggleFocus),
         // Feather: the Find and Problems tool windows.
         MenuItem::action("Find", feather_find::ToggleFocus),
         MenuItem::action("Problems", feather_problems::ToggleFocus),
         MenuItem::action("Database", feather_database_ui::ToggleFocus),
         MenuItem::action("HTTP Client", feather_http_ui::ToggleFocus),
-        // Feather: no Collab Panel entry, collaboration is not initialised.
-        MenuItem::action("Terminal Panel", terminal_panel::Toggle),
-        // Feather: the output of what the user runs.
-        MenuItem::action("Run Window", feather_run_window::ToggleFocus),
-        MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
     ];
-
+    // Feather: no Collab Panel entry, collaboration is not initialised.
     if !DisableAiSettings::get_global(cx).disable_ai {
         // Feather: sessions are tabs, and their list is a tool window.
-        view_items.push(if workspace::session_tabs_enabled(cx) {
+        tool_windows.push(if workspace::session_tabs_enabled(cx) {
             MenuItem::action(
                 "Agent Sessions",
                 zed_actions::feather_agent_sessions::ToggleFocus,
@@ -68,19 +37,53 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         });
     }
 
-    view_items.extend([
-        MenuItem::action("Git Panel", git_panel::ToggleFocus),
+    let mut view_items = vec![
+        MenuItem::submenu(Menu {
+            name: "Tool Windows".into(),
+            disabled: false,
+            items: tool_windows,
+        }),
+        MenuItem::submenu(Menu {
+            name: "Appearance".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(
+                    "Zoom In",
+                    zed_actions::IncreaseBufferFontSize { persist: false },
+                ),
+                MenuItem::action(
+                    "Zoom Out",
+                    zed_actions::DecreaseBufferFontSize { persist: false },
+                ),
+                MenuItem::action(
+                    "Reset Zoom",
+                    zed_actions::ResetBufferFontSize { persist: false },
+                ),
+                MenuItem::action(
+                    "Reset All Zoom",
+                    zed_actions::ResetAllZoom { persist: false },
+                ),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Left Dock", workspace::ToggleLeftDock),
+                MenuItem::action("Toggle Right Dock", workspace::ToggleRightDock),
+                MenuItem::action("Toggle Bottom Dock", workspace::ToggleBottomDock),
+                MenuItem::action("Toggle All Docks", workspace::ToggleAllDocks),
+            ],
+        }),
         MenuItem::separator(),
-        MenuItem::action("Diagnostics", diagnostics::Deploy),
+        MenuItem::action("Quick Documentation", editor::actions::Hover),
+        MenuItem::action("Parameter Info", editor::actions::ShowSignatureHelp),
         MenuItem::separator(),
-    ]);
+        MenuItem::action("Recent Files", feather_search::ToggleRecentFiles),
+        MenuItem::action("Recent Locations", feather_editor::ToggleRecentLocations),
+    ];
 
     if ReleaseChannel::try_global(cx) == Some(ReleaseChannel::Dev) {
+        view_items.push(MenuItem::separator());
         view_items.push(MenuItem::action(
             "Toggle GPUI Inspector",
             dev::ToggleInspector,
         ));
-        view_items.push(MenuItem::separator());
     }
 
     // Feather: `.idea/feather.xml` holds both, so no item can name a file of its own.
@@ -90,50 +93,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
     };
 
     vec![
-        Menu {
-            name: "Feather".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("About Feather", zed_actions::About),
-                MenuItem::action("Check for Updates", auto_update::Check),
-                MenuItem::separator(),
-                MenuItem::submenu(Menu::new("Settings").items([
-                    MenuItem::action("Open Settings", zed_actions::OpenSettings),
-                    MenuItem::action("Open Settings File", super::OpenSettingsFile),
-                    MenuItem::action("Open Project Settings", zed_actions::OpenProjectSettings),
-                    MenuItem::action("Open Project Settings File", super::OpenProjectSettingsFile),
-                    MenuItem::action("Open Default Settings", super::OpenDefaultSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Open Keymap", zed_actions::OpenKeymap),
-                    MenuItem::action("Open Keymap File", zed_actions::OpenKeymapFile),
-                    MenuItem::action("Open Default Key Bindings", zed_actions::OpenDefaultKeymap),
-                    MenuItem::separator(),
-                    MenuItem::action(
-                        "Select Theme...",
-                        zed_actions::theme_selector::Toggle::default(),
-                    ),
-                    MenuItem::action(
-                        "Select Icon Theme...",
-                        zed_actions::icon_theme_selector::Toggle::default(),
-                    ),
-                ])),
-                MenuItem::separator(),
-                #[cfg(target_os = "macos")]
-                MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
-                MenuItem::separator(),
-                #[cfg(not(target_os = "windows"))]
-                MenuItem::action("Install CLI", install_cli::InstallCliBinary),
-                MenuItem::separator(),
-                #[cfg(target_os = "macos")]
-                MenuItem::action("Hide Feather", super::Hide),
-                #[cfg(target_os = "macos")]
-                MenuItem::action("Hide Others", super::HideOthers),
-                #[cfg(target_os = "macos")]
-                MenuItem::action("Show All", super::ShowAll),
-                MenuItem::separator(),
-                MenuItem::action("Quit Feather", Quit),
-            ],
-        },
         Menu {
             name: "File".into(),
             disabled: false,
@@ -157,16 +116,33 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 ),
                 MenuItem::action("Open Recent…", zed_actions::OpenRecent::default()),
                 MenuItem::action("Open Remote…", zed_actions::OpenRemote::default()),
-                MenuItem::separator(),
                 MenuItem::action("Add Folder to Project…", workspace::AddFolderToProject),
+                MenuItem::action("Close Project", workspace::CloseProject),
+                MenuItem::separator(),
+                MenuItem::submenu(Menu::new("Settings").items([
+                    MenuItem::action("Open Settings", zed_actions::OpenSettings),
+                    MenuItem::action("Open Settings File", super::OpenSettingsFile),
+                    MenuItem::action("Open Project Settings", zed_actions::OpenProjectSettings),
+                    MenuItem::action("Open Project Settings File", super::OpenProjectSettingsFile),
+                    MenuItem::action("Open Default Settings", super::OpenDefaultSettings),
+                    MenuItem::separator(),
+                    MenuItem::action("Open Keymap", zed_actions::OpenKeymap),
+                    MenuItem::action("Open Keymap File", zed_actions::OpenKeymapFile),
+                    MenuItem::action("Open Default Key Bindings", zed_actions::OpenDefaultKeymap),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        "Select Theme...",
+                        zed_actions::theme_selector::Toggle::default(),
+                    ),
+                    MenuItem::action(
+                        "Select Icon Theme...",
+                        zed_actions::icon_theme_selector::Toggle::default(),
+                    ),
+                ])),
                 MenuItem::separator(),
                 MenuItem::action("Save", workspace::Save { save_intent: None }),
                 MenuItem::action("Save As…", workspace::SaveAs),
                 MenuItem::action("Save All", workspace::SaveAll { save_intent: None }),
-                MenuItem::action(
-                    "Save File as Template…",
-                    feather_templates::SaveFileAsTemplate,
-                ),
                 MenuItem::separator(),
                 MenuItem::action(
                     "Close Editor",
@@ -175,8 +151,17 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                         close_pinned: true,
                     },
                 ),
-                MenuItem::action("Close Project", workspace::CloseProject),
                 MenuItem::action("Close Window", workspace::CloseWindow),
+                MenuItem::separator(),
+                #[cfg(target_os = "macos")]
+                MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                #[cfg(target_os = "macos")]
+                MenuItem::action("Hide Feather", super::Hide),
+                #[cfg(target_os = "macos")]
+                MenuItem::action("Hide Others", super::HideOthers),
+                #[cfg(target_os = "macos")]
+                MenuItem::action("Show All", super::ShowAll),
+                MenuItem::action("Exit", Quit),
             ],
         },
         Menu {
@@ -190,28 +175,23 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::os_action("Copy", editor::actions::Copy, OsAction::Copy),
                 MenuItem::action("Copy and Trim", editor::actions::CopyAndTrim),
                 MenuItem::os_action("Paste", editor::actions::Paste, OsAction::Paste),
+                MenuItem::action("Paste from History…", feather_editor::PasteFromHistory),
                 MenuItem::separator(),
-                MenuItem::action("Find", search::buffer_search::Deploy::find()),
-                MenuItem::action("Find in Project", workspace::DeploySearch::default()),
-                // Feather: Replace in Files, in the popup of Find in Files.
-                MenuItem::action("Replace in Files…", search::text_finder::ReplaceInFiles),
+                MenuItem::submenu(Menu::new("Find").items([
+                    MenuItem::action("Find…", search::buffer_search::Deploy::find()),
+                    MenuItem::action("Replace…", search::buffer_search::Deploy::replace()),
+                    MenuItem::separator(),
+                    MenuItem::action("Find in Files…", workspace::DeploySearch::default()),
+                    // Feather: Replace in Files, in the popup of Find in Files.
+                    MenuItem::action("Replace in Files…", search::text_finder::ReplaceInFiles),
+                ])),
                 MenuItem::separator(),
-                MenuItem::action(
-                    "Toggle Line Comment",
-                    editor::actions::ToggleComments::default(),
-                ),
-            ],
-        },
-        Menu {
-            name: "Selection".into(),
-            disabled: false,
-            items: vec![
                 MenuItem::os_action(
                     "Select All",
                     editor::actions::SelectAll,
                     OsAction::SelectAll,
                 ),
-                MenuItem::action("Expand Selection", editor::actions::SelectLargerSyntaxNode),
+                MenuItem::action("Extend Selection", editor::actions::SelectLargerSyntaxNode),
                 MenuItem::action("Shrink Selection", editor::actions::SelectSmallerSyntaxNode),
                 MenuItem::action("Select Next Sibling", editor::actions::SelectNextSyntaxNode),
                 MenuItem::action(
@@ -232,22 +212,27 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     },
                 ),
                 MenuItem::action(
-                    "Select Next Occurrence",
+                    "Add Selection for Next Occurrence",
                     editor::actions::SelectNext {
                         replace_newest: false,
                     },
                 ),
                 MenuItem::action(
-                    "Select Previous Occurrence",
+                    "Add Selection for Previous Occurrence",
                     editor::actions::SelectPrevious {
                         replace_newest: false,
                     },
                 ),
                 MenuItem::action("Select All Occurrences", editor::actions::SelectAllMatches),
                 MenuItem::separator(),
-                MenuItem::action("Move Line Up", editor::actions::MoveLineUp),
-                MenuItem::action("Move Line Down", editor::actions::MoveLineDown),
-                MenuItem::action("Duplicate Selection", editor::actions::DuplicateLineDown),
+                MenuItem::action(
+                    "Duplicate Line or Selection",
+                    editor::actions::DuplicateSelection,
+                ),
+                MenuItem::action("Join Lines", editor::actions::JoinLines),
+                MenuItem::action("Toggle Case", editor::actions::ToggleCase),
+                MenuItem::action("Split Line", feather_editor::SplitLine),
+                MenuItem::action("Start New Line", editor::actions::NewlineBelow),
             ],
         },
         Menu {
@@ -256,52 +241,107 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             items: view_items,
         },
         Menu {
-            name: "Go".into(),
+            name: "Navigate".into(),
             disabled: false,
             items: vec![
                 MenuItem::action("Back", workspace::GoBack),
                 MenuItem::action("Forward", workspace::GoForward),
                 MenuItem::separator(),
-                MenuItem::action("Command Palette...", zed_actions::command_palette::Toggle),
-                MenuItem::separator(),
-                MenuItem::action("Go to File...", workspace::ToggleFileFinder::default()),
+                MenuItem::action("Search Everywhere", feather_search::ToggleSearchEverywhere),
+                MenuItem::action("File…", workspace::ToggleFileFinder::default()),
                 // MenuItem::action("Go to Symbol in Project", project_symbols::Toggle),
-                MenuItem::action(
-                    "Go to Symbol in Editor...",
-                    zed_actions::outline::ToggleOutline,
-                ),
-                MenuItem::action("Go to Line/Column...", editor::actions::ToggleGoToLine),
+                MenuItem::action("File Structure", zed_actions::outline::ToggleOutline),
+                MenuItem::action("Line:Column…", editor::actions::ToggleGoToLine),
                 MenuItem::separator(),
                 MenuItem::action(
-                    "Go to Definition",
+                    "Declaration or Usages",
                     editor::actions::GoToDefinition::default(),
                 ),
+                MenuItem::action("Declaration", editor::actions::GoToDeclaration::default()),
                 MenuItem::action(
-                    "Go to Declaration",
-                    editor::actions::GoToDeclaration::default(),
+                    "Implementation(s)",
+                    editor::actions::GoToImplementation::default(),
                 ),
                 MenuItem::action(
-                    "Go to Type Definition",
+                    "Type Declaration",
                     editor::actions::GoToTypeDefinition::default(),
                 ),
-                MenuItem::action(
-                    "Find All References",
-                    editor::actions::FindAllReferences::default(),
-                ),
+                MenuItem::action("Super Method", feather_editor::GoToSuperMethod),
+                MenuItem::action("Find Usages", editor::actions::FindAllReferences::default()),
                 MenuItem::action("Show Incoming Calls", call_hierarchy::ShowIncomingCalls),
                 MenuItem::action("Show Outgoing Calls", call_hierarchy::ShowOutgoingCalls),
                 MenuItem::separator(),
-                MenuItem::action("Next Problem", editor::actions::GoToDiagnostic::default()),
                 MenuItem::action(
-                    "Previous Problem",
+                    "Next Highlighted Error",
+                    editor::actions::GoToDiagnostic::default(),
+                ),
+                MenuItem::action(
+                    "Previous Highlighted Error",
                     editor::actions::GoToPreviousDiagnostic::default(),
                 ),
+                MenuItem::action("Next Change", editor::actions::GoToHunk),
+                MenuItem::action("Previous Change", editor::actions::GoToPreviousHunk),
+            ],
+        },
+        Menu {
+            name: "Code".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(
+                    "Show Context Actions",
+                    editor::actions::ToggleCodeActions::default(),
+                ),
+                MenuItem::action("Surround With…", feather_editor::SurroundWith),
+                MenuItem::action("Insert Live Template…", feather_editor::InsertLiveTemplate),
+                MenuItem::action("Code Completion", editor::actions::ShowCompletions),
+                MenuItem::action(
+                    "Complete Current Statement",
+                    feather_editor::CompleteStatement,
+                ),
+                MenuItem::separator(),
+                MenuItem::submenu(Menu::new("Folding").items([
+                    MenuItem::action("Expand", editor::actions::UnfoldLines),
+                    MenuItem::action("Collapse", editor::actions::Fold),
+                    MenuItem::action("Expand All", editor::actions::UnfoldAll),
+                    MenuItem::action("Collapse All", editor::actions::FoldAll),
+                ])),
+                MenuItem::separator(),
+                MenuItem::action(
+                    "Comment with Line Comment",
+                    editor::actions::ToggleComments::default(),
+                ),
+                MenuItem::action(
+                    "Comment with Block Comment",
+                    editor::actions::ToggleBlockComments,
+                ),
+                MenuItem::separator(),
+                MenuItem::action("Reformat Code", editor::actions::Format),
+                MenuItem::action("Optimize Imports", editor::actions::OrganizeImports),
+                MenuItem::separator(),
+                MenuItem::action("Move Line Down", editor::actions::MoveLineDown),
+                MenuItem::action("Move Line Up", editor::actions::MoveLineUp),
+            ],
+        },
+        Menu {
+            name: "Refactor".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(
+                    "Refactor This…",
+                    editor::actions::ToggleCodeActions::default(),
+                ),
+                MenuItem::action("Rename…", editor::actions::Rename),
             ],
         },
         Menu {
             name: "Run".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Run", feather_run::RunSelected),
+                MenuItem::action("Debug", feather_run::DebugSelected),
+                MenuItem::action("Run…", feather_run::ToggleConfigurationList),
+                MenuItem::action("Edit Configurations…", feather_run::EditConfigurations),
+                MenuItem::separator(),
                 MenuItem::action(
                     "Spawn Task",
                     zed_actions::Spawn::ViaModal {
@@ -309,25 +349,37 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     },
                 ),
                 MenuItem::action("Start Debugger", debugger_ui::Start),
-                MenuItem::separator(),
                 MenuItem::action(edit_tasks, zed_actions::OpenProjectTasks),
                 MenuItem::action(edit_debug, zed_actions::OpenProjectDebugTasks),
                 MenuItem::separator(),
-                MenuItem::action("Continue", debugger_ui::Continue),
+                MenuItem::action("Stop", feather_shell::Stop),
+                MenuItem::action("Resume Program", debugger_ui::Continue),
                 MenuItem::action("Step Over", debugger_ui::StepOver),
                 MenuItem::action("Step Into", debugger_ui::StepInto),
                 MenuItem::action("Step Out", debugger_ui::StepOut),
                 MenuItem::separator(),
-                MenuItem::action("Toggle Breakpoint", editor::actions::ToggleBreakpoint),
+                MenuItem::action("Toggle Line Breakpoint", editor::actions::ToggleBreakpoint),
                 MenuItem::action("Edit Breakpoint", editor::actions::EditLogBreakpoint),
                 MenuItem::action("Clear All Breakpoints", debugger_ui::ClearAllBreakpoints),
             ],
         },
-        // Feather: JetBrains IDEs keep the HTTP client's commands under Tools.
         Menu {
             name: "Tools".into(),
             disabled: false,
-            items: vec![feather_http_ui::tools_menu()],
+            items: vec![
+                MenuItem::action(
+                    "Save File as Template…",
+                    feather_templates::SaveFileAsTemplate,
+                ),
+                feather_http_ui::tools_menu(),
+                #[cfg(not(target_os = "windows"))]
+                MenuItem::action("Install CLI", install_cli::InstallCliBinary),
+            ],
+        },
+        Menu {
+            name: "Git".into(),
+            disabled: false,
+            items: git_menu(),
         },
         Menu {
             name: "Window".into(),
@@ -336,22 +388,20 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Minimize", super::Minimize),
                 MenuItem::action("Zoom", super::Zoom),
                 MenuItem::separator(),
+                MenuItem::submenu(Menu::new("Editor Tabs").items([
+                    MenuItem::action("Split Up", workspace::SplitUp::default()),
+                    MenuItem::action("Split Down", workspace::SplitDown::default()),
+                    MenuItem::action("Split Left", workspace::SplitLeft::default()),
+                    MenuItem::action("Split Right", workspace::SplitRight::default()),
+                ])),
+                MenuItem::separator(),
             ],
         },
         Menu {
             name: "Help".into(),
             disabled: false,
             items: vec![
-                MenuItem::action(
-                    "View Release Notes Locally",
-                    auto_update_ui::ViewReleaseNotesLocally,
-                ),
-                MenuItem::action("View Telemetry", zed_actions::OpenTelemetryLog),
-                MenuItem::action("View Dependency Licenses", zed_actions::OpenLicenses),
-                MenuItem::action("Show Welcome", onboarding::ShowWelcome),
-                MenuItem::separator(),
-                MenuItem::action("File Bug Report...", zed_actions::feedback::FileBugReport),
-                MenuItem::action("Request Feature...", zed_actions::feedback::RequestFeature),
+                MenuItem::action("Find Action…", zed_actions::command_palette::Toggle),
                 MenuItem::separator(),
                 MenuItem::action(
                     "Documentation",
@@ -359,8 +409,61 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                         url: "https://github.com/Fly-onlyone/FeatherCode#readme".into(),
                     },
                 ),
+                MenuItem::action(
+                    "View Release Notes Locally",
+                    auto_update_ui::ViewReleaseNotesLocally,
+                ),
+                MenuItem::action("Show Welcome", onboarding::ShowWelcome),
+                MenuItem::separator(),
+                MenuItem::action("File Bug Report...", zed_actions::feedback::FileBugReport),
+                MenuItem::action("Request Feature...", zed_actions::feedback::RequestFeature),
                 MenuItem::action("Feather Repository", feedback::OpenZedRepo),
+                MenuItem::separator(),
+                MenuItem::action("View Telemetry", zed_actions::OpenTelemetryLog),
+                MenuItem::action("View Dependency Licenses", zed_actions::OpenLicenses),
+                MenuItem::separator(),
+                MenuItem::action("Check for Updates", auto_update::Check),
+                MenuItem::action("About Feather", zed_actions::About),
             ],
         },
+    ]
+}
+
+/// Feather: the Git menu of JetBrains IDEs.
+fn git_menu() -> Vec<MenuItem> {
+    use git_ui::{feather_branches_dialogs as dialogs, feather_update::UpdateProject};
+
+    vec![
+        MenuItem::action("Commit…", git_ui::git_panel::FocusEditor),
+        MenuItem::action("Push…", git::Push),
+        MenuItem::action("Update Project…", UpdateProject),
+        MenuItem::action("Pull…", git::Pull),
+        MenuItem::action("Fetch", git::Fetch),
+        MenuItem::separator(),
+        MenuItem::action("Merge…", dialogs::MergeBranch),
+        MenuItem::action("Rebase…", dialogs::RebaseBranch),
+        MenuItem::action(
+            "Resolve Conflicts…",
+            zed_actions::feather_merge::ShowConflicts,
+        ),
+        MenuItem::separator(),
+        MenuItem::action("Branches…", zed_actions::git::Branch),
+        MenuItem::action("New Branch…", dialogs::NewBranch),
+        MenuItem::action("New Tag…", git::CreateTagAtHead),
+        MenuItem::action("Reset HEAD…", dialogs::ResetHead),
+        MenuItem::separator(),
+        MenuItem::action("Show Git Log", git_ui::git_graph::Open),
+        MenuItem::submenu(Menu::new("Uncommitted Changes").items([
+            MenuItem::action("Stash Changes…", git::StashAll),
+            MenuItem::action("Unstash Changes…", zed_actions::git::ViewStash),
+        ])),
+        MenuItem::submenu(Menu::new("Current File").items([
+            MenuItem::action("Annotate with Git Blame", git::Blame),
+            MenuItem::action("Show Diff", git::OpenFileDiff),
+            MenuItem::action("Show History", git::FileHistory),
+        ])),
+        MenuItem::separator(),
+        MenuItem::action("Create Pull Request…", zed_actions::git::CreatePullRequest),
+        MenuItem::action("Clone…", git::Clone),
     ]
 }

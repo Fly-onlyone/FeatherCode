@@ -12,6 +12,7 @@ Feather has no account. It collects no usage data. Your code stays on your compu
 | --- | --- | --- |
 | Update check | About once an hour while Feather runs | GitHub releases of Feather |
 | Update check of the tray icon | After it starts, then every few hours. With automatic updates off, only when you open its window | GitHub releases of Feather |
+| Git fetch | In a trusted project, every 20 minutes and when you open the branch widget. It never asks for a password. To stop it, set `"git": {"auto_fetch": {"enabled": false}}` | The remotes of your repository |
 | Language support | When you open the first file of a new language, and about once a day to update it | Feather's releases on GitHub |
 | Language servers and Node.js | When a language needs them | Their publishers, such as GitHub, npm and `nodejs.org` |
 | List of agents | When Feather has no copy of it, and when you use an agent from the list | `cdn.agentclientprotocol.com` |

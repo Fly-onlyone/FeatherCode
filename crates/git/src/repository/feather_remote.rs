@@ -1,0 +1,807 @@
+//! Feather: what the dialogs for Push, Update Project and Compare need from a repository on this
+//! computer.
+
+use super::{AskPassDelegate, FeatherGit, GitBinary};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use collections::HashMap;
+use serde::{Deserialize, Serialize};
+use util::command::Stdio;
+
+#[cfg(test)]
+mod tests;
+
+/// A forced push to one of these is refused.
+pub const PROTECTED_BRANCHES: [&str; 2] = ["main", "master"];
+
+/// The commits of a longer list are left out of the dialogs. They are pushed and pulled anyway.
+pub const MOST_LISTED_COMMITS: usize = 1000;
+
+const MOST_SHOWN_DIFF_BYTES: usize = 200_000;
+
+pub fn is_protected_branch(name: &str) -> bool {
+    PROTECTED_BRANCHES.contains(&name)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedCommit {
+    pub sha: String,
+    pub author: String,
+    pub timestamp: i64,
+    pub subject: String,
+    pub files: Vec<ListedFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedFile {
+    /// Git's letter, such as `A`, `M` or `D`.
+    pub status: char,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub remote: String,
+    pub branch: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushPlan {
+    /// The local branch that is pushed.
+    pub branch: String,
+    pub remotes: Vec<String>,
+    pub target: PushTarget,
+    pub has_upstream: bool,
+    pub is_new_branch: bool,
+    /// Where the remote branch was at the last fetch. A forced push must still find it there.
+    pub remote_commit: Option<String>,
+    pub commits: Vec<ListedCommit>,
+    /// The commits of the remote branch that only a forced push would remove.
+    pub overwritten: Vec<ListedCommit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushTags {
+    All,
+    /// The annotated tags of the commits that are pushed.
+    CurrentBranch,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRequest {
+    pub remote: String,
+    /// What is pushed: the full name of a branch or a tag, or a commit.
+    pub source: String,
+    /// The full name of the reference on the remote.
+    pub destination: String,
+    pub set_upstream: bool,
+    /// Overwrites the destination, but only while it still is at this commit.
+    pub force_from: Option<String>,
+    pub tags: Option<PushTags>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushOutcome {
+    Pushed,
+    UpToDate,
+    /// The remote has commits that would be lost, so nothing was pushed.
+    Rejected {
+        /// The remote branch changed after it was looked at.
+        is_stale: bool,
+        message: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateMethod {
+    #[default]
+    Merge,
+    Rebase,
+}
+
+/// The uncommitted changes that wait in a stash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedChanges {
+    pub sha: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoredChanges {
+    /// There was nothing to save.
+    NothingSaved,
+    Restored,
+    /// They are back with conflicts, and the stash still has them too.
+    Conflicts(SavedChanges),
+    /// They are still only in the stash.
+    Kept {
+        saved: SavedChanges,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Skipped {
+        reason: String,
+    },
+    UpToDate {
+        upstream: String,
+    },
+    Updated {
+        upstream: String,
+        commits: Vec<ListedCommit>,
+        changes: RestoredChanges,
+    },
+    /// The merge or rebase waits, mostly because of conflicts.
+    Stopped {
+        upstream: String,
+        saved: Option<SavedChanges>,
+        message: String,
+    },
+}
+
+struct Ran {
+    succeeded: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl Ran {
+    fn message(&self) -> String {
+        let lines = self
+            .stdout
+            .lines()
+            .chain(self.stderr.lines())
+            .map(str::trim_end)
+            .filter(|line| !line.is_empty() && !line.starts_with("hint:"))
+            .collect::<Vec<_>>();
+        if lines.is_empty() {
+            "Git gave no reason".into()
+        } else {
+            lines.join("\n")
+        }
+    }
+}
+
+impl FeatherGit {
+    fn remote_git(&self, environment: &HashMap<String, String>) -> GitBinary {
+        GitBinary::new(
+            self.git_binary_path.clone(),
+            self.working_directory.clone(),
+            self.git_directory.clone(),
+            self.executor.clone(),
+            self.is_trusted,
+        )
+        .envs(environment.clone())
+    }
+
+    async fn try_run(
+        &self,
+        environment: &HashMap<String, String>,
+        arguments: &[&str],
+    ) -> Result<Ran> {
+        let output = self
+            .remote_git(environment)
+            .build_command(arguments)
+            .env("GIT_EDITOR", ":")
+            .env("GIT_SEQUENCE_EDITOR", ":")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // Some messages are read below, so they must not be translated.
+            .env("LANGUAGE", "en")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .context("starting Git")?;
+        Ok(Ran {
+            succeeded: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    async fn output_of(
+        &self,
+        environment: &HashMap<String, String>,
+        arguments: &[&str],
+    ) -> Result<String> {
+        let ran = self.try_run(environment, arguments).await?;
+        ensure!(ran.succeeded, "{}", ran.message());
+        Ok(ran.stdout)
+    }
+
+    /// `None` when Git has no answer, such as for a setting that is not there.
+    async fn optional(
+        &self,
+        environment: &HashMap<String, String>,
+        arguments: &[&str],
+    ) -> Result<Option<String>> {
+        let ran = self.try_run(environment, arguments).await?;
+        let text = ran.stdout.trim();
+        Ok((ran.succeeded && !text.is_empty()).then(|| text.to_string()))
+    }
+
+    async fn setting(
+        &self,
+        environment: &HashMap<String, String>,
+        key: &str,
+    ) -> Result<Option<String>> {
+        self.optional(environment, &["config", "--get", key]).await
+    }
+
+    async fn resolve(
+        &self,
+        environment: &HashMap<String, String>,
+        reference: &str,
+    ) -> Result<Option<String>> {
+        let commit = format!("{reference}^{{commit}}");
+        self.optional(environment, &["rev-parse", "--verify", "--quiet", &commit])
+            .await
+    }
+
+    async fn is_contained(
+        &self,
+        environment: &HashMap<String, String>,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .try_run(
+                environment,
+                &["merge-base", "--is-ancestor", ancestor, descendant],
+            )
+            .await?
+            .succeeded)
+    }
+
+    pub async fn current_branch(
+        &self,
+        environment: &HashMap<String, String>,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .optional(environment, &["symbolic-ref", "--quiet", "HEAD"])
+            .await?
+            .and_then(|head| head.strip_prefix("refs/heads/").map(String::from)))
+    }
+
+    /// The commits that `git log` lists for `revisions`, the newest first.
+    async fn listed_commits(
+        &self,
+        environment: &HashMap<String, String>,
+        revisions: &[&str],
+    ) -> Result<Vec<ListedCommit>> {
+        let most = format!("--max-count={MOST_LISTED_COMMITS}");
+        let mut arguments = vec![
+            "log",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            "--diff-merges=first-parent",
+            "--encoding=UTF-8",
+            "--format=%x01%H%x1f%an%x1f%at%x1f%s",
+            &most,
+        ];
+        arguments.extend_from_slice(revisions);
+        arguments.push("--");
+        let output = self.output_of(environment, &arguments).await?;
+        Ok(parse_listed_commits(&output))
+    }
+
+    /// The commits that `to` has and `from` has not.
+    pub async fn commits_between(
+        &self,
+        from: &str,
+        to: &str,
+        environment: &HashMap<String, String>,
+    ) -> Result<Vec<ListedCommit>> {
+        ensure_is_no_option(from)?;
+        ensure_is_no_option(to)?;
+        self.listed_commits(environment, &[&format!("{from}..{to}")])
+            .await
+    }
+
+    /// What one commit changed in one file, as a unified difference.
+    pub async fn commit_difference(
+        &self,
+        sha: &str,
+        path: &str,
+        environment: &HashMap<String, String>,
+    ) -> Result<String> {
+        ensure_is_no_option(sha)?;
+        let path = format!(":(top,literal){path}");
+        let mut text = self
+            .output_of(
+                environment,
+                &[
+                    "show",
+                    "--format=",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "--diff-merges=first-parent",
+                    sha,
+                    "--",
+                    &path,
+                ],
+            )
+            .await?;
+        if text.len() > MOST_SHOWN_DIFF_BYTES {
+            let mut end = MOST_SHOWN_DIFF_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("\n… the rest of the difference is not shown");
+        }
+        Ok(text)
+    }
+
+    /// What a push of `branch`, or of the current branch, would do. It only reads.
+    pub async fn push_plan(
+        &self,
+        branch: Option<&str>,
+        target: Option<PushTarget>,
+        environment: &HashMap<String, String>,
+    ) -> Result<PushPlan> {
+        let branch = match branch {
+            Some(branch) => branch.to_string(),
+            None => self
+                .current_branch(environment)
+                .await?
+                .context("No branch is checked out, so there is nothing to push.")?,
+        };
+        ensure_is_no_option(&branch)?;
+        let local = format!("refs/heads/{branch}");
+        ensure!(
+            self.resolve(environment, &local).await?.is_some(),
+            "{branch} has no commit yet."
+        );
+
+        let remotes = self
+            .output_of(environment, &["remote"])
+            .await?
+            .lines()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        ensure!(
+            !remotes.is_empty(),
+            "The repository has no remote to push to."
+        );
+
+        let upstream_remote = self
+            .setting(environment, &format!("branch.{branch}.remote"))
+            .await?
+            // "." is the upstream of a branch that follows another local branch.
+            .filter(|remote| remotes.contains(remote));
+        let upstream_branch = self
+            .setting(environment, &format!("branch.{branch}.merge"))
+            .await?
+            .and_then(|merge| merge.strip_prefix("refs/heads/").map(String::from));
+        let upstream = upstream_remote
+            .clone()
+            .zip(upstream_branch)
+            .map(|(remote, branch)| PushTarget { remote, branch });
+        let has_upstream = upstream.is_some();
+
+        let target = match target.or(upstream) {
+            Some(target) => target,
+            None => {
+                let mut remote = None;
+                for key in [
+                    format!("branch.{branch}.pushRemote"),
+                    "remote.pushDefault".to_string(),
+                ] {
+                    if remote.is_none() {
+                        remote = self
+                            .setting(environment, &key)
+                            .await?
+                            .filter(|remote| remotes.contains(remote));
+                    }
+                }
+                let remote = remote
+                    .or(upstream_remote)
+                    .or_else(|| remotes.iter().find(|remote| *remote == "origin").cloned())
+                    .or_else(|| remotes.first().cloned())
+                    .context("The repository has no remote to push to.")?;
+                PushTarget {
+                    remote,
+                    branch: branch.clone(),
+                }
+            }
+        };
+        ensure!(
+            remotes.contains(&target.remote),
+            "There is no remote {}.",
+            target.remote
+        );
+        self.check_branch_name(&target.branch, environment).await?;
+
+        let tracking = format!("refs/remotes/{}/{}", target.remote, target.branch);
+        let remote_commit = self.resolve(environment, &tracking).await?;
+        let commits = match &remote_commit {
+            Some(remote_commit) => {
+                self.listed_commits(environment, &[&format!("{remote_commit}..{local}")])
+                    .await?
+            }
+            None => {
+                // Only what this remote has on none of its branches is new to it.
+                let remote_branches = format!("--remotes={}", target.remote);
+                self.listed_commits(environment, &[&local, "--not", &remote_branches])
+                    .await?
+            }
+        };
+        let overwritten = match &remote_commit {
+            Some(remote_commit)
+                if !self
+                    .is_contained(environment, remote_commit, &local)
+                    .await? =>
+            {
+                self.listed_commits(environment, &[&format!("{local}..{remote_commit}")])
+                    .await?
+            }
+            _ => Vec::new(),
+        };
+
+        Ok(PushPlan {
+            branch,
+            remotes,
+            target,
+            has_upstream,
+            is_new_branch: remote_commit.is_none(),
+            remote_commit,
+            commits,
+            overwritten,
+        })
+    }
+
+    async fn check_branch_name(
+        &self,
+        name: &str,
+        environment: &HashMap<String, String>,
+    ) -> Result<()> {
+        let reference = format!("refs/heads/{name}");
+        ensure!(
+            !name.starts_with('-')
+                && self
+                    .try_run(environment, &["check-ref-format", &reference])
+                    .await?
+                    .succeeded,
+            "{name:?} is not a valid name for a branch"
+        );
+        Ok(())
+    }
+
+    pub async fn push(
+        &self,
+        request: PushRequest,
+        askpass: AskPassDelegate,
+        environment: &HashMap<String, String>,
+    ) -> Result<PushOutcome> {
+        ensure_is_no_option(&request.remote)?;
+        ensure_is_no_option(&request.source)?;
+        ensure_is_no_option(&request.destination)?;
+        let mut options = Vec::new();
+        if let Some(expected) = &request.force_from {
+            if let Some(branch) = request.destination.strip_prefix("refs/heads/") {
+                ensure!(
+                    !is_protected_branch(branch),
+                    "{branch} is protected: a force push to it is not allowed."
+                );
+            }
+            // The expected commit is named, so that a fetch in the background cannot move it.
+            options.push(format!(
+                "--force-with-lease={}:{expected}",
+                request.destination
+            ));
+        }
+        if request.set_upstream {
+            options.push("--set-upstream".to_string());
+        }
+        match request.tags {
+            Some(PushTags::All) => options.push("--tags".to_string()),
+            Some(PushTags::CurrentBranch) => options.push("--follow-tags".to_string()),
+            None => {}
+        }
+        let refspec = format!("{}:{}", request.source, request.destination);
+
+        let mut environment = environment.clone();
+        environment.insert("LANGUAGE".into(), "en".into());
+        let result = self
+            .remote_git(&environment)
+            .run_remote_command(Some(askpass), &environment, &["push"], |command| {
+                command
+                    .args(&options)
+                    .arg(&request.remote)
+                    .arg(&refspec)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+            })
+            .await;
+        match result {
+            Ok(output) if output.stderr.contains("Everything up-to-date") => {
+                Ok(PushOutcome::UpToDate)
+            }
+            Ok(_) => Ok(PushOutcome::Pushed),
+            Err(error) => {
+                let message = error.to_string();
+                // A server that refuses by a rule of its own says "[remote rejected]".
+                if message.contains("! [rejected]") {
+                    Ok(PushOutcome::Rejected {
+                        is_stale: message.contains("stale info"),
+                        message,
+                    })
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    async fn has_unmerged_files(&self, environment: &HashMap<String, String>) -> Result<bool> {
+        Ok(!self
+            .output_of(environment, &["ls-files", "--unmerged"])
+            .await?
+            .is_empty())
+    }
+
+    async fn has_tracked_changes(&self, environment: &HashMap<String, String>) -> Result<bool> {
+        Ok(!self
+            .output_of(
+                environment,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=no",
+                    "--ignore-submodules=all",
+                ],
+            )
+            .await?
+            .is_empty())
+    }
+
+    /// Puts the changes of tracked files into a stash, when there are any.
+    async fn save_changes(
+        &self,
+        message: String,
+        environment: &HashMap<String, String>,
+    ) -> Result<Option<SavedChanges>> {
+        if !self.has_tracked_changes(environment).await? {
+            return Ok(None);
+        }
+        let before = self.resolve(environment, "refs/stash").await?;
+        self.output_of(environment, &["stash", "push", "--message", &message])
+            .await
+            .context("Your uncommitted changes could not be put into a stash")?;
+        let after = self.resolve(environment, "refs/stash").await?;
+        match after {
+            Some(sha) if Some(&sha) != before.as_ref() => Ok(Some(SavedChanges { sha, message })),
+            _ => bail!("Git saved nothing, so your uncommitted changes are in the way."),
+        }
+    }
+
+    pub async fn restore_saved_changes(
+        &self,
+        saved: &SavedChanges,
+        environment: &HashMap<String, String>,
+    ) -> Result<RestoredChanges> {
+        // Another stash may have come on top of it in the meantime.
+        let entries = self
+            .output_of(environment, &["stash", "list", "--format=%H"])
+            .await?;
+        let Some(index) = entries.lines().position(|entry| entry == saved.sha) else {
+            return Ok(RestoredChanges::Kept {
+                saved: saved.clone(),
+                reason: "The stash entry is not there any more.".into(),
+            });
+        };
+        let entry = format!("stash@{{{index}}}");
+        let with_index = self
+            .try_run(environment, &["stash", "pop", "--index", &entry])
+            .await?;
+        if with_index.succeeded {
+            return Ok(RestoredChanges::Restored);
+        }
+        if self.has_unmerged_files(environment).await? {
+            return Ok(RestoredChanges::Conflicts(saved.clone()));
+        }
+        // Git changes nothing when only the index cannot be brought back as it was.
+        if !self.has_tracked_changes(environment).await? {
+            let without_index = self.try_run(environment, &["stash", "pop", &entry]).await?;
+            if without_index.succeeded {
+                return Ok(RestoredChanges::Restored);
+            }
+            if self.has_unmerged_files(environment).await? {
+                return Ok(RestoredChanges::Conflicts(saved.clone()));
+            }
+            return Ok(RestoredChanges::Kept {
+                saved: saved.clone(),
+                reason: without_index.message(),
+            });
+        }
+        Ok(RestoredChanges::Kept {
+            saved: saved.clone(),
+            reason: with_index.message(),
+        })
+    }
+
+    /// Fetches the tracked branch and merges or rebases onto it. Uncommitted changes wait in a
+    /// stash and come back afterwards.
+    pub async fn update(
+        &self,
+        method: UpdateMethod,
+        askpass: AskPassDelegate,
+        environment: &HashMap<String, String>,
+    ) -> Result<UpdateOutcome> {
+        let skipped =
+            |reason: String| -> Result<UpdateOutcome> { Ok(UpdateOutcome::Skipped { reason }) };
+        if let Some(operation) = self.unfinished_operation() {
+            return skipped(format!(
+                "A {} is not finished yet. Continue or abort it first.",
+                operation.name()
+            ));
+        }
+        let Some(branch) = self.current_branch(environment).await? else {
+            return skipped("No branch is checked out.".into());
+        };
+        let remote = self
+            .setting(environment, &format!("branch.{branch}.remote"))
+            .await?;
+        let merge = self
+            .setting(environment, &format!("branch.{branch}.merge"))
+            .await?;
+        let (Some(remote), Some(_)) = (remote, merge) else {
+            return skipped(format!("{branch} has no tracked branch."));
+        };
+        if remote != "." {
+            ensure_is_no_option(&remote)?;
+            self.remote_git(environment)
+                .run_remote_command(Some(askpass), environment, &["fetch"], |command| {
+                    command
+                        .arg(&remote)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                })
+                .await?;
+        }
+        let Some(upstream) = self
+            .optional(
+                environment,
+                &["rev-parse", "--symbolic-full-name", "@{upstream}"],
+            )
+            .await?
+        else {
+            return skipped(format!(
+                "The tracked branch of {branch} is not on {remote} any more."
+            ));
+        };
+        let upstream_name = ["refs/remotes/", "refs/heads/"]
+            .iter()
+            .find_map(|prefix| upstream.strip_prefix(prefix))
+            .unwrap_or(&upstream)
+            .to_string();
+        if self.is_contained(environment, &upstream, "HEAD").await? {
+            return Ok(UpdateOutcome::UpToDate {
+                upstream: upstream_name,
+            });
+        }
+        let commits = self
+            .listed_commits(environment, &[&format!("HEAD..{upstream}")])
+            .await?;
+        ensure!(
+            !self.has_unmerged_files(environment).await?,
+            "Resolve the conflicts first."
+        );
+
+        let saved = self
+            .save_changes(
+                format!("Uncommitted changes before Update Project ({branch})"),
+                environment,
+            )
+            .await?;
+        let ran = {
+            let arguments: [&str; 5] = match method {
+                UpdateMethod::Merge => [
+                    "-c",
+                    "merge.autoStash=false",
+                    "merge",
+                    "--no-edit",
+                    &upstream_name,
+                ],
+                UpdateMethod::Rebase => [
+                    "-c",
+                    "rebase.autoStash=false",
+                    "rebase",
+                    "--rebase-merges",
+                    &upstream,
+                ],
+            };
+            self.try_run(environment, &arguments).await
+        };
+        // From here on every way out has to bring the changes back or say where they are.
+        let failure = match ran {
+            Ok(ran) if ran.succeeded => None,
+            Ok(ran) => Some(ran.message()),
+            Err(error) => Some(format!("{error:#}")),
+        };
+        if let Some(message) = failure {
+            if self.unfinished_operation().is_some() {
+                return Ok(UpdateOutcome::Stopped {
+                    upstream: upstream_name,
+                    saved,
+                    message,
+                });
+            }
+            let Some(saved) = saved else {
+                bail!(message);
+            };
+            return Err(
+                match self.restore_saved_changes(&saved, environment).await {
+                    Ok(RestoredChanges::Restored) => anyhow!(message),
+                    _ => anyhow!(
+                        "{message}\n\nYour uncommitted changes are in the stash \"{}\".",
+                        saved.message
+                    ),
+                },
+            );
+        }
+
+        let changes = match saved {
+            None => RestoredChanges::NothingSaved,
+            Some(saved) => match self.restore_saved_changes(&saved, environment).await {
+                Ok(changes) => changes,
+                Err(error) => RestoredChanges::Kept {
+                    saved,
+                    reason: format!("{error:#}"),
+                },
+            },
+        };
+        Ok(UpdateOutcome::Updated {
+            upstream: upstream_name,
+            commits,
+            changes,
+        })
+    }
+}
+
+/// A name that starts with a dash would be read as an option.
+fn ensure_is_no_option(argument: &str) -> Result<()> {
+    ensure!(
+        !argument.starts_with('-'),
+        "{argument:?} is not a valid name"
+    );
+    Ok(())
+}
+
+fn parse_listed_commits(output: &str) -> Vec<ListedCommit> {
+    output
+        .split('\u{1}')
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            let mut header = fields.next()?.trim_end_matches('\n').splitn(4, '\u{1f}');
+            let sha = header.next()?.to_string();
+            let author = header.next()?.to_string();
+            let timestamp = header.next()?.parse().unwrap_or_default();
+            let subject = header.next()?.to_string();
+            let mut files = Vec::new();
+            while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+                // The first letter follows the line break after the header.
+                let Some(status) = status.trim_start_matches('\n').chars().next() else {
+                    break;
+                };
+                files.push(ListedFile {
+                    status,
+                    path: path.to_string(),
+                });
+            }
+            Some(ListedCommit {
+                sha,
+                author,
+                timestamp,
+                subject,
+                files,
+            })
+        })
+        .collect()
+}

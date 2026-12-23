@@ -123,8 +123,8 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | --- | --- |
 | Commit | `Ctrl+K` |
 | Push | `Ctrl+Shift+K` |
-| Pull | `Ctrl+T` |
-| Branches | ``Alt+` `` |
+| Update Project | `Ctrl+T` |
+| Branches | ``Alt+` `` or ``Ctrl+Shift+` `` |
 | Git log | `Alt+9` |
 | Roll back a change | `Ctrl+Alt+Z` |
 

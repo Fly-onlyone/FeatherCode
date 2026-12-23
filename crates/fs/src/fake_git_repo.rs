@@ -1795,6 +1795,9 @@ impl GitRepository for FakeGitRepository {
                 ),
                 GitRequest::ChangedFiles { .. } => GitResponse::ChangedFiles(Vec::new()),
                 GitRequest::Compare { .. } => GitResponse::Comparison(Vec::new()),
+                // Feather: the branch popup asks for both.
+                GitRequest::RecentBranches => GitResponse::RecentBranches(Vec::new()),
+                GitRequest::ResolveRevision { revision } => GitResponse::Revision(revision),
             })
         })
     }

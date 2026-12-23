@@ -1,23 +1,20 @@
 //! Feather: the Commit window of `feather_vcs` takes the place of the Git panel. The panel stays
 //! loaded, because push, pull and the branch views use it.
 
-use super::{GitPanel, GitStatusEntry};
+use super::GitStatusEntry;
 use crate::{git_panel_settings::GitPanelSettings, solo_diff_view::SoloDiffView};
 use anyhow::Result;
 use git::{
     repository::RepoPath,
     status::{DiffStat, FileStatus},
 };
-use gpui::{App, Context, Entity, Pixels, Task, TaskExt as _, WeakEntity, Window};
+use gpui::{App, Context, Entity, Pixels, Task, WeakEntity, Window};
 use project::{
     Project,
     git_store::{Repository, diff_buffer_list::DiffBase},
 };
 use settings::Settings as _;
-use std::time::Duration;
 use workspace::{Workspace, dock::DockPosition};
-
-const PUSH_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Whether the Commit window is used. It works only with repositories on this computer, so a
 /// remote project keeps the Git panel.
@@ -68,32 +65,16 @@ pub fn open_file_changes(
     cx.spawn(async move |_| view.await.map(|_| ()))
 }
 
-/// Pushes one repository after the other, each with the panel's choice of a remote and its password
-/// prompt. The panel runs only one such operation at a time.
+/// "Commit and Push…": the Push dialog for the repositories that were committed to.
 pub fn push_in_turn(
     workspace: &mut Workspace,
     repositories: Vec<Entity<Repository>>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<GitPanel>(cx) else {
-        workspace.show_error("The commit was made, but not pushed. Push it yourself.", cx);
-        return;
-    };
-    cx.spawn_in(window, async move |_, cx| {
-        for repository in repositories {
-            while panel.read_with(cx, |panel, _| panel.pending_remote_operation.is_some()) {
-                cx.background_executor().timer(PUSH_POLL_INTERVAL).await;
-            }
-            panel.update_in(cx, |panel, window, cx| {
-                repository.update(cx, |repository, cx| {
-                    repository.set_as_active_repository(cx);
-                });
-                panel.active_repository = Some(repository);
-                panel.push(false, false, window, cx);
-            })?;
-        }
-        anyhow::Ok(())
-    })
-    .detach_and_log_err(cx);
+    let subjects = repositories
+        .into_iter()
+        .map(|repository| (repository, None))
+        .collect();
+    crate::feather_push::open_push_dialog(workspace, subjects, window, cx);
 }

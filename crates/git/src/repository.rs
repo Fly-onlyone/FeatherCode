@@ -45,6 +45,9 @@ use uuid::Uuid;
 // Feather: commits without touching Git's index, for the commit window and the shelf.
 mod feather_commit;
 pub use feather_commit::*;
+// Feather: push, update and compare, for the dialogs of `git_ui`.
+mod feather_remote;
+pub use feather_remote::*;
 
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 

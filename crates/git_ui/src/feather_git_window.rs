@@ -2,7 +2,7 @@
 //! history of single files and folders.
 
 use crate::{
-    feather_branch_tree::{BranchTree, BranchTreeEvent},
+    feather_branch_tree::{BranchTree, BranchTreeEvent, default_favorites},
     feather_git_actions::GitActions,
     feather_log_filters::{LogFilterBar, LogFilterChanged},
     git_graph::{FocusSearch, GitGraph, open_or_reuse_graph_in_editor},
@@ -58,6 +58,9 @@ struct SavedState {
     filter: LogFilter,
     favorites: Option<Vec<String>>,
     hides_branches: bool,
+    /// Branches are listed under their whole names and not in folders.
+    flat_branches: bool,
+    hides_tags: bool,
 }
 
 pub struct GitWindow {
@@ -107,6 +110,12 @@ pub(crate) fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The one object that runs Git operations for a workspace, so that they outlive the popups and
+/// dialogs that start them.
+pub(crate) fn git_actions(workspace: &Workspace, cx: &App) -> Option<Entity<GitActions>> {
+    Some(workspace.panel::<GitWindow>(cx)?.read(cx).actions.clone())
 }
 
 /// Shows a log in the tool window. `false` when the workspace has no such window.
@@ -172,6 +181,45 @@ impl GitWindow {
         }
     }
 
+    /// The favorites of a repository, which the popup of the branch widget shows too.
+    pub(crate) fn favorites(
+        &self,
+        repository: &Entity<Repository>,
+        cx: &App,
+    ) -> collections::HashSet<String> {
+        let saved = match &self.log {
+            Some(log) if log.repository == *repository => log.tree.read(cx).favorites(),
+            _ => read_state(repository, cx).favorites,
+        };
+        saved.map_or_else(default_favorites, |favorites| {
+            favorites.into_iter().collect()
+        })
+    }
+
+    pub(crate) fn toggle_favorite(
+        &mut self,
+        repository: &Entity<Repository>,
+        reference: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(log) = &self.log
+            && log.repository == *repository
+        {
+            log.tree
+                .update(cx, |tree, cx| tree.toggle_favorite(reference, cx));
+            return;
+        }
+        let mut favorites = self.favorites(repository, cx);
+        if !favorites.remove(reference) {
+            favorites.insert(reference.to_string());
+        }
+        let mut favorites = favorites.into_iter().collect::<Vec<_>>();
+        favorites.sort();
+        let mut state = read_state(repository, cx);
+        state.favorites = Some(favorites);
+        write_state(state_key(repository, cx), state, cx);
+    }
+
     fn forget_repository(&mut self, repository_id: RepositoryId, cx: &mut Context<Self>) {
         let active = self
             .active_history
@@ -231,6 +279,7 @@ impl GitWindow {
                 cx,
             );
             tree.set_shown_references(filter.references.clone(), cx);
+            tree.set_view_options(state.flat_branches, state.hides_tags, cx);
             tree
         });
         let graph = cx.new(|cx| {
@@ -264,7 +313,7 @@ impl GitWindow {
                         });
                     }
                 }
-                BranchTreeEvent::FavoritesChanged => this.save_state(cx),
+                BranchTreeEvent::StateChanged => this.save_state(cx),
             }),
             cx.subscribe(&repository, |this, repository, event, cx| {
                 if matches!(event, RepositoryEvent::BranchListChanged)
@@ -302,17 +351,16 @@ impl GitWindow {
         let Some(log) = &self.log else {
             return;
         };
+        let tree = log.tree.read(cx);
+        let (flat_branches, hides_tags) = tree.view_options();
         let state = SavedState {
             filter: log.filters.read(cx).filter().clone(),
-            favorites: log.tree.read(cx).favorites(),
+            favorites: tree.favorites(),
             hides_branches: self.hides_branches,
+            flat_branches,
+            hides_tags,
         };
-        let key = state_key(&log.repository, cx);
-        let store = KeyValueStore::global(cx);
-        db::write_and_log(cx, move || async move {
-            let state = serde_json::to_string(&state)?;
-            store.scoped(STATE_NAMESPACE).write(key, state).await
-        });
+        write_state(state_key(&log.repository, cx), state, cx);
     }
 
     fn show_commit(
@@ -661,6 +709,14 @@ fn remove_missing_branches(
             },
             cx,
         );
+    });
+}
+
+fn write_state(key: String, state: SavedState, cx: &App) {
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move {
+        let state = serde_json::to_string(&state)?;
+        store.scoped(STATE_NAMESPACE).write(key, state).await
     });
 }
 

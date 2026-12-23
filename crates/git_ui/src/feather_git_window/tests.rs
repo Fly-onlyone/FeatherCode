@@ -1,5 +1,5 @@
 use super::*;
-use crate::{feather_fields_modal::FieldsModal, git_graph};
+use crate::{feather_branches::BranchesPopup, feather_fields_modal::FieldsModal, git_graph};
 use fs::FakeFs;
 use git::{
     Oid,
@@ -766,4 +766,53 @@ async fn test_several_commits_are_picked_from_the_oldest_on(cx: &mut TestAppCont
     test.graph(cx).read_with(cx, |graph, _| {
         assert_eq!(graph.selected_commits_for_test(), [commit(2)]);
     });
+}
+
+#[gpui::test]
+async fn test_the_branch_popup_lists_the_branches_and_runs_their_actions(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    test.workspace.update_in(cx, |workspace, window, cx| {
+        crate::feather_branches::open(workspace, window, cx);
+    });
+    settle(cx);
+    let popup = |cx: &VisualTestContext| {
+        test.workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<BranchesPopup>(cx)
+        })
+    };
+    let open_popup = popup(cx).expect("the popup is not open");
+    let names = open_popup.read_with(cx, |popup, _| popup.row_names());
+    for name in ["Update Project…", "New Branch…", "Local", "main", "one"] {
+        assert!(names.iter().any(|row| row == name), "{name} in {names:?}");
+    }
+
+    // Escape closes the menu of the branch and leaves the popup.
+    open_popup.update_in(cx, |popup, window, cx| {
+        popup.activate_reference("refs/heads/feature/one", window, cx);
+    });
+    settle(cx);
+    assert!(open_popup.read_with(cx, |popup, _| popup.has_submenu()));
+    cx.dispatch_action(menu::Cancel);
+    settle(cx);
+    assert!(!open_popup.read_with(cx, |popup, _| popup.has_submenu()));
+    assert!(popup(cx).is_some());
+    assert!(test.operations().is_empty());
+
+    open_popup.update_in(cx, |popup, window, cx| {
+        popup.activate_reference("refs/heads/feature/one", window, cx);
+    });
+    settle(cx);
+    let entry = cx
+        .debug_bounds("MENU_ITEM-Checkout")
+        .expect("the menu of the branch is open");
+    cx.simulate_click(entry.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(
+        test.operations(),
+        [GitOperation::CheckOutBranch {
+            reference: "refs/heads/feature/one".into(),
+        }]
+    );
+    assert!(popup(cx).is_none());
 }

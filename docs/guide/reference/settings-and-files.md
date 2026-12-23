@@ -14,7 +14,7 @@ The pages are sorted as in JetBrains IDEs. The path at the top shows where you a
 
 **Editor**, **Inspections** sets which problems are shown. You can switch off the reports of one language server or one source. The server keeps running.
 
-To edit the file instead, open the menu button at the top left, then **Feather**, **Settings**, **Open Settings File**. The file holds only what you changed. **Open Default Settings** shows all keys with their defaults.
+To edit the file instead, open the menu button at the top left, then **File**, **Settings**, **Open Settings File**. The file holds only what you changed. **Open Default Settings** shows all keys with their defaults.
 
 For the settings of one project, press `Ctrl+Alt+Shift+S`. Feather keeps them in `.idea/feather.xml`.
 

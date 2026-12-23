@@ -23,6 +23,7 @@
 * [Git](git/README.md)
   * [Commit window](git/commit.md)
   * [Log and branches](git/log.md)
+  * [Push, update and merge](git/push-and-update.md)
   * [Conflicts](git/conflicts.md)
 * [Databases](databases.md)
 * [HTTP client](http-client.md)

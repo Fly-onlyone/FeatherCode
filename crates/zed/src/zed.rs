@@ -6550,6 +6550,7 @@ mod tests {
                 "feather_http",
                 "feather_merge",
                 "feather_problems",
+                "feather_push",
                 "feather_run",
                 "feather_run_window",
                 "feather_search",
@@ -8815,8 +8816,8 @@ mod tests {
                 "expected Agent Panel in the View menu when AI is enabled"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to be in View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to be in View menu"
             );
         });
 
@@ -8836,8 +8837,8 @@ mod tests {
                 "expected Agent Panel to be removed from the View menu after disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
 
@@ -8855,8 +8856,8 @@ mod tests {
                 "expected Agent Panel back in the View menu after re-enabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
     }
@@ -8872,8 +8873,8 @@ mod tests {
                 "expected Agent Panel before disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems in the View menu"
             );
         });
 
@@ -8917,8 +8918,8 @@ mod tests {
                 "expected Agent Panel removed even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
 
@@ -8939,8 +8940,8 @@ mod tests {
                 "expected Agent Panel added back even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
-                "expected Diagnostics to remain in the View menu"
+                has_view_item(cx, "Problems"),
+                "expected Problems to remain in the View menu"
             );
         });
     }
@@ -10977,6 +10978,17 @@ mod tests {
             .expect("expected a View menu")
             .items
             .iter()
-            .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
+            .any(|item| lists_item(item, item_name))
+    }
+
+    // Feather: the tool windows are a submenu of View, as in JetBrains IDEs.
+    fn lists_item(item: &OwnedMenuItem, item_name: &str) -> bool {
+        match item {
+            OwnedMenuItem::Action { name, .. } => name == item_name,
+            OwnedMenuItem::Submenu(menu) => {
+                menu.items.iter().any(|item| lists_item(item, item_name))
+            }
+            _ => false,
+        }
     }
 }

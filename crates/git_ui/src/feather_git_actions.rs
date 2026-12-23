@@ -4,10 +4,12 @@
 use crate::{
     commit_view::CommitView,
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
+    feather_git_window::GitWindow,
     picker_prompt,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use askpass::AskPassDelegate;
+use collections::{HashMap, HashSet};
 use git::{
     Oid,
     feather_operations::{
@@ -16,7 +18,8 @@ use git::{
     },
     normalize_branch_name,
     repository::{
-        Branch, FetchOptions, PushOptions, Remote, RemoteCommandOutput, RepoPath, UpstreamTracking,
+        Branch, FetchOptions, PushOptions, Remote, RemoteCommandOutput, RepoPath, SavedChanges,
+        UpstreamTracking,
     },
 };
 use git_ui_core::{askpass_modal::AskPassModal, notifications::show_error_toast};
@@ -27,7 +30,8 @@ use gpui::{
 use notifications::status_toast::StatusToast;
 use project::{
     Project,
-    git_store::{GitStoreEvent, Repository, RepositoryEvent},
+    git_store::{GitStoreEvent, Repository, RepositoryEvent, RepositoryId},
+    trusted_worktrees::TrustedWorktrees,
 };
 use std::time::Duration;
 use ui::{Banner, CommonAnimationExt as _, Metrics, Tooltip, WithScrollbar as _, prelude::*};
@@ -35,10 +39,19 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 const MOST_NAMED_FILES: usize = 12;
+pub(crate) const NOT_TRUSTED: &str =
+    "This project is not trusted, so Feather sends nothing from it. Trust it first.";
+
+/// Whether the user has not yet trusted the project, so that no remote of it may be contacted.
+pub(crate) fn is_restricted(project: &Entity<Project>, cx: &App) -> bool {
+    TrustedWorktrees::has_restricted_worktrees(&project.read(cx).worktree_store(), cx)
+}
 
 pub struct GitActions {
-    project: Entity<Project>,
-    workspace: WeakEntity<Workspace>,
+    pub(crate) project: Entity<Project>,
+    pub(crate) workspace: WeakEntity<Workspace>,
+    /// What Update Project put into a stash before an operation that stopped.
+    pub(crate) saved_changes: HashMap<RepositoryId, SavedChanges>,
     /// Set from the first question to the last message, so that a second click does nothing.
     running: Option<&'static str>,
     stopped: Option<StoppedOperation>,
@@ -47,7 +60,7 @@ pub struct GitActions {
     _subscription: Subscription,
 }
 
-enum Finished {
+pub(crate) enum Finished {
     Operation {
         outcome: OperationOutcome,
         done: SharedString,
@@ -57,14 +70,17 @@ enum Finished {
 }
 
 impl Finished {
-    fn operation(outcome: OperationOutcome, done: impl Into<SharedString>) -> Result<Self> {
+    pub(crate) fn operation(
+        outcome: OperationOutcome,
+        done: impl Into<SharedString>,
+    ) -> Result<Self> {
         Ok(Self::Operation {
             outcome,
             done: done.into(),
         })
     }
 
-    fn message(done: impl Into<SharedString>) -> Result<Self> {
+    pub(crate) fn message(done: impl Into<SharedString>) -> Result<Self> {
         Self::operation(
             OperationOutcome::Done {
                 message: String::new(),
@@ -100,6 +116,7 @@ impl GitActions {
             project,
             workspace,
             running: None,
+            saved_changes: HashMap::default(),
             stopped: None,
             conflicts_scroll_handle: ScrollHandle::new(),
             reload_stopped_operation: Task::ready(()),
@@ -125,7 +142,7 @@ impl GitActions {
         self.stopped.as_ref()
     }
 
-    fn active_repository(&self, cx: &App) -> Option<Entity<Repository>> {
+    pub(crate) fn active_repository(&self, cx: &App) -> Option<Entity<Repository>> {
         self.project.read(cx).active_repository(cx)
     }
 
@@ -152,7 +169,7 @@ impl GitActions {
         });
     }
 
-    fn perform<Flow>(
+    pub(crate) fn perform<Flow>(
         &mut self,
         name: &'static str,
         repository: Entity<Repository>,
@@ -223,6 +240,9 @@ impl GitActions {
                         cx,
                     );
                 }
+                if !operation.conflicted_files.is_empty() {
+                    self.open_git_window(window, cx);
+                }
                 self.stopped = Some(operation);
             }
             OperationOutcome::WouldOverwrite { files, .. } => {
@@ -241,7 +261,35 @@ impl GitActions {
         }
     }
 
-    fn report_error(
+    /// Says why and answers `true` when nothing may be sent from this project.
+    pub(crate) fn refuses_to_send(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_restricted = is_restricted(&self.project, cx);
+        if is_restricted {
+            self.explain(
+                PromptLevel::Warning,
+                "The project is not trusted",
+                NOT_TRUSTED,
+                window,
+                cx,
+            );
+        }
+        is_restricted
+    }
+
+    /// Its bar lists the conflicted files and continues or aborts the operation.
+    pub(crate) fn open_git_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        // The window reads these actions when it opens.
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.open_panel::<GitWindow>(window, cx);
+                })
+                .log_err();
+        });
+    }
+
+    pub(crate) fn report_error(
         &mut self,
         name: &'static str,
         error: anyhow::Error,
@@ -274,7 +322,7 @@ impl GitActions {
         );
     }
 
-    fn explain(
+    pub(crate) fn explain(
         &self,
         level: PromptLevel,
         title: &str,
@@ -289,7 +337,7 @@ impl GitActions {
         .detach();
     }
 
-    fn show_toast(&self, message: SharedString, cx: &mut Context<Self>) {
+    pub(crate) fn show_toast(&self, message: SharedString, cx: &mut Context<Self>) {
         self.workspace
             .update(cx, |workspace, cx| {
                 let toast = StatusToast::new(message, cx, |this, _| {
@@ -315,6 +363,24 @@ impl GitActions {
     ) {
         let done = done.into();
         self.perform(name, repository, window, cx, async move |repository, cx| {
+            Finished::operation(run_operation(&repository, operation, cx).await?, done)
+        });
+    }
+
+    /// For the operations that change files which an editor may have unsaved edits of.
+    pub(crate) fn run_after_saving(
+        &mut self,
+        name: &'static str,
+        done: impl Into<SharedString>,
+        operation: GitOperation,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let done = done.into();
+        let project = self.project.clone();
+        self.perform(name, repository, window, cx, async move |repository, cx| {
+            save_unsaved_files(project, cx).await?;
             Finished::operation(run_operation(&repository, operation, cx).await?, done)
         });
     }
@@ -525,6 +591,9 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_to_send(window, cx) {
+            return;
+        }
         let actions = cx.weak_entity();
         self.perform(
             "push",
@@ -579,7 +648,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run(
+        self.run_after_saving(
             "merge",
             format!("Merged {}", short_reference(&reference)),
             GitOperation::Merge {
@@ -598,7 +667,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run(
+        self.run_after_saving(
             "rebase",
             format!("Rebased onto {}", short_reference(&reference)),
             GitOperation::Rebase {
@@ -717,6 +786,9 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_to_send(window, cx) {
+            return;
+        }
         let actions = cx.weak_entity();
         self.perform(
             "push",
@@ -791,6 +863,19 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_to_send(window, cx) {
+            return;
+        }
+        if self.project.read(cx).is_local() {
+            crate::feather_push::open_after_menu_for_branch(
+                self.workspace.clone(),
+                repository,
+                branch.name().to_string(),
+                window,
+                cx,
+            );
+            return;
+        }
         let actions = cx.weak_entity();
         self.perform(
             "push",
@@ -829,7 +914,8 @@ impl GitActions {
         );
     }
 
-    /// Pulls the current branch. Another branch only moves forward, without being checked out.
+    /// Updates the current branch like Update Project. Another branch only moves forward, without
+    /// being checked out.
     pub(crate) fn update_branch(
         &mut self,
         branch: Branch,
@@ -837,6 +923,14 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_to_send(window, cx) {
+            return;
+        }
+        if branch.is_head && self.project.read(cx).is_local() {
+            let method = crate::feather_update::remembered_method(cx);
+            self.update_project(method, vec![repository], window, cx);
+            return;
+        }
         let actions = cx.weak_entity();
         self.perform(
             "pull",
@@ -894,7 +988,7 @@ impl GitActions {
         );
     }
 
-    fn askpass_delegate(
+    pub(crate) fn askpass_delegate(
         &self,
         operation: SharedString,
         window: &mut Window,
@@ -939,6 +1033,8 @@ impl GitActions {
             return;
         };
         let name = operation_name(stopped.kind);
+        let actions = cx.weak_entity();
+        let repository_id = repository.read(cx).id;
         let done = match operation {
             GitOperation::Abort => format!("Aborted the {name}. Everything is as it was before."),
             _ => format!("Finished the {name}"),
@@ -955,7 +1051,33 @@ impl GitActions {
             {
                 return Ok(Finished::Nothing);
             }
-            Finished::operation(run_operation(&repository, operation, cx).await?, done)
+            let outcome = run_operation(&repository, operation, cx).await?;
+            if !matches!(outcome, OperationOutcome::Done { .. }) {
+                return Finished::operation(outcome, done);
+            }
+            let saved = actions.update(cx, |this, _| this.saved_changes.remove(&repository_id))?;
+            let Some(saved) = saved else {
+                return Finished::operation(outcome, done);
+            };
+            let restored = crate::feather_update::restore_changes(&repository, saved, cx).await?;
+            match crate::feather_update::describe_restore(&restored) {
+                Some(problem) => {
+                    actions.update_in(cx, |this, window, cx| {
+                        this.explain(
+                            PromptLevel::Warning,
+                            "Your uncommitted changes need attention",
+                            &problem,
+                            window,
+                            cx,
+                        );
+                    })?;
+                    Finished::operation(outcome, done)
+                }
+                None => Finished::operation(
+                    outcome,
+                    format!("{done} Your uncommitted changes are back."),
+                ),
+            }
         });
     }
 
@@ -1175,7 +1297,7 @@ impl Render for GitActions {
     }
 }
 
-async fn ask_git(
+pub(crate) async fn ask_git(
     repository: &Entity<Repository>,
     request: GitRequest,
     cx: &mut AsyncWindowContext,
@@ -1200,7 +1322,7 @@ async fn stopped_operation(
     }
 }
 
-async fn run_operation(
+pub(crate) async fn run_operation(
     repository: &Entity<Repository>,
     operation: GitOperation,
     cx: &mut AsyncWindowContext,
@@ -1212,8 +1334,38 @@ async fn run_operation(
         .await
 }
 
+/// Git works on the files on disk, so the edits of the editors have to be there first.
+pub(crate) async fn save_unsaved_files(
+    project: Entity<Project>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let save = cx.update(|_, cx| {
+        project.update(cx, |project, cx| {
+            let mut buffers = HashSet::default();
+            for buffer in project.opened_buffers(cx) {
+                let state = buffer.read(cx);
+                let Some(file) = state.file() else {
+                    continue;
+                };
+                if !state.is_dirty() || !file.disk_state().exists() {
+                    continue;
+                }
+                // Saving would overwrite what is on disk now.
+                anyhow::ensure!(
+                    !state.has_conflict(),
+                    "{} was changed on disk while it has unsaved changes. Save or reload it first.",
+                    file.full_path(cx).display()
+                );
+                buffers.insert(buffer.clone());
+            }
+            anyhow::Ok(project.save_buffers(buffers, cx))
+        })
+    })??;
+    save.await
+}
+
 /// Whether the user presses `confirm`.
-async fn ask(
+pub(crate) async fn ask(
     title: &str,
     detail: &str,
     confirm: &'static str,
@@ -1232,7 +1384,7 @@ async fn ask(
     Ok(answer.await == Ok(0))
 }
 
-async fn choose_remote(
+pub(crate) async fn choose_remote(
     actions: &WeakEntity<GitActions>,
     repository: &Entity<Repository>,
     branch: &str,
@@ -1258,7 +1410,7 @@ async fn choose_remote(
     Ok(choice.and_then(|index| remotes.get(index).cloned()))
 }
 
-async fn push(
+pub(crate) async fn push(
     actions: &WeakEntity<GitActions>,
     repository: &Entity<Repository>,
     source: SharedString,
