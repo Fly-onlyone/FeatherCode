@@ -54,7 +54,8 @@ use workspace::Workspace;
 use workspace::item::ItemSettings;
 use workspace::pane::Pane;
 
-use super::{Fold, SearchMatch, Unfold};
+use super::file_mask::FindState;
+use super::{Fold, ResultFilter, SearchMatch, Unfold};
 use crate::project_search::{ActiveSettings, ProjectSearch};
 use crate::{ProjectSearchView, SearchOption, SearchOptions};
 
@@ -94,6 +95,8 @@ pub struct Delegate {
     pub(crate) file_mask: Option<Entity<Editor>>,
     pub(crate) file_mask_error: Option<SharedString>,
     pub(crate) limit_reached: bool,
+    // Feather: scopes, context filter, replacement and history.
+    pub(crate) feather: FindState,
     pub(crate) regex_language: Option<Arc<Language>>,
 }
 
@@ -282,6 +285,7 @@ impl Delegate {
                     picker,
                     results_stream,
                     ImportedMatches::Yes,
+                    ResultFilter::default(),
                     cx,
                 )
                 .await;
@@ -342,6 +346,7 @@ impl Delegate {
                 file_mask: None,
                 file_mask_error: None,
                 limit_reached,
+                feather: FindState::default(),
                 regex_language: None,
             });
 
@@ -769,7 +774,7 @@ impl PickerDelegate for Delegate {
 
     // Feather: the picker dismisses itself when its query editor blurs, unless this is true.
     fn has_another_open_menu(&self, window: &Window, cx: &App) -> bool {
-        self.is_file_mask_focused(window, cx)
+        self.is_file_mask_focused(window, cx) || self.has_open_field_or_menu(window, cx)
     }
 
     fn searchbar_trailer(
@@ -923,6 +928,8 @@ impl PickerDelegate for Delegate {
         // Remember the exact query we are running so that a later switch to the
         // project search hands over a query consistent with the results.
         self.active_query = Some(search_query.clone());
+        // Feather: what `build_search_query` could not put into the query.
+        let filter = self.feather.filter.clone();
 
         let search_results = self.project_search_view.update(cx, |ps, cx| {
             ps.entity.update(cx, |pr, cx| {
@@ -945,6 +952,7 @@ impl PickerDelegate for Delegate {
                     picker,
                     search_results,
                     ImportedMatches::No,
+                    filter,
                     cx,
                 )
                 .await;
@@ -965,7 +973,12 @@ impl PickerDelegate for Delegate {
         })
     }
 
-    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+    fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        // Feather: Ctrl+Enter opens the results in the Find tool window.
+        if secondary && cx.has_global::<super::FindWindow>() {
+            self.open_in_find_window(false, window, cx);
+            return;
+        }
         // Clicks (set_selected_index called immediately before confirm) require double-click.
         // Enter key proceeds immediately.
         let now = std::time::Instant::now();
@@ -1280,6 +1293,8 @@ async fn stream_results_to_picker(
     picker: gpui::WeakEntity<Picker<Delegate>>,
     search_results: SearchResults<SearchResult>,
     imported_matches: ImportedMatches,
+    // Feather: the scope and the context filter.
+    filter: ResultFilter,
     cx: &mut AsyncApp,
 ) -> Option<SearchResults<SearchResult>> {
     let mut results_stream = std::pin::pin!(
@@ -1306,6 +1321,8 @@ async fn stream_results_to_picker(
         for result in results {
             match result {
                 SearchResult::Buffer { buffer, ranges } => {
+                    // Feather: see `ResultFilter`.
+                    let ranges = filter.apply(&buffer, ranges, cx).await;
                     let remaining = cap.saturating_sub(total_matches + batch_matches.len());
                     let capped = ranges.len().min(remaining);
                     let matches = Delegate::process_search_result(&buffer, &ranges[..capped], cx);
@@ -1323,6 +1340,10 @@ async fn stream_results_to_picker(
         }
 
         total_matches += batch_matches.len();
+        // Feather: filtering awaits, so a newer search can have taken over meanwhile.
+        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
 
         picker
             .update(cx, |picker, cx| {
@@ -1499,36 +1520,8 @@ impl Delegate {
             return None;
         }
 
-        // Reuse the include/exclude filters configured on the shared project
-        // search view so the text finder respects them too.
-        let (mut files_to_include, files_to_exclude) =
-            self.project_search_view.read(cx).file_path_filters(cx);
-        // Feather: the visible file mask replaces the hidden view's include filter. An
-        // invalid mask runs no search, and the header shows why.
-        if let Some(mask) = self.file_mask_text(cx) {
-            files_to_include = self
-                .project_search_view
-                .read(cx)
-                .parse_path_matches(mask, cx)
-                .log_err()?;
-        }
-
-        // If the project contains multiple visible worktrees, we match the
-        // include/exclude patterns against full paths to allow them to be
-        // disambiguated. For single worktree projects we use worktree relative
-        // paths for convenience.
-        let match_full_paths = self.project(cx).read(cx).visible_worktrees(cx).count() > 1;
-        let open_buffers = None;
-
-        self.search_options
-            .build_query(
-                query,
-                files_to_include,
-                files_to_exclude,
-                match_full_paths,
-                open_buffers,
-            )
-            .log_err()
+        // Feather: the scope narrows the query, and a filter drops what a query cannot say.
+        self.prepare_feather_search(query, cx)
     }
 
     /// Create things from MB

@@ -784,6 +784,10 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let todo_panel = feather_todo::TodoPanel::load(workspace_handle.clone(), cx.clone());
         let bookmarks_panel =
             feather_bookmarks::BookmarksPanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: the Find and Problems tool windows.
+        let find_panel = feather_find::FindPanel::load(workspace_handle.clone(), cx.clone());
+        let problems_panel =
+            feather_problems::ProblemsPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the database tools.
         let database_panel =
             feather_database_ui::DatabasePanel::load(workspace_handle.clone(), cx.clone());
@@ -826,6 +830,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(bookmarks_panel, workspace_handle.clone(), cx.clone()),
+            // Feather: the Find and Problems tool windows.
+            add_panel_when_ready(find_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(problems_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_results_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
@@ -6519,7 +6526,9 @@ mod tests {
                 "feather_bookmarks",
                 "feather_database",
                 "feather_editor",
+                "feather_find",
                 "feather_http",
+                "feather_problems",
                 "feather_run",
                 "feather_search",
                 "feather_sessions",

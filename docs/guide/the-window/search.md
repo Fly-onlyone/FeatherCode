@@ -24,6 +24,18 @@ Every command has a name. Press `Ctrl+Shift+A`, type a part of the name and pres
 
 Press `Ctrl+Shift+F` to search the text of the project. Press `Ctrl+Shift+R` to replace across files.
 
+Choose where to search: **In Project** (`Alt+P`), **Module** (`Alt+M`), **Directory** (`Alt+D`), **Open Files** (`Alt+O`) or **Changed Files** (`Alt+C`). **Module** appears when `.idea` names the module of the file you are in. Type in **File mask** to search only some file types.
+
+The filter at the right of that row (`Alt+F`) keeps matches in comments, in string literals, or outside them. It needs a language that Feather can parse. `Alt+Down` lists your earlier searches.
+
+Press `Ctrl+Enter` or click **Open in Find Window** to keep the results in the Find tool window.
+
+## Find usages
+
+Put the caret on a name. Press `Alt+F7` to list its usages in the Find tool window. Press `Ctrl+Alt+F7` to list them in a small popup. `Ctrl+B` on a declaration opens the same popup. This needs a language server.
+
+In the popup, type to filter the list, press `Enter` to go to a usage, or press `Ctrl+Enter` to move the list to the Find tool window. The same key moves the call hierarchy there.
+
 ## Go to
 
 | To go to | Press |

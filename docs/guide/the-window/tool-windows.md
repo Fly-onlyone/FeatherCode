@@ -11,6 +11,8 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | Project | `Alt+1` | The files of your project. |
 | Commit | `Alt+0` | Your changes. See [Commit window](../git/commit.md). |
 | Bookmarks | `Alt+2` | Your bookmarks by file. |
+| Find | `Alt+3` | Results of Find Usages and Find in Files. |
+| Problems | `Alt+6` | Errors and warnings. |
 | Structure | `Alt+7` | The symbols of the current file. |
 | Terminal | `Alt+F12` | A shell. See [Terminal](../run-and-debug/terminal.md). |
 | Debugger | `Alt+5` | The debug session. See [Debugger](../run-and-debug/debugger.md). |
@@ -20,7 +22,7 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | HTTP Client | none | Responses. See [HTTP client](../http-client.md). |
 | Agent | none | AI agents. See [AI agents](../agents/README.md). |
 
-For a tool window without a shortcut, click its button or search its name with `Ctrl+Shift+A`. `Alt+3` opens the search across the project, and `Alt+6` opens the list of problems.
+For a tool window without a shortcut, click its button or search its name with `Ctrl+Shift+A`.
 
 ![The TODO tool window below the editor, listing two TODO comments by file](../.gitbook/assets/todo-tool-window.png)
 
@@ -29,6 +31,31 @@ For a tool window without a shortcut, click its button or search its name with `
 * To move a tool window, right-click its button and choose **Dock Left**, **Dock Right** or **Dock Bottom**. Only the places that the window supports are listed.
 * To hide the tool window you are in, press `Shift+Escape`.
 * To hide all tool windows, press `Ctrl+Shift+F12`. Press it again to bring them back.
+
+## Find
+
+Each search gets a tab. The button of this window appears with the first result. Results are grouped by kind of usage, directory and file. A preview is at the side.
+
+| To | Press |
+| --- | --- |
+| Go to a result | `Enter` or `F4`, or double-click it |
+| Go to the next or previous result from anywhere | `Ctrl+Alt+Down`, `Ctrl+Alt+Up` |
+| Exclude a result or a group, or take it back | `Delete` |
+| Search again | `Ctrl+F5` |
+| Switch tabs or close one | `Alt+Left`, `Alt+Right`, `Ctrl+Shift+F4` |
+| Expand or collapse all | `Ctrl+=`, `Ctrl+-` |
+
+Pin a tab to keep it. Feather keeps ten tabs that are not pinned. A list stops at 10,000 results and says so.
+
+After **Replace in Files**, type the replacement in the Find window and click **Replace All** (`Alt+D`) or **Replace Selected** (`Alt+L`). Feather asks first. Excluded results stay as they are. A file that had unsaved changes is changed but not saved.
+
+## Problems
+
+**File** lists the problems of the current file. **Project Errors** lists the errors and warnings that the language servers report for the project. The button shows the number of errors.
+
+Click a problem to see it in the preview. Press `Enter` or `F4` to go to it, `Alt+Enter` to see its quick fixes, and `Ctrl+C` to copy its message. The view options button hides errors, warnings or information.
+
+To see all problems as code excerpts in an editor tab, run **diagnostics: deploy** with `Ctrl+Shift+A`.
 
 ## TODO
 

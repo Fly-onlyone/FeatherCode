@@ -128,10 +128,10 @@ jobs:
 
       # Only the crates Feather adds or changes; upstream tests the others.
       - name: Test the crates Feather changes
-        run: cargo test --no-fail-fast -p crashes -p feather_editor -p feather_search -p feather_shell -p onboarding -p settings_ui -p agent_settings -p feather_update -p feather_efficiency -p feather_background -p auto_update -p auto_update_helper -p settings -p feather_extensions -p extension_host -p extensions_ui -p theme_settings -p feather_tray -p feather_sync -p feather_import -p feather_local_history -p feather_todo -p feather_bookmarks -p feather_templates -p feather_terminal_agents -p git -p git_ui -p feather_idea -p feather_run -p feather_vcs -p feather_sessions -p feather_database -p feather_http -p feather_http_script -p feather_database_ui -p feather_http_ui -p tree-sitter-http
+        run: cargo test --no-fail-fast -p crashes -p feather_editor -p feather_search -p feather_shell -p onboarding -p settings_ui -p agent_settings -p feather_update -p feather_efficiency -p feather_background -p auto_update -p auto_update_helper -p settings -p feather_extensions -p extension_host -p extensions_ui -p theme_settings -p feather_tray -p feather_sync -p feather_import -p feather_local_history -p feather_find -p feather_problems -p feather_todo -p feather_bookmarks -p feather_templates -p feather_terminal_agents -p git -p git_ui -p feather_idea -p feather_run -p feather_vcs -p feather_sessions -p feather_database -p feather_http -p feather_http_script -p feather_database_ui -p feather_http_ui -p tree-sitter-http
 
       - name: Test what Feather adds to upstream crates
-        run: cargo test --no-fail-fast --lib -p git -p project -p ui -p workspace -p util -p terminal -- feather_commit workspace_file test_text_for_keystroke feather_empty_pane windows_tests test_closing_a_terminal
+        run: cargo test --no-fail-fast --lib -p git -p project -p ui -p workspace -p util -p terminal -p search -- feather_scope feather_commit workspace_file test_text_for_keystroke feather_empty_pane windows_tests test_closing_a_terminal
 
   more-tests:
     name: More tests (${{ matrix.crates }})

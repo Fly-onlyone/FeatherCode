@@ -47,4 +47,11 @@
       "ctrl-shift-enter": "text_finder::ToggleFoldAll",
     },
   },
+  {
+    // Feather: in Replace in Files Tab moves between the fields, as in JetBrains.
+    "context": "(TextFinder && replacing) > Picker > Editor",
+    "bindings": {
+      "tab": "text_finder::FocusNextField",
+    },
+  },
 ]

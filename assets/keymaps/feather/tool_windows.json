@@ -40,4 +40,66 @@
       "backspace": "feather_bookmarks::RemoveSelected",
     },
   },
+  {
+    // Feather: the Find tool window.
+    "context": "FindPanel && not_editing",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f4": "feather_find::JumpToSource",
+      "delete": "feather_find::ExcludeSelected",
+      "backspace": "feather_find::ExcludeSelected",
+      "insert": "feather_find::IncludeSelected",
+      "ctrl-f5": "feather_find::Rerun",
+      "ctrl-shift-f4": "feather_find::CloseTab",
+      "alt-left": "feather_find::PreviousTab",
+      "alt-right": "feather_find::NextTab",
+      "ctrl-=": "feather_find::ExpandAll",
+      "ctrl--": "feather_find::CollapseAll",
+      "alt-d": "feather_find::ReplaceAll",
+      "alt-l": "feather_find::ReplaceSelected",
+      "ctrl-t": "feather_find::GroupByUsageType",
+      "ctrl-alt-d": "feather_find::GroupByDirectory",
+      "ctrl-s": "feather_find::GroupByFile",
+      "ctrl-r": "feather_find::ShowReadAccess",
+      "ctrl-w": "feather_find::ShowWriteAccess",
+      "ctrl-i": "feather_find::ShowImportStatements",
+    },
+  },
+  {
+    // Feather: the Problems tool window.
+    "context": "ProblemsPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f4": "feather_problems::JumpToSource",
+      "alt-enter": "feather_problems::ShowQuickFixes",
+      "ctrl-c": "feather_problems::CopyDescription",
+      "alt-left": "feather_problems::SwitchTab",
+      "alt-right": "feather_problems::SwitchTab",
+      "ctrl-=": "feather_problems::ExpandAll",
+      "ctrl--": "feather_problems::CollapseAll",
+    },
+  },
+  {
+    // Feather: the scopes, filters and history of Find in Files.
+    "context": "TextFinder > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-p": "text_finder::ScopeProject",
+      "alt-m": "text_finder::ScopeModule",
+      "alt-d": "text_finder::ScopeDirectory",
+      "alt-o": "text_finder::ScopeOpenFiles",
+      "alt-c": "text_finder::ScopeChangedFiles",
+      "alt-f": "text_finder::ShowFilters",
+      "alt-down": "text_finder::ShowHistory",
+      "alt-a": "text_finder::ReplaceAllInFiles",
+    },
+  },
+  {
+    // Feather: Ctrl+Enter opens a popup's results in the Find tool window.
+    "context": "CallHierarchyPicker > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-enter": "call_hierarchy::OpenInFindWindow",
+    },
+  },
 ]
