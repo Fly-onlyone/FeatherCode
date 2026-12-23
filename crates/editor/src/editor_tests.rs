@@ -4197,7 +4197,7 @@ async fn test_autoscroll_auto_height_has_no_margin(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;
 
-    let line_height = cx.update_editor(|editor, window, cx| {
+    cx.update_editor(|editor, _, cx| {
         editor.set_mode(EditorMode::AutoHeight {
             min_lines: 1,
             max_lines: Some(4),
@@ -4205,6 +4205,11 @@ async fn test_autoscroll_auto_height_has_no_margin(cx: &mut TestAppContext) {
 
         // Auto-height inputs must ignore even a nonzero configured margin.
         editor.set_vertical_scroll_margin(3, cx);
+        cx.notify();
+    });
+    // Feather: such an input has another font size than a file, which the next frame knows.
+    cx.run_until_parked();
+    let line_height = cx.update_editor(|editor, window, cx| {
         editor
             .style(cx)
             .text
@@ -31372,7 +31377,8 @@ async fn test_completions_default_resolve_data_handling(cx: &mut TestAppContext)
     // Completions that have already been resolved are skipped.
     assert_eq!(
         *resolved_items.lock(),
-        items[items.len() - 17..items.len() - 4]
+        // Feather: 17 upstream, where a row of the menu is lower.
+        items[items.len() - 16..items.len() - 4]
             .iter()
             .cloned()
             .map(|mut item| {

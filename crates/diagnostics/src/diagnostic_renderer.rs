@@ -265,9 +265,12 @@ impl DiagnosticBlock {
                     }),
                 ),
             )
+            // Feather: the button is higher than a line, and the block would take a second one.
             .child(
-                CopyButton::new(copy_button_id, self.copy_message.clone())
-                    .tooltip_label("Copy Diagnostic"),
+                h_flex().flex_none().h(line_height).child(
+                    CopyButton::new(copy_button_id, self.copy_message.clone())
+                        .tooltip_label("Copy Diagnostic"),
+                ),
             )
             .into_any_element()
     }

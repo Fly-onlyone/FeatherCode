@@ -2459,7 +2459,10 @@ mod tests {
     //   [7..=26] RecentProject(0..=19)
     //
     const RECENT_PROJECT_COUNT: usize = 20;
-    const FIRST_RECENT_PROJECT: usize = 7;
+    // Feather: more open folders than upstream, because the rows are lower and the list has to
+    // scroll.
+    const OPEN_FOLDER_COUNT: usize = 8;
+    const FIRST_RECENT_PROJECT: usize = 5 + OPEN_FOLDER_COUNT;
     const LAST_RECENT_PROJECT: usize = FIRST_RECENT_PROJECT + RECENT_PROJECT_COUNT - 1;
 
     fn open_folder(index: usize) -> OpenFolderEntry {
@@ -2523,7 +2526,7 @@ mod tests {
                 WeakEntity::new_invalid(),
                 false,
                 cx.focus_handle(),
-                vec![open_folder(0), open_folder(1)],
+                (0..OPEN_FOLDER_COUNT).map(open_folder).collect(),
                 vec![project_group(0), project_group(1)],
                 ProjectPickerStyle::Modal,
             );
@@ -2531,8 +2534,7 @@ mod tests {
             Picker::list(delegate, window, cx)
                 .list_measure_all()
                 .show_scrollbar(true)
-                // Feather: the rows are lower, and the list has to scroll.
-                .max_height(Rems::from_pixels(px(140.0), window))
+                .max_height(Rems::from_pixels(px(240.0), window))
         });
         draw(cx);
         (picker, cx)

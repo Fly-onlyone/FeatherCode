@@ -12367,10 +12367,12 @@ mod tests {
             assert!(line.alignment_offset(TextAlign::Center, layout.content_width) > Pixels::ZERO);
 
             let hit_index = 2;
+            // Feather: not exactly on the edge of the character, where rounding decides.
             let hit_position = layout.position_map.text_hitbox.origin
                 + point(
                     line.alignment_offset(TextAlign::Center, layout.content_width)
-                        + line.x_for_index(hit_index),
+                        + line.x_for_index(hit_index)
+                        + px(0.5),
                     layout.position_map.line_height / 2.0,
                 );
             assert_eq!(
