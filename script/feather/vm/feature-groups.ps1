@@ -1,4 +1,5 @@
-# The groups T5 to T14 of test-feather.ps1, which dot-sources this file. It only
+# The groups T5 to T14 of test-feather.ps1, which dot-sources this file and then
+# package-groups.ps1 with the groups T15 to T30. It only
 # defines functions, so that the parts that need no guest (the test projects,
 # the git download, the archive check) can be run by themselves.
 #
@@ -237,7 +238,8 @@ function Test-Selected {
 # Before the guest starts, so that a download that fails is known at once.
 function Initialize-FeatureGroups {
     param([string]$GitZip, [string]$Cache)
-    if (-not (@("T14", "T8", "T5", "T9", "T10") | Where-Object { Test-Selected $_ })) { return }
+    $withGit = @("T14", "T8", "T5", "T9", "T10") + @($script:packageGroups | ForEach-Object { $_.Id })
+    if (-not ($withGit | Where-Object { Test-Selected $_ })) { return }
     try {
         $script:gitZipPath = if ($GitZip) { (Resolve-Path -LiteralPath $GitZip).Path } else { Get-MinGit -Folder $Cache }
     } catch {
@@ -1266,6 +1268,7 @@ while ($listener.IsListening) {
     $headers = ($request.Headers.AllKeys | ForEach-Object { "${_}: $($request.Headers[$_])" }) -join ' | '
     Add-Content -LiteralPath '__FOLDER__\requests.log' "request=$($request.HttpMethod) $($request.Url.PathAndQuery) | $headers | body: $($body -replace '\s+', ' ')"
     $answer = [Text.Encoding]::UTF8.GetBytes('{"token":"vm-token-77","echo":"' + $request.Headers['X-Api-Key'] + '"}')
+    $context.Response.Headers.Add('Set-Cookie', 'vmcookie=made-up-cookie; Path=/')
     $context.Response.ContentType = 'application/json'
     $context.Response.ContentLength64 = $answer.Length
     $context.Response.OutputStream.Write($answer, 0, $answer.Length)
@@ -2461,11 +2464,13 @@ Remove-Item '__KEYMAP__' -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- the groups
 function Invoke-FeatureGroups {
-    $ran = @("T14", "T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
+    $ran = @(@($script:packageGroups | ForEach-Object { $_.Id }) + @("T14", "T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4")) |
+        Where-Object { Test-Selected $_ }
     if (-not $ran) { return }
     # The newest groups run first, so that a run that is cut short has them. A
     # group that shares the app of another follows it: T5 T8's, T10 T9's. The
     # tray groups close the app and come last.
+    foreach ($group in $script:packageGroups) { Test-Case $group.Id $group.Title "see $($group.Id).x" $group.Body }
     Test-Case "T14" "Agents in a terminal" "see T14.x" { Invoke-TerminalAgentGroup }
     Test-Case "T13" "Closing the window while agents work" "see T13.x" { Invoke-BackgroundGroup }
     Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }

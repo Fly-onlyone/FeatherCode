@@ -4,11 +4,38 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1. Each installs the app when it
-# is missing and starts it by itself, so each can be chosen alone, as
-# -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
-# for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
-# steps after its limit and calls the rest inconclusive.
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T30 in
+# package-groups.ps1. Each installs the app when it is missing and starts it by
+# itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
+# one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
+# PG1; a group stops starting new steps after its limit and calls the rest
+# inconclusive. The app gives UI Automation its controls only when it is started
+# with ZED_EXPERIMENTAL_A11Y=1, which Start-Feather sets.
+#
+# T15 to T30, one for each package, limit 8 min each after the install and git;
+# the estimates are not yet measured:
+#   T15  about 4 min: saving without Ctrl+S, a run saves first, Ctrl+F2, status
+#        bar and tabs.
+#   T16  about 5 min: the Commit window, a part of a file, .gitignore, amend,
+#        Check TODO, Unshelve.
+#   T17  about 4 min: Find and Replace in Files, the Find and Problems windows.
+#   T18  about 4 min: the Conflicts dialog and the merge window.
+#   T19  about 4.5 min: the Run window and test results, with a made-up cargo.
+#   T20  about 5 min: HTTP history, cookies, cURL, generated requests, terminal
+#        tabs, a restricted project.
+#   T21  about 5 min: database tables, filter, edit, DDL, import. Needs the
+#        host's Python.
+#   T22  about 6 min: the main menu, push, the branches popup, Update Project,
+#        reset and force push.
+#   T23  about 4 min: the editor's menu, statements, column mode, templates.
+#   T24  about 4 min: the Settings window, a color scheme, a shortcut, View Mode.
+#   T25  about 5 min: the Project window, move, copy, delete, another project.
+#   T26  about 5 min: Search Everywhere, recent files, bookmarks, a patch.
+#   T27  about 5 min: message, drop, squash, undo, interactive rebase, stash.
+#   T28  about 4.5 min: welcome screen, New Project, notifications, status bar.
+#   T29  about 3 min: breakpoints and their dialog.
+#   T30  about 4.5 min: agent sessions as tabs and their list, with the made-up
+#        agent.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -27,7 +54,7 @@
 #   T10  under 1 min, limit 1.5: the New Session dialog. Uses T9's app.
 #   T7   about 2.5 min, limit 3.5: Backup and Sync, the archive without secrets,
 #        the JetBrains import.
-#   T11  about 3.5 min, limit 4: an SQLite file in the Database window, a cell
+#   T11  about 4.5 min, limit 6: an SQLite file in the Database window, a cell
 #        edited and submitted, a console, the question before DELETE, a CSV
 #        export, an open transaction, an unreachable server, and the log. The
 #        host's Python makes the database and reads it back.
@@ -469,6 +496,7 @@ function Stop-App {
 }
 
 . (Join-Path $PSScriptRoot "feature-groups.ps1")
+. (Join-Path $PSScriptRoot "package-groups.ps1")
 
 # ---------------------------------------------------------------- A, host
 Test-Case "A1" "The installer file" "a Feather setup program; README: unsigned unless a certificate is configured" {
