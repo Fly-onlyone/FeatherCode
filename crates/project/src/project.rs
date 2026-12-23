@@ -2750,6 +2750,17 @@ impl Project {
         new_path: ProjectPath,
         cx: &mut Context<Self>,
     ) -> Task<Result<CreatedEntry>> {
+        self.rename_entry_updating_references(entry_id, new_path, true, cx)
+    }
+
+    // Feather: the Move dialog can leave the references to a file as they are.
+    pub fn rename_entry_updating_references(
+        &mut self,
+        entry_id: ProjectEntryId,
+        new_path: ProjectPath,
+        update_references: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<CreatedEntry>> {
         let worktree_store = self.worktree_store.clone();
         let Some((worktree, old_path, is_dir)) = worktree_store
             .read(cx)
@@ -2776,15 +2787,19 @@ impl Project {
                 };
                 (root_path.join(old_path.as_std_path()), new_abs_path)
             };
-            let transaction = LspStore::will_rename_entry(
-                lsp_store.clone(),
-                worktree_id,
-                &old_abs_path,
-                &new_abs_path,
-                is_dir,
-                cx.clone(),
-            )
-            .await;
+            let transaction = if update_references {
+                LspStore::will_rename_entry(
+                    lsp_store.clone(),
+                    worktree_id,
+                    &old_abs_path,
+                    &new_abs_path,
+                    is_dir,
+                    cx.clone(),
+                )
+                .await
+            } else {
+                ProjectTransaction::default()
+            };
 
             let entry = worktree_store
                 .update(cx, |worktree_store, cx| {

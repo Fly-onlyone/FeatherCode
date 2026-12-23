@@ -259,6 +259,31 @@ pub mod feather_merge {
     );
 }
 
+// Feather: what the log in `git_ui` asks of the Commit window in `feather_vcs`, which it cannot
+// depend on.
+pub mod feather_history {
+    use gpui::Action;
+    use std::path::PathBuf;
+
+    /// Opens the Commit window with this message, for a commit that is squashed into another one.
+    #[derive(PartialEq, Clone, Debug, Action)]
+    #[action(namespace = feather_vcs, no_json, no_register)]
+    pub struct WriteCommitMessage {
+        pub message: String,
+    }
+
+    /// Puts the changes of a commit that was undone into a changelist, and its message into the
+    /// Commit window.
+    #[derive(PartialEq, Clone, Debug, Action)]
+    #[action(namespace = feather_vcs, no_json, no_register)]
+    pub struct KeepUndoneCommit {
+        pub paths: Vec<PathBuf>,
+        /// The name of a changelist, which is created when there is none. `None` is the active one.
+        pub changelist: Option<String>,
+        pub message: String,
+    }
+}
+
 // Feather: the crate `feather_sessions` handles these. They are here because the agent panel and
 // the list of threads, which that crate builds on, offer them too.
 pub mod feather_sessions {
@@ -279,6 +304,20 @@ pub mod feather_sessions {
             BringSessionBack,
             /// Removes the session's worktree and, if wanted, its branch.
             RemoveSession,
+        ]
+    );
+}
+
+// Feather: making a project. The actions are here because the project widget and the menus name
+// them, and the crate of the dialog builds on those.
+pub mod feather_project {
+    use gpui::actions;
+
+    actions!(
+        feather_project,
+        [
+            /// Creates a project from a template.
+            NewProject,
         ]
     );
 }

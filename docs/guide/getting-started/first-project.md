@@ -10,7 +10,9 @@ A project is a folder. If the folder has an `.idea` folder from a JetBrains IDE,
 {% step %}
 ### Open a folder
 
-On the welcome page, click **Open Project**. Or open the menu button at the top left and choose **File**, then **Open Folder...**. To get a repository from a server, click **Clone Repository**.
+A window without a project shows the welcome screen. Click **Open**, or a project of the list. Or open the menu button at the top left and choose **File**, then **Open Folder...**. To get a repository from a server, click **Clone Repository**.
+
+To start from nothing, click **New Project** (also in the **File** menu). Choose a template, a name and a location. Feather shows the commands it will run. The templates use the programs on your computer, such as `cargo`, `python`, `npm`, `go` and `git`. In a folder that holds files, Feather asks first and writes over none of them.
 {% endstep %}
 
 {% step %}

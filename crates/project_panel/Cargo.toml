@@ -52,6 +52,10 @@ notifications.workspace = true
 fs.workspace = true
 log.workspace = true
 svg_preview.workspace = true
+# Feather: usages, "Optimize Imports", the scratch files and the fields of the dialogs.
+lsp.workspace = true
+paths.workspace = true
+ui_input.workspace = true
 
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }
@@ -60,6 +64,7 @@ editor = { workspace = true, features = ["test-support"] }
 git_ui = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
+lsp = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

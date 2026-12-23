@@ -10,7 +10,7 @@ use gpui::{
 use ui::{animation::DefaultAnimations, prelude::*};
 use zed_actions::toast;
 
-use crate::Workspace;
+use crate::{NotificationRecord, Workspace};
 
 const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(10);
 const MINIMUM_RESUME_DURATION: Duration = Duration::from_millis(800);
@@ -47,6 +47,11 @@ pub trait ToastView: ManagedView {
 
     fn auto_dismiss(&self) -> bool {
         true
+    }
+
+    // Feather: what the Notifications window keeps of this toast.
+    fn log_record(&self, _: &App) -> Option<NotificationRecord> {
+        None
     }
 }
 
@@ -159,6 +164,11 @@ impl ToastLayer {
         cx.notify();
     }
 
+    // Feather: the balloons make room for a toast.
+    pub fn has_toast(&self) -> bool {
+        self.active_toast.is_some()
+    }
+
     pub fn hide_toast(&mut self, cx: &mut Context<Self>) {
         self.active_toast.take();
         cx.notify();
@@ -225,10 +235,12 @@ impl Render for ToastLayer {
                 .id(("toast-layer-container", active_toast.id))
                 .absolute()
                 .w_full()
-                .bottom(px(0.))
+                // Feather: at the lower right, above the status bar, as in JetBrains IDEs.
+                .bottom_8()
+                .pr_3()
                 .flex()
                 .flex_col()
-                .items_center()
+                .items_end()
                 .track_focus(&active_toast.focus_handle)
                 .child(
                     h_flex()

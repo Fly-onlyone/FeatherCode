@@ -130,6 +130,19 @@ pub fn test_settings() -> &'static str {
             crate::default_settings().as_ref(),
         )
         .unwrap();
+        // Feather: the tests of other crates open and drop without a question, and their trees
+        // end with the files of the project.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({
+                "open_project_in": "attach",
+                "project_panel": {
+                    "confirm_move": false,
+                    "external_libraries": false,
+                    "scratches_and_consoles": false,
+                },
+            }),
+            &mut value,
+        );
         #[cfg(not(target_os = "windows"))]
         util::merge_non_null_json_value_into(
             serde_json::json!({

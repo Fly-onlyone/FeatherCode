@@ -1,0 +1,135 @@
+use fs::FakeFs;
+use gpui::{TestAppContext, VisualTestContext};
+use project::Project;
+use settings::SettingsStore;
+use util::path;
+use workspace::MultiWorkspace;
+
+use super::*;
+
+#[test]
+fn test_initials_of_a_project() {
+    assert_eq!(initials("shop"), "S");
+    assert_eq!(initials("web-shop"), "WS");
+    assert_eq!(initials("my big shop"), "MB");
+    assert_eq!(initials("..."), "");
+}
+
+#[gpui::test]
+async fn test_the_branch_of_a_folder_and_of_a_worktree(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/work"),
+        serde_json::json!({
+            "shop": { ".git": { "HEAD": "ref: refs/heads/feature/cart\n" } },
+            "detached": { ".git": { "HEAD": "0123456789abcdef\n" } },
+            "linked": { ".git": "gitdir: ../shop/.git\n" },
+            "plain": {},
+        }),
+    )
+    .await;
+    let branch = async |folder: &str| {
+        read_branch(&Path::new(path!("/work")).join(folder), fs.as_ref()).await
+    };
+
+    assert_eq!(branch("shop").await.as_deref(), Some("feature/cart"));
+    assert_eq!(branch("detached").await.as_deref(), Some("0123456"));
+    assert!(branch("linked").await.is_some());
+    assert_eq!(branch("plain").await, None);
+}
+
+async fn init_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        init(cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/shop"), serde_json::json!({ "notes.md": "" }))
+        .await;
+    let project = Project::test(fs, [], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui::test]
+async fn test_a_window_without_a_project_shows_the_welcome_screen(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.shows_welcome_screen(cx)));
+
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/shop"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(!workspace.read_with(cx, |workspace, cx| workspace.shows_welcome_screen(cx)));
+}
+
+#[gpui::test]
+async fn test_a_project_of_the_list_is_removed_only_after_a_question(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    let screen = workspace
+        .read_with(cx, |workspace, _| workspace.welcome_screen())
+        .and_then(|view| view.downcast::<WelcomeScreen>().ok())
+        .expect("the welcome screen");
+    let project = RecentProject {
+        workspace: RecentWorkspace {
+            workspace_id: Default::default(),
+            location: SerializedWorkspaceLocation::Local,
+            paths: Default::default(),
+            identity_paths: Default::default(),
+            path_style: None,
+            timestamp: Default::default(),
+        },
+        folders: Vec::new(),
+        name: "shop".into(),
+        path: "shop".into(),
+        branch: None,
+    };
+    screen.update(cx, |screen, _| screen.recent = Some(vec![project.clone()]));
+
+    screen.update_in(cx, |screen, window, cx| {
+        screen.remove_from_recent(project, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    screen.read_with(cx, |screen, _| {
+        assert_eq!(screen.recent.as_ref().map(Vec::len), Some(1));
+    });
+}
+
+#[gpui::test]
+async fn test_tab_leaves_the_search_field(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    let screen = workspace
+        .read_with(cx, |workspace, _| workspace.welcome_screen())
+        .and_then(|view| view.downcast::<WelcomeScreen>().ok())
+        .expect("the welcome screen");
+    let is_searching = |cx: &mut VisualTestContext| {
+        screen.update_in(cx, |screen, window, cx| {
+            screen
+                .search
+                .as_ref()
+                .is_some_and(|search| search.focus_handle(cx).contains_focused(window, cx))
+        })
+    };
+    assert!(is_searching(cx));
+
+    cx.dispatch_action(FocusNext);
+    cx.run_until_parked();
+
+    assert!(!is_searching(cx));
+}

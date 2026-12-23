@@ -2,7 +2,9 @@ use std::rc::Rc;
 
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, WeakEntity};
 use ui::{Tooltip, prelude::*};
-use workspace::{ToastAction, ToastView};
+use workspace::{
+    NotificationAction, NotificationRecord, NotificationSeverity, ToastAction, ToastView,
+};
 use zed_actions::toast;
 
 #[derive(RegisterComponent)]
@@ -43,6 +45,15 @@ impl StatusToast {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    // Feather: what the color of the icon says.
+    fn severity(&self) -> NotificationSeverity {
+        match self.icon.as_ref().map(Icon::icon_color) {
+            Some(Color::Error) => NotificationSeverity::Error,
+            Some(Color::Warning) => NotificationSeverity::Warning,
+            _ => NotificationSeverity::Information,
+        }
     }
 
     pub fn auto_dismiss(mut self, auto_dismiss: bool) -> Self {
@@ -132,6 +143,26 @@ impl ToastView for StatusToast {
 
     fn auto_dismiss(&self) -> bool {
         self.auto_dismiss
+    }
+
+    // Feather: the Notifications window keeps every toast.
+    fn log_record(&self, _: &App) -> Option<NotificationRecord> {
+        Some(NotificationRecord {
+            text: self.text.clone(),
+            severity: self.severity(),
+            actions: self
+                .action
+                .as_ref()
+                .and_then(|action| {
+                    Some(NotificationAction {
+                        label: action.label.clone(),
+                        run: action.on_click.clone()?,
+                    })
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
     }
 }
 

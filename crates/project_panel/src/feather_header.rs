@@ -8,8 +8,8 @@ use gpui::{
 };
 use project::{ProjectEntryId, WorktreeId};
 use settings::{
-    ProjectPanelSettingsContent, ProjectPanelSortMode, ProjectPanelSortOrder, Settings as _,
-    update_settings_file,
+    ProjectPanelSettingsContent, ProjectPanelSortMode, ProjectPanelSortOrder, ProjectPanelTimeSort,
+    Settings as _, update_settings_file,
 };
 use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -23,18 +23,43 @@ use crate::{
 /// The group of the whole tool window: the actions show while the pointer is over it.
 pub(crate) const WINDOW_GROUP: &str = "project-tool-window";
 
-const SORT_MODES: [(ProjectPanelSortMode, &str); 3] = [
-    (ProjectPanelSortMode::DirectoriesFirst, "Folders First"),
-    (ProjectPanelSortMode::FilesFirst, "Files First"),
-    (ProjectPanelSortMode::Mixed, "Folders and Files Mixed"),
-];
-
-const SORT_ORDERS: [(ProjectPanelSortOrder, &str); 5] = [
-    (ProjectPanelSortOrder::Default, "Name"),
-    (ProjectPanelSortOrder::Upper, "Name, Uppercase First"),
-    (ProjectPanelSortOrder::Lower, "Name, Lowercase First"),
-    (ProjectPanelSortOrder::Unicode, "Name, Unicode Order"),
-    (ProjectPanelSortOrder::Extension, "Extension"),
+/// The choices of "Sort By" as a JetBrains IDE names them: the order of the names, or the time.
+const SORT_BY: [(ProjectPanelSortOrder, ProjectPanelTimeSort, &str); 7] = [
+    (
+        ProjectPanelSortOrder::Default,
+        ProjectPanelTimeSort::Off,
+        "Name",
+    ),
+    (
+        ProjectPanelSortOrder::Extension,
+        ProjectPanelTimeSort::Off,
+        "Type",
+    ),
+    (
+        ProjectPanelSortOrder::Default,
+        ProjectPanelTimeSort::NewestFirst,
+        "Modification Time (Newest First)",
+    ),
+    (
+        ProjectPanelSortOrder::Default,
+        ProjectPanelTimeSort::OldestFirst,
+        "Modification Time (Oldest First)",
+    ),
+    (
+        ProjectPanelSortOrder::Upper,
+        ProjectPanelTimeSort::Off,
+        "Name, Uppercase First",
+    ),
+    (
+        ProjectPanelSortOrder::Lower,
+        ProjectPanelTimeSort::Off,
+        "Name, Lowercase First",
+    ),
+    (
+        ProjectPanelSortOrder::Unicode,
+        ProjectPanelTimeSort::Off,
+        "Name, Unicode Order",
+    ),
 ];
 
 fn update_panel_settings(
@@ -50,11 +75,12 @@ fn update_panel_settings(
 fn options_menu(
     fs: Arc<dyn Fs>,
     focus_handle: gpui::FocusHandle,
+    panel_id: gpui::EntityId,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     let settings = *ProjectPanelSettings::get_global(cx);
-    ContextMenu::build(window, cx, move |menu, _, cx| {
+    ContextMenu::build(window, cx, move |menu, window, cx| {
         let toggle = |menu: ContextMenu,
                       label: &'static str,
                       is_on: bool,
@@ -98,6 +124,14 @@ fn options_menu(
             |settings, is_on| settings.auto_reveal_entries = Some(is_on),
         )
         .separator();
+        // Feather: the options of a JetBrains IDE.
+        let menu = toggle(
+            menu,
+            "Compact Middle Directories",
+            settings.auto_fold_dirs,
+            None,
+            |settings, is_on| settings.auto_fold_dirs = Some(is_on),
+        );
         let menu = toggle(
             menu,
             "Hide Ignored Files",
@@ -111,45 +145,59 @@ fn options_menu(
             settings.hide_hidden,
             Some(ToggleHideHidden.boxed_clone()),
             |settings, is_on| settings.hide_hidden = Some(is_on),
+        );
+        let menu = toggle(
+            menu,
+            "External Libraries",
+            settings.external_libraries,
+            None,
+            |settings, is_on| settings.external_libraries = Some(is_on),
+        );
+        let menu = toggle(
+            menu,
+            "Scratches and Consoles",
+            settings.scratches_and_consoles,
+            None,
+            |settings, is_on| settings.scratches_and_consoles = Some(is_on),
         )
         .separator();
 
-        let mode_fs = fs.clone();
         let order_fs = fs.clone();
-        menu.submenu("Folders and Files", move |mut menu, _, _| {
-            for (mode, label) in SORT_MODES {
-                let fs = mode_fs.clone();
-                menu = menu.toggleable_entry(
-                    label,
-                    settings.sort_mode == mode,
-                    IconPosition::Start,
-                    None,
-                    move |_, cx| {
-                        update_panel_settings(fs.clone(), cx, move |settings| {
-                            settings.sort_mode = Some(mode)
-                        });
-                    },
-                );
-            }
-            menu
-        })
-        .submenu("Sort By", move |mut menu, _, _| {
-            for (order, label) in SORT_ORDERS {
+        let menu = menu.submenu("Sort By", move |mut menu, _, _| {
+            for (order, time, label) in SORT_BY {
                 let fs = order_fs.clone();
+                let is_chosen = settings.sort_by_time == time
+                    && (time != ProjectPanelTimeSort::Off || settings.sort_order == order);
                 menu = menu.toggleable_entry(
                     label,
-                    settings.sort_order == order,
+                    is_chosen,
                     IconPosition::Start,
                     None,
                     move |_, cx| {
                         update_panel_settings(fs.clone(), cx, move |settings| {
-                            settings.sort_order = Some(order)
+                            settings.sort_order = Some(order);
+                            settings.sort_by_time = Some(time);
                         });
                     },
                 );
             }
             menu
-        })
+        });
+        let menu = toggle(
+            menu,
+            "Folders Always on Top",
+            settings.sort_mode == ProjectPanelSortMode::DirectoriesFirst,
+            None,
+            |settings, is_on| {
+                settings.sort_mode = Some(if is_on {
+                    ProjectPanelSortMode::DirectoriesFirst
+                } else {
+                    ProjectPanelSortMode::Mixed
+                })
+            },
+        );
+        // View Mode, Move to, Resize and Hide, as every tool window has them.
+        workspace::add_tool_window_entries(menu.separator(), panel_id, window, cx)
     })
 }
 
@@ -232,7 +280,7 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.options_menu_handle.is_deployed() {
+        if self.options_menu_handle.is_deployed() || self.feather.view_menu_handle.is_deployed() {
             return;
         }
         let modifiers = event.keystroke.modifiers;
@@ -255,6 +303,7 @@ impl ProjectPanel {
         let shows_actions = self.focus_handle.contains_focused(window, cx)
             || self.header_focus_handle.contains_focused(window, cx)
             || self.options_menu_handle.is_deployed()
+            || self.feather.view_menu_handle.is_deployed()
             || self.context_menu.is_some();
         let has_entries = !self.state.visible_entries.is_empty();
         let focus_handle = self.focus_handle.clone();
@@ -326,8 +375,15 @@ impl ProjectPanel {
                     .menu({
                         let fs = self.fs.clone();
                         let focus_handle = self.focus_handle.clone();
+                        let panel_id = cx.entity_id();
                         move |window, cx| {
-                            Some(options_menu(fs.clone(), focus_handle.clone(), window, cx))
+                            Some(options_menu(
+                                fs.clone(),
+                                focus_handle.clone(),
+                                panel_id,
+                                window,
+                                cx,
+                            ))
                         }
                     }),
             )
@@ -359,7 +415,8 @@ impl ProjectPanel {
             )
             .child(
                 ToolWindowHeader::new("project-panel-header")
-                    .title("Project")
+                    // The title is the switcher of the views.
+                    .child(self.render_view_switcher(cx))
                     .action(actions),
             )
     }

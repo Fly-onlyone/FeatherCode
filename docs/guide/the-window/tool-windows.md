@@ -22,6 +22,7 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | Database | none | Data sources. See [Databases](../databases.md). |
 | HTTP Client | none | Responses. See [HTTP client](../http-client.md). |
 | Agent | none | AI agents. See [AI agents](../agents/README.md). |
+| Notifications | none | Every message of the window. |
 
 For a tool window without a shortcut, click its button or search its name with `Ctrl+Shift+A`.
 
@@ -33,9 +34,27 @@ One click selects a file. A double click or `Enter` opens it. To change this, op
 
 ## Move and hide
 
-* To move a tool window, right-click its button and choose **Dock Left**, **Dock Right** or **Dock Bottom**. Only the places that the window supports are listed.
-* To hide the tool window you are in, press `Shift+Escape`.
+* To move a tool window, drag its button, or right-click the button and choose **Move to**. Only the places that the window supports are listed.
+* A side has an upper and a lower half. A window of each half can be open at the same time. The bottom has a left and a right half.
+* To take a button off the edge, right-click it and choose **Hide**. The **…** button (More Tool Windows) brings it back.
+* To read the names under the buttons, right-click a button and choose **Show Tool Window Names**.
+* To hide the tool window you are in, click **Hide** in its header or press `Shift+Escape`.
 * To hide all tool windows, press `Ctrl+Shift+F12`. Press it again to bring them back.
+
+## Options
+
+The **Options** button in the header of a tool window has:
+
+* **View Mode**: **Dock Pinned** stays open. **Dock Unpinned** hides when you move to the editor or to another tool window.
+* **Move to** and **Resize**.
+
+## Tabs
+
+Right-click a tab of the editor to close all but the pinned ones, to reopen a closed tab, to split and move it, to move it to the other group, to copy its path or to show it in Explorer.
+
+## Notifications
+
+The bell on the right edge has a dot while there is something you have not seen. The window lists offers under **Suggestions** and events under **Timeline**, with the time and the buttons of each. **Clear all** empties the timeline. The list is kept in memory only, so it is empty after a restart.
 
 ## Find
 
