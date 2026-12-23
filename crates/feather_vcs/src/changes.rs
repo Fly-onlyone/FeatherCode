@@ -1504,7 +1504,7 @@ impl Changes {
         }
         let is_removed = is_removed && files.is_none();
         let files = files.unwrap_or_else(|| list.files.clone());
-        self.put_back(files, target, is_removed.then_some(list), cx)
+        self.put_back(files, target, is_removed.then_some(list), true, cx)
     }
 
     /// Applies patches whose paths start at the project folder: all of them, or none.
@@ -1515,7 +1515,7 @@ impl Changes {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let files = patches.into_iter().map(ShelvedFile::Text).collect();
-        self.put_back(files, target, None, cx)
+        self.put_back(files, target, None, false, cx)
     }
 
     fn put_back(
@@ -1523,6 +1523,9 @@ impl Changes {
         files: Vec<ShelvedFile>,
         target: Option<String>,
         applied_list: Option<ShelvedList>,
+        // A list from the shelf is still there while its conflicts wait. A patch is not, so it is
+        // applied as a whole or not at all.
+        leaves_conflicts: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let saves = self.save_open_files(cx);
@@ -1546,6 +1549,7 @@ impl Changes {
                 let has_changes = |path: &Path| changed.contains(&key_of(path));
                 let written = match shelf.unshelve(fs.as_ref(), &files, has_changes).await {
                     Ok(written) => written,
+                    Err(error) if !leaves_conflicts => return Err(error),
                     // The list stays on the shelf until the user has merged the files.
                     Err(error) => {
                         return shelf
