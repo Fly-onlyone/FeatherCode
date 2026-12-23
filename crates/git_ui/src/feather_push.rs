@@ -6,7 +6,6 @@ use crate::{
     feather_git_actions::{Finished, GitActions, NOT_TRUSTED, is_restricted},
     feather_git_window::git_actions,
     feather_update::{project_repositories, update_repository},
-    git_graph::{FocusNextTabStop, FocusPreviousTabStop},
     git_panel::GitPanel,
 };
 use anyhow::{Context as _, Result, bail};
@@ -30,6 +29,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
+use zed_actions::feather_push::{FocusNextTabStop, FocusPreviousTabStop};
 
 #[cfg(test)]
 mod tests;

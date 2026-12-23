@@ -35,8 +35,8 @@
     "context": "FeatherPushDialog || FeatherPushDialog > Editor",
     "use_key_equivalents": true,
     "bindings": {
-      "tab": "git_graph::FocusNextTabStop",
-      "shift-tab": "git_graph::FocusPreviousTabStop",
+      "tab": "feather_push::FocusNextTabStop",
+      "shift-tab": "feather_push::FocusPreviousTabStop",
     },
   },
   {

@@ -277,7 +277,7 @@ pub(crate) struct GitOptionsDialog {
     /// The suggestion that the arrows moved to.
     highlighted: Option<usize>,
     error: Option<SharedString>,
-    load_remotes: Task<()>,
+    _load_remotes: Task<()>,
     _subscription: Subscription,
 }
 
@@ -377,7 +377,7 @@ impl GitOptionsDialog {
             remote: 0,
             highlighted: None,
             error: None,
-            load_remotes,
+            _load_remotes: load_remotes,
             _subscription: subscription,
         }
     }

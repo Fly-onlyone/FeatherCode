@@ -268,6 +268,22 @@ pub mod feather_sessions {
     );
 }
 
+// Feather: here, so that the Feather keymap loads where `git_ui` is not linked, which is how the
+// popups of `feather_search` are tested.
+pub mod feather_push {
+    use gpui::actions;
+
+    actions!(
+        feather_push,
+        [
+            /// Focuses the next field or button of the push dialog.
+            FocusNextTabStop,
+            /// Focuses the previous field or button of the push dialog.
+            FocusPreviousTabStop,
+        ]
+    );
+}
+
 pub mod editor {
     use gpui::actions;
     actions!(
