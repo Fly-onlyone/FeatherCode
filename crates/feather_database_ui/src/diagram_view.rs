@@ -680,7 +680,7 @@ impl Render for DiagramView {
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.drag = None),
                     )
-                    .on_scroll_wheel(cx.listener(Self::scroll)),
+                    .on_scroll(cx.listener(Self::scroll)),
             )
     }
 }
