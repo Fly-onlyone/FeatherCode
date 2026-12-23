@@ -144,7 +144,6 @@ impl ToolWindowStripe {
             let workspace = self.workspace.clone();
             let menu_workspace = self.workspace.clone();
             let menu_dock = dock.clone();
-            let panel = panel.clone();
 
             right_click_menu(name)
                 .menu(move |window, cx| {

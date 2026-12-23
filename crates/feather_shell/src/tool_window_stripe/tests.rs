@@ -353,3 +353,39 @@ async fn test_an_unpinned_window_hides_when_the_editor_takes_the_focus(cx: &mut 
         assert!(!workspace.left_dock().read(cx).is_open());
     });
 }
+
+#[gpui::test]
+async fn test_a_split_comes_back_after_the_focus_moved_to_the_other_half(cx: &mut TestAppContext) {
+    let (workspace, project, structure, cx) = split_left_side(cx).await;
+    let upper = cx.debug_bounds("Project").expect("Project window");
+    cx.simulate_click(upper.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .left_dock()
+            .clone()
+            .update(cx, |dock, cx| dock.feather_restore_split_again(window, cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        shown_on_the_left(&workspace, [project, structure], cx),
+        [true, true]
+    );
+}
+
+#[gpui::test]
+async fn test_a_window_moved_to_the_other_half_stays_on_the_screen(cx: &mut TestAppContext) {
+    let (workspace, project, structure, cx) = split_left_side(cx).await;
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.move_tool_window(project, DockPosition::Left, true, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        shown_on_the_left(&workspace, [project, structure], cx),
+        [true, false]
+    );
+}

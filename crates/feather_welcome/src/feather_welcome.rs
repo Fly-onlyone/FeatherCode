@@ -14,7 +14,7 @@ use db::kvp::KeyValueStore;
 use fs::Fs;
 use gpui::{
     Anchor, AnyView, ClickEvent, ClipboardItem, Entity, ExternalPaths, FocusHandle, Focusable,
-    Global, KeyDownEvent, PromptLevel, ScrollHandle, Subscription, Task, WeakEntity,
+    Global, KeyDownEvent, PromptLevel, ScrollHandle, Subscription, Task, WeakEntity, actions,
 };
 use ui::{
     ContextMenu, Headline, HeadlineSize, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip,
@@ -29,6 +29,16 @@ use workspace::{
 use zed_actions::feather_project::NewProject;
 
 pub use new_project::{NewProjectDialog, ProjectCommand, ProjectRunner, ProjectTemplate};
+
+actions!(
+    feather_welcome,
+    [
+        /// Move to the next control of the welcome screen. The arrow keys walk the projects.
+        FocusNext,
+        /// Move to the previous control of the welcome screen.
+        FocusPrevious
+    ]
+);
 
 const GUIDE_URL: &str = "https://github.com/Fly-onlyone/FeatherCode/blob/feather/docs/guide/";
 
@@ -537,13 +547,19 @@ impl WelcomeScreen {
         let hover_background = cx.theme().colors().ghost_element_hover;
         let button_menu = self.render_project_menu(&project, cx);
         let row_menu = self.render_project_menu(&project, cx);
-        let folders = project.folders.clone();
+        let RecentProject {
+            folders,
+            name,
+            path,
+            branch,
+            ..
+        } = project;
 
         // The button of the menu lies beside the part that opens, not in it, so that a click on
         // the button does not open the project as well.
         let opener = h_flex()
             .id(("recent-project", index))
-            .debug_selector(|| format!("RECENT-{}", project.name))
+            .debug_selector(|| format!("RECENT-{name}"))
             .flex_1()
             .min_w_0()
             .gap_3()
@@ -555,23 +571,23 @@ impl WelcomeScreen {
                     .justify_center()
                     .rounded_md()
                     .bg(color.opacity(0.3))
-                    .child(Label::new(initials(&project.name)).size(LabelSize::Small)),
+                    .child(Label::new(initials(&name)).size(LabelSize::Small)),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(project.name.clone()).truncate())
+                    .child(Label::new(name).truncate())
                     .child(
                         h_flex()
                             .gap_2()
                             .child(
-                                Label::new(project.path.clone())
+                                Label::new(path)
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .truncate(),
                             )
-                            .when_some(project.branch.clone(), |this, branch| {
+                            .when_some(branch, |this, branch| {
                                 this.child(
                                     h_flex()
                                         .flex_none()
@@ -808,6 +824,8 @@ impl Render for WelcomeScreen {
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, window, cx| {
                 this.move_selection(false, window, cx)
             }))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(Self::sign_in))
             .on_action(|_: &onboarding::OpenAccount, _, cx| cx.open_url(&zed_urls::account_url(cx)))
             .on_action(cx.listener(|this, _: &onboarding::Finish, _, cx| {

@@ -110,3 +110,26 @@ async fn test_a_project_of_the_list_is_removed_only_after_a_question(cx: &mut Te
         assert_eq!(screen.recent.as_ref().map(Vec::len), Some(1));
     });
 }
+
+#[gpui::test]
+async fn test_tab_leaves_the_search_field(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    let screen = workspace
+        .read_with(cx, |workspace, _| workspace.welcome_screen())
+        .and_then(|view| view.downcast::<WelcomeScreen>().ok())
+        .expect("the welcome screen");
+    let is_searching = |cx: &mut VisualTestContext| {
+        screen.update_in(cx, |screen, window, cx| {
+            screen
+                .search
+                .as_ref()
+                .is_some_and(|search| search.focus_handle(cx).contains_focused(window, cx))
+        })
+    };
+    assert!(is_searching(cx));
+
+    cx.dispatch_action(FocusNext);
+    cx.run_until_parked();
+
+    assert!(!is_searching(cx));
+}

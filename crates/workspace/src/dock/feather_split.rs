@@ -5,9 +5,8 @@
 //! saved layout follow it. The other one is only drawn beside it.
 
 use super::*;
-use crate::feather_tool_window::{ToolWindowLayout, position_name};
+use crate::feather_tool_window::{ToolWindowLayout, position_name, write_in_order};
 use gpui::{AnyElement, DragMoveEvent};
-use util::ResultExt as _;
 
 #[derive(Clone)]
 pub struct DraggedDockSplit(DockPosition);
@@ -77,12 +76,15 @@ impl Dock {
             return false;
         };
         if !self.is_open {
-            self.split.beside = None;
+            if self.split.beside.take().is_some() {
+                self.feather_save_beside(cx);
+            }
             return false;
         }
         if is_in_lower_half(&old, cx) == is_in_lower_half(&new, cx) {
             if self.split.beside == Some(new.panel_id()) {
                 self.split.beside = None;
+                self.feather_save_beside(cx);
             }
             return false;
         }
@@ -94,7 +96,7 @@ impl Dock {
         }
         self.split.beside = Some(old.panel_id());
         self.feather_share_size(old.panel_id(), new.panel_id(), window, cx);
-        self.feather_save_beside(old.panel_key(), window, cx);
+        self.feather_save_beside(cx);
         true
     }
 
@@ -149,7 +151,7 @@ impl Dock {
         if let Some(panel) = self.panel_for_id(panel_id).cloned() {
             panel.set_active(false, window, cx);
         }
-        self.feather_save_beside("", window, cx);
+        self.feather_save_beside(cx);
         cx.notify();
     }
 
@@ -170,6 +172,7 @@ impl Dock {
         {
             self.split.beside = None;
             beside.set_active(false, window, cx);
+            self.feather_save_beside(cx);
         }
         cx.notify();
     }
@@ -194,7 +197,10 @@ impl Dock {
         } else if self.is_active_panel(panel_id) {
             self.feather_make_active(beside, cx);
             self.split.beside = None;
+        } else {
+            return;
         }
+        self.feather_save_beside(cx);
     }
 
     /// The width of a side and the height of the bottom do not depend on which half is in use.
@@ -234,28 +240,38 @@ impl Dock {
         }
     }
 
-    /// Remembers for this project which window is beside the other one.
-    fn feather_save_beside(
-        &self,
-        beside_key: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let workspace = self.workspace.clone();
-        let position = self.position;
-        // The workspace is being updated while the dock changes.
-        window.defer(cx, move |_, cx| {
-            let Some(workspace) = workspace.upgrade() else {
+    /// Remembers for this project which two windows share the side. Both are kept, because the
+    /// focus decides which of them is the active one at the next start.
+    fn feather_save_beside(&self, cx: &mut Context<Self>) {
+        let dock = cx.entity().downgrade();
+        // The workspace is being updated while the dock changes, and the window that takes over
+        // is not the active one yet.
+        cx.defer(move |cx| {
+            let Some(dock) = dock.upgrade() else {
                 return;
             };
-            let Some(key) = storage_key(workspace.read(cx), position) else {
+            let dock = dock.read(cx);
+            let panel_keys = match (dock.feather_beside_panel(), dock.active_panel()) {
+                (Some(beside), Some(active)) => {
+                    format!("{}\n{}", beside.panel_key(), active.panel_key())
+                }
+                _ => String::new(),
+            };
+            let Some(workspace) = dock.workspace.upgrade() else {
                 return;
             };
-            let store = KeyValueStore::global(cx);
-            db::write_and_log(cx, move || async move {
-                store.write_kvp(key, beside_key.to_string()).await
-            });
+            let Some(key) = storage_key(workspace.read(cx), dock.position) else {
+                return;
+            };
+            write_in_order(key, panel_keys, cx);
         });
+    }
+
+    /// Takes the split apart and reads it back, as the next start of the program does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn feather_restore_split_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.split.beside = None;
+        self.feather_restore_beside(window, cx);
     }
 
     pub(super) fn feather_restore_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -269,12 +285,12 @@ impl Dock {
             let Some(key) = storage_key(workspace.read(cx), position) else {
                 return;
             };
-            let Some(beside_key) = KeyValueStore::global(cx).read_kvp(&key).log_err().flatten()
+            let Some(panel_keys) = KeyValueStore::global(cx).read_kvp(&key).log_err().flatten()
             else {
                 return;
             };
             dock.update(cx, |dock, cx| {
-                dock.feather_show_beside(&beside_key, window, cx)
+                dock.feather_show_beside(&panel_keys, window, cx)
             })
             .log_err();
         });
@@ -282,7 +298,7 @@ impl Dock {
 
     fn feather_show_beside(
         &mut self,
-        panel_key: &str,
+        panel_keys: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -292,20 +308,20 @@ impl Dock {
         let Some(active) = self.active_panel().cloned() else {
             return;
         };
-        let Some(panel) = self
-            .panels()
-            .find(|panel| {
-                panel.panel_key() == panel_key
-                    && panel.panel_id() != active.panel_id()
-                    && !panel.shown_in_tabs(cx)
+        let Some(panel) = panel_keys
+            .lines()
+            .find_map(|panel_key| {
+                self.panels().find(|panel| {
+                    panel.panel_key() == panel_key
+                        && panel.panel_id() != active.panel_id()
+                        && !panel.shown_in_tabs(cx)
+                        && is_in_lower_half(panel, cx) != is_in_lower_half(&active, cx)
+                })
             })
             .cloned()
         else {
             return;
         };
-        if is_in_lower_half(&panel, cx) == is_in_lower_half(&active, cx) {
-            return;
-        }
         self.split.beside = Some(panel.panel_id());
         self.feather_share_size(active.panel_id(), panel.panel_id(), window, cx);
         panel.set_active(true, window, cx);

@@ -149,7 +149,7 @@ async fn test_a_manifest_that_is_there_stops_the_template(cx: &mut TestAppContex
         "python3",
     );
 
-    let outcome = create_project(project, fs.clone(), runner).await;
+    let outcome = create_project(project, fs, runner).await;
 
     assert!(outcome.is_err_and(|error| error.contains("package.json")));
     assert!(ran(&commands).is_empty());
@@ -229,4 +229,40 @@ async fn test_the_dialog_stays_and_shows_an_error(cx: &mut TestAppContext) {
         assert_eq!(dialog.error.as_deref(), Some("go failed"));
         assert!(!dialog.is_creating);
     });
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_and_enter_on_one_does_not_create(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/work"), serde_json::json!({})).await;
+    let (runner, commands) = fake_runner(None);
+    cx.update(|cx| cx.set_global(RunnerOverride(runner)));
+    let (dialog, cx) = init_dialog(fs, cx).await;
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        let location = dialog.location.read(cx).editor().clone();
+        location.set_text(path!("/work"), window, cx);
+        dialog.template = ProjectTemplate::Go;
+        let name = dialog.name.focus_handle(cx);
+        window.focus(&name, cx);
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(menu::SelectNext);
+    cx.run_until_parked();
+    dialog.update_in(cx, |dialog, window, cx| {
+        assert!(
+            dialog
+                .location
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        );
+    });
+
+    // The button after the location is "Browse".
+    cx.dispatch_action(menu::SelectNext);
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert!(ran(&commands).is_empty());
 }

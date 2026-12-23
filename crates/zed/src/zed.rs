@@ -6547,6 +6547,7 @@ mod tests {
                 "feather_todo",
                 "feather_tool_window",
                 "feather_vcs",
+                "feather_welcome",
                 "feedback",
                 "file_finder",
                 "git",

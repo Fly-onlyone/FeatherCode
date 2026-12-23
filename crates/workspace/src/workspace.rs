@@ -6528,6 +6528,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.flush_deferred_saves(window, cx);
+        // Feather: view mode "Dock Unpinned". The pane can be in an update of its panel now.
+        cx.defer_in(window, Self::hide_unpinned_tool_windows);
 
         // This is explicitly hoisted out of the following check for pane identity as
         // terminal panel panes are not registered as a center panes.

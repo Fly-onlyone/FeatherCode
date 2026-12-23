@@ -420,7 +420,16 @@ impl NewProjectDialog {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.create(window, cx);
+        // A focused button answers Enter itself. Cancel must not create the project.
+        let is_in_a_field = self.focus_handle.is_focused(window)
+            || [&self.name, &self.location]
+                .iter()
+                .any(|field| field.focus_handle(cx).contains_focused(window, cx));
+        if is_in_a_field {
+            self.create(window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -656,6 +665,8 @@ impl Render for NewProjectDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
+            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(34.))
             .p_4()

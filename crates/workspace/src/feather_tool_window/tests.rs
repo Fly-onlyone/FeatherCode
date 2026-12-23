@@ -103,3 +103,54 @@ async fn test_the_choices_for_a_tool_window_are_remembered(cx: &mut TestAppConte
         assert!(ToolWindowLayout::shows_names(cx));
     });
 }
+
+struct Dialog {
+    focus_handle: FocusHandle,
+}
+
+impl Render for Dialog {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus_handle).size_4()
+    }
+}
+
+impl gpui::Focusable for Dialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl gpui::EventEmitter<gpui::DismissEvent> for Dialog {}
+
+impl crate::ModalView for Dialog {}
+
+#[gpui::test]
+async fn test_an_unpinned_window_waits_for_a_dialog_and_hides_for_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, _, cx) = init_test_panel(cx).await;
+    cx.update(|_, cx| {
+        ToolWindowLayout::set("TestPanel", cx, |preferences| {
+            preferences.is_unpinned = true
+        })
+    });
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_modal(window, cx, |_, cx| Dialog {
+            focus_handle: cx.focus_handle(),
+        });
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.left_dock().read(cx).is_open());
+    });
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let focus_handle = gpui::Focusable::focus_handle(workspace.active_pane().read(cx), cx);
+        window.focus(&focus_handle, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.left_dock().read(cx).is_open());
+    });
+}

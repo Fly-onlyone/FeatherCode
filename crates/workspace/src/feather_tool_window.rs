@@ -6,7 +6,8 @@ use std::sync::Arc;
 use collections::HashMap;
 use db::kvp::KeyValueStore;
 use gpui::{
-    Anchor, AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, Window,
+    Anchor, AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, Task,
+    Window,
 };
 use serde::{Deserialize, Serialize};
 use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
@@ -104,11 +105,27 @@ impl ToolWindowLayout {
         let Some(json) = serde_json::to_string(layout).log_err() else {
             return;
         };
-        let store = KeyValueStore::global(cx);
-        db::write_and_log(cx, move || async move {
-            store.write_kvp(LAYOUT_KEY.to_string(), json).await
-        });
+        write_in_order(LAYOUT_KEY.to_string(), json, cx);
     }
+}
+
+#[derive(Default)]
+struct LastWrite(Option<Task<()>>);
+
+impl Global for LastWrite {}
+
+/// Writes one of the choices of the user after the ones before it. Writes that run side by side
+/// can finish in any order, and then an older choice stays.
+pub(crate) fn write_in_order(key: String, value: String, cx: &mut App) {
+    let store = KeyValueStore::global(cx);
+    let previous = cx.default_global::<LastWrite>().0.take();
+    let write = cx.background_spawn(async move {
+        if let Some(previous) = previous {
+            previous.await;
+        }
+        store.write_kvp(key, value).await.log_err();
+    });
+    cx.default_global::<LastWrite>().0 = Some(write);
 }
 
 pub(crate) fn position_name(position: DockPosition) -> &'static str {
@@ -178,7 +195,11 @@ impl Workspace {
             preferences.is_in_lower_half = is_in_lower_half
         });
         if dock.read(cx).position() == position {
-            dock.update(cx, |dock, cx| dock.feather_halves_changed(window, cx));
+            dock.update(cx, |dock, cx| {
+                // The window that was moved is the one that stays on the screen.
+                dock.feather_make_active(panel_id, cx);
+                dock.feather_halves_changed(window, cx);
+            });
         } else {
             panel.set_position(position, window, cx);
         }
@@ -237,6 +258,29 @@ impl Workspace {
         });
         if is_in_the_editor || is_in_another_window {
             self.hide_tool_window(panel_id, window, cx);
+        }
+    }
+
+    /// The focus can reach the editor from a menu or a dialog, long after it left the tool
+    /// window.
+    pub(crate) fn hide_unpinned_tool_windows(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown: Vec<EntityId> = self
+            .all_docks()
+            .into_iter()
+            .flat_map(|dock| {
+                let dock = dock.read(cx);
+                dock.panels()
+                    .map(|panel| panel.panel_id())
+                    .filter(|panel_id| dock.feather_is_shown(*panel_id))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for panel_id in shown {
+            self.hide_unpinned_tool_window(panel_id, window, cx);
         }
     }
 

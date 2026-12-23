@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 
 use super::*;
-use crate::{ModalView, Workspace};
+use crate::{ModalView, Workspace, feather_tool_window::write_in_order};
 
 actions!(
     feather_status_bar,
@@ -58,10 +58,7 @@ impl StatusWidgets {
         let Some(json) = serde_json::to_string(widgets).log_err() else {
             return;
         };
-        let store = KeyValueStore::global(cx);
-        db::write_and_log(cx, move || async move {
-            store.write_kvp(WIDGETS_KEY.to_string(), json).await
-        });
+        write_in_order(WIDGETS_KEY.to_string(), json, cx);
     }
 }
 
@@ -150,11 +147,17 @@ pub(super) fn widgets_menu(
 impl StatusBar {
     /// The widgets of one side, from left to right.
     fn ordered_widgets(&self, is_right: bool, cx: &App) -> Vec<(&'static str, AnyView)> {
-        let widget = |item: &Box<dyn StatusItemViewHandle>| (item.feather_name(), item.to_any());
         let mut widgets: Vec<_> = if is_right {
-            self.right_items.iter().rev().map(widget).collect()
+            self.right_items
+                .iter()
+                .rev()
+                .map(|item| (item.feather_name(), item.to_any()))
+                .collect()
         } else {
-            self.left_items.iter().map(widget).collect()
+            self.left_items
+                .iter()
+                .map(|item| (item.feather_name(), item.to_any()))
+                .collect()
         };
         let order = StatusWidgets::order(is_right, cx);
         widgets.sort_by_key(|(name, _)| {
