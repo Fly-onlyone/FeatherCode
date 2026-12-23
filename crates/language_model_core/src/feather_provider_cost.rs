@@ -184,9 +184,10 @@ mod tests {
     #[test]
     fn test_x_ai_reports_ticks() {
         let usage = json!({"choices": [], "usage": {"cost_in_usd_ticks": 37_756_000}});
-        assert_eq!(costs(&map(x_ai_cost, &[usage.clone()])), [3_775_600_000]);
+        let chunks = [usage];
+        assert_eq!(costs(&map(x_ai_cost, &chunks)), [3_775_600_000]);
         // Each reader reads only the field of its provider.
-        assert_eq!(costs(&map(open_router_cost, &[usage])), [0i64; 0]);
+        assert_eq!(costs(&map(open_router_cost, &chunks)), [0i64; 0]);
     }
 
     #[test]

@@ -474,8 +474,9 @@ mod tests {
     #[gpui::test]
     async fn test_what_a_project_in_the_background_opens_is_on_the_screen(cx: &mut TestAppContext) {
         init_test(cx);
+        // Of its own: a client takes the handlers of only one workspace store.
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
         let (multi_workspace, shown, cx) = open_window(cx).await;
-        let project = shown.read_with(cx, |workspace, _| workspace.project().clone());
         let hidden = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
             let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
             multi_workspace.hold_in_background(workspace.clone(), window, cx);
