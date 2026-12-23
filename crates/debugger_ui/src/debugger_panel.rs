@@ -58,6 +58,8 @@ impl FeatureFlag for DebuggerHistoryFeatureFlag {
 register_feature_flag!(DebuggerHistoryFeatureFlag);
 
 const DEBUG_PANEL_KEY: &str = "DebugPanel";
+const DOCUMENTATION_URL: &str =
+    "https://github.com/Fly-onlyone/FeatherCode/blob/feather/docs/guide/run-and-debug/debugger.md";
 
 pub struct DebugPanel {
     active_session: Option<Entity<DebugSession>>,
@@ -658,7 +660,7 @@ impl DebugPanel {
         let documentation_button = || {
             IconButton::new("debug-open-documentation", IconName::CircleHelp)
                 .icon_size(IconSize::Small)
-                .on_click(move |_, _, cx| cx.open_url("https://zed.dev/docs/debugger"))
+                .on_click(move |_, _, cx| cx.open_url(DOCUMENTATION_URL))
                 .tooltip(Tooltip::text("Open Documentation"))
         };
 
@@ -1851,7 +1853,7 @@ impl Render for DebugPanel {
                                         .size(IconSize::Small)
                                         .color(Color::Muted),
                                 )
-                                .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/debugger")),
+                                .on_click(|_, _, cx| cx.open_url(DOCUMENTATION_URL)),
                         )
                         // Feather: the extension window is turned off.
                         .when(zed_actions::EXTENSION_WINDOW_ENABLED, |this| {
