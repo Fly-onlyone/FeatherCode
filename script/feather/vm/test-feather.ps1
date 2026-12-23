@@ -408,8 +408,10 @@ function Invoke-GuestSetup {
     param([string]$Exe, [string]$LogName)
     $code = @'
 Unblock-File -LiteralPath '__EXE__' -ErrorAction SilentlyContinue
-$process = Start-Process -FilePath '__EXE__' -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=C:\vmtest\__LOG__.log' -Wait -PassThru
-"setup exit: $($process.ExitCode)"
+# Not -Wait: it waits for the children too, and the setup starts the tray again.
+$process = Start-Process -FilePath '__EXE__' -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=C:\vmtest\__LOG__.log' -PassThru
+$null = $process.Handle
+if ($process.WaitForExit(300000)) { "setup exit: $($process.ExitCode)" } else { 'the setup still runs after 300 s' }
 '@.Replace('__EXE__', $Exe).Replace('__LOG__', $LogName)
     Invoke-GuestScript -TimeoutSec 600 -Script $code
 }
