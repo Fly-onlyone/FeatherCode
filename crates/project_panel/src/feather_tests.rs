@@ -143,7 +143,7 @@ impl Panel<'_> {
         self.panel.update_in(self.cx, |panel, window, cx| {
             let mut rows = Vec::new();
             panel.for_each_visible_entry(0..100, window, cx, &mut |_, details, _, _| {
-                rows.push(details.filename.clone())
+                rows.push(details.filename)
             });
             rows
         })
