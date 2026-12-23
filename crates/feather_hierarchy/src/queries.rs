@@ -1,0 +1,447 @@
+//! What the hierarchies ask the language servers.
+
+use std::{collections::HashSet, sync::Arc};
+
+use anyhow::{Result, anyhow, bail};
+use gpui::{App, AsyncApp, Entity, SharedString};
+use language::{
+    Anchor, Bias, Buffer, LanguageServerId, Location, SymbolKind, ToOffset as _, ToPoint as _,
+    ToPointUtf16 as _, point_to_lsp, range_from_lsp,
+};
+use lsp::LanguageServer;
+use project::{
+    CallHierarchyItem, Project, lsp_command::file_path_to_lsp_url,
+    project_settings::ProjectSettings,
+};
+use settings::Settings as _;
+use ui::IconName;
+
+use crate::{Kind, View};
+
+/// How far the supertypes above a class are followed.
+const MAX_SUPERTYPE_DEPTH: usize = 16;
+const NO_SERVER: &str = "No language server runs for this file, so there is no hierarchy.";
+
+/// What the children of a node are asked for with.
+#[derive(Clone)]
+pub(crate) enum Query {
+    Types {
+        server: LanguageServerId,
+        item: Arc<lsp::TypeHierarchyItem>,
+    },
+    Calls(Arc<CallHierarchyItem>),
+    Implementations(Location),
+}
+
+/// A node that was found, before it has a place in the tree.
+pub(crate) struct Seed {
+    pub name: SharedString,
+    pub detail: SharedString,
+    pub icon: IconName,
+    pub query: Option<Query>,
+    pub target: Location,
+    pub symbol: Location,
+}
+
+/// The path from the top to what was asked for. All but the last are its supertypes.
+pub(crate) async fn roots(
+    project: &Entity<Project>,
+    kind: Kind,
+    view: View,
+    buffer: Entity<Buffer>,
+    position: Anchor,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Seed>> {
+    let servers = servers_of(project, &buffer, cx);
+    if servers.is_empty() {
+        bail!(NO_SERVER);
+    }
+    match kind {
+        Kind::Type => type_roots(project, view, servers, buffer, position, cx).await,
+        Kind::Call => {
+            if !servers
+                .iter()
+                .any(|server| server.capabilities().call_hierarchy_provider.is_some())
+            {
+                bail!("The language server of this file has no call hierarchy.");
+            }
+            let items = project
+                .update(cx, |project, cx| {
+                    project.prepare_call_hierarchy(&buffer, position, cx)
+                })
+                .await?;
+            let Some(item) = items.unwrap_or_default().into_iter().next() else {
+                bail!("There is no method or function at the cursor.");
+            };
+            let symbol = Location {
+                buffer: item.buffer.clone(),
+                range: item.selection_range.clone(),
+            };
+            Ok(vec![call_seed(item, symbol.clone(), symbol, 1, cx)])
+        }
+        Kind::Method => {
+            if !servers
+                .iter()
+                .any(|server| server.capabilities().implementation_provider.is_some())
+            {
+                bail!("The language server of this file cannot find implementations.");
+            }
+            let location = Location {
+                buffer,
+                range: position..position,
+            };
+            Ok(vec![cx.update(|cx| place_seed(location, cx))])
+        }
+    }
+}
+
+pub(crate) async fn children(
+    project: &Entity<Project>,
+    view: View,
+    query: Query,
+    symbol: Location,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Seed>> {
+    match query {
+        Query::Types { server, item } => {
+            let supertypes = view == View::Supertypes;
+            let items = type_items(project, server, &item, supertypes, cx).await?;
+            let mut seeds = Vec::new();
+            for item in items {
+                seeds.push(type_seed(project, server, item, cx).await?);
+            }
+            Ok(seeds)
+        }
+        Query::Calls(item) => {
+            let calls = if view == View::Callees {
+                let task = project.update(cx, |project, cx| {
+                    project.outgoing_calls((*item).clone(), cx)
+                });
+                task.await?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|call| (call.to, call.from_ranges))
+                    .collect::<Vec<_>>()
+            } else {
+                let task = project.update(cx, |project, cx| {
+                    project.incoming_calls((*item).clone(), cx)
+                });
+                task.await?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|call| (call.from, call.from_ranges))
+                    .collect::<Vec<_>>()
+            };
+            Ok(calls
+                .into_iter()
+                .map(|(item, mut sites)| {
+                    cx.update(|cx| {
+                        sites.sort_by_key(|site| site.range.start.to_offset(site.buffer.read(cx)));
+                    });
+                    let count = sites.len();
+                    let symbol = Location {
+                        buffer: item.buffer.clone(),
+                        range: item.selection_range.clone(),
+                    };
+                    let target = sites.into_iter().next().unwrap_or_else(|| symbol.clone());
+                    call_seed(item, symbol, target, count, cx)
+                })
+                .collect())
+        }
+        Query::Implementations(location) => {
+            let links = project
+                .update(cx, |project, cx| {
+                    project.implementations(&location.buffer, location.range.start, cx)
+                })
+                .await?;
+            Ok(cx.update(|cx| {
+                let line = |location: &Location| {
+                    let buffer = location.buffer.read(cx);
+                    (
+                        location.buffer.entity_id(),
+                        location.range.start.to_point(buffer).row,
+                    )
+                };
+                // Some servers answer with the method itself among its implementations.
+                let own = line(&symbol);
+                let mut seen = HashSet::new();
+                links
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|link| link.target)
+                    .filter(|target| {
+                        let place = line(target);
+                        place != own && seen.insert(place)
+                    })
+                    .map(|target| place_seed(target, cx))
+                    .collect()
+            }))
+        }
+    }
+}
+
+fn servers_of(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    cx: &mut AsyncApp,
+) -> Vec<Arc<LanguageServer>> {
+    let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+    buffer.update(cx, |buffer, cx| {
+        lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store
+                .running_language_servers_for_local_buffer(buffer, cx)
+                .map(|(_, server)| server.clone())
+                .collect()
+        })
+    })
+}
+
+async fn type_roots(
+    project: &Entity<Project>,
+    view: View,
+    servers: Vec<Arc<LanguageServer>>,
+    buffer: Entity<Buffer>,
+    position: Anchor,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Seed>> {
+    let (server, item) = prepare_types(project, &servers, &buffer, position, cx).await?;
+    let seed = type_seed(project, server, item.clone(), cx).await?;
+    let mut chain = vec![seed];
+    if view == View::Class {
+        let mut seen = HashSet::new();
+        let mut current = item;
+        for _ in 0..MAX_SUPERTYPE_DEPTH {
+            let supertypes = type_items(project, server, &current, true, cx).await?;
+            let Some(first) = supertypes.into_iter().next() else {
+                break;
+            };
+            let start = first.selection_range.start;
+            if !seen.insert((first.uri.to_string(), start.line, start.character)) {
+                break;
+            }
+            current = first.clone();
+            chain.insert(0, type_seed(project, server, first, cx).await?);
+        }
+    }
+    Ok(chain)
+}
+
+/// The type at the cursor, or else the class that the cursor is in.
+async fn prepare_types(
+    project: &Entity<Project>,
+    servers: &[Arc<LanguageServer>],
+    buffer: &Entity<Buffer>,
+    position: Anchor,
+    cx: &mut AsyncApp,
+) -> Result<(LanguageServerId, lsp::TypeHierarchyItem)> {
+    let (uri, at_cursor) = cx.update(|cx| {
+        let buffer = buffer.read(cx);
+        let file = buffer
+            .file()
+            .and_then(|file| file.as_local())
+            .ok_or_else(|| anyhow!("The file has to be saved first."))?;
+        let uri = file_path_to_lsp_url(&file.abs_path(cx))?;
+        anyhow::Ok((uri, position.to_point_utf16(&buffer.snapshot())))
+    })?;
+
+    let symbols = project
+        .update(cx, |project, cx| project.document_symbols(buffer, cx))
+        .await?;
+    let mut enclosing = None;
+    let mut level = symbols.as_slice();
+    while let Some(symbol) = level
+        .iter()
+        .find(|symbol| symbol.range.start.0 <= at_cursor && at_cursor <= symbol.range.end.0)
+    {
+        if matches!(
+            symbol.kind,
+            SymbolKind::Class | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Interface
+        ) {
+            enclosing = Some(symbol.selection_range.start.0);
+        }
+        level = &symbol.children;
+    }
+
+    let timeout = request_timeout(cx);
+    let mut answered = false;
+    for position in [Some(at_cursor), enclosing].into_iter().flatten() {
+        for server in servers {
+            let params = lsp::TypeHierarchyPrepareParams {
+                text_document_position_params: lsp::TextDocumentPositionParams {
+                    text_document: lsp::TextDocumentIdentifier { uri: uri.clone() },
+                    position: point_to_lsp(position),
+                },
+                work_done_progress_params: Default::default(),
+            };
+            // A server without type hierarchies answers with an error.
+            let response = server
+                .request::<lsp::request::TypeHierarchyPrepare>(params, timeout)
+                .await
+                .into_response();
+            match response {
+                Ok(items) => {
+                    answered = true;
+                    if let Some(item) = items.unwrap_or_default().into_iter().next() {
+                        return Ok((server.server_id(), item));
+                    }
+                }
+                Err(error) => log::debug!("no type hierarchy from {}: {error:#}", server.name()),
+            }
+        }
+    }
+    if answered {
+        bail!("There is no class or interface at the cursor.");
+    }
+    bail!("The language server of this file has no type hierarchy.");
+}
+
+async fn type_items(
+    project: &Entity<Project>,
+    server: LanguageServerId,
+    item: &lsp::TypeHierarchyItem,
+    supertypes: bool,
+    cx: &mut AsyncApp,
+) -> Result<Vec<lsp::TypeHierarchyItem>> {
+    let server = project
+        .read_with(cx, |project, cx| {
+            project.lsp_store().read(cx).language_server_for_id(server)
+        })
+        .ok_or_else(|| anyhow!("The language server stopped. Refresh the hierarchy."))?;
+    let timeout = request_timeout(cx);
+    let items = if supertypes {
+        let params = lsp::TypeHierarchySupertypesParams {
+            item: item.clone(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        server
+            .request::<lsp::request::TypeHierarchySupertypes>(params, timeout)
+            .await
+            .into_response()?
+    } else {
+        let params = lsp::TypeHierarchySubtypesParams {
+            item: item.clone(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        server
+            .request::<lsp::request::TypeHierarchySubtypes>(params, timeout)
+            .await
+            .into_response()?
+    };
+    Ok(items.unwrap_or_default())
+}
+
+fn request_timeout(cx: &mut AsyncApp) -> std::time::Duration {
+    cx.update(|cx| {
+        ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout()
+    })
+}
+
+async fn type_seed(
+    project: &Entity<Project>,
+    server: LanguageServerId,
+    item: lsp::TypeHierarchyItem,
+    cx: &mut AsyncApp,
+) -> Result<Seed> {
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_via_lsp(item.uri.clone(), server, cx)
+        })
+        .await?;
+    let (range, detail) = buffer.read_with(cx, |buffer, cx| {
+        let range = range_from_lsp(item.selection_range);
+        let start = buffer.clip_point_utf16(range.start, Bias::Left);
+        let end = buffer.clip_point_utf16(range.end, Bias::Left);
+        let range = buffer.anchor_after(start)..buffer.anchor_before(end);
+        let place = place_text(buffer, range.start, cx);
+        let detail = match &item.detail {
+            Some(detail) if !detail.is_empty() => format!("{detail}  {place}"),
+            _ => place,
+        };
+        (range, detail)
+    });
+    let location = Location { buffer, range };
+    Ok(Seed {
+        name: item.name.clone().into(),
+        detail: detail.into(),
+        icon: IconName::Box,
+        target: location.clone(),
+        symbol: location,
+        query: Some(Query::Types {
+            server,
+            item: Arc::new(item),
+        }),
+    })
+}
+
+fn call_seed(
+    item: CallHierarchyItem,
+    symbol: Location,
+    target: Location,
+    count: usize,
+    cx: &mut AsyncApp,
+) -> Seed {
+    let place = cx.update(|cx| {
+        let buffer = symbol.buffer.read(cx);
+        place_text(buffer, symbol.range.start, cx)
+    });
+    let mut detail = match &item.detail {
+        Some(detail) if !detail.is_empty() => format!("{detail}  {place}"),
+        _ => place,
+    };
+    if count > 1 {
+        detail = format!("{count} calls  {detail}");
+    }
+    Seed {
+        name: item.name.clone().into(),
+        detail: detail.into(),
+        icon: IconName::Code,
+        target,
+        symbol,
+        query: Some(Query::Calls(Arc::new(item))),
+    }
+}
+
+fn place_text(buffer: &Buffer, position: Anchor, cx: &App) -> String {
+    let row = position.to_point(&buffer.snapshot()).row;
+    let file_name = buffer
+        .file()
+        .map(|file| file.file_name(cx).to_string())
+        .unwrap_or_default();
+    format!("{file_name}:{}", row + 1)
+}
+
+/// A place named by the symbols around it, or else by its line.
+fn place_seed(location: Location, cx: &App) -> Seed {
+    let buffer = location.buffer.read(cx);
+    let snapshot = buffer.snapshot();
+    let offset = location.range.start.to_offset(&snapshot);
+    let symbols = snapshot
+        .symbols_containing(offset, None)
+        .into_iter()
+        .map(|item| item.text.to_string())
+        .collect::<Vec<_>>();
+    let name = if symbols.is_empty() {
+        let row = location.range.start.to_point(&snapshot).row;
+        snapshot
+            .text_for_range(
+                language::Point::new(row, 0)..language::Point::new(row, snapshot.line_len(row)),
+            )
+            .collect::<String>()
+            .trim()
+            .to_string()
+    } else {
+        symbols.join(" · ")
+    };
+    Seed {
+        name: name.into(),
+        detail: place_text(buffer, location.range.start, cx).into(),
+        icon: IconName::Code,
+        target: location.clone(),
+        query: Some(Query::Implementations(location.clone())),
+        symbol: location,
+    }
+}

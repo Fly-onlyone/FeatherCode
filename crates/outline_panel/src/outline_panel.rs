@@ -47,9 +47,10 @@ use settings::{Settings, SettingsStore};
 use theme::{GlobalTheme, SyntaxTheme};
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, FluentBuilder, HighlightedLabel, IndentGuideColors, IndentGuideLayout, KeyBinding,
-    ListItem, Metrics, ScrollAxes, Scrollbars, ToolWindowHeader, Tooltip, WithScrollbar,
-    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+    ContextMenu, FluentBuilder, HighlightedLabel, IconPosition, IndentGuideColors,
+    IndentGuideLayout, KeyBinding, ListItem, Metrics, PopoverMenu, ScrollAxes, Scrollbars,
+    ToolWindowHeader, Tooltip, WithScrollbar, focus_ring_color, hover_state_layer, prelude::*,
+    pressed_state_layer,
 };
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
@@ -4969,6 +4970,13 @@ impl OutlinePanel {
         if expanded_excerpts > 0 {
             let children = self.outline_children_cache.entry(buffer_id).or_default();
             let outlines = buffer.iter_outlines().collect::<Vec<_>>();
+            // Feather: the order and the fields of the Structure window. Only a single file, as
+            // the excerpts of several rely on the order of the file.
+            let outlines = if is_singleton {
+                outline::feather_arrange::arrange(outlines, outline::StructureOptions::get(cx))
+            } else {
+                outlines
+            };
             if let Some(snapshot) = snapshot
                 && expanded_excerpts > 1
                 && !outlines.is_empty()
@@ -5489,6 +5497,58 @@ impl OutlinePanel {
         v_flex().w_full().flex_1().overflow_hidden().child(contents)
     }
 
+    // Feather: the sorting and the filtering of the JetBrains Structure window.
+    fn render_structure_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let outline_panel = cx.entity().downgrade();
+        PopoverMenu::new("structure-options")
+            .trigger_with_tooltip(
+                ToolWindowHeader::button("structure_options", IconName::Filter),
+                Tooltip::text("Sort and Filter"),
+            )
+            .menu(move |window, cx| {
+                let outline_panel = outline_panel.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, cx| {
+                    let options = outline::StructureOptions::get(cx);
+                    for (label, on, option) in [
+                        (
+                            "Sort Alphabetically",
+                            options.sort_by_name,
+                            outline::StructureOption::SortByName,
+                        ),
+                        (
+                            "Sort by Visibility",
+                            options.sort_by_visibility,
+                            outline::StructureOption::SortByVisibility,
+                        ),
+                        (
+                            "Show Fields",
+                            !options.hide_fields,
+                            outline::StructureOption::Fields,
+                        ),
+                    ] {
+                        let outline_panel = outline_panel.clone();
+                        menu = menu.toggleable_entry(
+                            label,
+                            on,
+                            IconPosition::Start,
+                            None,
+                            move |window, cx| {
+                                let mut options = outline::StructureOptions::get(cx);
+                                option.toggle(&mut options);
+                                options.set(cx);
+                                outline_panel
+                                    .update(cx, |outline_panel, cx| {
+                                        outline_panel.update_cached_entries(None, window, cx);
+                                    })
+                                    .log_err();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+    }
+
     fn render_filter_footer(&mut self, pinned: bool, cx: &mut Context<Self>) -> ToolWindowHeader {
         let (pin_button_id, icon, icon_tooltip) = if pinned {
             ("unpin_button", IconName::Unpin, "Unpin Outline")
@@ -5537,6 +5597,22 @@ impl OutlinePanel {
                         })),
                 )
             })
+            // Feather: the options of the JetBrains Structure window.
+            .action(
+                ToolWindowHeader::button("expand_all", IconName::ExpandVertical)
+                    .tooltip(Tooltip::text("Expand All"))
+                    .on_click(cx.listener(|outline_panel, _, window, cx| {
+                        outline_panel.expand_all_entries(&ExpandAllEntries, window, cx);
+                    })),
+            )
+            .action(
+                ToolWindowHeader::button("collapse_all", IconName::ListCollapse)
+                    .tooltip(Tooltip::text("Collapse All"))
+                    .on_click(cx.listener(|outline_panel, _, window, cx| {
+                        outline_panel.collapse_all_entries(&CollapseAllEntries, window, cx);
+                    })),
+            )
+            .action(self.render_structure_options(cx))
             .action(
                 ToolWindowHeader::button(pin_button_id, icon)
                     .tooltip(Tooltip::for_action_title_in(

@@ -428,3 +428,50 @@ async fn test_toggling_focuses_and_then_hides(cx: &mut TestAppContext) {
     test.settle();
     assert!(!is_open(&mut test));
 }
+
+#[gpui::test]
+async fn test_scope_of_open_files_and_grouping_by_directory(cx: &mut TestAppContext) {
+    let mut test = open_project(
+        json!({
+            "one": { "a.rs": "// TODO: in a\n" },
+            "two": { "b.rs": "// TODO: in b\n" },
+        }),
+        cx,
+    )
+    .await;
+    test.show_panel();
+    test.open_editor(path!("/root/two/b.rs")).await;
+
+    test.panel
+        .update(test.cx, |panel, cx| panel.set_scope(Scope::ScopeBased, cx));
+    test.settle();
+    assert_eq!(test.rows(), ["two/b.rs", "  1: // TODO: in b"]);
+
+    test.panel.update(test.cx, |panel, cx| {
+        panel.set_scope(Scope::Project, cx);
+        panel.group_by_directory = true;
+        panel.show(cx);
+    });
+    test.settle();
+    test.panel.read_with(test.cx, |panel, _| {
+        let rows = (0..panel.tree.len())
+            .filter_map(|index| panel.tree.row(index))
+            .filter_map(|(key, item)| match item {
+                None => Some(key.as_ref()?.path.as_unix_str().to_string()),
+                Some(item) => {
+                    let (file, line) = panel.item(key, item)?;
+                    Some(format!("  {}: {}", file?.path.as_unix_str(), line.text))
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                "one",
+                "  one/a.rs: // TODO: in a",
+                "two",
+                "  two/b.rs: // TODO: in b"
+            ]
+        );
+    });
+}

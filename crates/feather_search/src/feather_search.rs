@@ -1,12 +1,22 @@
 //! The search surfaces Feather adds to the editor it is built from.
 
 mod recent_files;
+mod recent_locations;
 mod search_everywhere;
 mod sources;
 mod switcher;
 
-use gpui::{App, actions};
+use gpui::{Action, App, actions};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use workspace::Workspace;
+
+pub use recent_locations::toggle_recent_locations;
+
+/// Opens the tool window that has this mnemonic in Recent Files or the Switcher.
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = feather_search)]
+pub struct PickToolWindow(pub String);
 
 actions!(
     feather_search,
@@ -27,10 +37,15 @@ actions!(
         SelectLeftColumn,
         /// Moves to the files of Recent Files or the Switcher.
         SelectRightColumn,
+        /// Searches the files and libraries outside the project too, in Search Everywhere.
+        ToggleNonProjectItems,
+        /// Closes the selected tab or tool window, or takes the file out of Recent Files.
+        RemoveRecentEntry,
     ]
 );
 
 pub fn init(cx: &mut App) {
+    recent_locations::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         search_everywhere::register(workspace);
         recent_files::register(workspace);
@@ -44,12 +59,17 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use editor::Editor;
-    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{
+        AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, UpdateGlobal as _,
+        VisualTestContext,
+    };
     use language::Point;
     use picker::Picker;
     use project::{Project, ProjectPath};
     use serde_json::json;
-    use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile};
+    use settings::{
+        AutosaveSetting, DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore,
+    };
     use terminal_view::terminal_panel::TerminalPanel;
     use util::{path, rel_path::rel_path};
     use workspace::{AppState, ModalView, MultiWorkspace, Workspace};
@@ -57,6 +77,7 @@ mod tests {
     use super::*;
     use crate::{
         recent_files::RecentFiles,
+        recent_locations::RecentLocations,
         search_everywhere::{Row, SearchEverywhere, SearchEverywhereDelegate, Section, Tab},
         switcher::Switcher,
     };
@@ -213,7 +234,10 @@ mod tests {
         cx.run_until_parked();
         active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
             let tool_windows = &recent_files.columns.tool_windows;
-            assert_eq!(tool_windows.visible_names(), ["Terminal"]);
+            assert_eq!(
+                tool_windows.visible_names(),
+                ["Terminal", "Recent Locations"]
+            );
         });
 
         cx.dispatch_action(ToggleSwitcher);
@@ -234,7 +258,8 @@ mod tests {
         open_file("other.txt", &workspace, cx).await;
         let picker = open_search_everywhere(&workspace, cx);
 
-        cx.simulate_keystrokes("shift-tab");
+        // Text is the last but one tab, before Git.
+        cx.simulate_keystrokes("shift-tab shift-tab");
         set_query("needle", &picker, cx);
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
@@ -300,6 +325,241 @@ mod tests {
             assert_eq!(picker.delegate.tab, Tab::Files);
             assert_eq!(shown_files(&picker.delegate), 12);
         });
+    }
+
+    #[gpui::test]
+    async fn test_non_project_items_need_to_be_asked_for(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(
+            json!({
+                ".git": {},
+                ".gitignore": "*.log\n",
+                "build.log": "",
+                "other.txt": "",
+            }),
+            cx,
+        )
+        .await;
+        open_file("other.txt", &workspace, cx).await;
+        let picker = open_search_everywhere(&workspace, cx);
+        set_query("build", &picker, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(file_names(&picker.delegate).is_empty());
+        });
+
+        // Shift Shift a second time.
+        cx.dispatch_action(ToggleSearchEverywhere);
+        cx.run_until_parked();
+
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.include_non_project);
+            assert_eq!(file_names(&picker.delegate), ["build.log"]);
+        });
+        cx.simulate_keystrokes("alt-n");
+        picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.include_non_project);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_delete_takes_a_file_out_of_recent_files(cx: &mut TestAppContext) {
+        let (workspace, cx) =
+            open_project(json!({ "one.txt": "", "two.txt": "", "six.txt": "" }), cx).await;
+        open_file("one.txt", &workspace, cx).await;
+        open_file("two.txt", &workspace, cx).await;
+        open_file("six.txt", &workspace, cx).await;
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.items(cx).count(), 2);
+        });
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            assert_eq!(
+                recent_files.columns.files.visible_names(),
+                ["one.txt", "six.txt"]
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            assert_eq!(
+                recent_files.columns.files.visible_names(),
+                ["one.txt", "six.txt"]
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_delete_in_recent_files_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "", "two.txt": "" }), cx).await;
+        // With the shipped autosave the file would be saved on closing, without a question.
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(AutosaveSetting::Off);
+                });
+            });
+        });
+        open_file("one.txt", &workspace, cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert("unsaved", window, cx);
+        });
+        open_file("two.txt", &workspace, cx).await;
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.items(cx).count(), 2);
+        });
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "unsaved"));
+        // The popup is as before, and has the keyboard again.
+        active_modal::<RecentFiles>(&workspace, cx).update_in(cx, |recent_files, window, cx| {
+            assert_eq!(
+                recent_files.columns.files.visible_names(),
+                ["one.txt", "two.txt"]
+            );
+            assert!(recent_files.focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_edited_files_and_places(cx: &mut TestAppContext) {
+        let text = (1..=60)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        let (workspace, cx) = open_project(json!({ "notes.txt": text, "other.txt": "" }), cx).await;
+        open_file("notes.txt", &workspace, cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_point(Point::new(30, 0), window, cx);
+            editor.insert("edited ", window, cx);
+        });
+        open_file("other.txt", &workspace, cx).await;
+
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            assert!(recent_files.edited_only);
+            assert_eq!(recent_files.columns.files.visible_names(), ["notes.txt"]);
+        });
+        cx.simulate_keystrokes("escape");
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            toggle_recent_locations(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            toggle_recent_locations(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        let popup = active_modal::<RecentLocations>(&workspace, cx);
+        popup.read_with(cx, |popup, cx| {
+            let delegate = &popup.picker.read(cx).delegate;
+            assert!(delegate.edited_only);
+            let shown = delegate.shown();
+            assert_eq!(shown.len(), 1);
+            let (title, code) = &shown[0];
+            assert_eq!(title, "notes.txt:31");
+            assert_eq!(code, "line 29\nline 30\nedited line 31\nline 32\nline 33");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_recent_locations_goes_back_to_a_line(cx: &mut TestAppContext) {
+        let text = (1..=60)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        let (workspace, cx) = open_project(json!({ "notes.txt": text, "other.txt": "" }), cx).await;
+        open_file("notes.txt", &workspace, cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_point(Point::new(30, 0), window, cx);
+        });
+        open_file("other.txt", &workspace, cx).await;
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            toggle_recent_locations(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        active_modal::<RecentLocations>(&workspace, cx).read_with(cx, |popup, cx| {
+            let shown = popup.picker.read(cx).delegate.shown();
+            assert_eq!(
+                shown.first().map(|(title, _)| title.as_str()),
+                Some("notes.txt:31")
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.title(cx), "notes.txt");
+            let cursor = editor
+                .selections
+                .newest::<Point>(&editor.display_snapshot(cx))
+                .head();
+            assert_eq!(cursor.row, 30);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_delete_closes_a_tab_in_the_switcher(cx: &mut TestAppContext) {
+        let (workspace, cx) =
+            open_project(json!({ "1.txt": "", "2.txt": "", "3.txt": "" }), cx).await;
+        for file in ["1.txt", "2.txt", "3.txt"] {
+            open_file(file, &workspace, cx).await;
+        }
+        cx.simulate_modifiers_change(Modifiers::control());
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("ctrl-delete");
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            let titles = workspace
+                .items(cx)
+                .map(|item| item.tab_content_text(0, cx).to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(titles, ["1.txt", "3.txt"]);
+        });
+    }
+
+    #[test]
+    fn test_the_settings_pages_listed_exist() {
+        let dialog = include_str!("../../settings_ui/src/settings_dialog.rs");
+        for page in crate::sources::SETTINGS_PAGES {
+            assert!(dialog.contains(&format!("\"{page}\"")), "{page}");
+        }
     }
 
     fn bind_keymaps(cx: &mut App) {
