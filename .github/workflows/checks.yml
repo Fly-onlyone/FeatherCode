@@ -137,6 +137,9 @@ jobs:
       - name: Test what Feather adds to the editor
         run: cargo test --no-fail-fast --lib -p editor -- feather_hooks feather_symbol_icons
 
+      - name: Test the Project window and the project widget
+        run: cargo test --no-fail-fast --lib -p project_panel -p recent_projects -p workspace -- feather_
+
   more-tests:
     name: More tests (${{ matrix.crates }})
     if: inputs.crates != ''

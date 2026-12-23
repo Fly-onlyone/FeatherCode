@@ -269,4 +269,25 @@
       "ctrl-`": "feather_settings::QuickSwitchScheme",
     },
   },
+  // The Project window of a JetBrains IDE.
+  {
+    "context": "ProjectPanel && not_editing",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f5": "project_panel::CopyFiles",
+      "f6": "project_panel::MoveFiles",
+      "f11": "project_panel::ToggleFileBookmark",
+      "alt-delete": "project_panel::SafeDelete",
+      "alt-f7": "project_panel::FindUsagesOfFile",
+      "ctrl-shift-c": "workspace::CopyPath",
+      "ctrl-shift-r": "project_panel::ReplaceInDirectory",
+      "ctrl-alt-l": "project_panel::ReformatFiles",
+      "ctrl-alt-o": "project_panel::OptimizeImports",
+      "ctrl-alt-y": "project_panel::ReloadFromDisk",
+      "ctrl-d": "project_panel::CompareWith",
+      "shift-enter": "project_panel::OpenSplitVertical",
+      "alt-left": "project_panel::SelectPreviousView",
+      "alt-right": "project_panel::SelectNextView",
+    },
+  },
 ]

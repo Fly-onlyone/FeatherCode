@@ -270,7 +270,8 @@ pub fn new_http_request_action(cx: &App) -> Option<Box<dyn Action>> {
     cx.build_action("feather_http::NewRequest", None).ok()
 }
 
-/// The "New" list: a file, a folder, an HTTP request, or a file from a template.
+/// The "New" list: a file, a scratch file, a directory, an HTTP request, or a file from a
+/// template.
 pub fn toggle_new_menu(
     workspace: &mut Workspace,
     worktree_id: WorktreeId,
@@ -283,11 +284,14 @@ pub fn toggle_new_menu(
     let project = workspace.project().clone();
     refresh_user_templates(project.read(cx).fs().clone(), cx).detach();
     let keys = template_keys(&project, worktree_id, cx);
-    let actions: Vec<(&'static str, Box<dyn Action>)> =
-        [("File", new_file), ("Folder", new_folder)]
-            .into_iter()
-            .chain(new_http_request_action(cx).map(|action| ("HTTP Request", action)))
-            .collect();
+    let actions: Vec<(&'static str, Box<dyn Action>)> = [
+        ("File", new_file),
+        ("Scratch File", NewScratchFile.boxed_clone()),
+        ("Directory", new_folder),
+    ]
+    .into_iter()
+    .chain(new_http_request_action(cx).map(|action| ("HTTP Request", action)))
+    .collect();
     let choices = actions
         .iter()
         .map(|(label, _)| Choice {

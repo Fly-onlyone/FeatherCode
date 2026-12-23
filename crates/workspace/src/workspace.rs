@@ -3,6 +3,8 @@ pub mod dock;
 pub mod feather_close_questions;
 mod feather_empty_pane;
 pub mod feather_hidden_windows;
+// Feather: the question where another project opens.
+mod feather_open_project;
 mod feather_session_tabs;
 pub mod feather_tab_bar;
 pub mod history_manager;
@@ -1023,8 +1025,9 @@ pub fn prompt_for_open_path_and_open(
                 return;
             }
             if let Some(handle) = multi_workspace_handle {
+                // Feather: a window with a project asks where the other one goes.
                 if let Ok(task) = handle.update(cx, |multi_workspace, window, cx| {
-                    multi_workspace.open_project(paths, OpenMode::Activate, window, cx)
+                    multi_workspace.open_project_from_ui(paths, window, cx)
                 }) {
                     task.await.log_err();
                 }
