@@ -1881,6 +1881,11 @@ fn quit(_: &Quit, cx: &mut App) {
             return Ok(());
         }
 
+        // Feather: a merge that is not applied yet is in a window of its own.
+        if !feather_merge::may_quit(cx).await {
+            return Ok(());
+        }
+
         feather_background_windows::stop_agents(cx).await;
         cx.update(|cx| cx.quit());
         anyhow::Ok(())
@@ -2455,6 +2460,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/templates.json",
         "keymaps/feather/database.json",
         "keymaps/feather/http_client.json",
+        "keymaps/feather/merge.json",
     ] {
         if let Some(key_bindings) =
             KeymapFile::load_asset(asset_path, Some(KeybindSource::Default), cx).log_err()
@@ -6537,6 +6543,7 @@ mod tests {
                 "feather_editor",
                 "feather_find",
                 "feather_http",
+                "feather_merge",
                 "feather_problems",
                 "feather_run",
                 "feather_search",

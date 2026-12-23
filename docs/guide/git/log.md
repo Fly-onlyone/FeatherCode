@@ -42,6 +42,6 @@ Right-click a branch or tag to check it out, create a branch from it, merge it, 
 * A **Hard** reset lists the files whose changes would be lost and asks first.
 * Deleting a branch asks first. Deleting on a remote removes it for everybody who uses the remote.
 * If an action would overwrite uncommitted changes, Git does not start it. Feather names the files.
-* If an action stops at a conflict, you can resolve the files and press **Continue**, or press **Skip** or **Abort**.
+* If an action stops at a conflict, a dialog lists the files. See [Conflicts](conflicts.md). Then press **Continue**, or press **Skip** or **Abort**.
 
-In a file with a conflict, buttons let you take one side or both. There is no three-way merge window. The log has no interactive rebase.
+The log has no interactive rebase.

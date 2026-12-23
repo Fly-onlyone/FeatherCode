@@ -24,6 +24,8 @@ use std::{
 };
 use util::{ResultExt as _, paths::normalize_path};
 
+mod merge;
+
 const SHELF_FOLDER: &str = ".idea/shelf";
 const PATCH_FILE: &str = "shelved.patch";
 const MAXIMUM_NAME_LENGTH: usize = 90;

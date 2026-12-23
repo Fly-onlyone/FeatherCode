@@ -1711,6 +1711,7 @@ impl GitPanel {
                     GitStoreEvent::RepositoryUpdated(_, _, _) => {}
                     GitStoreEvent::JobsUpdated
                     | GitStoreEvent::ConflictsUpdated
+                    | GitStoreEvent::MayHaveConflicts(_)
                     | GitStoreEvent::DiffBaseChanged(_) => {}
                 },
             )

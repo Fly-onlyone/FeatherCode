@@ -6888,6 +6888,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_merge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "encoding_rs",
+ "file_content",
+ "file_icons",
+ "fs",
+ "git",
+ "gpui",
+ "imara-diff",
+ "language",
+ "log",
+ "menu",
+ "notifications",
+ "platform_title_bar",
+ "pretty_assertions",
+ "project",
+ "release_channel",
+ "settings",
+ "tempfile",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_problems"
 version = "0.1.0"
 dependencies = [
@@ -24667,6 +24698,7 @@ dependencies = [
  "feather_http_ui",
  "feather_local_history",
  "feather_material",
+ "feather_merge",
  "feather_problems",
  "feather_run",
  "feather_search",

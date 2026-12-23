@@ -168,6 +168,8 @@ pub enum HighlightKey {
     DocumentHighlightWrite,
     EditPredictionHighlight,
     Editor,
+    /// Feather: the words that differ in the merge window.
+    FeatherMergeWords,
     HighlightOnYank,
     HighlightsTreeView(usize),
     HoverState,

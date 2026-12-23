@@ -18,7 +18,10 @@ use util::{ResultExt as _, command::Stdio};
 use uuid::Uuid;
 
 mod amend;
+mod conflicts;
 mod revisions;
+pub use conflicts::*;
+
 #[cfg(test)]
 mod tests;
 

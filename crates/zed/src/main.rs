@@ -831,6 +831,7 @@ fn main() {
         // Feather: the Commit window handles the actions of the Git panel first.
         feather_vcs::init(cx);
         git_ui::init(cx);
+        feather_merge::init(cx);
         feedback::init(cx);
         markdown_preview::init(cx);
         tabular_data_preview::init(cx);

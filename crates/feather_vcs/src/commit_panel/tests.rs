@@ -444,6 +444,51 @@ async fn shelved_changes_leave_and_come_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn shelved_changes_without_a_place_become_conflicts(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("fits.txt", "one\n"), ("moved.txt", "base\n")]);
+    let root = directory.path();
+    write(root, "fits.txt", "shelved\n");
+    write(root, "moved.txt", "shelved\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel).len() == 2
+    });
+    for name in ["fits.txt", "moved.txt"] {
+        tick_file(&panel, name, cx);
+    }
+    panel.update(cx, |panel, cx| panel.shelve_as("Work".into(), cx));
+    wait_for(&panel, cx, "the shelf", |panel, cx| {
+        panel.busy.is_none() && panel.changes.read(cx).shelved().len() == 1
+    });
+    write(root, "moved.txt", "committed\n");
+    run_git(root, &["commit", "--quiet", "-am", "later"]);
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_tab(PanelTab::Shelf, cx);
+        panel.selected = Some(0);
+        panel.unshelve_silently(&UnshelveSilently, window, cx);
+    });
+    wait_for(&panel, cx, "the conflict", |panel, cx| {
+        panel.busy.is_none() && panel.changes.read(cx).conflicted().count() == 1
+    });
+
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.notice, None);
+        assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
+        panel.set_tab(PanelTab::Commit, cx);
+        assert_eq!(panel.rows[0], Row::Group(CONFLICTS));
+        assert!(matches!(&panel.rows[1], Row::File { path, .. } if path.ends_with("moved.txt")));
+        assert_eq!(file_names(panel), ["moved.txt", "fits.txt"]);
+    });
+    assert_eq!(read(root, "fits.txt"), "shelved\n");
+    assert_eq!(read(root, "moved.txt"), "committed\n");
+    assert_eq!(run_git(root, &["show", ":1:moved.txt"]), "base");
+    assert_eq!(run_git(root, &["show", ":2:moved.txt"]), "committed");
+    assert_eq!(run_git(root, &["show", ":3:moved.txt"]), "shelved");
+}
+
+#[gpui::test]
 async fn the_message_belongs_to_the_active_changelist(cx: &mut TestAppContext) {
     init_test(cx);
     let directory = repository_with(&[("a.txt", "one\n")]);

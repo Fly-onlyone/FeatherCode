@@ -1,6 +1,6 @@
 //! The rows of the changes: lists, and in them the files, grouped by repository, module and folder.
 
-use super::{CommitPanel, LAST_COMMIT, Row, UNVERSIONED};
+use super::{CONFLICTS, CommitPanel, LAST_COMMIT, Row, UNVERSIONED};
 use crate::{
     changelists::ChangeList,
     changes::{ChangedFile, Changes},
@@ -103,10 +103,31 @@ impl CommitPanel {
         };
         let mut lists: Vec<&ChangeList> = changes.lists().lists().iter().collect();
         lists.sort_by_key(|list| !list.is_active);
+        // Files with conflicts come first, whatever list they belong to.
+        let conflicts: Vec<(&ChangeList, &ChangedFile)> = lists
+            .iter()
+            .flat_map(|list| {
+                changes
+                    .files_in(&list.id)
+                    .filter(|file| file.status.is_conflicted())
+                    .map(move |file| (*list, file))
+            })
+            .collect();
+        if !conflicts.is_empty() {
+            builder.result.push(0, Row::Group(CONFLICTS));
+            if builder.is_open(CONFLICTS) {
+                for (list, file) in conflicts {
+                    builder.add_file(1, Some(&list.id), file);
+                }
+            }
+        }
         for list in lists {
             builder.result.push(0, Row::List(list.id.clone()));
             if builder.is_open(&list.id) {
-                let files = grouped(changes.files_in(&list.id), changes, grouping, cx);
+                let files = changes
+                    .files_in(&list.id)
+                    .filter(|file| !file.status.is_conflicted());
+                let files = grouped(files, changes, grouping, cx);
                 builder.add_node(1, Some(&list.id), files);
             }
         }

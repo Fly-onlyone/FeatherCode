@@ -326,6 +326,12 @@ impl Changes {
         self.files.values().filter(|file| file.is_unversioned())
     }
 
+    pub fn conflicted(&self) -> impl Iterator<Item = &ChangedFile> {
+        self.files
+            .values()
+            .filter(|file| file.status.is_conflicted())
+    }
+
     /// The files of a changelist. A file with lines in several lists is in each of them.
     pub fn files_in(&self, list: &str) -> impl Iterator<Item = &ChangedFile> {
         self.files
@@ -1521,6 +1527,7 @@ impl Changes {
     ) -> Task<Result<()>> {
         let saves = self.save_open_files(cx);
         let changed: HashSet<String> = self.files.keys().cloned().collect();
+        let repositories = self.repositories(cx);
         let this = cx.weak_entity();
         let worktree_store = self.project.read(cx).worktree_store();
         self.with_shelf(
@@ -1536,9 +1543,23 @@ impl Changes {
                     )
                 });
                 kept.await;
-                let written = shelf
-                    .unshelve(fs.as_ref(), &files, |path| changed.contains(&key_of(path)))
-                    .await?;
+                let has_changes = |path: &Path| changed.contains(&key_of(path));
+                let written = match shelf.unshelve(fs.as_ref(), &files, has_changes).await {
+                    Ok(written) => written,
+                    // The list stays on the shelf until the user has merged the files.
+                    Err(error) => {
+                        return shelf
+                            .unshelve_with_conflicts(
+                                fs.as_ref(),
+                                &files,
+                                error,
+                                &repositories,
+                                has_changes,
+                                &mut cx,
+                            )
+                            .await;
+                    }
+                };
                 if let Some(list) = applied_list {
                     shelf.set_unshelved(fs.as_ref(), &list).await?;
                 }
