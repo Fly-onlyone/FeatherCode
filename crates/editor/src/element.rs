@@ -9840,7 +9840,22 @@ impl Element for EditorElement {
                         start_row,
                         line_height,
                         &gutter_hitbox,
-                        gutter_dimensions.git_blame_entries_width,
+                        // Feather: the checkboxes of a diff have a part of this column.
+                        gutter_dimensions
+                            .git_blame_entries_width
+                            .map(|width| width - snapshot.gutter_checks_width),
+                        window,
+                        cx,
+                    );
+                    let blamed_display_rows = crate::feather_gutter_checks::layout_gutter_checks(
+                        &self.editor,
+                        blamed_display_rows,
+                        &row_infos,
+                        start_row,
+                        scroll_position.y,
+                        line_height,
+                        &gutter_hitbox,
+                        &gutter_dimensions,
                         window,
                         cx,
                     );

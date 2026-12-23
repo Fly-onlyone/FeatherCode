@@ -7080,11 +7080,13 @@ name = "feather_vcs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "buffer_diff",
  "collections",
  "db",
  "editor",
  "encoding_rs",
  "feather_idea",
+ "feather_todo",
  "file_content",
  "file_icons",
  "fs",
@@ -7096,7 +7098,9 @@ dependencies = [
  "imara-diff",
  "language",
  "language_model",
+ "lsp",
  "menu",
+ "multi_buffer",
  "pretty_assertions",
  "project",
  "serde",

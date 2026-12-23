@@ -731,3 +731,188 @@ async fn files_go_back_to_the_last_commit(cx: &mut TestAppContext) {
     let status = repository.run(&["status", "--porcelain"]);
     assert_eq!(status, " M other.txt\n?? new.txt");
 }
+
+fn chosen_lines(old: &[usize], new: &[usize]) -> HunkPart {
+    HunkPart::Lines {
+        old: old.iter().copied().collect(),
+        new: new.iter().copied().collect(),
+    }
+}
+
+#[gpui::test]
+async fn single_lines_of_a_hunk_are_taken(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.write("a.txt", "a\nb\nc\nd");
+    repository.commit_all("base");
+    repository.write("a.txt", "a\nB\nC\nX\nd2\n");
+    let hunks = repository
+        .git
+        .hunks(&repo_path("a.txt"), &repository.environment)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hunks.hunks.len(), 1);
+    let compose =
+        |part: HunkPart| String::from_utf8(hunks.compose_parts(&[(0, part)].into())).unwrap();
+
+    assert_eq!(compose(HunkPart::Whole), "a\nB\nC\nX\nd2\n");
+    assert_eq!(compose(chosen_lines(&[], &[])), "a\nb\nc\nd");
+    // Only the first line is replaced.
+    assert_eq!(compose(chosen_lines(&[0], &[0])), "a\nB\nc\nd");
+    // The last line of the file gets the line break that it lacked.
+    assert_eq!(compose(chosen_lines(&[], &[2])), "a\nb\nc\nd\nX\n");
+    assert_eq!(compose(chosen_lines(&[0, 1, 2], &[])), "a\n");
+    assert_eq!(hunks.compose_parts(&Default::default()), b"a\nb\nc\nd");
+}
+
+#[gpui::test]
+async fn an_earlier_commit_is_amended_without_touching_the_files(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.write("a.txt", "one\n");
+    repository.commit_all("first");
+    repository.write("b.txt", "one\n");
+    repository.commit_all("second");
+    repository.write("c.txt", "one\n");
+    repository.commit_all("third");
+    repository.write("a.txt", "two\n");
+    repository.write("staged.txt", "staged\n");
+    repository.run(&["add", "staged.txt"]);
+    let commits = repository
+        .git
+        .unpushed_commits(&repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(
+        commits
+            .iter()
+            .map(UnpushedCommit::subject)
+            .collect::<Vec<_>>(),
+        ["third", "second", "first"]
+    );
+
+    let author = Some(("Somebody Else".to_string(), "else@example.com".to_string()));
+    let outcome = repository
+        .git
+        .amend_commit(
+            &commits[1].sha,
+            ChosenCommit {
+                message: "better second\n# a comment\n".to_string(),
+                author,
+                options: CommitOptions::default(),
+                files: vec![ChosenFile {
+                    path: repo_path("a.txt"),
+                    content: None,
+                }],
+            },
+            &repository.environment,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.index_problem, None);
+    assert_eq!(outcome.sha, repository.run(&["rev-parse", "main"]));
+    assert_eq!(
+        repository.run(&["log", "--format=%an %s"]),
+        "Test third\nSomebody Else better second\nTest first"
+    );
+    assert_eq!(
+        repository.run(&["show", "--format=", "--name-status", "HEAD~1"]),
+        "M\ta.txt\nA\tb.txt"
+    );
+    assert_eq!(repository.run(&["status", "--porcelain"]), "A  staged.txt");
+    assert_eq!(repository.read("a.txt"), b"two\n");
+}
+
+#[gpui::test]
+async fn an_earlier_commit_is_left_alone_when_the_change_does_not_fit(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.write("a.txt", "one\n");
+    repository.commit_all("first");
+    repository.write("a.txt", "two\n");
+    repository.commit_all("second");
+    repository.write("a.txt", "three\n");
+    let before = repository.run(&["rev-parse", "HEAD"]);
+    let first = repository.run(&["rev-parse", "HEAD~1"]);
+    let amend = |target: String| {
+        let commit = ChosenCommit {
+            message: "first".to_string(),
+            author: None,
+            options: CommitOptions::default(),
+            files: vec![ChosenFile {
+                path: repo_path("a.txt"),
+                content: None,
+            }],
+        };
+        let git = repository.git.clone();
+        let environment = repository.environment.clone();
+        async move { git.amend_commit(&target, commit, &environment).await }
+    };
+    let error = amend(first.clone()).await.unwrap_err();
+    assert!(format!("{error:#}").contains("a.txt"), "{error:#}");
+    assert_eq!(repository.run(&["rev-parse", "HEAD"]), before);
+    assert_eq!(repository.read("a.txt"), b"three\n");
+
+    // What a remote has is not made again.
+    repository.run(&["update-ref", "refs/remotes/origin/main", &first]);
+    let error = amend(first).await.unwrap_err();
+    assert!(error.to_string().contains("remote"), "{error:#}");
+    let unpushed = repository
+        .git
+        .unpushed_commits(&repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(unpushed.len(), 1);
+}
+
+#[gpui::test]
+async fn files_and_revisions_of_other_commits(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.write("a.txt", "1\n2\n3\n4\n5\n6\n");
+    repository.commit_all("first");
+    repository.write("a.txt", "1\n2\n3\n4\n5\nsix\n");
+    repository.commit_all("second");
+    repository.write("a.txt", "0\n1\n2\n3\n4\n5\nsix\n");
+    let path = repo_path("a.txt");
+    let file_at = async |revision: &str| {
+        repository
+            .git
+            .file_at(revision, &path, &repository.environment)
+            .await
+            .unwrap()
+    };
+    assert_eq!(file_at("HEAD~1").await.unwrap(), b"1\n2\n3\n4\n5\n6\n");
+    assert_eq!(file_at("HEAD~2").await, None);
+    repository
+        .git
+        .file_at("--output=x", &path, &repository.environment)
+        .await
+        .unwrap_err();
+
+    let subjects = async |lines: Option<Range<usize>>| {
+        repository
+            .git
+            .revisions_of(&path, lines, &repository.environment)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|revision| revision.subject)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(subjects(None).await, ["second", "first"]);
+    let hunks = repository
+        .git
+        .hunks(&path, &repository.environment)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hunks.old_line(6), 5);
+    assert_eq!(subjects(Some(0..2)).await, ["first"]);
+    assert_eq!(subjects(Some(5..6)).await, ["second", "first"]);
+    assert_eq!(
+        repository
+            .git
+            .branches_and_tags(&repository.environment)
+            .await
+            .unwrap(),
+        ["main"]
+    );
+}

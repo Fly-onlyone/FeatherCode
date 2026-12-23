@@ -393,7 +393,7 @@ async fn chosen_lines_go_to_the_shelf_and_the_others_stay(cx: &mut TestAppContex
     file.is_converted = true;
     file.chosen_lines = Some(ChosenLines {
         ranges: vec![(0..1, 0..1), (2..3, 2..3), (4..4, 4..5)],
-        chosen: BTreeSet::from([0, 2]),
+        chosen: BTreeMap::from([(0, HunkPart::Whole), (2, HunkPart::Whole)]),
     });
     let (list, rest) = test
         .shelf
@@ -408,7 +408,7 @@ async fn chosen_lines_go_to_the_shelf_and_the_others_stay(cx: &mut TestAppContex
     // The ranges are of another text.
     file.chosen_lines = Some(ChosenLines {
         ranges: vec![(1..1, 0..1)],
-        chosen: BTreeSet::from([0]),
+        chosen: BTreeMap::from([(0, HunkPart::Whole)]),
     });
     test.shelf
         .write(test.fs.as_ref(), "Part", &[file])
@@ -527,4 +527,110 @@ fn renamed_files_are_joined(cx: &mut TestAppContext) {
         .find(|file| file.before.as_ref().unwrap().path == test.path("old.txt"))
         .unwrap();
     assert_eq!(renamed.after.as_ref().unwrap().path, test.path("new.txt"));
+}
+
+#[gpui::test]
+async fn single_lines_of_a_chunk_go_to_the_shelf(cx: &mut TestAppContext) {
+    let test = TestShelf::new(cx);
+    let old = b"a\nb\nc";
+    let new = b"a\nB\nC\n";
+    let mut file = test.file(at("a.txt", old), at("a.txt", new));
+    file.chosen_lines = Some(ChosenLines {
+        ranges: vec![(1..3, 1..3)],
+        chosen: BTreeMap::from([(
+            0,
+            HunkPart::Lines {
+                old: [1].into(),
+                new: [1].into(),
+            },
+        )]),
+    });
+    let (list, rest) = test
+        .shelf
+        .write(test.fs.as_ref(), "Part", std::slice::from_ref(&file))
+        .await
+        .unwrap();
+    assert_eq!(rest, [Some(b"a\nB\nc".to_vec())]);
+    test.put("a.txt", rest[0].as_ref().unwrap());
+    test.unshelve(&list.files).await.unwrap();
+    assert_eq!(test.get("a.txt").unwrap(), new);
+}
+
+#[gpui::test]
+async fn a_patch_from_elsewhere_finds_its_files(cx: &mut TestAppContext) {
+    let test = TestShelf::new(cx);
+    test.put("src/a.txt", b"one\n");
+    let patch = |path: &str, text: &str| FilePatch::between(path, path, Some("one\n"), Some(text));
+    let locate = async |patches| test.shelf.locate(test.fs.as_ref(), patches).await;
+
+    // As from a folder above the project, next to a new file.
+    let located = locate(vec![
+        patch("work/project/src/a.txt", "two\n"),
+        FilePatch::between(
+            "work/project/src/new.txt",
+            "work/project/src/new.txt",
+            None,
+            Some("new\n"),
+        ),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(
+        located
+            .iter()
+            .map(|patch| patch.after.as_str())
+            .collect::<Vec<_>>(),
+        ["src/a.txt", "src/new.txt"]
+    );
+    let files: Vec<ShelvedFile> = located.into_iter().map(ShelvedFile::Text).collect();
+    test.unshelve(&files).await.unwrap();
+    assert_eq!(test.get("src/a.txt").unwrap(), b"two\n");
+    assert_eq!(test.get("src/new.txt").unwrap(), b"new\n");
+
+    // The file is there, but not with these lines, so the other one is not written either.
+    let located = locate(vec![patch("src/a.txt", "three\n"), {
+        FilePatch::between("src/other.txt", "src/other.txt", None, Some("other\n"))
+    }])
+    .await
+    .unwrap();
+    let files: Vec<ShelvedFile> = located.into_iter().map(ShelvedFile::Text).collect();
+    test.unshelve(&files).await.unwrap_err();
+    assert_eq!(test.get("src/a.txt").unwrap(), b"two\n");
+    assert!(test.get("src/other.txt").is_none());
+
+    let error = locate(vec![patch("nowhere.txt", "two\n")])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("nowhere.txt"), "{error}");
+    locate(vec![patch("../outside.txt", "two\n")])
+        .await
+        .unwrap_err();
+    locate(Vec::new()).await.unwrap_err();
+}
+
+#[gpui::test]
+async fn an_imported_patch_is_a_shelved_list(cx: &mut TestAppContext) {
+    let test = TestShelf::new(cx);
+    let patches = [FilePatch::between(
+        "a.txt",
+        "a.txt",
+        Some("one\n"),
+        Some("two\n"),
+    )];
+    test.shelf
+        .import(test.fs.as_ref(), "from-mail", &patches)
+        .await
+        .unwrap();
+    test.shelf
+        .import(test.fs.as_ref(), "empty", &[])
+        .await
+        .unwrap_err();
+    let lists = test.load().await;
+    let [list] = lists.as_slice() else {
+        panic!("{lists:?}");
+    };
+    assert_eq!(list.description, "from-mail");
+    test.put("a.txt", b"one\n");
+    test.unshelve(&list.files).await.unwrap();
+    assert_eq!(test.get("a.txt").unwrap(), b"two\n");
 }

@@ -94,9 +94,9 @@ use syntax_map::{QueryCursorHandle, TextProvider, flatten_capture_regions};
 use task::RunnableTag;
 pub use task_context::{ContextLocation, ContextProvider};
 pub use text_diff::{
-    DiffOptions, apply_diff_patch, apply_reversed_diff_patch, char_diff, line_diff, text_diff,
-    text_diff_with_options, unified_diff, unified_diff_with_context, unified_diff_with_offsets,
-    word_diff_ranges,
+    DiffOptions, apply_diff_patch, apply_reversed_diff_patch, char_diff, char_diff_ranges,
+    line_diff, text_diff, text_diff_with_options, unified_diff, unified_diff_with_context,
+    unified_diff_with_offsets, word_diff_ranges,
 };
 use theme::SyntaxTheme;
 pub use toolchain::{

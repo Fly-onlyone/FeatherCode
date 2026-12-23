@@ -27,6 +27,12 @@ Right-click a commit. You can:
 
 With several commits selected you can cherry-pick or revert them. With two you can compare them.
 
+Right-click a changed file in the details of a commit to compare it with your file, open that version, revert or cherry-pick only this file, create a patch, get the file from the commit, or see its history up to there. **Get** and **Revert** ask first.
+
+## The Git menu of a file
+
+Right-click a file in the project or in the editor and open **Git**. You can commit only this file, see who changed each line, compare it with a commit, a branch or a tag, and see its history, also for the selected lines.
+
 ## Act on a branch
 
 Right-click a branch or tag to check it out, create a branch from it, merge it, rebase onto it, pull, push, rename or delete it. You can also mark it as a favorite.

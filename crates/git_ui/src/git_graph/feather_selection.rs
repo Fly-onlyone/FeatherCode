@@ -1085,6 +1085,7 @@ impl GitGraph {
                 let files = files.clone();
                 let repository = self.get_repository(cx)?.downgrade();
                 let workspace = self.workspace.clone();
+                let git_graph = cx.weak_entity();
                 let list = uniform_list("selection-files", count, move |range, _, cx| {
                     range
                         .filter_map(|index| {
@@ -1104,6 +1105,7 @@ impl GitGraph {
                                 newest,
                                 repository.clone(),
                                 workspace.clone(),
+                                git_graph.clone(),
                                 cx,
                             ))
                         })

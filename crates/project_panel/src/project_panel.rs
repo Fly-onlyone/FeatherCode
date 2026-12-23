@@ -1205,6 +1205,19 @@ impl ProjectPanel {
                 (has_git_repo, has_history)
             };
 
+            // Feather: the submenu "Git".
+            let git_menu_target = editor::feather_git_menu::GitMenuTarget::for_path(
+                project,
+                &project::ProjectPath {
+                    worktree_id,
+                    path: entry.path.clone(),
+                },
+                cx,
+            )
+            .map(|target| editor::feather_git_menu::GitMenuTarget {
+                entry_id: Some(entry_id.to_proto()),
+                ..target
+            });
             // Feather: the submenu of Local History.
             let has_local_history = project::feather_local_history::is_available(project, cx);
             let has_pasteable_content = self.has_pasteable_content(cx);
@@ -1307,6 +1320,15 @@ impl ProjectPanel {
                                             git::CopyFilePermalink.boxed_clone(),
                                         )
                                     })
+                            })
+                            .when_some(git_menu_target, |menu, target| {
+                                let focus = self.focus_handle.clone();
+                                menu.separator().submenu("Git", move |menu, _, _| {
+                                    editor::feather_git_menu::add_git_entries(
+                                        menu.context(focus.clone()),
+                                        target,
+                                    )
+                                })
                             })
                             .when(has_local_history, |menu| {
                                 let focus = self.focus_handle.clone();

@@ -1070,6 +1070,82 @@ pub mod local_history {
     );
 }
 
+// Feather: the crate `feather_vcs` handles these. They are here because the menus of the project
+// panel, of the editor and of the log send them and cannot depend on it.
+pub mod feather_vcs {
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    macro_rules! file_actions {
+        ($($(#[$attribute:meta])* $name:ident),* $(,)?) => {
+            $(
+                $(#[$attribute])*
+                #[derive(PartialEq, Clone, Debug, Deserialize, JsonSchema, Default, Action)]
+                #[action(namespace = feather_vcs)]
+                #[serde(deny_unknown_fields)]
+                pub struct $name {
+                    /// The entry of the project; without it, the file of the active tab.
+                    #[serde(skip)]
+                    pub entry_id: Option<u64>,
+                }
+            )*
+        };
+    }
+
+    file_actions![
+        /// Ticks only this file, or the files of this folder, in the Commit window.
+        CommitFile,
+        /// Tells Git to track the file.
+        AddFile,
+        /// Shows who changed each line of the file last.
+        AnnotateFile,
+        /// Shows what changed in the file since the last commit.
+        CompareWithLastCommit,
+        /// Compares the file with one of its earlier versions.
+        CompareWithRevision,
+        /// Compares the file with the one of a branch or a tag.
+        CompareWithBranch,
+        /// Shows the commits that changed the file.
+        ShowFileHistory,
+        /// Brings the file back to the last commit, after a question.
+        RollbackFile,
+    ];
+
+    actions!(
+        feather_vcs,
+        [
+            /// Lists the commits that changed the selected lines.
+            ShowHistoryForSelection,
+        ]
+    );
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CommittedFileCommand {
+        CompareWithLocal,
+        CompareBeforeWithLocal,
+        EditSource,
+        OpenRepositoryVersion,
+        RevertChanges,
+        CherryPickChanges,
+        CreatePatch,
+        CopyAsPatch,
+        Get,
+        HistoryUpToHere,
+    }
+
+    /// Does something with one file of a commit.
+    #[derive(PartialEq, Clone, Debug, Action)]
+    #[action(namespace = feather_vcs, no_json, no_register)]
+    pub struct OnCommittedFile {
+        pub repository_id: u64,
+        pub commit: String,
+        /// From the folder of the repository, with forward slashes.
+        pub path: String,
+        pub command: CommittedFileCommand,
+    }
+}
+
 pub mod git_panel {
     use gpui::actions;
 

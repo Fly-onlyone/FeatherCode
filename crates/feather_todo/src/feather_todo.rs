@@ -65,6 +65,32 @@ const ITEM_LIMIT: usize = 2_000;
 /// Above this number of changed files one project search is cheaper than opening each of them.
 const FILES_SCANNED_ONE_BY_ONE: usize = 200;
 
+const MAXIMUM_ITEMS_OF_FILE: usize = 1000;
+
+/// The TODO items of one file: the row, counted from zero, and the text. The Commit window shows the
+/// new ones before it commits.
+pub async fn todo_items(
+    buffer: Entity<Buffer>,
+    project: &Entity<Project>,
+    cx: &mut AsyncApp,
+) -> Vec<(u32, String)> {
+    let (patterns, languages) = cx.update(|cx| {
+        (
+            Arc::new(Patterns::new(&TodoSettings::get_global(cx).patterns)),
+            project.read(cx).languages().clone(),
+        )
+    });
+    if patterns.is_empty() {
+        return Vec::new();
+    }
+    scan_buffer(buffer, languages, patterns, MAXIMUM_ITEMS_OF_FILE, cx)
+        .await
+        .lines
+        .into_iter()
+        .map(|line| (line.row, line.text))
+        .collect()
+}
+
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {

@@ -56,6 +56,25 @@ pub fn put_label(label: &'static str, worktree_store: &Entity<WorktreeStore>, cx
     }
 }
 
+/// Keeps the content of files that something other than Git is about to change.
+pub fn before_files_change(
+    label: &'static str,
+    files: Vec<PathBuf>,
+    worktree_store: &Entity<WorktreeStore>,
+    cx: &mut App,
+) -> Task<()> {
+    match hook(cx) {
+        Some(hook) => {
+            let action = RiskyAction {
+                label: Some(label.into()),
+                files,
+            };
+            hook.before(action, worktree_store, cx)
+        }
+        None => Task::ready(()),
+    }
+}
+
 /// Returns `None` when there is nothing to wait for.
 pub(crate) fn before_delete(
     worktree_store: &Entity<WorktreeStore>,

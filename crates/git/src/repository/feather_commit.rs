@@ -4,10 +4,11 @@
 
 use super::{AskPassDelegate, CommitOptions, GitBinary, GitBinaryCommandError, RepoPath};
 use anyhow::{Context as _, Result, bail, ensure};
-use collections::{HashMap, HashSet};
+use collections::{BTreeMap, HashMap, HashSet};
 use futures::{AsyncWriteExt as _, future::join};
 use gpui::BackgroundExecutor;
 use std::{
+    collections::BTreeSet,
     io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
@@ -16,8 +17,13 @@ use std::{
 use util::{ResultExt as _, command::Stdio};
 use uuid::Uuid;
 
+mod amend;
+mod revisions;
 #[cfg(test)]
 mod tests;
+
+pub use amend::UnpushedCommit;
+pub use revisions::FileRevision;
 
 const SUBMODULE_MODE: &str = "160000";
 const REGULAR_FILE_MODE: &str = "100644";
@@ -96,7 +102,60 @@ pub struct ChangedLines {
     pub new_text: Vec<u8>,
 }
 
+/// What is taken of a hunk. Positions count from the first line of each side of the hunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HunkPart {
+    Whole,
+    Lines {
+        /// The old lines whose removal is taken.
+        old: BTreeSet<usize>,
+        /// The new lines that are taken.
+        new: BTreeSet<usize>,
+    },
+}
+
 impl FileHunks {
+    /// Like [`Self::compose`], also with single lines of a hunk.
+    pub fn compose_parts(&self, parts: &BTreeMap<usize, HunkPart>) -> Vec<u8> {
+        let lines = split_lines(&self.old);
+        let mut content = Vec::with_capacity(self.old.len());
+        let mut position = 0;
+        for (index, hunk) in self.hunks.iter().enumerate() {
+            let Some(part) = parts.get(&index) else {
+                continue;
+            };
+            extend_with_lines(&mut content, &lines, position..hunk.old.start);
+            position = hunk.old.end;
+            match part {
+                HunkPart::Whole => content.extend_from_slice(&hunk.new_text),
+                HunkPart::Lines { old, new } => {
+                    let old_lines = lines.get(hunk.old.clone()).unwrap_or_default();
+                    let new_lines = split_lines(&hunk.new_text);
+                    // An old line that stays and the new line that would replace it are next to each
+                    // other, so that one of two changed lines can be taken.
+                    let lines = (0..old_lines.len().max(new_lines.len())).flat_map(|position| {
+                        let staying = old_lines.get(position).filter(|_| !old.contains(&position));
+                        let taken = new_lines.get(position).filter(|_| new.contains(&position));
+                        staying.into_iter().chain(taken)
+                    });
+                    for line in lines {
+                        // The last line of a file can lack its line break, and here it may no
+                        // longer be the last one.
+                        if content.last().is_some_and(|byte| *byte != b'\n') {
+                            if line.ends_with(b"\r\n") {
+                                content.push(b'\r');
+                            }
+                            content.push(b'\n');
+                        }
+                        content.extend_from_slice(line);
+                    }
+                }
+            }
+        }
+        extend_with_lines(&mut content, &lines, position..lines.len());
+        content
+    }
+
     /// The last commit's text with only the chosen hunks changed.
     pub fn compose(&self, is_chosen: impl Fn(usize) -> bool) -> Vec<u8> {
         let lines = split_lines(&self.old);
@@ -725,6 +784,15 @@ impl FeatherGit {
         &self,
         environment: &HashMap<String, String>,
     ) -> Result<Vec<(char, RepoPath)>> {
+        self.files_of_commit("HEAD", environment).await
+    }
+
+    pub async fn files_of_commit(
+        &self,
+        commit: &str,
+        environment: &HashMap<String, String>,
+    ) -> Result<Vec<(char, RepoPath)>> {
+        ensure_revision(commit)?;
         let git = self.git(environment, None);
         let output = run(
             &git,
@@ -737,7 +805,7 @@ impl FeatherGit {
                 "--diff-merges=first-parent",
                 "-r",
                 "-z",
-                "HEAD",
+                commit,
             ],
             None,
         )
@@ -752,6 +820,15 @@ impl FeatherGit {
         }
         Ok(files)
     }
+}
+
+/// Git would read a name that starts with a dash as an option.
+fn ensure_revision(revision: &str) -> Result<()> {
+    ensure!(
+        !revision.is_empty() && !revision.starts_with('-'),
+        "{revision:?} is not the name of a commit"
+    );
+    Ok(())
 }
 
 async fn run(git: &GitBinary, arguments: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {

@@ -14,6 +14,7 @@ use feather_idea::{
 };
 use fs::{Fs, RemoveOptions};
 use futures::StreamExt as _;
+use git::repository::HunkPart;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -26,6 +27,7 @@ use util::{ResultExt as _, paths::normalize_path};
 const SHELF_FOLDER: &str = ".idea/shelf";
 const PATCH_FILE: &str = "shelved.patch";
 const MAXIMUM_NAME_LENGTH: usize = 90;
+const MAXIMUM_LEFT_OUT_FOLDERS: usize = 4;
 const PATH: &str = "PATH";
 const DESCRIPTION: &str = "DESCRIPTION";
 const BEFORE_PATH: &str = "BEFORE_PATH";
@@ -124,7 +126,7 @@ pub struct VersionToShelve {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChosenLines {
     pub ranges: Vec<(Range<usize>, Range<usize>)>,
-    pub chosen: BTreeSet<usize>,
+    pub chosen: BTreeMap<usize, HunkPart>,
 }
 
 struct PlannedFile {
@@ -147,7 +149,7 @@ impl fmt::Display for Conflicts {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "Nothing was unshelved, because these changes have no place any more:"
+            "Nothing was changed, because these changes have no place in the files:"
         )?;
         for conflict in &self.0 {
             for hunk in &conflict.hunks {
@@ -315,16 +317,7 @@ impl Shelf {
             .map(|file| self.plan(file))
             .collect::<Result<Vec<_>>>()?;
 
-        let idea_folder = self.project_root.join(".idea");
-        if self.folder.starts_with(&idea_folder) && !fs.is_dir(&idea_folder).await {
-            fs.create_dir(&idea_folder).await?;
-            // Otherwise Git would show the shelf as new files.
-            fs.write(
-                &idea_folder.join(".gitignore"),
-                NEW_FOLDER_GITIGNORE.as_bytes(),
-            )
-            .await?;
-        }
+        self.ensure_folder(fs).await?;
         let (name, folder) = self.free_name(fs, description).await?;
         fs.create_dir(&folder)
             .await
@@ -365,12 +358,7 @@ impl Shelf {
         fs.write(&patch_file, patch::write(&patches).as_bytes())
             .await?;
 
-        let mut root = NewElement::new("changelist")
-            .attribute("name", name)
-            .attribute("date", now().to_string())
-            .attribute("recycled", "false")
-            .child(option(PATH, &self.collapsed(&patch_file)))
-            .child(option(DESCRIPTION, &description.replace('\n', " ")));
+        let mut root = self.list_element(name, description, &patch_file);
         for (file, _) in files
             .iter()
             .zip(planned)
@@ -481,6 +469,11 @@ impl Shelf {
             .context("the file is not text in the last commit")?;
         let old_lines = split_lines(&old.text);
         let new_lines = split_lines(&new.text);
+        let line_break = if new.uses_windows_line_breaks() {
+            "\r\n"
+        } else {
+            "\n"
+        };
         let mut rest = String::new();
         let mut old_position = 0;
         let mut new_position = 0;
@@ -489,6 +482,11 @@ impl Shelf {
                 .get(range)
                 .context("the file has changed, try again")?
             {
+                // The last line of a file can lack its line break, and here it may no longer be the
+                // last one.
+                if !rest.is_empty() && !rest.ends_with('\n') {
+                    rest.push_str(line_break);
+                }
                 rest.push_str(line.text);
                 rest.push_str(line.ending);
             }
@@ -502,10 +500,22 @@ impl Shelf {
                     == new_range.start.checked_sub(new_position),
                 "the file has changed, try again"
             );
-            if lines.chosen.contains(&index) {
-                copy(&old_lines, old_range.clone())?;
-            } else {
-                copy(&new_lines, new_range.clone())?;
+            match lines.chosen.get(&index) {
+                Some(HunkPart::Whole) => copy(&old_lines, old_range.clone())?,
+                None => copy(&new_lines, new_range.clone())?,
+                Some(HunkPart::Lines { old, new }) => {
+                    // The same order as in a commit of single lines.
+                    for position in 0..old_range.len().max(new_range.len()) {
+                        let old_line = old_range.start + position;
+                        if old.contains(&position) && old_range.contains(&old_line) {
+                            copy(&old_lines, old_line..old_line + 1)?;
+                        }
+                        let new_line = new_range.start + position;
+                        if !new.contains(&position) && new_range.contains(&new_line) {
+                            copy(&new_lines, new_line..new_line + 1)?;
+                        }
+                    }
+                }
             }
             old_position = old_range.end;
             new_position = new_range.end;
@@ -533,6 +543,187 @@ impl Shelf {
             patch: Some(patch),
             rest: Some(rest),
         })
+    }
+
+    /// The changes as patches. A patch holds only text.
+    pub fn patches_of(&self, files: &[FileToShelve]) -> Result<Vec<FilePatch>> {
+        files
+            .iter()
+            .map(|file| {
+                self.plan(file)?.patch.with_context(|| {
+                    let name = file
+                        .after
+                        .as_ref()
+                        .or(file.before.as_ref())
+                        .map(|version| self.relative(&version.path))
+                        .unwrap_or_default();
+                    format!("{name} is not text, so a patch cannot hold it.")
+                })
+            })
+            .collect()
+    }
+
+    pub fn patch_between(
+        &self,
+        path: &Path,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+    ) -> Result<FilePatch> {
+        let name = self.relative(path);
+        ensure!(before != after, "This commit has not changed {name}.");
+        let version = |content: Option<Vec<u8>>| {
+            content.map(|content| VersionToShelve {
+                path: path.to_path_buf(),
+                content,
+                is_executable: false,
+            })
+        };
+        self.text_patch(version(before).as_ref(), version(after).as_ref())
+            .with_context(|| format!("{name} is not text, so a patch cannot hold it."))
+    }
+
+    /// The files that a change of these shelved files writes or removes.
+    pub fn paths_of(&self, files: &[ShelvedFile]) -> Result<Vec<PathBuf>> {
+        let mut paths = BTreeSet::new();
+        for file in files {
+            let (before, after) = match file {
+                ShelvedFile::Text(patch) => (Some(&patch.before), Some(&patch.after)),
+                ShelvedFile::Binary(binary) => (binary.before.as_ref(), binary.after.as_ref()),
+            };
+            for path in [before, after].into_iter().flatten() {
+                paths.insert(self.path_in_project(path)?);
+            }
+        }
+        Ok(paths.into_iter().collect())
+    }
+
+    /// Finds the folder and the number of leading folders to leave out with which the paths of the
+    /// patches fit to the files of the project. Gives the patches with paths from the project folder.
+    pub async fn locate(&self, fs: &dyn Fs, patches: Vec<FilePatch>) -> Result<Vec<FilePatch>> {
+        ensure!(!patches.is_empty(), "There is no patch in this text.");
+        let mut best: Option<(usize, usize, &PathBuf)> = None;
+        // The project folder is the last root and the one that a JetBrains IDE starts from.
+        for left_out in 0..=MAXIMUM_LEFT_OUT_FOLDERS {
+            for root in self.roots.iter().rev() {
+                let mut found = 0;
+                for patch in &patches {
+                    let is_new = patch.kind == PatchKind::Added;
+                    let Some(path) = without_folders(&patch.before, left_out) else {
+                        continue;
+                    };
+                    let path = normalize_path(&root.join(path));
+                    let is_there = if is_new {
+                        path.parent().is_some_and(|folder| fs.path_exists(folder))
+                    } else {
+                        fs.path_exists(&path)
+                    };
+                    found += usize::from(is_there);
+                }
+                if found > best.map_or(0, |(found, _, _)| found) {
+                    best = Some((found, left_out, root));
+                }
+            }
+        }
+        let is_all_new = patches.iter().all(|patch| patch.kind == PatchKind::Added);
+        let (left_out, root) = match best {
+            Some((_, left_out, root)) => (left_out, root),
+            None if is_all_new => (0, &self.project_root),
+            None => bail!(
+                "None of the files of this patch is in the project, for example {}.",
+                patches
+                    .first()
+                    .map(|patch| patch.before.as_str())
+                    .unwrap_or_default()
+            ),
+        };
+        patches
+            .into_iter()
+            .map(|mut patch| {
+                for path in [&mut patch.before, &mut patch.after] {
+                    let located = without_folders(path, left_out)
+                        .with_context(|| format!("{path} does not fit to the other files"))?;
+                    let located = self.relative(&normalize_path(&root.join(located)));
+                    self.path_in_project(&located)?;
+                    *path = located;
+                }
+                Ok(patch)
+            })
+            .collect()
+    }
+
+    /// Puts patches on the shelf as they are, without looking at the working tree.
+    pub async fn import(
+        &self,
+        fs: &dyn Fs,
+        description: &str,
+        patches: &[FilePatch],
+    ) -> Result<()> {
+        ensure!(!patches.is_empty(), "There is no patch in this file.");
+        self.ensure_folder(fs).await?;
+        let (name, folder) = self.free_name(fs, description).await?;
+        fs.create_dir(&folder)
+            .await
+            .with_context(|| format!("{} cannot be created", folder.display()))?;
+        let list_file = self.folder.join(format!("{name}.xml"));
+        let result = self
+            .write_import(fs, description, &name, &folder, &list_file, patches)
+            .await;
+        if result.is_err() {
+            self.remove_files(fs, &list_file, &folder).await.log_err();
+        }
+        result
+    }
+
+    async fn write_import(
+        &self,
+        fs: &dyn Fs,
+        description: &str,
+        name: &str,
+        folder: &Path,
+        list_file: &Path,
+        patches: &[FilePatch],
+    ) -> Result<()> {
+        let patch_file = folder.join(PATCH_FILE);
+        fs.write(&patch_file, patch::write(patches).as_bytes())
+            .await?;
+        let root = self.list_element(name, description, &patch_file);
+        fs.write(
+            list_file,
+            IdeaDocument::create(&root)?.into_text().as_bytes(),
+        )
+        .await?;
+        let list = self
+            .load_list(fs, list_file)
+            .await?
+            .context("the new list cannot be read")?;
+        ensure!(
+            list.files.len() == patches.len(),
+            "the new list is not complete"
+        );
+        Ok(())
+    }
+
+    fn list_element(&self, name: &str, description: &str, patch_file: &Path) -> NewElement {
+        NewElement::new("changelist")
+            .attribute("name", name)
+            .attribute("date", now().to_string())
+            .attribute("recycled", "false")
+            .child(option(PATH, &self.collapsed(patch_file)))
+            .child(option(DESCRIPTION, &description.replace('\n', " ")))
+    }
+
+    async fn ensure_folder(&self, fs: &dyn Fs) -> Result<()> {
+        let idea_folder = self.project_root.join(".idea");
+        if self.folder.starts_with(&idea_folder) && !fs.is_dir(&idea_folder).await {
+            fs.create_dir(&idea_folder).await?;
+            // Otherwise Git would show the shelf as new files.
+            fs.write(
+                &idea_folder.join(".gitignore"),
+                NEW_FOLDER_GITIGNORE.as_bytes(),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     fn text_patch(
@@ -1006,6 +1197,10 @@ fn similarity(old: &[u8], new: &[u8]) -> usize {
     (total.saturating_sub(changed) * 100)
         .checked_div(total)
         .unwrap_or(0)
+}
+
+fn without_folders(path: &str, count: usize) -> Option<&str> {
+    (0..count).try_fold(path, |path, _| path.split_once('/').map(|(_, rest)| rest))
 }
 
 fn option(name: &str, value: &str) -> NewElement {
