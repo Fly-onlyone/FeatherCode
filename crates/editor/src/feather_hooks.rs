@@ -12,8 +12,8 @@ use ui::{Tooltip, prelude::*};
 
 use crate::{
     ColumnarMode, ColumnarSelectionState, DisplayPoint, Editor, EditorSettings, EditorSnapshot,
-    SelectMode, SelectionEffects, ToDisplayPoint as _, actions::GoToDefinition, code_lens,
-    scroll::Autoscroll,
+    RowExt as _, SelectMode, SelectionEffects, ToDisplayPoint as _, actions::GoToDefinition,
+    code_lens, scroll::Autoscroll,
 };
 
 /// Builds the right-click menu of a file in place of the one the editor has.
