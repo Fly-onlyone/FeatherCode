@@ -332,15 +332,14 @@ impl Dock {
     pub(super) fn feather_content(
         &self,
         active: &Arc<dyn PanelHandle>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let view = |panel: &Arc<dyn PanelHandle>| {
-            panel
-                .to_any()
-                .cached(StyleRefinement::default().v_flex().size_full())
+            crate::pane_group::feather_cached_unless_read(panel.to_any(), window)
         };
         let Some(beside) = self.feather_beside_panel() else {
-            return view(active).into_any_element();
+            return view(active);
         };
         let (upper, lower) = if is_in_lower_half(active, cx) {
             (beside, active)
