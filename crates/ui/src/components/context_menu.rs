@@ -2500,6 +2500,7 @@ impl Render for ContextMenu {
                             el
                         })
                         .map(|this| {
+                            let inset_y = Metrics::get(cx).menu_inset_y.rems();
                             let only_embedded_views = !self.items.is_empty()
                                 && self
                                     .items
@@ -2513,12 +2514,7 @@ impl Render for ContextMenu {
                             if only_embedded_views {
                                 this.children(items)
                             } else {
-                                this.child(
-                                    v_flex()
-                                        .w_full()
-                                        .py(Metrics::get(cx).menu_inset_y.rems())
-                                        .children(items),
-                                )
+                                this.child(v_flex().w_full().py(inset_y).children(items))
                             }
                         }),
                 )

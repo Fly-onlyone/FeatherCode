@@ -2531,7 +2531,8 @@ mod tests {
             Picker::list(delegate, window, cx)
                 .list_measure_all()
                 .show_scrollbar(true)
-                .max_height(Rems::from_pixels(px(240.0), window))
+                // Feather: the rows are lower, and the list has to scroll.
+                .max_height(Rems::from_pixels(px(140.0), window))
         });
         draw(cx);
         (picker, cx)
