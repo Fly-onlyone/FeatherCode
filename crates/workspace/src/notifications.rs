@@ -226,37 +226,37 @@ pub(crate) fn request_resource_approval(
     use managed_resources::ResourcePermission;
 
     let workspace = if let Some(source) = request.source() {
-        cx.windows().into_iter().find_map(|window| {
-            let window = window.downcast::<MultiWorkspace>()?;
-            let multi_workspace = window.read(cx).ok()?;
-            multi_workspace
-                .workspaces()
-                .find(|workspace| {
-                    let project = workspace.read(cx).project();
-                    if project.entity_id() == source {
-                        return true;
-                    }
-                    let project = project.read(cx);
-                    project.lsp_store().entity_id() == source
-                        || project.environment().entity_id() == source
-                        || project.agent_server_store().entity_id() == source
-                        || project.dap_store().entity_id() == source
-                        || project
-                            .lsp_store()
-                            .read(cx)
-                            .prettier_store()
-                            .is_some_and(|store| store.entity_id() == source)
-                        || project
-                            .dap_store()
-                            .read(cx)
-                            .sessions()
-                            .any(|session| session.entity_id() == source)
-                })
-                .cloned()
-        })
+        crate::feather_side_windows::main_windows(cx)
+            .into_iter()
+            .find_map(|window| {
+                let multi_workspace = window.read(cx).ok()?;
+                multi_workspace
+                    .workspaces()
+                    .find(|workspace| {
+                        let project = workspace.read(cx).project();
+                        if project.entity_id() == source {
+                            return true;
+                        }
+                        let project = project.read(cx);
+                        project.lsp_store().entity_id() == source
+                            || project.environment().entity_id() == source
+                            || project.agent_server_store().entity_id() == source
+                            || project.dap_store().entity_id() == source
+                            || project
+                                .lsp_store()
+                                .read(cx)
+                                .prettier_store()
+                                .is_some_and(|store| store.entity_id() == source)
+                            || project
+                                .dap_store()
+                                .read(cx)
+                                .sessions()
+                                .any(|session| session.entity_id() == source)
+                    })
+                    .cloned()
+            })
     } else {
-        cx.active_window()
-            .and_then(|window| window.downcast::<MultiWorkspace>())
+        crate::feather_side_windows::active_main_window(cx)
             .or_else(|| {
                 crate::feather_hidden_windows::visible_workspace_windows(cx)
                     .into_iter()
@@ -2084,22 +2084,20 @@ pub fn show_app_notification<V: Notification + 'static>(
             .lock()
             .insert(id.clone(), build_notification.clone());
 
-        for window in cx.windows() {
-            if let Some(multi_workspace) = window.downcast::<MultiWorkspace>() {
-                multi_workspace
-                    .update(cx, |multi_workspace, _window, cx| {
-                        for workspace in multi_workspace.workspaces() {
-                            workspace.update(cx, |workspace, cx| {
-                                workspace.show_notification_without_handling_dismiss_events(
-                                    &id,
-                                    cx,
-                                    |cx| build_notification(cx),
-                                );
-                            });
-                        }
-                    })
-                    .ok(); // Doesn't matter if the windows are dropped
-            }
+        for multi_workspace in crate::feather_side_windows::main_windows(cx) {
+            multi_workspace
+                .update(cx, |multi_workspace, _window, cx| {
+                    for workspace in multi_workspace.workspaces() {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.show_notification_without_handling_dismiss_events(
+                                &id,
+                                cx,
+                                |cx| build_notification(cx),
+                            );
+                        });
+                    }
+                })
+                .ok(); // Doesn't matter if the windows are dropped
         }
     });
 }

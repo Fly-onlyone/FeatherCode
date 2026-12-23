@@ -4,7 +4,7 @@ use fs::Fs;
 use gpui::{
     AnyView, App, Context, Corners, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, ManagedView, MouseButton, Pixels, Render, Subscription, Task, TaskExt, WeakEntity,
-    Window, WindowId, actions, deferred, px,
+    Window, WindowHandle, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
 use project::{DisableAiSettings, Project, WorktreePaths};
@@ -30,8 +30,8 @@ use crate::open_remote_project_with_existing_connection;
 use crate::{
     CloseIntent, CloseWindow, DockPosition, Event as WorkspaceEvent, Item, ModalView, OpenMode,
     OpenOptions, OpenVisible, Panel, Workspace, WorkspaceId,
-    client_side_decorations_with_rounded_corners, persistence::model::MultiWorkspaceState,
-    session_tabs_enabled,
+    client_side_decorations_with_rounded_corners, feather_side_windows,
+    persistence::model::MultiWorkspaceState, session_tabs_enabled,
 };
 
 actions!(
@@ -363,6 +363,22 @@ pub struct MultiWorkspace {
     previous_focus_handle: Option<FocusHandle>,
 }
 
+/// Feather: runs in the main window what a side window does not do for itself.
+fn in_main_window<T: 'static>(
+    main_window: Result<WindowHandle<MultiWorkspace>>,
+    cx: &mut App,
+    run: impl FnOnce(&mut MultiWorkspace, &mut Window, &mut Context<MultiWorkspace>) -> Task<Result<T>>,
+) -> Task<Result<T>> {
+    main_window
+        .and_then(|main_window| {
+            main_window.update(cx, |main_window, window, cx| {
+                window.activate_window();
+                run(main_window, window, cx)
+            })
+        })
+        .unwrap_or_else(|error| Task::ready(Err(error)))
+}
+
 impl EventEmitter<MultiWorkspaceEvent> for MultiWorkspace {}
 
 impl MultiWorkspace {
@@ -481,7 +497,33 @@ impl MultiWorkspace {
             .map_or(false, |s| s.is_threads_list_view_active(cx))
     }
 
+    /// Feather: this window shows tabs of another window and never holds a second workspace.
+    pub fn is_side_window(&self, cx: &App) -> bool {
+        feather_side_windows::is_side_window(self.window_id, cx)
+    }
+
+    /// Feather: where projects open, close and change when this is a side window.
+    fn redirects_projects(&self, cx: &App) -> Option<Result<WindowHandle<Self>>> {
+        self.is_side_window(cx).then(|| {
+            feather_side_windows::main_window_of(self.window_id, cx)
+                .context("The main window of this side window is closed.")
+        })
+    }
+
+    /// Feather: a net below the redirections to the main window.
+    fn refuses_workspace(&self, workspace: &Entity<Workspace>, cx: &App) -> bool {
+        let refuses = self.is_side_window(cx) && self.held_index(workspace).is_none();
+        if refuses {
+            log::error!("a side window does not hold a second workspace");
+        }
+        refuses
+    }
+
     pub fn multi_workspace_enabled(&self, cx: &App) -> bool {
+        // Feather: its main window has the list of projects.
+        if self.is_side_window(cx) {
+            return false;
+        }
         !DisableAiSettings::get_global(cx).disable_ai && AgentSettings::get_global(cx).enabled
     }
 
@@ -883,7 +925,7 @@ impl MultiWorkspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.held_index(&workspace).is_some() {
+        if self.held_index(&workspace).is_some() || self.refuses_workspace(&workspace, cx) {
             return;
         }
         let presenter = self.workspace().downgrade();
@@ -921,6 +963,9 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_workspace(&workspace, cx) {
+            return;
+        }
         let index = self.hold(workspace.clone(), window, cx);
         self.pin(index, provisional_key, cx);
         self.activate(workspace, None, window, cx);
@@ -1117,6 +1162,11 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.remove_project_group(group_key, window, cx)
+            });
+        }
         // The active workspace can remain unpinned while the sidebar is
         // closed. Pin it first: this puts it in the removal set below, and
         // stops `activate` from pinning it while switching to the
@@ -1200,6 +1250,11 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.open_project_group_in_new_window(key, window, cx)
+            });
+        }
         let paths: Vec<PathBuf> = key.path_list().ordered_paths().cloned().collect();
         if paths.is_empty() {
             return Task::ready(Ok(()));
@@ -1283,6 +1338,21 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.find_or_create_workspace(
+                    paths,
+                    host,
+                    provisional_project_group_key,
+                    connect_remote,
+                    init,
+                    open_mode,
+                    source_workspace,
+                    window,
+                    cx,
+                )
+            });
+        }
         if let Some(workspace) = self.workspace_for_paths(&paths, host.as_ref(), cx) {
             self.activate(workspace.clone(), source_workspace, window, cx);
             return Task::ready(Ok(workspace));
@@ -1386,6 +1456,19 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.find_or_create_local_workspace(
+                    path_list,
+                    project_group,
+                    init,
+                    open_mode,
+                    source_workspace,
+                    window,
+                    cx,
+                )
+            });
+        }
         let local_workspace_for_paths = |multi_workspace: &Self, path_list: &PathList, cx: &App| {
             multi_workspace
                 .workspaces()
@@ -1480,7 +1563,7 @@ impl MultiWorkspace {
     /// persistent list regardless of sidebar state — it's used for system-
     /// initiated additions like deserialization and worktree discovery.
     pub fn add(&mut self, workspace: Entity<Workspace>, window: &Window, cx: &mut Context<Self>) {
-        if self.is_workspace_retained(&workspace) {
+        if self.is_workspace_retained(&workspace) || self.refuses_workspace(&workspace, cx) {
             return;
         }
         let key = workspace.read(cx).project_group_key(cx);
@@ -1503,6 +1586,9 @@ impl MultiWorkspace {
     ) {
         if self.workspace() == &workspace {
             self.focus_active_workspace(window, cx);
+            return;
+        }
+        if self.refuses_workspace(&workspace, cx) {
             return;
         }
 
@@ -1670,8 +1756,12 @@ impl MultiWorkspace {
         };
         let window_id = self.window_id;
         let kvp = db::kvp::KeyValueStore::global(cx);
+        let is_side_window = self.is_side_window(cx);
         async move {
-            crate::persistence::write_multi_workspace_state(&kvp, window_id, state).await;
+            // Feather: the next start restores windows with projects.
+            if !is_side_window {
+                crate::persistence::write_multi_workspace_state(&kvp, window_id, state).await;
+            }
         }
     }
 
@@ -1979,6 +2069,15 @@ impl MultiWorkspace {
         if workspaces.is_empty() {
             return Task::ready(Ok(false));
         }
+        if let Some(main_window) = self.redirects_projects(cx) {
+            let workspaces = workspaces
+                .into_iter()
+                .map(|workspace| workspace.read(cx).main_workspace().unwrap_or(workspace))
+                .collect::<Vec<_>>();
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.remove(workspaces, intent, window, cx)
+            });
+        }
 
         let original_active = self.workspace().clone();
         let group_key = original_active.read(cx).project_group_key(cx);
@@ -2142,6 +2241,11 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.open_project(paths, open_mode, window, cx)
+            });
+        }
         // Feather: the project is open already, in a window that hides while its agent works.
         if let Some((hidden_window, workspace)) =
             crate::feather_hidden_windows::window_of_project(&paths, cx)

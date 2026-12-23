@@ -2,7 +2,7 @@
 //! visible. The crate that knows the agents decides that and hides the window; this module knows
 //! which windows are hidden, so that nothing here offers one of them to the user as open.
 
-use crate::{CloseIntent, MultiWorkspace, PathList, Workspace};
+use crate::{CloseIntent, MultiWorkspace, PathList, Workspace, feather_side_windows};
 use anyhow::{Context as _, Result};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, Task, WindowHandle, WindowId};
 use std::path::PathBuf;
@@ -69,10 +69,11 @@ pub fn visible_windows(cx: &App) -> Vec<AnyWindowHandle> {
         .collect()
 }
 
+/// The windows with projects. Those with tabs of such a window are not among them.
 pub fn visible_workspace_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
-    visible_windows(cx)
+    feather_side_windows::main_windows(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter(|window| !is_hidden(window.window_id(), cx))
         .collect()
 }
 

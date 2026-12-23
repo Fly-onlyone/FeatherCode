@@ -24,12 +24,16 @@ pub use tool_window_tree::{
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+        stop::register(workspace);
+        // The tool windows are in the main window, and so are the questions about the project.
+        if workspace.is_side_window() {
+            return;
+        }
         let left_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Left, workspace, cx));
         let right_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Right, workspace, cx));
         workspace.set_left_stripe(left_stripe.into(), cx);
         workspace.set_right_stripe(right_stripe.into(), cx);
         zed_import::init(workspace, cx);
-        stop::register(workspace);
     })
     .detach();
 

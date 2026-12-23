@@ -65,6 +65,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // The dialog opens by itself in the main window.
+        if workspace.is_side_window() {
+            return;
+        }
         let git_store = workspace.project().read(cx).git_store().clone();
         cx.subscribe_in(
             &git_store,

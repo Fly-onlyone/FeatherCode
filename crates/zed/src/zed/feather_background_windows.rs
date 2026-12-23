@@ -1111,10 +1111,7 @@ async fn find_session(
 }
 
 fn all_workspace_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
-    cx.windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
-        .collect()
+    workspace::feather_side_windows::main_windows(cx)
 }
 
 // Exit and restart.

@@ -1465,9 +1465,8 @@ async fn restore_local_windows(
 }
 
 fn window_of_project(project: EntityId, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
-    cx.windows()
+    workspace::feather_side_windows::main_windows(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
         .find(|window| {
             window.read(cx).is_ok_and(|multi_workspace| {
                 multi_workspace

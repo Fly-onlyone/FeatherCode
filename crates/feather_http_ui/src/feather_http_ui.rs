@@ -120,7 +120,10 @@ pub fn init(cx: &mut App) {
     document::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         let store = HttpStore::of_project(workspace.project(), cx);
-        store.update(cx, |store, _| store.set_workspace(workspace.weak_handle()));
+        // The tool window is in the main window.
+        if !workspace.is_side_window() {
+            store.update(cx, |store, _| store.set_workspace(workspace.weak_handle()));
+        }
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if !workspace.toggle_panel_focus::<HttpClientPanel>(window, cx) {
                 workspace.close_panel::<HttpClientPanel>(window, cx);

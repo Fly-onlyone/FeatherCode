@@ -470,6 +470,10 @@ pub fn init(cx: &mut App) {
             let Some(window) = window else {
                 return;
             };
+            // Feather: the question about the project is in its main window.
+            if workspace.is_side_window() {
+                return;
+            }
             // A workspace opened with `--dev-container` has its worktrees scanning
             // before this observer runs, so their update events can't be relied on
             // to trigger the auto-open.
