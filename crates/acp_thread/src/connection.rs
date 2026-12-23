@@ -1069,6 +1069,7 @@ mod test_support {
         cancel_calls: Arc<Mutex<Vec<acp_v2::SessionId>>>,
         shutdown_calls: Arc<AtomicUsize>,
         next_cancel_error: Arc<Mutex<Option<anyhow::Error>>>,
+        running_commands: Arc<Mutex<Vec<RunningCommand>>>,
         supports_receipt_submissions: bool,
         supports_retry: bool,
         supports_load_session: bool,
@@ -1119,6 +1120,7 @@ mod test_support {
                 cancel_calls: Default::default(),
                 shutdown_calls: Default::default(),
                 next_cancel_error: Default::default(),
+                running_commands: Default::default(),
                 permission_requests: HashMap::default(),
                 sessions: Arc::default(),
                 supports_receipt_submissions: false,
@@ -1245,6 +1247,10 @@ mod test_support {
 
         pub fn take_cancel_calls(&self) -> Vec<acp_v2::SessionId> {
             std::mem::take(&mut *self.cancel_calls.lock())
+        }
+
+        pub fn set_running_commands(&self, commands: Vec<RunningCommand>) {
+            *self.running_commands.lock() = commands;
         }
 
         pub fn set_next_cancel_error(&self, error: anyhow::Error) {
@@ -1397,6 +1403,10 @@ mod test_support {
 
         fn shutdown(&self) {
             self.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn running_commands(&self, _cx: &App) -> Task<Vec<RunningCommand>> {
+            Task::ready(self.running_commands.lock().clone())
         }
 
         fn agent_id(&self) -> AgentId {

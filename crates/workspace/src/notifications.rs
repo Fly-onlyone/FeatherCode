@@ -258,9 +258,9 @@ pub(crate) fn request_resource_approval(
         cx.active_window()
             .and_then(|window| window.downcast::<MultiWorkspace>())
             .or_else(|| {
-                cx.windows()
+                crate::feather_hidden_windows::visible_workspace_windows(cx)
                     .into_iter()
-                    .find_map(|window| window.downcast::<MultiWorkspace>())
+                    .next()
             })
             .and_then(|window| window.read(cx).ok().map(|view| view.workspace().clone()))
     };

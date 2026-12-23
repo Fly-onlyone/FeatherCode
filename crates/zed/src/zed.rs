@@ -1,5 +1,8 @@
 mod app_menus;
 pub mod edit_prediction_registry;
+// Feather: windows that hide while their agents work.
+mod feather_background_state;
+pub(crate) mod feather_background_windows;
 // Feather: tasks in `.idea/feather.xml`.
 mod feather_component;
 pub(crate) mod feather_efficiency_signals;
@@ -30,6 +33,7 @@ use collections::VecDeque;
 use debugger_ui::debugger_panel::DebugPanel;
 use editor::{ComponentEdit, Editor, MultiBuffer, show_feather_component};
 use extension_host::ExtensionStore;
+use feather_background_windows::{AgentQuestion, ExitChoice, ask_about_agents};
 use feature_flags::{FeatureFlagAppExt as _, PanicFeatureFlag};
 use fs::Fs;
 use futures::FutureExt as _;
@@ -1818,18 +1822,23 @@ fn quit(_: &Quit, cx: &mut App) {
 
     let should_confirm = WorkspaceSettings::get_global(cx).confirm_quit;
     cx.spawn(async move |cx| {
-        let mut workspace_windows: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect::<Vec<_>>()
-        });
+        // Feather: an agent that works does not end without a word, also not in a hidden window.
+        let choice = ask_about_agents(AgentQuestion::Exit, cx).await;
+        match choice {
+            ExitChoice::Cancel => return Ok(()),
+            ExitChoice::FinishInBackground => {
+                feather_background_windows::finish_in_background(cx).await;
+                return Ok(());
+            }
+            ExitChoice::StopAgents | ExitChoice::NothingWorks => {}
+        }
+        // The user has just said that they want to exit.
+        let should_confirm = should_confirm && choice == ExitChoice::NothingWorks;
 
         // If multiple windows have unsaved changes, and need a save prompt,
         // prompt in the active window before switching to a different window.
-        cx.update(|cx| {
-            workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
-        });
+        let workspace_windows: Vec<WindowHandle<MultiWorkspace>> =
+            cx.update(feather_background_windows::windows_in_front);
 
         if should_confirm && let Some(multi_workspace) = workspace_windows.first() {
             let answer = multi_workspace
@@ -1858,6 +1867,7 @@ fn quit(_: &Quit, cx: &mut App) {
             return Ok(());
         }
 
+        feather_background_windows::stop_agents(cx).await;
         cx.update(|cx| cx.quit());
         anyhow::Ok(())
     })

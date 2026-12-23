@@ -4877,8 +4877,12 @@ pub(crate) fn all_projects(
     app_state
         .workspace_store
         .read(cx)
-        .workspaces()
-        .filter_map(|weak| weak.upgrade())
+        .workspaces_with_windows()
+        // Feather: a window that was closed and hides while its agent works is not open.
+        .filter(move |(window, _)| {
+            !workspace::feather_hidden_windows::is_hidden(window.window_id(), cx)
+        })
+        .filter_map(|(_, weak)| weak.upgrade())
         .map(|workspace: Entity<Workspace>| workspace.read(cx).project().clone())
         .chain(
             window

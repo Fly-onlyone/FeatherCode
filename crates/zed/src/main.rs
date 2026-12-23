@@ -369,6 +369,10 @@ fn main() {
     let background_executor = app.background_executor();
 
     let (open_listener, mut open_rx) = OpenListener::new();
+    // Feather: requests of the tray come through the pipe of the instance, and nowhere else.
+    let (background_requests, received_background_requests) = mpsc::unbounded();
+    #[cfg(not(target_os = "windows"))]
+    drop(background_requests);
 
     let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
         || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
@@ -382,7 +386,11 @@ fn main() {
 
         #[cfg(target_os = "windows")]
         {
-            !crate::zed::windows_only_instance::handle_single_instance(open_listener.clone(), &args)
+            !crate::zed::windows_only_instance::handle_single_instance(
+                open_listener.clone(),
+                background_requests,
+                &args,
+            )
         }
 
         #[cfg(target_os = "macos")]
@@ -750,6 +758,7 @@ fn main() {
         audio::init(cx);
         workspace::init(app_state.clone(), cx);
         zed::feather_efficiency_signals::init(cx);
+        zed::feather_background_windows::init(received_background_requests, cx);
         // Feather: the Feather crates' own startup. Material is first for the other two to draw with.
         feather_material::init(cx);
         feather_shell::init(cx);
@@ -1951,6 +1960,10 @@ pub(crate) async fn restore_or_create_workspace(
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
+    // Feather: the user starts Feather and gets back the window that they closed last.
+    if cx.update(zed::feather_background_windows::show_latest) {
+        return Ok(());
+    }
     let kvp = cx.update(|cx| KeyValueStore::global(cx));
     if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
         let mut error_count = 0;

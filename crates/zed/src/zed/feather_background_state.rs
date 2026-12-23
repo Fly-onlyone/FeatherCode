@@ -1,0 +1,357 @@
+//! Feather: decides what happens to a window that was closed while its agents worked. It knows no
+//! window and no process, only what the sessions of the window do at each check.
+
+use agent_ui::ThreadWork;
+use collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long everything must be quiet before the agents end.
+pub const IDLE_TIME: Duration = Duration::from_secs(60);
+/// An agent that is done often needs a moment to end its last command.
+const COMMANDS_SETTLE_TIME: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionReport {
+    pub id: u64,
+    pub work: ThreadWork,
+    /// The commands that the agent left running. Only an idle session reports them.
+    pub commands: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Tell the user that this session waits.
+    AskForAnswer(u64),
+    /// Nobody answered in time: end this session.
+    GiveUp(u64),
+    /// Name the commands that are the only thing left.
+    ShowCommands(Vec<String>),
+    /// Everything is done: remove the window.
+    Close,
+}
+
+/// One hidden window.
+#[derive(Debug, Default)]
+pub struct WindowWatch {
+    idle_since: Option<Instant>,
+    commands_since: Option<Instant>,
+    waiting_since: HashMap<u64, Instant>,
+    shown_commands: HashSet<String>,
+    ended_sessions: HashSet<u64>,
+    /// A session was ended on purpose, and nothing has worked since.
+    skips_idle_time: bool,
+}
+
+impl WindowWatch {
+    /// `answer_limit` is `None` when an agent may wait forever.
+    pub fn check(
+        &mut self,
+        sessions: &[SessionReport],
+        answer_limit: Option<Duration>,
+        now: Instant,
+    ) -> Vec<Step> {
+        let mut steps = Vec::new();
+        self.waiting_since.retain(|id, _| {
+            sessions
+                .iter()
+                .any(|session| session.id == *id && session.work == ThreadWork::WaitingForAnswer)
+        });
+        for session in self.live_sessions(sessions) {
+            if session.work != ThreadWork::WaitingForAnswer {
+                continue;
+            }
+            match self.waiting_since.get(&session.id) {
+                None => {
+                    self.waiting_since.insert(session.id, now);
+                    steps.push(Step::AskForAnswer(session.id));
+                }
+                Some(since) => {
+                    if answer_limit.is_some_and(|limit| now.duration_since(*since) >= limit) {
+                        self.end_session(session.id);
+                        steps.push(Step::GiveUp(session.id));
+                    }
+                }
+            }
+        }
+
+        let sessions = self.live_sessions(sessions);
+        if sessions
+            .iter()
+            .any(|session| session.work != ThreadWork::Idle)
+        {
+            self.idle_since = None;
+            self.commands_since = None;
+            if sessions
+                .iter()
+                .any(|session| session.work == ThreadWork::Working)
+            {
+                self.skips_idle_time = false;
+            }
+            return steps;
+        }
+
+        let commands = commands_of(&sessions);
+        if !commands.is_empty() {
+            self.idle_since = None;
+            let since = *self.commands_since.get_or_insert(now);
+            let has_new_commands = commands
+                .iter()
+                .any(|command| !self.shown_commands.contains(command));
+            if has_new_commands && now.duration_since(since) >= COMMANDS_SETTLE_TIME {
+                self.shown_commands.extend(commands.iter().cloned());
+                steps.push(Step::ShowCommands(commands));
+            }
+            return steps;
+        }
+
+        self.commands_since = None;
+        let idle_since = *self.idle_since.get_or_insert(now);
+        let idle_time = if self.skips_idle_time {
+            Duration::ZERO
+        } else {
+            IDLE_TIME
+        };
+        // A session that ends in this check still saves what its cancelled turn left.
+        if steps.is_empty() && now.duration_since(idle_since) >= idle_time {
+            steps.push(Step::Close);
+        }
+        steps
+    }
+
+    /// The user, or a limit, ended this session. It does not count any more, whatever its agent
+    /// still says.
+    pub fn end_session(&mut self, id: u64) {
+        self.ended_sessions.insert(id);
+        self.skips_idle_time = true;
+    }
+
+    pub fn has_ended(&self, id: u64) -> bool {
+        self.ended_sessions.contains(&id)
+    }
+
+    fn live_sessions(&self, sessions: &[SessionReport]) -> Vec<SessionReport> {
+        sessions
+            .iter()
+            .filter(|session| !self.ended_sessions.contains(&session.id))
+            .cloned()
+            .collect()
+    }
+}
+
+fn commands_of(sessions: &[SessionReport]) -> Vec<String> {
+    let mut commands = Vec::<String>::new();
+    for command in sessions.iter().flat_map(|session| &session.commands) {
+        if !commands.contains(command) {
+            commands.push(command.clone());
+        }
+    }
+    commands
+}
+
+/// Whether a window with these sessions stays alive when the user closes it.
+pub fn keeps_window_alive(sessions: &[SessionReport]) -> bool {
+    working_sessions(sessions) > 0
+}
+
+/// How many of the sessions work, wait for the user, or left commands running.
+pub fn working_sessions(sessions: &[SessionReport]) -> usize {
+    sessions
+        .iter()
+        .filter(|session| session.work != ThreadWork::Idle || !session.commands.is_empty())
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Option<Duration> = Some(Duration::from_secs(30 * 60));
+
+    const NOTHING: [Step; 0] = [];
+
+    fn session(id: u64, work: ThreadWork) -> SessionReport {
+        SessionReport {
+            id,
+            work,
+            commands: Vec::new(),
+        }
+    }
+
+    fn with_commands(id: u64, commands: &[&str]) -> SessionReport {
+        SessionReport {
+            commands: commands.iter().map(|name| name.to_string()).collect(),
+            ..session(id, ThreadWork::Idle)
+        }
+    }
+
+    fn after(start: Instant, seconds: u64) -> Instant {
+        start + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn test_a_window_stays_alive_only_for_work() {
+        assert!(!keeps_window_alive(&[]));
+        assert!(!keeps_window_alive(&[session(1, ThreadWork::Idle)]));
+        for work in [ThreadWork::Working, ThreadWork::WaitingForAnswer] {
+            assert!(keeps_window_alive(&[
+                session(1, ThreadWork::Idle),
+                session(2, work)
+            ]));
+        }
+        assert!(keeps_window_alive(&[with_commands(1, &["npm run dev"])]));
+        assert_eq!(
+            working_sessions(&[
+                session(1, ThreadWork::Working),
+                session(2, ThreadWork::Idle),
+                with_commands(3, &["vite"]),
+            ]),
+            2
+        );
+    }
+
+    #[test]
+    fn test_the_window_closes_after_a_minute_of_rest() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let working = [session(1, ThreadWork::Working)];
+        let idle = [session(1, ThreadWork::Idle)];
+        assert_eq!(watch.check(&working, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&working, LIMIT, after(start, 7200)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 7205)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 7260)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 7265)), [Step::Close]);
+        // A close that did not work is tried again.
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 7270)), [Step::Close]);
+    }
+
+    #[test]
+    fn test_new_work_starts_the_minute_again() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let working = [
+            session(1, ThreadWork::Idle),
+            session(2, ThreadWork::Working),
+        ];
+        let idle = [session(1, ThreadWork::Idle), session(2, ThreadWork::Idle)];
+        assert_eq!(watch.check(&idle, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&working, LIMIT, after(start, 55)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 60)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 115)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 120)), [Step::Close]);
+    }
+
+    #[test]
+    fn test_commands_are_named_once_and_keep_the_window() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let left = [with_commands(1, &["npm run dev", "vite"])];
+        assert_eq!(watch.check(&left, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&left, LIMIT, after(start, 5)), NOTHING);
+        assert_eq!(
+            watch.check(&left, LIMIT, after(start, 10)),
+            [Step::ShowCommands(vec![
+                "npm run dev".into(),
+                "vite".into()
+            ])]
+        );
+        // There is no time limit.
+        assert_eq!(watch.check(&left, LIMIT, after(start, 1_000_000)), NOTHING);
+
+        let done = [session(1, ThreadWork::Idle)];
+        assert_eq!(watch.check(&done, LIMIT, after(start, 1_000_005)), NOTHING);
+        assert_eq!(
+            watch.check(&done, LIMIT, after(start, 1_000_065)),
+            [Step::Close]
+        );
+    }
+
+    #[test]
+    fn test_a_command_that_ends_at_once_is_not_named() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let left = [with_commands(1, &["cargo check"])];
+        let done = [session(1, ThreadWork::Idle)];
+        assert_eq!(watch.check(&left, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 10)), NOTHING);
+        assert_eq!(watch.check(&left, LIMIT, after(start, 15)), NOTHING);
+    }
+
+    #[test]
+    fn test_a_question_without_an_answer_ends_the_session() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let waiting = [session(1, ThreadWork::WaitingForAnswer)];
+        assert_eq!(watch.check(&waiting, LIMIT, start), [Step::AskForAnswer(1)]);
+        assert_eq!(watch.check(&waiting, LIMIT, after(start, 1799)), NOTHING);
+        assert_eq!(
+            watch.check(&waiting, LIMIT, after(start, 1800)),
+            [Step::GiveUp(1)]
+        );
+        // The agent may not notice that its turn was cancelled.
+        assert_eq!(
+            watch.check(&waiting, LIMIT, after(start, 1805)),
+            [Step::Close]
+        );
+    }
+
+    #[test]
+    fn test_an_answer_starts_the_limit_again() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let waiting = [session(1, ThreadWork::WaitingForAnswer)];
+        let working = [session(1, ThreadWork::Working)];
+        watch.check(&waiting, LIMIT, start);
+        assert_eq!(watch.check(&working, LIMIT, after(start, 1700)), NOTHING);
+        assert_eq!(
+            watch.check(&waiting, LIMIT, after(start, 1800)),
+            [Step::AskForAnswer(1)]
+        );
+    }
+
+    #[test]
+    fn test_an_agent_can_wait_without_a_limit() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let waiting = [session(1, ThreadWork::WaitingForAnswer)];
+        watch.check(&waiting, None, start);
+        assert_eq!(
+            watch.check(&waiting, None, after(start, 1_000_000)),
+            NOTHING
+        );
+    }
+
+    #[test]
+    fn test_a_session_that_gave_up_does_not_end_the_others() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let sessions = [
+            session(1, ThreadWork::WaitingForAnswer),
+            session(2, ThreadWork::Working),
+        ];
+        watch.check(&sessions, LIMIT, start);
+        assert_eq!(
+            watch.check(&sessions, LIMIT, after(start, 1800)),
+            [Step::GiveUp(1)]
+        );
+        assert_eq!(watch.check(&sessions, LIMIT, after(start, 1805)), NOTHING);
+        assert!(watch.has_ended(1));
+
+        // The other session gets its minute.
+        let idle = [
+            session(1, ThreadWork::WaitingForAnswer),
+            session(2, ThreadWork::Idle),
+        ];
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 1810)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 1870)), [Step::Close]);
+    }
+
+    #[test]
+    fn test_stopping_the_commands_closes_the_window_at_once() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let left = [with_commands(1, &["npm run dev"])];
+        watch.check(&left, LIMIT, start);
+        watch.end_session(1);
+        assert_eq!(watch.check(&left, LIMIT, after(start, 5)), [Step::Close]);
+    }
+}

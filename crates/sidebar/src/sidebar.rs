@@ -1525,6 +1525,14 @@ impl Sidebar {
         };
         let path_list = project_group_key.path_list().clone();
         let host = project_group_key.host().cloned();
+        // Feather: the project can be in a window that was closed while its agent works.
+        if host.is_none()
+            && let Some((hidden_window, _)) =
+                workspace::feather_hidden_windows::window_of_project(path_list.paths(), cx)
+        {
+            workspace::feather_hidden_windows::show(hidden_window, cx);
+            return;
+        }
         let provisional_key = Some(project_group_key.clone());
         let active_workspace = multi_workspace.read(cx).workspace().clone();
         let modal_workspace = active_workspace.clone();
@@ -4333,6 +4341,8 @@ impl Sidebar {
         let target_session_id = metadata.session_id.clone();
         let metadata_thread_id = metadata.thread_id;
 
+        // Feather: the window can have been closed while the agent works.
+        workspace::feather_hidden_windows::show(target_window, cx);
         let activated = target_window
             .update(cx, |multi_workspace, window, cx| {
                 window.activate_window();

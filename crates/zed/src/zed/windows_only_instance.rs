@@ -5,6 +5,8 @@ use cli::{
     CliRequest, CliResponse, IpcHandshake,
     ipc::{IpcOneShotServer, IpcReceiver, IpcSender},
 };
+use feather_background::BackgroundRequest;
+use futures::channel::mpsc::UnboundedSender;
 use parking_lot::Mutex;
 use release_channel::app_identifier;
 use util::{ResultExt, paths::parse_path_with_position};
@@ -41,7 +43,11 @@ fn is_first_instance() -> bool {
     unsafe { GetLastError() != ERROR_ALREADY_EXISTS }
 }
 
-pub fn handle_single_instance(opener: OpenListener, args: &Args) -> bool {
+pub fn handle_single_instance(
+    opener: OpenListener,
+    background_requests: UnboundedSender<BackgroundRequest>,
+    args: &Args,
+) -> bool {
     let is_first_instance = is_first_instance();
     if is_first_instance {
         // We are the first instance, listen for messages sent from other instances
@@ -49,6 +55,17 @@ pub fn handle_single_instance(opener: OpenListener, args: &Args) -> bool {
             .name("EnsureSingleton".to_owned())
             .spawn(move || {
                 with_pipe(&|url| {
+                    // Feather: a request of the tray, which no link and no argument can be.
+                    if let Some(request) = BackgroundRequest::from_message(&url) {
+                        request
+                            .and_then(|request| {
+                                background_requests
+                                    .unbounded_send(request)
+                                    .context("no listener for requests of the tray")
+                            })
+                            .log_err();
+                        return;
+                    }
                     opener.open(RawOpenRequest {
                         urls: vec![url],
                         ..Default::default()

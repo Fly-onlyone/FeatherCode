@@ -2,6 +2,7 @@ pub mod active_file_name;
 pub mod dock;
 pub mod feather_close_questions;
 mod feather_empty_pane;
+pub mod feather_hidden_windows;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -3947,6 +3948,8 @@ impl Workspace {
                     cx.windows()
                         .into_iter()
                         .filter(|window| *window != current_window)
+                        // Feather: a window that is hidden was closed already.
+                        .filter(|window| !feather_hidden_windows::is_hidden(window.window_id(), cx))
                         .filter_map(|window| window.downcast::<MultiWorkspace>())
                         .filter_map(|multi_workspace| {
                             multi_workspace.read(cx).ok().map(|multi_workspace| {
@@ -8065,6 +8068,13 @@ impl Workspace {
         self.serialize_workspace_internal(window, cx)
     }
 
+    // Feather: for a window that was closed, stayed alive hidden, and is shown again.
+    fn return_to_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.removing = false;
+        self.session_id = Some(self.app_state.session.read(cx).id().to_owned());
+        self.serialize_workspace(window, cx);
+    }
+
     fn force_remove_pane(
         &mut self,
         pane: &Entity<Pane>,
@@ -9433,7 +9443,7 @@ impl Workspace {
         let Some(current_window_id) = cx.active_window().map(|a| a.window_id()) else {
             return;
         };
-        let windows = cx.windows();
+        let windows = feather_hidden_windows::visible_windows(cx);
         let next_window =
             SystemWindowTabController::get_next_tab_group_window(cx, current_window_id).or_else(
                 || {
@@ -9456,7 +9466,7 @@ impl Workspace {
         let Some(current_window_id) = cx.active_window().map(|a| a.window_id()) else {
             return;
         };
-        let windows = cx.windows();
+        let windows = feather_hidden_windows::visible_windows(cx);
         let prev_window =
             SystemWindowTabController::get_prev_tab_group_window(cx, current_window_id).or_else(
                 || {
@@ -11600,7 +11610,7 @@ pub fn activate_any_workspace_window(cx: &mut AsyncApp) -> Option<WindowHandle<M
             return Some(workspace_window);
         }
 
-        for window in cx.windows() {
+        for window in feather_hidden_windows::visible_windows(cx) {
             if let Some(workspace_window) = window.downcast::<MultiWorkspace>() {
                 workspace_window
                     .update(cx, |_, window, _| window.activate_window())
@@ -11678,9 +11688,9 @@ pub fn workspace_windows_for_location<'a>(
     serialized_location: &'a SerializedWorkspaceLocation,
     cx: &'a App,
 ) -> impl Iterator<Item = WindowHandle<MultiWorkspace>> + 'a {
-    cx.windows()
+    // Feather: nothing is opened in a window that the user closed.
+    feather_hidden_windows::visible_workspace_windows(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
         .filter(move |multi_workspace| {
             multi_workspace.read(cx).is_ok_and(|multi_workspace| {
                 multi_workspace.workspaces().any(|workspace| {
@@ -11734,9 +11744,8 @@ fn preferred_workspace_target(
     {
         Some(target)
     } else {
-        cx.windows()
+        feather_hidden_windows::visible_workspace_windows(cx)
             .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
             .filter(|window| Some(*window) != active_window)
             .find_map(target_for_window)
     }
@@ -12048,6 +12057,27 @@ pub fn open_paths(
         let mut reuse_target =
             find_existing_workspace(&abs_paths, &open_options, &ProjectHost::Local, cx);
 
+        // Feather: a project whose agent works in a hidden window opens there, also when a new
+        // window was asked for.
+        if reuse_target.is_none()
+            && cx.update(|cx| !feather_hidden_windows::hidden_windows(cx).is_empty())
+        {
+            let mut canonical_paths = Vec::with_capacity(abs_paths.len());
+            for path in &abs_paths {
+                let canonical_path = app_state.fs.canonicalize(path).await;
+                canonical_paths.push(canonical_path.unwrap_or_else(|_| path.clone()));
+            }
+            reuse_target = cx.update(|cx| {
+                let (window, workspace) =
+                    feather_hidden_windows::window_of_project(&canonical_paths, cx)?;
+                Some(WorkspaceOpenTarget {
+                    window,
+                    workspace,
+                    visible: OpenVisible::All,
+                })
+            });
+        }
+
         let mut creation_window = open_options.requesting_window;
 
         // Fallback: if no workspace contains the paths and all paths are files,
@@ -12121,6 +12151,8 @@ pub fn open_paths(
             visible: open_visible,
         }) = reuse_target
         {
+            // Feather: does nothing for a window that is visible.
+            cx.update(|cx| feather_hidden_windows::show(target_window, cx));
             let open_task = target_window
                 .update(cx, |multi_workspace, window, cx| {
                     window.activate_window();
@@ -12624,11 +12656,7 @@ pub fn join_in_room_project(
 
 pub fn reload(cx: &mut App) {
     let should_confirm = WorkspaceSettings::get_global(cx).confirm_quit;
-    let mut workspace_windows = cx
-        .windows()
-        .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
-        .collect::<Vec<_>>();
+    let mut workspace_windows = feather_hidden_windows::visible_workspace_windows(cx);
 
     // If multiple windows have unsaved changes, and need a save prompt,
     // prompt in the active window before switching to a different window.
@@ -12657,9 +12685,15 @@ pub fn reload(cx: &mut App) {
             }
         }
 
+        // Feather: an agent that works, also one in a hidden window, does not end without a word.
+        if !feather_hidden_windows::may_restart(cx).await {
+            return anyhow::Ok(());
+        }
+
         if !prepare_windows_to_quit(&workspace_windows, cx).await {
             return anyhow::Ok(());
         }
+        feather_hidden_windows::before_restart(cx).await;
         cx.update(|cx| cx.restart());
         anyhow::Ok(())
     })
@@ -12694,11 +12728,8 @@ pub async fn prepare_windows_to_quit(
     if cancelled {
         flush_windows_serialization(&prepared_windows, cx).await;
         for window in prepared_windows {
-            window
-                .update(cx, |_, window, _cx| {
-                    window.remove_window();
-                })
-                .log_err();
+            // Feather: a window whose agent works hides.
+            feather_hidden_windows::close(window, cx).await.log_err();
         }
         return false;
     }
@@ -12715,6 +12746,11 @@ pub(crate) async fn prepare_window_to_close(
     close_intent: CloseIntent,
     cx: &mut AsyncApp,
 ) -> Result<bool> {
+    // Feather: commands and debug sessions of the user end with the window.
+    if !feather_hidden_windows::may_close(window, close_intent, cx).await {
+        return Ok(false);
+    }
+
     let active_and_workspaces = window
         .update(cx, |multi_workspace, window, _cx| {
             if close_intent == CloseIntent::Quit {

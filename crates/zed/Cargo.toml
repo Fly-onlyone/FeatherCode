@@ -111,6 +111,7 @@ env_logger = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
 extensions_ui.workspace = true
+feather_background.workspace = true
 feather_bookmarks.workspace = true
 feather_database_ui.workspace = true
 feather_editor.workspace = true
@@ -256,6 +257,7 @@ nix = { workspace = true, features = ["user"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 etw_tracing.workspace = true
+raw-window-handle = "0.6.2"
 windows = { workspace = true, features = ["Win32_System_Console", "Win32_System_Pipes"] }
 gpui = { workspace = true, features = ["profiler", "windows-manifest"] }
 

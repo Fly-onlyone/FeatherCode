@@ -35,8 +35,10 @@ use zed_actions::{
     },
 };
 
+mod feather_background;
 mod feather_sessions;
 
+pub use feather_background::PanelSession;
 pub use feather_sessions::{SessionConversation, TextDelivery};
 
 use crate::ExpandMessageEditor;

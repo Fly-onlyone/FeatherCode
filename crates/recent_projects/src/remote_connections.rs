@@ -139,6 +139,8 @@ pub async fn open_remote_project(
     if let Some(existing) = existing {
         let existing_window = existing.window;
         let existing_workspace = existing.workspace;
+        // Feather: the window can have been closed while its agent works.
+        cx.update(|cx| workspace::feather_hidden_windows::show(existing_window, cx));
 
         let reconnecting_client = cx.update(|cx| {
             existing_workspace

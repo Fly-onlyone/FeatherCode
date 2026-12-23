@@ -126,6 +126,43 @@ pub fn any_process_has_children(process_ids: &[u32]) -> bool {
         .any(|process_id| table.has_children(*process_id))
 }
 
+/// The given processes that have a live child process, in the same order.
+pub fn processes_with_children(process_ids: &[u32]) -> Vec<u32> {
+    if process_ids.is_empty() {
+        return Vec::new();
+    }
+    let table = ProcessTable::load();
+    process_ids
+        .iter()
+        .copied()
+        .filter(|process_id| table.has_children(*process_id))
+        .collect()
+}
+
+/// Ends the given processes and everything below them.
+pub fn end_process_trees(process_ids: &[u32]) {
+    if process_ids.is_empty() {
+        return;
+    }
+    let table = ProcessTable::load();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    for process_id in process_ids {
+        // The parents go first, so that none of them starts a child again.
+        for process_id in std::iter::once(*process_id).chain(table.descendants_of(*process_id)) {
+            if let Some(process) = system.process(sysinfo::Pid::from_u32(process_id))
+                && !process.kill()
+            {
+                log::warn!("could not end the process {process_id}");
+            }
+        }
+    }
+}
+
 trait ProcessThrottling {
     fn set_current_process_efficiency(&self, efficient: bool) -> anyhow::Result<()>;
     fn set_process_efficiency(&self, process_id: u32, efficient: bool) -> anyhow::Result<()>;

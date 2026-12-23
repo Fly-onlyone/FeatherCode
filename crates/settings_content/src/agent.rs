@@ -265,6 +265,11 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 10
     pub idle_process_minutes: Option<u64>,
+    /// How many minutes an agent in a closed window waits for a permission or an answer. After
+    /// that its session is saved and the agent ends. Set to 0 to let it wait without a limit.
+    ///
+    /// Default: 30
+    pub background_answer_minutes: Option<u64>,
     /// Ignored files that a new agent session gets a copy of in its worktree, such as `.env`.
     /// A pattern without a slash is compared with the name of a file in any folder, a pattern
     /// with a slash with its path. Folders are not copied, and links are not followed.

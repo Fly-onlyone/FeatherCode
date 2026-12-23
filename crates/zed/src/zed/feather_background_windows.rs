@@ -1,0 +1,1262 @@
+//! Feather: a window that the user closes while its agents work hides, and goes away when they are
+//! done. This module asks before work of the user ends, hides and shows the windows, watches what
+//! the agents of the hidden ones do, and tells the tray about it.
+
+use super::feather_background_state::{
+    SessionReport, Step, WindowWatch, keeps_window_alive, working_sessions,
+};
+use acp_thread::{AcpThread, RunningCommand};
+use agent_ui::{
+    AgentPanel, PanelSession, ThreadId, ThreadWork,
+    system_notifications::{self, NotificationTag},
+};
+use anyhow::Result;
+use collections::{HashMap, HashSet};
+use feather_background::{
+    BackgroundAgent, BackgroundAgentState, BackgroundRequest, BackgroundStatus,
+};
+use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, Entity, Global, PromptLevel, SharedString,
+    SystemNotificationAction, Task, TaskExt as _, WeakEntity, WindowHandle,
+};
+use project::Project;
+use settings::{RegisterSetting, Settings};
+use std::{path::PathBuf, rc::Rc, time::Duration};
+use terminal::TaskStatus;
+use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
+use util::ResultExt as _;
+use workspace::{
+    AppState, MultiWorkspace, OpenOptions, Workspace,
+    feather_hidden_windows::{self, HiddenWindowHooks},
+};
+use zed_actions::Quit;
+
+const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How long an exit waits for agents to end their turns.
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+const STOP_ACTION: &str = "stop";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
+struct BackgroundAgentSettings {
+    /// 0 means no limit.
+    answer_minutes: u64,
+}
+
+impl Settings for BackgroundAgentSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        Self {
+            answer_minutes: content
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.background_answer_minutes)
+                .unwrap_or(30),
+        }
+    }
+}
+
+impl BackgroundAgentSettings {
+    fn answer_limit(self) -> Option<Duration> {
+        (self.answer_minutes > 0)
+            .then(|| Duration::from_secs(self.answer_minutes.saturating_mul(60)))
+    }
+}
+
+/// Hides and shows the native window. Tests replace it.
+pub(crate) trait WindowVisibility {
+    fn hide(&self, window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()>;
+    fn show(&self, window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()>;
+}
+
+struct HiddenWindow {
+    window: WindowHandle<MultiWorkspace>,
+    watch: WindowWatch,
+    /// What the tray shows of this window.
+    agents: Vec<BackgroundAgent>,
+    /// The projects whose language servers ended with the window, and start again with it.
+    projects_without_language_servers: Vec<WeakEntity<Project>>,
+}
+
+struct BackgroundWindows {
+    /// `None` where windows cannot hide. They close there, with their agents.
+    visibility: Option<Rc<dyn WindowVisibility>>,
+    status_path: Option<PathBuf>,
+    written_status: Option<BackgroundStatus>,
+    hidden: Vec<HiddenWindow>,
+    session_ids: HashMap<ThreadId, u64>,
+    watcher: Option<Task<()>>,
+    asks_about_running_work: bool,
+    /// The question about the agents is on the screen.
+    is_asking: bool,
+    #[cfg(test)]
+    running_work: Vec<String>,
+}
+
+impl Global for BackgroundWindows {}
+
+/// `requests` come from the pipe of this instance only, so neither a link nor an argument of the
+/// command line can stop an agent.
+pub fn init(mut requests: UnboundedReceiver<BackgroundRequest>, cx: &mut App) {
+    start(
+        native_visibility(),
+        Some(feather_background::status_path()),
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        while let Some(request) = requests.next().await {
+            // One request can wait for an answer of the user while the next one comes.
+            cx.spawn(async move |cx| handle_request(request, cx).await)
+                .detach();
+        }
+    })
+    .detach();
+}
+
+fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathBuf>, cx: &mut App) {
+    if let Some(path) = &status_path {
+        // An IDE that crashed leaves its file behind.
+        feather_background::remove_status(path).log_err();
+    }
+    cx.set_global(BackgroundWindows {
+        visibility,
+        status_path,
+        written_status: None,
+        hidden: Vec::new(),
+        session_ids: HashMap::default(),
+        watcher: None,
+        asks_about_running_work: true,
+        is_asking: false,
+        #[cfg(test)]
+        running_work: Vec::new(),
+    });
+    feather_hidden_windows::init(
+        HiddenWindowHooks {
+            may_close,
+            keep_alive,
+            show: show_window,
+            may_restart: |cx| {
+                cx.spawn(async |cx| {
+                    matches!(
+                        ask_about_agents(AgentQuestion::Restart, cx).await,
+                        ExitChoice::NothingWorks | ExitChoice::StopAgents
+                    )
+                })
+            },
+            before_restart: |cx| cx.spawn(async |cx| stop_agents(cx).await),
+        },
+        cx,
+    );
+
+    cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
+        let Some(window) = window else {
+            return;
+        };
+        // Code that knows nothing of hidden windows can activate one.
+        cx.observe_window_activation(window, |_, window, cx| {
+            let handle = window.window_handle();
+            if window.is_window_active()
+                && feather_hidden_windows::is_hidden(handle.window_id(), cx)
+                && let Some(handle) = handle.downcast::<MultiWorkspace>()
+            {
+                feather_hidden_windows::show(handle, cx);
+            }
+        })
+        .detach();
+        cx.defer(leave_session_with_hidden_windows);
+    })
+    .detach();
+
+    cx.on_window_closed(|cx, window_id| {
+        let state = cx.global_mut::<BackgroundWindows>();
+        let hidden = state.hidden.len();
+        state
+            .hidden
+            .retain(|hidden| hidden.window.window_id() != window_id);
+        if state.hidden.len() != hidden {
+            save_status(cx);
+        }
+    })
+    .detach();
+
+    cx.on_app_quit(|cx| {
+        if let Some(path) = &cx.global::<BackgroundWindows>().status_path {
+            feather_background::remove_status(path).log_err();
+        }
+        async {}
+    })
+    .detach();
+}
+
+/// While the user has a window open, the closed ones are not part of what the next start restores.
+fn leave_session_with_hidden_windows(cx: &mut App) {
+    for window in feather_hidden_windows::hidden_windows(cx) {
+        feather_hidden_windows::leave_session(window, cx).log_err();
+    }
+}
+
+// What a window does.
+
+struct ObservedSession {
+    id: u64,
+    session: PanelSession,
+    panel: Entity<AgentPanel>,
+    workspace: Entity<Workspace>,
+    project: String,
+    commands: Vec<RunningCommand>,
+}
+
+impl ObservedSession {
+    fn report(&self) -> SessionReport {
+        SessionReport {
+            id: self.id,
+            work: self.session.work,
+            commands: self
+                .commands
+                .iter()
+                .map(|command| command.name.to_string())
+                .collect(),
+        }
+    }
+
+    fn works(&self) -> bool {
+        working_sessions(&[self.report()]) > 0
+    }
+
+    fn background_agent(&self) -> Option<BackgroundAgent> {
+        let state = match self.session.work {
+            ThreadWork::Working => BackgroundAgentState::Working,
+            ThreadWork::WaitingForAnswer => BackgroundAgentState::WaitingForAnswer,
+            ThreadWork::Idle if self.commands.is_empty() => return None,
+            ThreadWork::Idle => BackgroundAgentState::CommandsLeft {
+                commands: self.report().commands,
+            },
+        };
+        Some(BackgroundAgent {
+            id: self.id,
+            agent: self.session.agent.to_string(),
+            session: self.session.title.to_string(),
+            project: self.project.clone(),
+            state,
+        })
+    }
+}
+
+fn sessions_of(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Vec<ObservedSession> {
+    let Some(workspaces) = window
+        .read(cx)
+        .map(|multi_workspace| multi_workspace.workspaces().cloned().collect::<Vec<_>>())
+        .log_err()
+    else {
+        return Vec::new();
+    };
+    let mut sessions = Vec::new();
+    for workspace in workspaces {
+        let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+            continue;
+        };
+        let project = project_name(&workspace, cx);
+        for session in panel.read(cx).loaded_sessions(cx) {
+            let ids = &mut cx.global_mut::<BackgroundWindows>().session_ids;
+            let next_id = ids.len() as u64 + 1;
+            let id = *ids.entry(session.thread_id).or_insert(next_id);
+            sessions.push(ObservedSession {
+                id,
+                session,
+                panel: panel.clone(),
+                workspace: workspace.clone(),
+                project: project.clone(),
+                commands: Vec::new(),
+            });
+        }
+    }
+    sessions
+}
+
+fn project_name(workspace: &Entity<Workspace>, cx: &App) -> String {
+    workspace
+        .read(cx)
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).root_name_str().to_string())
+        .unwrap_or_else(|| "No project".to_string())
+}
+
+/// Sessions of one connection share the process of their agent.
+fn connection_address(thread: &Entity<AcpThread>, cx: &App) -> *const () {
+    Rc::as_ptr(thread.read(cx).connection()).cast::<()>()
+}
+
+async fn observe(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Vec<ObservedSession> {
+    let (mut sessions, commands) = cx.update(|cx| {
+        let sessions = sessions_of(window, cx);
+        // The commands of an agent whose turn runs belong to that turn, and not to the other
+        // sessions of the same process.
+        let busy_connections = sessions
+            .iter()
+            .filter(|observed| observed.session.work != ThreadWork::Idle)
+            .filter_map(|observed| Some(connection_address(observed.session.thread.as_ref()?, cx)))
+            .collect::<Vec<_>>();
+        let commands = sessions
+            .iter()
+            .map(|observed| match &observed.session.thread {
+                Some(thread)
+                    if observed.session.work == ThreadWork::Idle
+                        && !busy_connections.contains(&connection_address(thread, cx)) =>
+                {
+                    thread.read(cx).running_commands(cx)
+                }
+                _ => Task::ready(Vec::new()),
+            })
+            .collect::<Vec<_>>();
+        (sessions, commands)
+    });
+    let commands = futures::future::join_all(commands).await;
+    let mut known_processes = HashSet::default();
+    for (observed, commands) in sessions.iter_mut().zip(commands) {
+        observed.commands = commands
+            .into_iter()
+            .filter(|command| known_processes.insert(command.process_id))
+            .collect();
+    }
+    sessions
+}
+
+fn reports(sessions: &[ObservedSession]) -> Vec<SessionReport> {
+    sessions.iter().map(ObservedSession::report).collect()
+}
+
+// Closing a window.
+
+fn may_close(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<bool> {
+    if !cx.global::<BackgroundWindows>().asks_about_running_work {
+        return Task::ready(true);
+    }
+    let running = running_work(window, cx);
+    cx.spawn(async move |cx| {
+        let running = running.await;
+        if running.is_empty() {
+            return true;
+        }
+        let (message, detail) = running_work_question(&running);
+        let answer = window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                window.prompt(
+                    PromptLevel::Warning,
+                    &message,
+                    Some(&detail),
+                    &["Close Anyway", "Cancel"],
+                    cx,
+                )
+            })
+            .log_err();
+        match answer {
+            Some(answer) => answer.await == Ok(0),
+            // The window is gone, so there is nothing to keep open.
+            None => true,
+        }
+    })
+}
+
+fn running_work_question(running: &[String]) -> (String, String) {
+    let message = match running {
+        [name] => format!("“{name}” is still running."),
+        _ => format!("{} commands and sessions are still running.", running.len()),
+    };
+    let end = match running {
+        [_] => "It ends when the window closes.".to_string(),
+        _ => format!("They end when the window closes:\n{}", running.join("\n")),
+    };
+    (message, end)
+}
+
+/// The names of what the user started in this window and what still runs. The commands of agents
+/// are not among them.
+fn running_work(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<Vec<String>> {
+    let mut names = Vec::new();
+    #[cfg(test)]
+    names.extend(
+        cx.global::<BackgroundWindows>()
+            .running_work
+            .iter()
+            .cloned(),
+    );
+
+    let mut shells = Vec::new();
+    let Some(multi_workspace) = window.read(cx).log_err() else {
+        return Task::ready(names);
+    };
+    for workspace in multi_workspace.workspaces() {
+        for terminal in terminals_of_user(workspace, cx) {
+            let terminal = terminal.read(cx).terminal().read(cx);
+            match terminal.task() {
+                Some(task) => {
+                    if task.status == TaskStatus::Running {
+                        names.push(task.spawned_task.label.clone());
+                    }
+                }
+                None => {
+                    if let Some(process_id) = terminal.pid() {
+                        let name = terminal
+                            .foreground_process_command_name()
+                            .unwrap_or_else(|| terminal.title(true));
+                        shells.push((process_id.as_u32(), name));
+                    }
+                }
+            }
+        }
+        let debug_sessions = workspace.read(cx).project().read(cx).dap_store();
+        for session in debug_sessions.read(cx).sessions() {
+            let session = session.read(cx);
+            if session.is_terminated() {
+                continue;
+            }
+            names.push(match session.label() {
+                Some(label) => format!("{label} (debugging)"),
+                None => "Debug session".to_string(),
+            });
+        }
+    }
+    if shells.is_empty() {
+        return Task::ready(names);
+    }
+    cx.background_executor().spawn(async move {
+        let process_ids = shells.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let busy_shells = feather_efficiency::processes_with_children(&process_ids);
+        names.extend(
+            shells
+                .into_iter()
+                .filter(|(process_id, _)| busy_shells.contains(process_id))
+                .map(|(_, name)| name),
+        );
+        names
+    })
+}
+
+/// The terminals of the terminal panel, the editor tabs and the agent panel. Those of the tool
+/// calls of an agent live in its thread.
+fn terminals_of_user(workspace: &Entity<Workspace>, cx: &App) -> Vec<Entity<TerminalView>> {
+    let workspace = workspace.read(cx);
+    let mut terminals = workspace
+        .items_of_type::<TerminalView>(cx)
+        .collect::<Vec<_>>();
+    if let Some(terminal_panel) = workspace.panel::<TerminalPanel>(cx) {
+        for pane in terminal_panel.read(cx).panes() {
+            terminals.extend(pane.read(cx).items_of_type::<TerminalView>());
+        }
+    }
+    if let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) {
+        terminals.extend(agent_panel.read(cx).terminal_views());
+    }
+    terminals
+}
+
+fn keep_alive(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<bool> {
+    let Some(visibility) = cx.global::<BackgroundWindows>().visibility.clone() else {
+        return Task::ready(false);
+    };
+    if feather_hidden_windows::is_hidden(window.window_id(), cx) {
+        return Task::ready(true);
+    }
+    cx.spawn(async move |cx| {
+        let sessions = observe(window, cx).await;
+        if !keeps_window_alive(&reports(&sessions)) {
+            return false;
+        }
+        if let Err(error) = visibility.hide(window, cx) {
+            log::error!("could not hide a window whose agent works: {error:#}");
+            return false;
+        }
+        cx.update(|cx| window_was_hidden(window, &sessions, cx));
+        true
+    })
+}
+
+fn window_was_hidden(
+    window: WindowHandle<MultiWorkspace>,
+    sessions: &[ObservedSession],
+    cx: &mut App,
+) {
+    if feather_hidden_windows::is_hidden(window.window_id(), cx) {
+        return;
+    }
+    feather_hidden_windows::mark_hidden(window, cx);
+    let projects_without_language_servers = end_work_of_user(window, cx);
+    for observed in sessions {
+        let view = observed.session.view.clone();
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.send_waiting_message(window, cx));
+            })
+            .log_err();
+    }
+    cx.global_mut::<BackgroundWindows>()
+        .hidden
+        .push(HiddenWindow {
+            window,
+            watch: WindowWatch::default(),
+            agents: sessions
+                .iter()
+                .filter_map(ObservedSession::background_agent)
+                .collect(),
+            projects_without_language_servers,
+        });
+
+    feather_efficiency::window_activation_changed(false, cx);
+    let closes_app = feather_hidden_windows::visible_workspace_windows(cx).is_empty();
+    if closes_app {
+        close_settings_window(cx);
+    }
+    show_closing_toast(closes_app, cx);
+    save_status(cx);
+    start_watcher(cx);
+}
+
+/// The settings close with the last window, as they do when that window goes away.
+fn close_settings_window(cx: &mut App) {
+    for window in feather_hidden_windows::visible_windows(cx) {
+        if let Some(window) = window.downcast::<settings_ui::SettingsWindow>() {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .log_err();
+        }
+    }
+}
+
+/// Ends the terminals, tasks, debug sessions and language servers of the window. Its agents go on
+/// and still edit files through the project.
+fn end_work_of_user(
+    window: WindowHandle<MultiWorkspace>,
+    cx: &mut App,
+) -> Vec<WeakEntity<Project>> {
+    let Some(workspaces) = window
+        .read(cx)
+        .map(|multi_workspace| multi_workspace.workspaces().cloned().collect::<Vec<_>>())
+        .log_err()
+    else {
+        return Vec::new();
+    };
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            // A queued message is not sent while its text has the focus.
+            window.blur(cx);
+            let mut projects = Vec::new();
+            for workspace in workspaces {
+                let (panes, agent_panel, project) = {
+                    let workspace = workspace.read(cx);
+                    let mut panes = workspace.panes().to_vec();
+                    if let Some(terminal_panel) = workspace.panel::<TerminalPanel>(cx) {
+                        panes.extend(terminal_panel.read(cx).panes().into_iter().cloned());
+                    }
+                    (
+                        panes,
+                        workspace.panel::<AgentPanel>(cx),
+                        workspace.project().clone(),
+                    )
+                };
+                for pane in panes {
+                    let terminals = pane
+                        .read(cx)
+                        .items_of_type::<TerminalView>()
+                        .collect::<Vec<_>>();
+                    for terminal_view in terminals {
+                        let terminal = terminal_view.read(cx).terminal().clone();
+                        terminal.update(cx, |terminal, _| terminal.kill_active_task());
+                        pane.update(cx, |pane, cx| {
+                            pane.remove_item(terminal_view.entity_id(), false, true, window, cx);
+                        });
+                    }
+                }
+                if let Some(agent_panel) = agent_panel {
+                    agent_panel.update(cx, |panel, cx| panel.end_terminals(window, cx));
+                }
+
+                let debug_sessions = project.read(cx).dap_store();
+                debug_sessions
+                    .update(cx, |sessions, cx| sessions.shutdown_sessions(cx))
+                    .detach();
+                let language_servers = project.read(cx).lsp_store();
+                // Servers that the user stopped stay stopped when the window comes back.
+                if language_servers.read(cx).starts_language_servers() {
+                    language_servers.update(cx, |servers, cx| {
+                        servers.stop_all_language_servers(cx);
+                    });
+                    projects.push(project.downgrade());
+                }
+            }
+            projects
+        })
+        .log_err()
+        .unwrap_or_default()
+}
+
+// Showing a window again.
+
+/// The hook of `feather_hidden_windows::show`. It can run while the window is updated, so
+/// everything that touches the window comes later.
+fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
+    let state = cx.global_mut::<BackgroundWindows>();
+    let visibility = state.visibility.clone();
+    let projects = state
+        .hidden
+        .iter()
+        .position(|hidden| hidden.window == window)
+        .map(|index| state.hidden.remove(index).projects_without_language_servers)
+        .unwrap_or_default();
+    if state.hidden.is_empty() {
+        state.watcher = None;
+        system_notifications::dismiss(cx, &closing_tag());
+    }
+    system_notifications::dismiss(cx, &commands_tag(window));
+    save_status(cx);
+
+    cx.spawn(async move |cx| {
+        if let Some(visibility) = visibility {
+            visibility.show(window, cx).log_err();
+        }
+        cx.update(|cx| {
+            feather_hidden_windows::return_to_session(window, cx).log_err();
+            leave_session_with_hidden_windows(cx);
+            for project in projects {
+                if let Some(project) = project.upgrade() {
+                    let language_servers = project.read(cx).lsp_store();
+                    language_servers.update(cx, |servers, cx| {
+                        servers.restart_all_language_servers(cx);
+                    });
+                }
+            }
+            let agent_panel = window
+                .read(cx)
+                .ok()
+                .and_then(|multi_workspace| multi_workspace.panel::<AgentPanel>(cx));
+            AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    if let Some(agent_panel) = agent_panel {
+                        agent_panel.update(cx, |panel, cx| panel.window_shown_again(window, cx));
+                    }
+                })
+                .log_err();
+        });
+    })
+    .detach();
+}
+
+/// Shows the window that was hidden last. `false` when none is hidden.
+pub(crate) fn show_latest(cx: &mut App) -> bool {
+    let Some(window) = feather_hidden_windows::hidden_windows(cx).pop() else {
+        return false;
+    };
+    cx.activate(true);
+    feather_hidden_windows::show(window, cx);
+    true
+}
+
+fn open_session(
+    window: WindowHandle<MultiWorkspace>,
+    workspace: &Entity<Workspace>,
+    thread_id: ThreadId,
+    cx: &mut App,
+) -> Result<()> {
+    feather_hidden_windows::show(window, cx);
+    cx.activate(true);
+    window.update(cx, |multi_workspace, window, cx| {
+        window.activate_window();
+        multi_workspace.activate(workspace.clone(), None, window, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.reveal_panel::<AgentPanel>(window, cx);
+            if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                panel.update(cx, |panel, cx| {
+                    if !panel.show_session(thread_id, window, cx) {
+                        log::warn!("the session of a hidden window is gone");
+                    }
+                });
+            }
+            workspace.focus_panel::<AgentPanel>(window, cx);
+        });
+    })
+}
+
+// Watching the hidden windows.
+
+fn start_watcher(cx: &mut App) {
+    let watcher = cx.spawn(async move |cx| {
+        while check_windows(cx).await {
+            cx.background_executor().timer(CHECK_INTERVAL).await;
+        }
+    });
+    cx.global_mut::<BackgroundWindows>().watcher = Some(watcher);
+}
+
+/// `false` when no window is hidden any more.
+async fn check_windows(cx: &mut AsyncApp) -> bool {
+    for window in cx.update(|cx| feather_hidden_windows::hidden_windows(cx)) {
+        let sessions = observe(window, cx).await;
+        let steps = cx.update(|cx| {
+            let now = cx.background_executor().now();
+            let answer_limit = BackgroundAgentSettings::get_global(cx).answer_limit();
+            // The user can have opened the window in the meantime.
+            let hidden = cx
+                .global_mut::<BackgroundWindows>()
+                .hidden
+                .iter_mut()
+                .find(|hidden| hidden.window == window)?;
+            let steps = hidden.watch.check(&reports(&sessions), answer_limit, now);
+            hidden.agents = sessions
+                .iter()
+                .filter(|observed| !hidden.watch.has_ended(observed.id))
+                .filter_map(ObservedSession::background_agent)
+                .collect();
+            save_status(cx);
+            Some(steps)
+        });
+        for step in steps.into_iter().flatten() {
+            take_step(step, window, &sessions, cx).await;
+        }
+    }
+    cx.update(|cx| !feather_hidden_windows::hidden_windows(cx).is_empty())
+}
+
+async fn take_step(
+    step: Step,
+    window: WindowHandle<MultiWorkspace>,
+    sessions: &[ObservedSession],
+    cx: &mut AsyncApp,
+) {
+    let session = |id: u64| sessions.iter().find(|observed| observed.id == id);
+    match step {
+        Step::AskForAnswer(id) => {
+            if let Some(observed) = session(id) {
+                let view = observed.session.view.clone();
+                AnyWindowHandle::from(window)
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.show_waiting_notification(window, cx));
+                    })
+                    .log_err();
+            }
+        }
+        Step::GiveUp(id) => {
+            if let Some(observed) = session(id) {
+                end_session(observed, cx).await;
+                cx.update(|cx| show_unanswered_toast(window, observed, cx));
+            }
+        }
+        Step::ShowCommands(commands) => {
+            cx.update(|cx| show_commands_toast(window, &commands, cx));
+        }
+        Step::Close => close_hidden_window(window, cx).await,
+    }
+}
+
+async fn close_hidden_window(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) {
+    workspace::flush_windows_serialization(&[window], cx).await;
+    cx.update(|cx| {
+        // The user can have opened the window while it was saved.
+        if !feather_hidden_windows::unmark_hidden(window, cx) {
+            return;
+        }
+        let state = cx.global_mut::<BackgroundWindows>();
+        state.hidden.retain(|hidden| hidden.window != window);
+        if state.hidden.is_empty() {
+            system_notifications::dismiss(cx, &closing_tag());
+        }
+        system_notifications::dismiss(cx, &commands_tag(window));
+        save_status(cx);
+        for observed in sessions_of(window, cx) {
+            observed
+                .session
+                .view
+                .update(cx, |view, _| view.keep_final_notification());
+        }
+        // The app exits here when this was the last window.
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .log_err();
+    });
+}
+
+/// Cancels the turn and ends the commands that the agent started.
+async fn end_session(observed: &ObservedSession, cx: &mut AsyncApp) {
+    let commands = cx.update(|cx| {
+        if observed.session.work != ThreadWork::Idle {
+            observed.panel.update(cx, |panel, cx| {
+                panel.cancel_thread(&observed.session.thread_id, cx);
+            });
+        }
+        match &observed.session.thread {
+            Some(thread) => thread.read(cx).running_commands(cx),
+            None => Task::ready(Vec::new()),
+        }
+    });
+    let process_ids = commands
+        .await
+        .iter()
+        .map(|command| command.process_id)
+        .collect::<Vec<_>>();
+    if !process_ids.is_empty() {
+        cx.background_executor()
+            .spawn(async move { feather_efficiency::end_process_trees(&process_ids) })
+            .await;
+    }
+}
+
+/// Ends sessions of a window that can be hidden, and closes it soon when nothing else works there.
+async fn stop_sessions(
+    window: WindowHandle<MultiWorkspace>,
+    sessions: Vec<ObservedSession>,
+    cx: &mut AsyncApp,
+) {
+    for observed in &sessions {
+        end_session(observed, cx).await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<BackgroundWindows>();
+            if let Some(hidden) = state
+                .hidden
+                .iter_mut()
+                .find(|hidden| hidden.window == window)
+            {
+                hidden.watch.end_session(observed.id);
+            }
+        });
+    }
+    cx.update(|cx| {
+        if feather_hidden_windows::is_hidden(window.window_id(), cx) {
+            start_watcher(cx);
+        }
+    });
+}
+
+// Toasts and the tray.
+
+fn closing_tag() -> NotificationTag {
+    NotificationTag::new("feather-closed-windows")
+}
+
+fn commands_tag(window: WindowHandle<MultiWorkspace>) -> NotificationTag {
+    NotificationTag::new(format!("feather-commands-{}", window.window_id().as_u64()))
+}
+
+fn show_closing_toast(closes_app: bool, cx: &mut App) {
+    let agents = cx
+        .global::<BackgroundWindows>()
+        .hidden
+        .iter()
+        .map(|hidden| hidden.agents.len())
+        .sum();
+    let (title, body) = closing_toast(agents, closes_app);
+    system_notifications::show(cx, closing_tag(), title.into(), body.into(), |cx| {
+        show_latest(cx);
+    });
+}
+
+fn closing_toast(agents: usize, closes_app: bool) -> (String, &'static str) {
+    let title = match agents {
+        1 => "1 agent is still working.".to_string(),
+        _ => format!("{agents} agents are still working."),
+    };
+    let body = match (agents, closes_app) {
+        (1, true) => "Feather closes when it finishes.",
+        (_, true) => "Feather closes when they finish.",
+        (1, false) => "Its project closes when it finishes.",
+        (_, false) => "Their projects close when they finish.",
+    };
+    (title, body)
+}
+
+fn show_commands_toast(window: WindowHandle<MultiWorkspace>, commands: &[String], cx: &mut App) {
+    let title = match commands {
+        [_] => "A command is still running",
+        _ => "Commands are still running",
+    };
+    let body = format!(
+        "The agent is done and left this running: {}",
+        commands.join(", ")
+    );
+    system_notifications::show_with_actions(
+        cx,
+        commands_tag(window),
+        title.into(),
+        body.into(),
+        vec![SystemNotificationAction {
+            id: STOP_ACTION.into(),
+            label: "Stop".into(),
+        }],
+        move |action, cx| {
+            if action.as_deref() != Some(STOP_ACTION) {
+                feather_hidden_windows::show(window, cx);
+                return;
+            }
+            cx.spawn(async move |cx| {
+                let mut sessions = observe(window, cx).await;
+                sessions.retain(|observed| !observed.commands.is_empty());
+                stop_sessions(window, sessions, cx).await;
+            })
+            .detach();
+        },
+    );
+}
+
+fn show_unanswered_toast(
+    window: WindowHandle<MultiWorkspace>,
+    observed: &ObservedSession,
+    cx: &mut App,
+) {
+    let time = match BackgroundAgentSettings::get_global(cx).answer_minutes {
+        1 => "1 minute".to_string(),
+        minutes => format!("{minutes} minutes"),
+    };
+    let body = format!(
+        "{} waited {time} for an answer. Feather saved the session and ended the agent.",
+        observed.session.agent
+    );
+    let title: SharedString = observed.session.title.clone();
+    let thread_id = observed.session.thread_id;
+    let workspace = observed.workspace.downgrade();
+    let paths = observed
+        .workspace
+        .read(cx)
+        .root_paths(cx)
+        .iter()
+        .map(|path| path.to_path_buf())
+        .collect::<Vec<_>>();
+    system_notifications::show(
+        cx,
+        NotificationTag::new(format!("feather-unanswered-{}", observed.id)),
+        title,
+        body.into(),
+        move |cx| {
+            // The window is gone a moment after the session ended, and the project opens anew.
+            if let Some(workspace) = workspace.upgrade()
+                && open_session(window, &workspace, thread_id, cx).is_ok()
+            {
+                return;
+            }
+            workspace::open_paths(&paths, AppState::global(cx), OpenOptions::default(), cx)
+                .detach_and_log_err(cx);
+        },
+    );
+}
+
+/// Writes the file that the tray reads, when it changes. Without a hidden agent there is no file.
+fn save_status(cx: &mut App) {
+    let state = cx.global_mut::<BackgroundWindows>();
+    let Some(path) = &state.status_path else {
+        return;
+    };
+    let agents = state
+        .hidden
+        .iter()
+        .flat_map(|hidden| hidden.agents.iter().cloned())
+        .collect::<Vec<_>>();
+    let status = (!agents.is_empty()).then(|| BackgroundStatus {
+        process_id: std::process::id(),
+        agents,
+    });
+    if status == state.written_status {
+        return;
+    }
+    let result = match &status {
+        Some(status) => feather_background::write_status(path, status),
+        None => feather_background::remove_status(path),
+    };
+    // A failed write is tried again at the next check.
+    if result.log_err().is_some() {
+        state.written_status = status;
+    }
+}
+
+async fn handle_request(request: BackgroundRequest, cx: &mut AsyncApp) {
+    match request {
+        BackgroundRequest::Open(id) => match find_session(id, cx).await {
+            Some((window, observed)) => cx.update(|cx| {
+                open_session(window, &observed.workspace, observed.session.thread_id, cx).log_err();
+            }),
+            None => log::warn!("the tray asked for agent {id}, which is gone"),
+        },
+        BackgroundRequest::Stop(id) => match find_session(id, cx).await {
+            Some((window, observed)) => stop_sessions(window, vec![observed], cx).await,
+            None => log::warn!("the tray asked to stop agent {id}, which is gone"),
+        },
+        BackgroundRequest::Exit => cx.update(|cx| super::quit(&Quit, cx)),
+        BackgroundRequest::ExitNow => exit_now(cx).await,
+    }
+}
+
+async fn find_session(
+    id: u64,
+    cx: &mut AsyncApp,
+) -> Option<(WindowHandle<MultiWorkspace>, ObservedSession)> {
+    for window in cx.update(|cx| all_workspace_windows(cx)) {
+        let sessions = observe(window, cx).await;
+        if let Some(observed) = sessions.into_iter().find(|observed| observed.id == id) {
+            return Some((window, observed));
+        }
+    }
+    None
+}
+
+fn all_workspace_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect()
+}
+
+// Exit and restart.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentQuestion {
+    Exit,
+    Restart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitChoice {
+    /// Nobody was asked.
+    NothingWorks,
+    FinishInBackground,
+    StopAgents,
+    Cancel,
+}
+
+/// Asks what happens to the agents that work, in visible windows and in hidden ones.
+pub(crate) async fn ask_about_agents(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
+    let earlier_choice = cx.update(|cx| {
+        if !cx.has_global::<BackgroundWindows>() {
+            return Some(ExitChoice::NothingWorks);
+        }
+        let state = cx.global_mut::<BackgroundWindows>();
+        // The user pressed Exit again instead of answering.
+        std::mem::replace(&mut state.is_asking, true).then_some(ExitChoice::Cancel)
+    });
+    if let Some(choice) = earlier_choice {
+        return choice;
+    }
+    let choice = ask(question, cx).await;
+    cx.update(|cx| cx.global_mut::<BackgroundWindows>().is_asking = false);
+    choice
+}
+
+async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
+    let mut names = Vec::new();
+    for window in cx.update(|cx| all_workspace_windows(cx)) {
+        for observed in observe(window, cx).await {
+            if observed.works() {
+                names.push(format!(
+                    "{} · {} · {}",
+                    observed.session.title, observed.session.agent, observed.project
+                ));
+            }
+        }
+    }
+    if names.is_empty() {
+        return ExitChoice::NothingWorks;
+    }
+
+    let can_hide = cx.update(|cx| cx.global::<BackgroundWindows>().visibility.is_some());
+    let choices: &[(&str, ExitChoice)] = match question {
+        AgentQuestion::Exit if can_hide => &[
+            ("Finish in Background", ExitChoice::FinishInBackground),
+            ("Stop Agents and Exit", ExitChoice::StopAgents),
+            ("Cancel", ExitChoice::Cancel),
+        ],
+        AgentQuestion::Exit => &[
+            ("Stop Agents and Exit", ExitChoice::StopAgents),
+            ("Cancel", ExitChoice::Cancel),
+        ],
+        AgentQuestion::Restart => &[
+            ("Stop Agents and Restart", ExitChoice::StopAgents),
+            ("Cancel", ExitChoice::Cancel),
+        ],
+    };
+    let labels = choices.iter().map(|(label, _)| *label).collect::<Vec<_>>();
+    let message = match names.len() {
+        1 => "1 agent is still working.".to_string(),
+        count => format!("{count} agents are still working."),
+    };
+
+    // A question needs a window. Without a visible one, a hidden one comes back for it.
+    let visible_window = cx.update(|cx| windows_in_front(cx).into_iter().next());
+    let window = match visible_window {
+        Some(window) => window,
+        None => {
+            let Some(window) = cx.update(|cx| {
+                let window = feather_hidden_windows::hidden_windows(cx).pop()?;
+                show_latest(cx);
+                Some(window)
+            }) else {
+                return ExitChoice::NothingWorks;
+            };
+            window
+        }
+    };
+    let answer = window
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            window.prompt(
+                PromptLevel::Warning,
+                &message,
+                Some(&names.join("\n")),
+                &labels,
+                cx,
+            )
+        })
+        .log_err();
+    let choice = match answer {
+        Some(answer) => answer
+            .await
+            .ok()
+            .and_then(|index| choices.get(index))
+            .map_or(ExitChoice::Cancel, |(_, choice)| *choice),
+        None => ExitChoice::Cancel,
+    };
+    if choice == ExitChoice::Cancel && visible_window.is_none() {
+        feather_hidden_windows::close(window, cx).await.log_err();
+    }
+    choice
+}
+
+/// The visible windows with a project, the active one first.
+pub(crate) fn windows_in_front(cx: &mut App) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut windows = feather_hidden_windows::visible_workspace_windows(cx);
+    windows.sort_by_key(|window| window.is_active(cx) == Some(false));
+    windows
+}
+
+/// Closes every visible window. Those with an agent that works hide.
+pub(crate) async fn finish_in_background(cx: &mut AsyncApp) {
+    let windows = cx.update(windows_in_front);
+    if !workspace::prepare_windows_to_quit(&windows, cx).await {
+        return;
+    }
+    for window in windows {
+        feather_hidden_windows::close(window, cx).await.log_err();
+    }
+}
+
+/// Cancels every turn, ends the commands that agents left running, and saves the windows.
+pub(crate) async fn stop_agents(cx: &mut AsyncApp) {
+    if !cx.update(|cx| cx.has_global::<BackgroundWindows>()) {
+        return;
+    }
+    let windows = cx.update(|cx| all_workspace_windows(cx));
+    let mut stopped = Vec::new();
+    for window in &windows {
+        for observed in observe(*window, cx).await {
+            if observed.works() {
+                end_session(&observed, cx).await;
+                stopped.push(observed.session.view);
+            }
+        }
+    }
+    let mut waited = Duration::ZERO;
+    while waited < STOP_TIMEOUT
+        && cx.update(|cx| {
+            stopped
+                .iter()
+                .any(|view| view.read(cx).work(cx) != ThreadWork::Idle)
+        })
+    {
+        cx.background_executor().timer(STOP_CHECK_INTERVAL).await;
+        waited += STOP_CHECK_INTERVAL;
+    }
+    workspace::flush_windows_serialization(&windows, cx).await;
+}
+
+/// The tray asked, and the user has said there that the agents may end. Files with changes in
+/// visible windows are still asked about.
+async fn exit_now(cx: &mut AsyncApp) {
+    let windows = cx.update(|cx| {
+        cx.global_mut::<BackgroundWindows>().asks_about_running_work = false;
+        windows_in_front(cx)
+    });
+    let may_exit = workspace::prepare_windows_to_quit(&windows, cx).await;
+    cx.update(|cx| cx.global_mut::<BackgroundWindows>().asks_about_running_work = true);
+    if may_exit {
+        stop_agents(cx).await;
+        cx.update(|cx| cx.quit());
+    }
+}
+
+// The native windows.
+
+#[cfg(not(target_os = "windows"))]
+fn native_visibility() -> Option<Rc<dyn WindowVisibility>> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn native_visibility() -> Option<Rc<dyn WindowVisibility>> {
+    Some(Rc::new(native_windows::NativeWindows))
+}
+
+/// GPUI has no function that hides a window, and `activate_window` restores only a minimized one.
+#[cfg(target_os = "windows")]
+mod native_windows {
+    use super::WindowVisibility;
+    use anyhow::{Result, anyhow, bail};
+    use gpui::{AsyncApp, WindowHandle};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use util::ResultExt as _;
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow},
+        UI::WindowsAndMessaging::{
+            GetWindowPlacement, SW_HIDE, SW_SHOW, SetWindowPlacement, ShowWindow, WINDOWPLACEMENT,
+        },
+    };
+    use workspace::MultiWorkspace;
+
+    pub(super) struct NativeWindows;
+
+    // `ShowWindow` calls back into the window, so it runs while the app is not borrowed.
+    impl WindowVisibility for NativeWindows {
+        fn hide(&self, window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
+            let handle = native_handle(window, cx)?;
+            let was_visible = unsafe { ShowWindow(handle, SW_HIDE) }.as_bool();
+            log::info!("hid a window whose agent works (it was visible: {was_visible})");
+            Ok(())
+        }
+
+        fn show(&self, window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
+            let handle = native_handle(window, cx)?;
+            // Its monitor can have been removed while it was hidden.
+            if unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) }.is_invalid() {
+                move_to_a_monitor(handle).log_err();
+            }
+            let was_visible = unsafe { ShowWindow(handle, SW_SHOW) }.as_bool();
+            log::info!("showed a hidden window again (it was visible: {was_visible})");
+            Ok(())
+        }
+    }
+
+    /// Windows corrects a placement that lies outside of every monitor when it is set.
+    fn move_to_a_monitor(handle: HWND) -> Result<()> {
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            GetWindowPlacement(handle, &mut placement)?;
+            SetWindowPlacement(handle, &placement)?;
+        }
+        Ok(())
+    }
+
+    fn native_handle(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<HWND> {
+        let handle = window.update(cx, |_, window, _| {
+            HasWindowHandle::window_handle(&*window).map(|handle| handle.as_raw())
+        })?;
+        match handle.map_err(|error| anyhow!("the window has no native handle: {error}"))? {
+            RawWindowHandle::Win32(handle) => Ok(HWND(handle.hwnd.get() as *mut _)),
+            handle => bail!("unexpected native handle {handle:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "feather_background_windows_tests.rs"]
+mod tests;

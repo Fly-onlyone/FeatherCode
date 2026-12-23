@@ -13550,6 +13550,12 @@ impl LspStore {
         Task::ready(())
     }
 
+    /// Feather: `false` after the user, or a window that hides, stopped all language servers.
+    pub fn starts_language_servers(&self) -> bool {
+        self.as_local()
+            .is_none_or(|local| local.auto_start_language_servers)
+    }
+
     pub fn stop_all_language_servers(&mut self, cx: &mut Context<Self>) {
         if let Some(local) = self.as_local_mut() {
             local.auto_start_language_servers = false;

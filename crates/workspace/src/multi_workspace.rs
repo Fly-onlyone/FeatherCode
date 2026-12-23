@@ -621,13 +621,8 @@ impl MultiWorkspace {
 
             crate::flush_windows_serialization(&[window_handle], cx).await;
 
-            window_handle
-                .update(cx, |_, window, _cx| {
-                    window.remove_window();
-                })
-                .context("removing the closed window")?;
-
-            anyhow::Ok(())
+            // Feather: the window hides instead while one of its agents works.
+            crate::feather_hidden_windows::close(window_handle, cx).await
         })
         .detach_and_log_err(cx);
     }
@@ -2071,6 +2066,22 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        // Feather: the project is open already, in a window that hides while its agent works.
+        if let Some((hidden_window, workspace)) =
+            crate::feather_hidden_windows::window_of_project(&paths, cx)
+        {
+            cx.defer(move |cx| {
+                crate::feather_hidden_windows::show(hidden_window, cx);
+                hidden_window
+                    .update(cx, |multi_workspace, window, cx| {
+                        window.activate_window();
+                        multi_workspace.activate(workspace, None, window, cx);
+                    })
+                    .log_err();
+            });
+            return Task::ready(Ok(self.workspace().clone()));
+        }
+
         if self.multi_workspace_enabled(cx) {
             let empty_workspace = if self
                 .workspace()

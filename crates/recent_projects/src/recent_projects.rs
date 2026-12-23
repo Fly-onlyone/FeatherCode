@@ -1084,6 +1084,18 @@ impl PickerDelegate for RecentProjectsDelegate {
                         } else {
                             let path_list = key.path_list().clone();
                             let host = key.host().cloned();
+                            // Feather: the project can be in a window that was closed while its
+                            // agent works.
+                            if host.is_none()
+                                && let Some((hidden_window, _)) =
+                                    workspace::feather_hidden_windows::window_of_project(
+                                        path_list.paths(),
+                                        cx,
+                                    )
+                            {
+                                workspace::feather_hidden_windows::show(hidden_window, cx);
+                                return;
+                            }
                             if let Some(task) = handle
                                 .update(cx, |multi_workspace, window, cx| {
                                     let modal_workspace = multi_workspace.workspace().clone();

@@ -251,7 +251,7 @@ impl AgentPanel {
     }
 
     /// Shows a thread, loading it when needed. Returns false when the thread no longer exists.
-    fn show_thread(
+    pub(super) fn show_thread(
         &mut self,
         thread_id: ThreadId,
         window: &mut Window,

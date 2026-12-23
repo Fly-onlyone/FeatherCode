@@ -10213,6 +10213,30 @@ fn ai_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            // Feather: agents go on after their window was closed.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "End Waiting Agents After",
+                description: "Minutes that an agent in a closed window waits for a permission or an answer. After that its session is saved and the agent ends. 0 means no limit.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.background_answer_minutes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .background_answer_minutes
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .background_answer_minutes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             // Feather: sessions with a worktree of their own.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Files Copied Into Sessions",

@@ -1,29 +1,45 @@
 use std::collections::HashMap;
 
-use gpui::{App, Global, SharedString, SystemNotification};
+use gpui::{App, Global, SharedString, SystemNotification, SystemNotificationAction};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct NotificationTag(SharedString);
+pub struct NotificationTag(SharedString);
 
 impl NotificationTag {
-    pub(crate) fn new(tag: impl Into<SharedString>) -> Self {
+    pub fn new(tag: impl Into<SharedString>) -> Self {
         Self(tag.into())
     }
 }
 
 #[derive(Default)]
 struct NotificationRouter {
-    responses: HashMap<NotificationTag, Box<dyn FnOnce(&mut App)>>,
+    responses: HashMap<NotificationTag, Box<dyn FnOnce(Option<SharedString>, &mut App)>>,
 }
 
 impl Global for NotificationRouter {}
 
-pub(crate) fn show(
+pub fn show(
     cx: &mut App,
     tag: NotificationTag,
     title: SharedString,
     body: SharedString,
     on_response: impl FnOnce(&mut App) + 'static,
+) {
+    show_with_actions(cx, tag, title, body, Vec::new(), move |_, cx| {
+        on_response(cx)
+    });
+}
+
+/// Feather: a toast with buttons. `on_response` gets the id of the button, or `None` for a click
+/// on the toast itself. The platform keeps a single handler for all toasts, so every toast of the
+/// app goes through here.
+pub fn show_with_actions(
+    cx: &mut App,
+    tag: NotificationTag,
+    title: SharedString,
+    body: SharedString,
+    actions: Vec<SystemNotificationAction>,
+    on_response: impl FnOnce(Option<SharedString>, &mut App) + 'static,
 ) {
     if !cx.has_global::<NotificationRouter>() {
         cx.set_global(NotificationRouter::default());
@@ -33,7 +49,7 @@ pub(crate) fn show(
                 .responses
                 .remove(&NotificationTag(response.tag));
             if let Some(handler) = handler {
-                handler(cx);
+                handler(response.action_id, cx);
             }
         });
     }
@@ -44,11 +60,11 @@ pub(crate) fn show(
         tag: tag.0,
         title,
         body,
-        actions: Vec::new(),
+        actions,
     });
 }
 
-pub(crate) fn dismiss(cx: &mut App, tag: &NotificationTag) {
+pub fn dismiss(cx: &mut App, tag: &NotificationTag) {
     if cx.has_global::<NotificationRouter>() {
         cx.global_mut::<NotificationRouter>().responses.remove(tag);
     }

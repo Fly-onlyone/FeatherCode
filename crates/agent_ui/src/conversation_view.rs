@@ -109,10 +109,13 @@ const TOKEN_THRESHOLD: u64 = 250;
 pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
 pub(crate) mod elicitation;
+// Feather: threads in a window that was closed while they work.
+mod feather_background;
 mod message_queue;
 mod subagent_card;
 mod thread_search_bar;
 mod thread_view;
+pub use feather_background::ThreadWork;
 pub use message_queue::*;
 pub use thread_view::*;
 
@@ -845,6 +848,8 @@ pub struct ConversationView {
     notification_subscriptions: Vec<Subscription>,
     // Feather: one failure reaches this view through several paths and must notify only once.
     error_notified: bool,
+    // Feather: the agent gets a message as soon as it has started.
+    starts_with_message: bool,
     auth_task: Option<Task<()>>,
     loading_status: Option<SharedString>,
     /// When settings change, use this to see if the theme has changed (which
@@ -1165,6 +1170,13 @@ impl ConversationView {
         .detach();
 
         let thread_id = thread_id.unwrap_or_else(ThreadId::new);
+        let starts_with_message = matches!(
+            initial_content,
+            Some(AgentInitialContent::ContentBlock {
+                auto_submit: true,
+                ..
+            })
+        );
 
         Self {
             agent: agent.clone(),
@@ -1196,8 +1208,9 @@ impl ConversationView {
             notification_tag: None,
             notification_for_action: false,
             notification_subscriptions: Vec::new(),
-            // Feather: see the field.
+            // Feather: see the fields.
             error_notified: false,
+            starts_with_message,
             auth_task: None,
             loading_status: None,
             last_theme_id: Some(cx.theme().id.clone()),
@@ -3749,7 +3762,10 @@ impl ConversationView {
             .clone()
             .unwrap_or_else(|| self.notification_agent_name(cx));
 
-        if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never {
+        // Feather: without a window, the toast is the only way to learn that an agent waits.
+        let is_only_way = self.work(cx) == ThreadWork::WaitingForAnswer
+            && workspace::feather_hidden_windows::is_hidden(window.window_handle().window_id(), cx);
+        if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never || is_only_way {
             // Feather: a newer state replaces an undismissed toast, one per thread at a time.
             self.dismiss_notifications(cx);
             window.request_attention();
@@ -3857,6 +3873,8 @@ impl ConversationView {
                 });
             }
             let Some(handle) = handle else { return };
+            // Feather: the window can have been closed while the agent works.
+            workspace::feather_hidden_windows::show(handle, cx);
             cx.activate(true);
             handle
                 .update(cx, |multi_workspace, window, cx| {
