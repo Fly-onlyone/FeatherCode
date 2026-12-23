@@ -406,11 +406,14 @@ impl UndoManager {
     }
     /// just for the UI, an undo may still fail if there are concurrent file
     /// operations happening.
+    // Feather: the menu of a JetBrains IDE has no Undo and Redo, so nothing asks.
+    #[allow(dead_code)]
     pub fn can_undo(&self) -> bool {
         self.can_undo.load(Ordering::Relaxed)
     }
     /// just for the UI, an undo may still fail if there are concurrent file
     /// operations happening.
+    #[allow(dead_code)]
     pub fn can_redo(&self) -> bool {
         self.can_redo.load(Ordering::Relaxed)
     }

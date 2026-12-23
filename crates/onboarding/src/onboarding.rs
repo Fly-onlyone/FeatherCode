@@ -182,6 +182,11 @@ pub fn init(cx: &mut App) {
     register_serializable_item::<WelcomePage>(cx);
 }
 
+// Feather: the welcome screen offers the same choices as a page of its own.
+pub fn render_customize_page(user_store: &Entity<UserStore>, cx: &mut App) -> AnyElement {
+    basics_page::render_basics_page(user_store, cx).into_any_element()
+}
+
 pub fn show_onboarding_view(app_state: Arc<AppState>, cx: &mut App) -> Task<anyhow::Result<()>> {
     telemetry::event!("Onboarding Page Opened");
     open_new(

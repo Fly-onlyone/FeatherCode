@@ -37,6 +37,9 @@ pub struct LogFilter {
     pub author: Option<LogAuthor>,
     pub dates: Option<LogDates>,
     pub path: Option<String>,
+    /// Leaves out the commits that a merge brought in.
+    pub first_parent: bool,
+    pub no_merges: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -116,7 +119,7 @@ impl std::fmt::Display for LogDate {
 
 impl LogFilter {
     pub fn is_empty(&self) -> bool {
-        self.references.is_empty() && !self.is_simplified()
+        self.references.is_empty() && !self.first_parent && !self.is_simplified()
     }
 
     /// Whether commits between the shown ones are missing, so that no lines can be drawn.
@@ -125,12 +128,15 @@ impl LogFilter {
     }
 
     fn selects_commits(&self) -> bool {
-        !self.text.is_empty() || self.author.is_some() || self.dates.is_some()
+        !self.text.is_empty() || self.author.is_some() || self.dates.is_some() || self.no_merges
     }
 
     /// The branches and the path, the way `git log` takes them after its options.
     pub(crate) fn scope_arguments(&self) -> Vec<String> {
         let mut arguments = Vec::new();
+        if self.first_parent {
+            arguments.push("--first-parent".into());
+        }
         if self.references.is_empty() {
             // `--ignore-missing` is for a repository without a commit, where HEAD leads nowhere.
             arguments.extend(
@@ -158,6 +164,9 @@ impl LogFilter {
     fn commit_arguments(&self, my_identity: Option<&str>, with_text: bool) -> Vec<String> {
         let mut arguments = vec!["--encoding=UTF-8".to_string(), "--extended-regexp".into()];
         let has_text = with_text && !self.text.is_empty();
+        if self.no_merges {
+            arguments.push("--no-merges".into());
+        }
         let ignores_case = !(has_text && self.text_is_case_sensitive);
         if ignores_case {
             arguments.push("--regexp-ignore-case".into());
@@ -344,6 +353,9 @@ pub(crate) async fn load_filtered_log(
                 }
             }
             let mut commits = parse_initial_graph_output(lines.iter().map(String::as_str));
+            if filter.first_parent {
+                keep_first_parents(&mut commits);
+            }
             commits.retain(|commit| !already_sent.contains(&commit.sha));
             if !commits.is_empty() && pages.send(commits).await.is_err() {
                 break;
@@ -352,6 +364,20 @@ pub(crate) async fn load_filtered_log(
     };
     let (result, ()) = futures::join!(read_lines, send_pages);
     result
+}
+
+/// Git names all parents of a merge, but the log has only the first one, and a line to another
+/// would lead nowhere.
+fn keep_first_parents(commits: &mut [Arc<InitialGraphCommitData>]) {
+    for commit in commits {
+        if commit.parents.len() > 1 {
+            *commit = Arc::new(InitialGraphCommitData {
+                sha: commit.sha,
+                parents: commit.parents.iter().take(1).copied().collect(),
+                ref_names: commit.ref_names.clone(),
+            });
+        }
+    }
 }
 
 fn plain_log_error(error: &str) -> String {

@@ -18,8 +18,11 @@ mod attach_modal;
 mod console;
 #[cfg(test)]
 mod dap_logger;
+// Feather
 #[cfg(test)]
 mod debugger_panel;
+#[cfg(test)]
+mod feather_window;
 #[cfg(test)]
 mod hover_values;
 #[cfg(test)]

@@ -19,14 +19,17 @@ use uuid::Uuid;
 
 mod amend;
 mod conflicts;
+mod history;
 mod revisions;
-pub use conflicts::*;
-
+mod stashes;
 #[cfg(test)]
 mod tests;
 
 pub use amend::UnpushedCommit;
+pub use conflicts::*;
+pub use history::*;
 pub use revisions::FileRevision;
+pub use stashes::*;
 
 const SUBMODULE_MODE: &str = "160000";
 const REGULAR_FILE_MODE: &str = "100644";

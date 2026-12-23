@@ -364,7 +364,7 @@ pub struct MultiWorkspace {
 }
 
 /// Feather: runs in the main window what a side window does not do for itself.
-fn in_main_window<T: 'static>(
+pub(crate) fn in_main_window<T: 'static>(
     main_window: Result<WindowHandle<MultiWorkspace>>,
     cx: &mut App,
     run: impl FnOnce(&mut MultiWorkspace, &mut Window, &mut Context<MultiWorkspace>) -> Task<Result<T>>,
@@ -503,7 +503,7 @@ impl MultiWorkspace {
     }
 
     /// Feather: where projects open, close and change when this is a side window.
-    fn redirects_projects(&self, cx: &App) -> Option<Result<WindowHandle<Self>>> {
+    pub(crate) fn redirects_projects(&self, cx: &App) -> Option<Result<WindowHandle<Self>>> {
         self.is_side_window(cx).then(|| {
             feather_side_windows::main_window_of(self.window_id, cx)
                 .context("The main window of this side window is closed.")

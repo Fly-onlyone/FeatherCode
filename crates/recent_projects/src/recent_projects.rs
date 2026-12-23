@@ -1,9 +1,15 @@
 mod dev_container_suggest;
 pub mod disconnected_overlay;
+// Feather: the project widget of a JetBrains IDE.
+mod feather_project_widget;
 mod remote_connections;
 mod remote_servers;
 pub mod sidebar_recent_projects;
 mod ssh_config;
+
+pub use feather_project_widget::{project_icon, project_name};
+
+use feather_project_widget::ProjectWidgetAction;
 
 use std::{
     path::{Path, PathBuf},
@@ -95,6 +101,8 @@ enum ProjectPickerEntry {
     /// whether the picker was invoked for new-window behavior and whether this was a primary or
     /// secondary confirm.
     RecentProject(StringMatch),
+    /// Feather: "New Project", "Open" and "Clone Repository" of the project widget.
+    Action(ProjectWidgetAction),
 }
 
 fn is_selectable_entry(entry: &ProjectPickerEntry) -> bool {
@@ -103,6 +111,7 @@ fn is_selectable_entry(entry: &ProjectPickerEntry) -> bool {
         ProjectPickerEntry::OpenFolder { .. }
             | ProjectPickerEntry::ProjectGroup(_)
             | ProjectPickerEntry::RecentProject(_)
+            | ProjectPickerEntry::Action(_)
     )
 }
 
@@ -832,7 +841,7 @@ impl RecentProjectsDelegate {
 
     fn entry_is_remote_project(&self, entry: &ProjectPickerEntry) -> bool {
         match entry {
-            ProjectPickerEntry::Header(_) => false,
+            ProjectPickerEntry::Header(_) | ProjectPickerEntry::Action(_) => false,
             ProjectPickerEntry::OpenFolder { index, .. } => self
                 .open_folders
                 .get(*index)
@@ -886,6 +895,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                 ProjectPickerEntry::OpenFolder { .. }
                     | ProjectPickerEntry::ProjectGroup(_)
                     | ProjectPickerEntry::RecentProject(_)
+                    | ProjectPickerEntry::Action(_)
             )
         )
     }
@@ -953,6 +963,11 @@ impl PickerDelegate for RecentProjectsDelegate {
         let recent_matches = match_strings(&recent_candidates, query, match_options);
 
         let mut entries = Vec::new();
+        // Feather: the project widget starts with what a JetBrains IDE has there.
+        let is_widget = self.style == ProjectPickerStyle::Popover;
+        if is_widget && is_empty_query {
+            entries.extend(ProjectWidgetAction::ALL.map(ProjectPickerEntry::Action));
+        }
 
         if !self.open_folders.is_empty() {
             let matched_folders: Vec<_> = if is_empty_query {
@@ -981,7 +996,13 @@ impl PickerDelegate for RecentProjectsDelegate {
         };
 
         if has_projects_to_show {
-            entries.push(ProjectPickerEntry::Header("This Window".into()));
+            // Feather: the widget calls them as a JetBrains IDE does.
+            let header = if is_widget {
+                "Open Projects"
+            } else {
+                "This Window"
+            };
+            entries.push(ProjectPickerEntry::Header(header.into()));
 
             if is_empty_query {
                 for id in 0..self.window_project_groups.len() {
@@ -1029,10 +1050,21 @@ impl PickerDelegate for RecentProjectsDelegate {
         self.filtered_entries = entries;
 
         if self.snap_selection_to_first_non_header_match {
+            // Feather: Enter still takes the first project, not "New Project".
             self.selected_index = self
                 .filtered_entries
                 .iter()
-                .position(|e| !matches!(e, ProjectPickerEntry::Header(_)))
+                .position(|e| {
+                    !matches!(
+                        e,
+                        ProjectPickerEntry::Header(_) | ProjectPickerEntry::Action(_)
+                    )
+                })
+                .or_else(|| {
+                    self.filtered_entries
+                        .iter()
+                        .position(|e| !matches!(e, ProjectPickerEntry::Header(_)))
+                })
                 .unwrap_or(0);
         }
         self.snap_selection_to_first_non_header_match = true;
@@ -1135,6 +1167,15 @@ impl PickerDelegate for RecentProjectsDelegate {
                 let candidate_id = selected_match.candidate_id;
                 self.open_recent_projects(candidate_id, secondary, window, cx);
             }
+            Some(ProjectPickerEntry::Action(action)) => {
+                action.run(
+                    self.workspace.clone(),
+                    self.create_new_window != secondary,
+                    window,
+                    cx,
+                );
+                cx.emit(DismissEvent);
+            }
             _ => {}
         }
     }
@@ -1158,6 +1199,21 @@ impl PickerDelegate for RecentProjectsDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         match self.filtered_entries.get(ix)? {
+            // Feather: the entries over the projects.
+            ProjectPickerEntry::Action(action) => Some(
+                ListItem::new(ix)
+                    .inset(true)
+                    .toggle_state(selected)
+                    .spacing(ListItemSpacing::Sparse)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2p5()
+                            .child(Icon::new(action.icon()).color(Color::Muted))
+                            .child(Label::new(action.label())),
+                    )
+                    .into_any_element(),
+            ),
             ProjectPickerEntry::Header(title) => Some(
                 v_flex()
                     .w_full()
@@ -1220,6 +1276,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2p5()
+                                // Feather: the icon of the project.
+                                .child(project_icon(&name))
                                 .when(show_icon, |this| {
                                     this.child(Icon::new(icon).color(Color::Muted))
                                 })
@@ -1388,6 +1446,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2p5()
+                                // Feather: the icon of the project.
+                                .child(project_icon(&project_name(key.path_list().ordered_paths())))
                                 .when(show_icon, |this| {
                                     this.child(Icon::new(icon).color(Color::Muted))
                                 })
@@ -1574,6 +1634,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                                 .min_w_0()
                                 .gap_2p5()
                                 .flex_grow_1()
+                                // Feather: the icon of the project.
+                                .child(project_icon(&project_name(identity_paths.ordered_paths())))
                                 .when(show_icon, |this| {
                                     this.child(Icon::new(icon).color(Color::Muted))
                                 })
@@ -1621,6 +1683,7 @@ impl PickerDelegate for RecentProjectsDelegate {
             _ => false,
         };
 
+        // Feather: "Open…" is at the top of the widget.
         if popover_style {
             return Some(
                 v_flex()
@@ -1629,35 +1692,6 @@ impl PickerDelegate for RecentProjectsDelegate {
                     .gap_1()
                     .border_t_1()
                     .border_color(cx.theme().colors().border_variant)
-                    .child({
-                        ButtonLike::new("open_local_folder")
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_1()
-                                    .justify_between()
-                                    .child(Label::new("Open Local Folders"))
-                                    .child(KeyBinding::for_action_in(
-                                        &workspace::Open {
-                                            create_new_window: Some(self.create_new_window),
-                                        },
-                                        &focus_handle,
-                                        cx,
-                                    )),
-                            )
-                            .on_click({
-                                let workspace = self.workspace.clone();
-                                let create_new_window = self.create_new_window;
-                                move |_, window, cx| {
-                                    open_local_project(
-                                        workspace.clone(),
-                                        create_new_window,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                    })
                     .child(
                         ButtonLike::new("open_remote_folder")
                             .child(
@@ -2076,19 +2110,19 @@ impl RecentProjectsDelegate {
                     if replace_current_window {
                         if let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() {
                             cx.defer(move |cx| {
-                                if let Some(task) = handle
+                                // Feather: a window with a project asks where the other one goes.
+                                handle
                                     .update(cx, |multi_workspace, window, cx| {
-                                        multi_workspace.open_project(
-                                            paths,
-                                            OpenMode::Activate,
-                                            window,
-                                            cx,
-                                        )
+                                        multi_workspace
+                                            .open_project_from_ui(paths, window, cx)
+                                            .detach_and_prompt_err(
+                                                "Failed to open project",
+                                                window,
+                                                cx,
+                                                |_, _, _| None,
+                                            );
                                     })
-                                    .log_err()
-                                {
-                                    task.detach_and_log_err(cx);
-                                }
+                                    .log_err();
                             });
                         }
                         return;

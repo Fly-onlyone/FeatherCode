@@ -721,7 +721,9 @@ impl Render for BookmarksPanel {
             .child(
                 ToolWindowHeader::new("bookmarks-header")
                     .title("Bookmarks")
-                    .child(filter_field(&self.filter_editor, filter_is_focused, cx)),
+                    .child(filter_field(&self.filter_editor, filter_is_focused, cx))
+                    // Feather: Options and Hide, as every tool window has them.
+                    .action(workspace::tool_window_actions(cx.entity_id(), cx)),
             )
             .children(self.notices().into_iter().map(|notice| {
                 div()

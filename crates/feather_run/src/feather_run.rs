@@ -16,10 +16,10 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 pub use configuration_list::{ConfigurationList, kind_icon_name};
-pub use context::{current_file, file_entries, save_temporary};
+pub use context::{can_run_file, current_file, file_entries, save_temporary};
 pub use dialog::RunConfigurationsDialog;
 pub use launch::cargo_filter_position;
-pub use runner::{Mode, is_configuration_task, run};
+pub use runner::{Mode, debug_again, is_configuration_task, run, was_debugged};
 pub use store::{Change, ConfigurationId, Entry, Place, RunStore, Storage};
 
 use configuration_list::ListMode;

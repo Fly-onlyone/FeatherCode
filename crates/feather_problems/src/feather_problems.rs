@@ -807,6 +807,7 @@ impl ProblemsPanel {
                 "Collapse All",
                 CollapseAll,
             ))
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn empty_sentence(&self) -> &'static str {

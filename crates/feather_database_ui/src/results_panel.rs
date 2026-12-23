@@ -969,7 +969,8 @@ impl ResultsPanel {
                     })),
             );
         }
-        bar
+        // Feather: Options and Hide, as every tool window has them.
+        bar.end_child(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn render_exports(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

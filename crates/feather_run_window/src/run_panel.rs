@@ -22,7 +22,7 @@ use std::{process::ExitStatus, time::Duration};
 use task::{RevealStrategy, Shell, ShellKind, SpawnInTerminal};
 use terminal::OutputFilter;
 use terminal_view::{TerminalView, terminal_panel::prepare_task_for_spawn};
-use ui::{ToolWindowHeader, Tooltip, prelude::*};
+use ui::{ToolWindowHeader, prelude::*};
 use workspace::{
     Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -666,14 +666,7 @@ impl Render for RunPanel {
                 .top_0()
                 .right_1()
                 .h(ToolWindowHeader::height(cx))
-                .child(
-                    ToolWindowHeader::button("hide-run-window", IconName::Dash)
-                        .aria_label("Hide")
-                        .tooltip(|_, cx| {
-                            Tooltip::for_action("Hide", &workspace::CloseActiveDock, cx)
-                        })
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                ),
+                .child(workspace::tool_window_actions(cx.entity_id(), cx)),
         );
         let search_actions = cx
             .try_global::<workspace::PaneSearchBarCallbacks>()

@@ -26,6 +26,8 @@ mod editor_settings;
 mod element;
 mod emmet_ext;
 mod feather_bracket_scope;
+// Feather: breakpoints as in JetBrains IDEs.
+mod feather_breakpoint;
 // Feather: opens a component of `.idea/feather.xml`.
 mod feather_component;
 pub mod feather_git_menu;
@@ -124,6 +126,7 @@ pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
 };
+pub use feather_breakpoint::ToggleTemporaryBreakpoint;
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
 pub use feather_gutter_checks::GutterChecks;
 pub use feather_hooks::{DocumentationFontSize, FeatherContextMenu, FeatherDocumentation};
@@ -1205,6 +1208,9 @@ pub struct Editor {
     bookmarks_tab_subscription: Option<Subscription>,
     breakpoint_store: Option<Entity<BreakpointStore>>,
     gutter_hover_button: (Option<GutterHoverButton>, Option<Task<()>>),
+    // Feather: a popup at a place of the text, and the row that offers "Run to Cursor".
+    feather_popup: Option<feather_breakpoint::FeatherPopup>,
+    run_to_cursor_row: Option<DisplayRow>,
     pub(crate) gutter_diff_review_indicator: (Option<PhantomDiffReviewIndicator>, Option<Task<()>>),
     pub(crate) diff_review_drag_state: Option<DiffReviewDragState>,
     /// Active diff review overlays. Multiple overlays can be open simultaneously
@@ -2589,6 +2595,9 @@ impl Editor {
             bookmarks_tab_subscription: None,
             breakpoint_store,
             gutter_hover_button: (None, None),
+            // Feather
+            feather_popup: None,
+            run_to_cursor_row: None,
             gutter_diff_review_indicator: (None, None),
             diff_review_drag_state: None,
             diff_review_overlays: Vec::new(),
@@ -4585,11 +4594,11 @@ impl Editor {
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
 
         let toggle_state_entry: Option<(&str, Box<dyn Action>)> =
-            breakpoint.as_ref().map(|bp| match bp.1.state {
-                BreakpointState::Enabled => {
+            // Feather: temporary breakpoints are enabled or disabled too.
+            breakpoint.as_ref().map(|bp| {
+                if bp.1.is_enabled() {
                     ("Disable", crate::actions::DisableBreakpoint.boxed_clone())
-                }
-                BreakpointState::Disabled => {
+                } else {
                     ("Enable", crate::actions::EnableBreakpoint.boxed_clone())
                 }
             });
@@ -4782,6 +4791,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> IconButton {
         let is_rejected = state.is_some_and(|s| !s.verified);
+        // Feather
+        let is_muted = self
+            .breakpoint_store
+            .as_ref()
+            .is_some_and(|store| store.read(cx).is_muted());
 
         let (color, icon) = {
             let icon = match (&breakpoint.message.is_some(), breakpoint.is_disabled()) {
@@ -4793,6 +4807,8 @@ impl Editor {
 
             let color = if is_rejected {
                 Color::Disabled
+            } else if is_muted {
+                Color::Muted
             } else {
                 Color::Debugger
             };
@@ -4803,7 +4819,8 @@ impl Editor {
         let breakpoint = Arc::from(breakpoint.clone());
 
         let alt_as_text = gpui::Keystroke {
-            modifiers: Modifiers::secondary_key(cx),
+            // Feather: Alt disables, as in JetBrains IDEs.
+            modifiers: Modifiers::alt(),
             ..Default::default()
         };
         let primary_action_text = "Unset breakpoint";
@@ -4812,6 +4829,11 @@ impl Editor {
 
         let meta = if is_rejected {
             SharedString::from("No executable code is associated with this line.")
+        } else if is_muted {
+            // Feather
+            SharedString::from("Breakpoints are muted")
+        } else if breakpoint.state.is_temporary() {
+            SharedString::from("Temporary: removed once hit")
         } else if !breakpoint.is_disabled() {
             SharedString::from(format!(
                 "{}-click to disable\nright-click for more options",
@@ -4830,23 +4852,16 @@ impl Editor {
             .style(ButtonStyle::Transparent)
             .on_click(cx.listener({
                 move |editor, event: &ClickEvent, window, cx| {
-                    let edit_action = if event.modifiers().platform || breakpoint.is_disabled() {
-                        BreakpointEditAction::InvertState
-                    } else {
-                        BreakpointEditAction::Toggle
-                    };
-
                     window.focus(&editor.focus_handle(cx), cx);
-                    editor.edit_breakpoint_at_anchor(
+                    // Feather: Alt disables, Shift logs; the right button opens the small editor.
+                    editor.click_breakpoint_mark(
                         position,
                         breakpoint.as_ref().clone(),
-                        edit_action,
+                        event.modifiers(),
+                        window,
                         cx,
                     );
                 }
-            }))
-            .on_right_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
-                editor.set_gutter_context_menu(row, Some(position), event.position(), window, cx);
             }))
             .when(!has_context_menu, |button| {
                 button.tooltip(move |_window, cx| {
@@ -4899,7 +4914,7 @@ impl Editor {
             .icon_color(intent.color())
             .style(ButtonStyle::Transparent)
             .on_click(cx.listener({
-                move |editor, _: &ClickEvent, window, cx| {
+                move |editor, event: &ClickEvent, window, cx| {
                     window.focus(&editor.focus_handle(cx), cx);
                     let intent = if window.modifiers().secondary(cx) {
                         secondary
@@ -4909,9 +4924,13 @@ impl Editor {
 
                     match intent {
                         GutterButtonIntent::SetBookmark => editor.toggle_bookmark_at_row(row, cx),
+                        // Feather: Shift sets a log breakpoint, Alt a temporary one.
+                        GutterButtonIntent::SetBreakpoint if event.modifiers().shift => {
+                            editor.toggle_log_breakpoint(position, None, window, cx)
+                        }
                         GutterButtonIntent::SetBreakpoint => editor.edit_breakpoint_at_anchor(
                             position,
-                            Breakpoint::new_standard(),
+                            feather_breakpoint::breakpoint_for_click(event.modifiers()),
                             BreakpointEditAction::Toggle,
                             cx,
                         ),

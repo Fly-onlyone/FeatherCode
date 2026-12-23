@@ -1963,6 +1963,8 @@ impl DatabasePanel {
                 Box::new(EditDataSource),
                 self.selected_source().is_some(),
             ))
+            // Feather: Options and Hide, as every tool window has them.
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn render_messages(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

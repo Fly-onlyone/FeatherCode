@@ -249,6 +249,13 @@ impl Workspace {
         self.side_window_of.as_ref().and_then(WeakEntity::upgrade)
     }
 
+    /// The workspace that keeps what is there once for a project, such as its notifications.
+    pub(crate) fn main_id(&self) -> EntityId {
+        self.side_window_of
+            .as_ref()
+            .map_or(self.weak_self.entity_id(), WeakEntity::entity_id)
+    }
+
     /// Whether the main window deals with an event of the project that would be asked or said
     /// twice otherwise.
     pub(crate) fn main_window_answers(&self, event: &project::Event) -> bool {

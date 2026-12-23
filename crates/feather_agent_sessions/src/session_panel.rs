@@ -706,13 +706,7 @@ impl AgentSessionsPanel {
             .child(working)
             .child(done)
             .action(self.render_header_menu(cx))
-            .action(
-                ToolWindowHeader::button("agent-sessions-hide", IconName::Dash)
-                    .tab_index(0_isize)
-                    .aria_label("Hide")
-                    .tooltip(Tooltip::text("Hide"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-            )
+            .action(workspace::hide_tool_window_button(cx.entity_id()))
     }
 
     fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {

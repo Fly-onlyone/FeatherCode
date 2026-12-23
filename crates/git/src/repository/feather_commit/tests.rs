@@ -5,6 +5,8 @@ use pretty_assertions::assert_eq;
 use std::fs;
 
 mod conflicts;
+mod history;
+mod stashes;
 
 struct TestRepository {
     directory: tempfile::TempDir,
