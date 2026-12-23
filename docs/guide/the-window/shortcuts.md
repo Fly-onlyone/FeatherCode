@@ -164,4 +164,8 @@ The **Keymap** page shows all actions in a tree by category. Search by name, or 
 
 Select an action, then **Add Keyboard Shortcut**, or right-click it. When other actions have the shortcut already, Feather names them and asks: **Remove** takes it from them, **Keep** leaves them. **Reset Shortcuts** gives an action its shortcuts of the keymap back. Only your changes are written to `keymap.json`, and your comments stay.
 
-The list at the top chooses the keymap. **Duplicate** makes a copy of your own, which you can rename or delete. **Restore Defaults** removes your changes. Mouse shortcuts cannot be set.
+The list at the top chooses the keymap. **Duplicate** makes a copy of your own, which you can rename or delete. Backup and Sync keeps the copies with the keymap. **Restore Defaults** removes your changes. Mouse shortcuts cannot be set.
+
+**Add Abbreviation…** in the menu of an action gives it a short name for Search Everywhere. It is kept in your settings file, under `command_aliases`.
+
+**Open Keymap** in the menus opens this page. A page of Settings with changes that you have not applied has a marked name in the list at the left, and **Reset** takes them back.

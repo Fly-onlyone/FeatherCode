@@ -70,6 +70,11 @@
       "ctrl-enter": "menu::Confirm",
       "escape": "menu::Cancel",
       "ctrl-escape": "menu::Cancel",
+      // Close the tab of the marked file, with and without the held Ctrl.
+      "delete": "feather_search::CloseSelected",
+      "backspace": "feather_search::CloseSelected",
+      "ctrl-delete": "feather_search::CloseSelected",
+      "ctrl-backspace": "feather_search::CloseSelected",
     },
   },
   {

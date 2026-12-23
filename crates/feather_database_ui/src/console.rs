@@ -25,7 +25,10 @@ use gpui::{
     WeakEntity, Window,
 };
 use language::{Buffer, BufferSnapshot, CharScopeContext, CodeLabel, ToOffset as _, ToPoint as _};
-use project::{Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource};
+use project::{
+    Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource, Project,
+};
+use project_panel::{ConsoleFolder, ConsoleFolderProvider};
 use std::{
     cell::RefCell,
     ops::Range,
@@ -132,6 +135,33 @@ impl Addon for ConsoleAddon {
 pub fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, _, cx| attach(editor, cx))
         .detach();
+    // The Project window lists the consoles under "Scratches and Consoles".
+    cx.set_global(ConsoleFolderProvider(console_folders));
+}
+
+/// Where the consoles of the data sources of a project lie: the folder of the project that
+/// holds consoles, and the one of each data source on this computer.
+fn console_folders(project: &Entity<Project>, cx: &mut App) -> Vec<ConsoleFolder> {
+    let Some(store) = DatabaseStore::existing(project, cx) else {
+        return Vec::new();
+    };
+    let store = store.read(cx);
+    let mut folders = Vec::new();
+    for source in store.sources() {
+        if let Some(root) = store.folder_path(source.id.worktree_id) {
+            folders.push(ConsoleFolder {
+                data_source: None,
+                path: root.join(PROJECT_CONSOLES),
+            });
+        }
+        folders.push(ConsoleFolder {
+            data_source: Some(source.name()),
+            path: paths::data_dir()
+                .join(CONSOLES_FOLDER)
+                .join(file_name(&source.id.id)),
+        });
+    }
+    folders
 }
 
 /// Makes an editor of a `.sql` file one of a console.

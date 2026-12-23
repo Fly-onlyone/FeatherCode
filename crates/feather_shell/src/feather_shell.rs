@@ -1,5 +1,6 @@
 //! The parts Feather adds to the window around the workspace's panes and docks.
 
+mod customize_toolbar;
 mod feather_read_only_indicator;
 mod indent_indicator;
 mod main_toolbar;
@@ -13,6 +14,7 @@ use gpui::{App, AppContext as _, actions};
 use title_bar::TitleBar;
 use workspace::Workspace;
 
+pub use customize_toolbar::ToolbarPart;
 pub use feather_read_only_indicator::ReadOnlyIndicator;
 pub use indent_indicator::IndentIndicator;
 pub use main_toolbar::{MainToolbar, NewSessionSlot};
@@ -27,8 +29,10 @@ pub use tool_window_tree::{
 actions!(
     feather_shell,
     [
-        /// Open the popup of the navigation bar for the folder of the current file.
-        FocusNavigationBar
+        /// Move the focus to the navigation bar, at the folder of the current file.
+        FocusNavigationBar,
+        /// Choose what the main toolbar holds.
+        CustomizeToolbar
     ]
 );
 
@@ -41,7 +45,7 @@ pub fn init(cx: &mut App) {
                 .item_of_type::<NavigationBar>()
             {
                 navigation_bar.update(cx, |navigation_bar, cx| {
-                    navigation_bar.open_folder_popup(window, cx)
+                    navigation_bar.focus_folder(window, cx)
                 });
             }
         });
@@ -51,6 +55,7 @@ pub fn init(cx: &mut App) {
         workspace.set_right_stripe(right_stripe.into(), cx);
         zed_import::init(workspace, cx);
         stop::register(workspace);
+        customize_toolbar::register(workspace);
     })
     .detach();
 
@@ -59,8 +64,12 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|title_bar: &mut TitleBar, _window, cx| {
         let workspace = title_bar.workspace();
         let project = title_bar.project().clone();
-        let main_toolbar = cx.new(|cx| MainToolbar::new(workspace, project, cx));
-        title_bar.set_main_toolbar(main_toolbar.into(), cx);
+        let [left, center, right] = ToolbarPart::ALL.map(|part| {
+            let (workspace, project) = (workspace.clone(), project.clone());
+            cx.new(|cx| MainToolbar::new(workspace, project, cx).in_part(part))
+        });
+        title_bar.set_main_toolbar_parts(left.into(), center.into(), cx);
+        title_bar.set_main_toolbar(right.into(), cx);
     })
     .detach();
 }

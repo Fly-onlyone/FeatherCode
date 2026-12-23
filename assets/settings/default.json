@@ -665,6 +665,17 @@
     "show_project_items": true,
     // Feather: whether to show the run, search and settings buttons in the titlebar.
     "show_main_toolbar": true,
+    // Feather: what the main toolbar holds, changed by "Customize Toolbar". An item is
+    // "run_widget", "new_session", "search_everywhere", "settings", "separator" or the name of an
+    // action, such as "editor::Format".
+    "main_toolbar": {
+      // After the branch name.
+      "left": [],
+      // In the middle.
+      "center": [],
+      // At the right.
+      "right": ["run_widget", "new_session", "search_everywhere", "settings"],
+    },
     // Whether to show onboarding banners in the titlebar.
     "show_onboarding_banner": false,
     // Whether to show user picture in the titlebar.

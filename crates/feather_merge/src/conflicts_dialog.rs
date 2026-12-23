@@ -780,16 +780,27 @@ impl ConflictsDialog {
                         .when(self.is_grouped_by_directory, |this| this.pl_4())
                         .gap(metrics.row_icon_gap.rems())
                         .children(FileIcons::get_icon(path, cx).map(|icon| {
-                            Icon::from_path(icon)
-                                .size(IconSize::Small)
-                                .color(Color::Muted)
+                            div().flex_none().child(
+                                Icon::from_path(icon)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
                         }))
-                        .child(Label::new(name).flex_none())
+                        // A name that is too long loses its middle, so that its end stays.
+                        .child(
+                            div()
+                                .id("file-name")
+                                .min_w_0()
+                                .tooltip(Tooltip::text(SharedString::from(name.clone())))
+                                .child(Label::new(name).truncate_middle()),
+                        )
                         .children(folder.map(|folder| {
-                            Label::new(folder)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate_start()
+                            div().flex_1().min_w_0().child(
+                                Label::new(folder)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate_start(),
+                            )
                         })),
                 )
                 .child(status(ConflictSide::Yours))

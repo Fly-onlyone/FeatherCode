@@ -19,6 +19,8 @@ actions!(
         ToggleSwitcher,
         /// Switches between the open tabs and tool windows in reverse order.
         ToggleSwitcherReverse,
+        /// Closes the tab of the file that is marked in the Switcher.
+        CloseSelected,
         /// Shows the next Search Everywhere tab.
         SelectNextTab,
         /// Shows the previous Search Everywhere tab.
@@ -82,6 +84,33 @@ mod tests {
                 .filter(|row| matches!(row, Row::Result(Section::Actions, _)))
                 .count();
             assert!(shown_actions <= 8);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_an_abbreviation_finds_its_action(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.command_aliases.insert(
+                    "zzq".to_string(),
+                    settings::CommandAliasTarget::new("feather_search::ToggleSwitcher"),
+                );
+            });
+        });
+        let picker = open_search_everywhere(&workspace, cx);
+
+        set_query("zzq", &picker, cx);
+
+        picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            let first = delegate
+                .actions
+                .items
+                .first()
+                .and_then(|found| delegate.commands.get(found.candidate_id))
+                .map(|command| command.action.name());
+            assert_eq!(first, Some("feather_search::ToggleSwitcher"));
         });
     }
 
@@ -160,6 +189,30 @@ mod tests {
         cx.simulate_input("one");
         recent_files.read_with(cx, |recent_files, _| {
             assert_eq!(recent_files.columns.files.visible_names(), ["one.txt"]);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_delete_in_the_switcher_closes_the_tab(cx: &mut TestAppContext) {
+        let (workspace, cx) =
+            open_project(json!({ "1.txt": "", "2.txt": "", "3.txt": "" }), cx).await;
+        for file in ["1.txt", "2.txt", "3.txt"] {
+            open_file(file, &workspace, cx).await;
+        }
+
+        cx.simulate_modifiers_change(Modifiers::control());
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+        cx.dispatch_action(CloseSelected);
+        cx.run_until_parked();
+
+        // The Switcher stays, without the closed file.
+        let switcher = active_modal::<Switcher>(&workspace, cx);
+        switcher.read_with(cx, |switcher, _| {
+            assert_eq!(switcher.columns.files.visible_names(), ["1.txt", "3.txt"]);
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.items(cx).count(), 2);
         });
     }
 

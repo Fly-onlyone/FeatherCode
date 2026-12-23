@@ -3,14 +3,14 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Modifiers,
-    ModifiersChangedEvent, Render, WeakEntity, Window, rems,
+    App, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Modifiers,
+    ModifiersChangedEvent, Render, TaskExt as _, WeakEntity, Window, rems,
 };
 use ui::prelude::*;
-use workspace::{ModalView, Workspace, item::ItemHandle};
+use workspace::{ModalView, SaveIntent, Workspace, item::ItemHandle};
 
 use crate::{
-    SelectLeftColumn, SelectRightColumn, ToggleSwitcher, ToggleSwitcherReverse,
+    CloseSelected, SelectLeftColumn, SelectRightColumn, ToggleSwitcher, ToggleSwitcherReverse,
     recent_files::{
         Column, Entry, POPUP_WIDTH_REMS, Target, TwoColumns, open_target, tool_window_entries,
     },
@@ -173,6 +173,28 @@ impl Switcher {
         self.open_selected(window, cx);
     }
 
+    fn close_selected(&mut self, _: &CloseSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.columns.focused != Column::Files {
+            return;
+        }
+        let Some(Target::Tab(item)) = self.columns.selected_target() else {
+            return;
+        };
+        if item.is_dirty(cx) {
+            // The question about the unsaved text needs the focus.
+            cx.emit(DismissEvent);
+        } else {
+            self.columns.remove_selected_file();
+            cx.notify();
+        }
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            if let Some(workspace) = workspace.upgrade() {
+                close_tabs_of(&workspace, item.as_ref(), window, cx);
+            }
+        });
+    }
+
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.columns.selected_target() else {
             return;
@@ -201,6 +223,34 @@ impl Switcher {
     }
 }
 
+/// Closes the tab of the item in every pane that has its file.
+fn close_tabs_of(
+    workspace: &Entity<Workspace>,
+    item: &dyn ItemHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let path = item.project_path(cx);
+    let panes = workspace.read(cx).panes().to_vec();
+    for pane in panes {
+        let item_ids: Vec<EntityId> = pane
+            .read(cx)
+            .items()
+            .filter(|other| {
+                other.item_id() == item.item_id()
+                    || path.is_some() && other.project_path(cx) == path
+            })
+            .map(|other| other.item_id())
+            .collect();
+        for item_id in item_ids {
+            pane.update(cx, |pane, cx| {
+                pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
+            })
+            .detach_and_log_err(cx);
+        }
+    }
+}
+
 impl Render for Switcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
@@ -211,6 +261,7 @@ impl Render for Switcher {
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::close_selected))
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &SelectLeftColumn, _, cx| {

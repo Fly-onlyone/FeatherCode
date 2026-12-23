@@ -22,9 +22,10 @@ use project::{
     lsp_store::SymbolLocation,
     search::{SearchQuery, SearchResult},
 };
+use settings::Settings as _;
 use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, Metrics, prelude::*};
 use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
-use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
+use workspace::{ModalView, Workspace, WorkspaceSettings, notifications::NotifyTaskExt as _};
 
 use crate::{
     SelectNextTab, SelectPreviousTab, ToggleSearchEverywhere,
@@ -466,6 +467,57 @@ impl SearchEverywhereDelegate {
     }
 }
 
+/// The commands that an abbreviation of the query names, the exact ones first. An abbreviation
+/// is an entry of `command_aliases`, which the Keymap page adds.
+fn abbreviated_commands(commands: &[Command], query: &str, cx: &App) -> Vec<StringMatch> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<(bool, usize)> = WorkspaceSettings::get_global(cx)
+        .command_aliases
+        .iter()
+        .filter(|(abbreviation, _)| abbreviation.to_lowercase().starts_with(&query))
+        .filter_map(|(abbreviation, target)| {
+            let target: &str = target.as_ref();
+            let position = commands
+                .iter()
+                .position(|command| command.action.name() == target)?;
+            Some((abbreviation.to_lowercase() != query, position))
+        })
+        .collect();
+    matches.sort_unstable();
+    matches
+        .into_iter()
+        .filter_map(|(_, candidate_id)| {
+            Some(StringMatch {
+                candidate_id,
+                score: 1.,
+                positions: Vec::new(),
+                string: commands.get(candidate_id)?.name.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The abbreviated commands, then the others that the names matched.
+fn with_abbreviated(
+    mut abbreviated: Vec<StringMatch>,
+    matches: Vec<StringMatch>,
+) -> Vec<StringMatch> {
+    abbreviated.dedup_by_key(|found| found.candidate_id);
+    let others: Vec<StringMatch> = matches
+        .into_iter()
+        .filter(|found| {
+            abbreviated
+                .iter()
+                .all(|first| first.candidate_id != found.candidate_id)
+        })
+        .collect();
+    abbreviated.extend(others);
+    abbreviated
+}
+
 fn open_buffer_at(
     workspace: &mut Workspace,
     buffer: Entity<Buffer>,
@@ -675,9 +727,10 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 .map(|command| command.name.clone())
                 .collect();
             let task = match_command_names(names, &query, self.cancel_flag.clone(), cx);
+            let abbreviated = abbreviated_commands(&self.commands, &query, cx);
             self.search_tasks
                 .push(cx.spawn_in(window, async move |picker, cx| {
-                    let matches = task.await;
+                    let matches = with_abbreviated(abbreviated, task.await);
                     picker
                         .update_in(cx, |picker, window, cx| {
                             receive(picker, generation, window, cx, |delegate| {

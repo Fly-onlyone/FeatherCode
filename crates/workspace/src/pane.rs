@@ -3680,7 +3680,10 @@ impl Pane {
         let pane = cx.entity();
         PopoverMenu::new("pane-tab-bar-all-tabs")
             .trigger_with_tooltip(
-                IconButton::new("all-tabs", IconName::ChevronDown).icon_size(IconSize::Small),
+                IconButton::new("all-tabs", IconName::ChevronDown)
+                    .icon_size(IconSize::Small)
+                    // Feather: a button with only an icon needs a name.
+                    .aria_label("Show All Tabs"),
                 Tooltip::text("Show All Tabs"),
             )
             .anchor(Anchor::TopRight)
@@ -4289,6 +4292,17 @@ impl Pane {
                     drop(is_file_checks);
                     if !has_files_to_open {
                         split_direction = None;
+                    }
+                    // Feather: folders dropped on a window with a project are projects.
+                    if !has_files_to_open
+                        && !needs_wsl_translation
+                        && workspace
+                            .update_in(cx, |workspace, window, cx| {
+                                workspace.ask_for_dropped_folders(&paths, window, cx)
+                            })
+                            .unwrap_or(false)
+                    {
+                        return;
                     }
 
                     let paths = if needs_wsl_translation {

@@ -14,11 +14,13 @@ Text search starts after two characters. **Classes** and **Symbols** need a lang
 
 Every command has a name. Press `Ctrl+Shift+A`, type a part of the name and press `Enter`.
 
+You can give a command a short name of your own. On the **Keymap** page, right-click the action and choose **Add Abbreviation…**. Search Everywhere then lists that action first when you type the abbreviation.
+
 ## Recent files and the Switcher
 
 * `Ctrl+E` lists recent files and tool windows.
 * `Ctrl+Shift+E` lists places you edited or visited recently.
-* Hold `Ctrl` and press `Tab` to switch between open tabs. Release `Ctrl` to open the selected one.
+* Hold `Ctrl` and press `Tab` to switch between open tabs. Release `Ctrl` to open the selected one. `Delete` or `Backspace` closes the tab of the selected file.
 
 ## Find in files
 

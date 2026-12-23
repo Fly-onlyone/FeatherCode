@@ -653,6 +653,29 @@ pub async fn handle_cli_request(
                 return;
             }
 
+            // Feather: folders given without a flag go where `open_project_in` says, as those
+            // that are opened from the menu.
+            if open_behavior == cli::OpenBehavior::Default
+                && !wait
+                && !dev_container
+                && diff_paths.is_empty()
+                && let Some(opened) = open_folders_from_ui(&paths, &app_state, cx).await
+            {
+                let status = match opened {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        responses
+                            .send(CliResponse::Stderr {
+                                message: format!("{error:#}"),
+                            })
+                            .log_err();
+                        1
+                    }
+                };
+                responses.send(CliResponse::Exit { status }).log_err();
+                return;
+            }
+
             if open_behavior == cli::OpenBehavior::Default {
                 match resolve_open_behavior(
                     &paths,
@@ -723,6 +746,64 @@ pub async fn handle_cli_request(
 }
 
 /// Resolves the CLI open behavior when no explicit open behavior flag was given.
+/// Feather: opens folders the way "File > Open" does when a window has a project already, with
+/// the question "This Window" or "New Window". `None` leaves them to the upstream handling: when
+/// they are not all folders, when no window has a project, when `cli_default_open_behavior` is
+/// set in the settings file, or when `open_project_in` adds to the window.
+async fn open_folders_from_ui(
+    paths: &[String],
+    app_state: &Arc<AppState>,
+    cx: &mut AsyncApp,
+) -> Option<Result<()>> {
+    if paths.is_empty()
+        || cx.update(|cx| workspace::open_project_in(cx) == settings::OpenProjectIn::Attach)
+    {
+        return None;
+    }
+    let settings_text = app_state
+        .fs
+        .load(paths::settings_file())
+        .await
+        .unwrap_or_default();
+    if settings_text.contains("cli_default_open_behavior") {
+        return None;
+    }
+    for path in paths {
+        if !app_state.fs.is_dir(Path::new(path)).await {
+            return None;
+        }
+    }
+    let window = cx.update(|cx| {
+        let active_window = cx
+            .active_window()
+            .and_then(|window| window.downcast::<MultiWorkspace>());
+        workspace::workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx)
+            .min_by_key(|window| Some(*window) != active_window)
+            .filter(|window| {
+                window.read(cx).is_ok_and(|multi_workspace| {
+                    multi_workspace
+                        .workspace()
+                        .read(cx)
+                        .project()
+                        .read(cx)
+                        .visible_worktrees(cx)
+                        .next()
+                        .is_some()
+                })
+            })
+    })?;
+    let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let open = window.update(cx, |multi_workspace, window, cx| {
+        cx.activate(true);
+        window.activate_window();
+        multi_workspace.open_project_from_ui(paths, window, cx)
+    });
+    Some(match open {
+        Ok(task) => task.await,
+        Err(error) => Err(error),
+    })
+}
+
 /// May prompt the user interactively on first run.
 ///
 /// Returns `Some(behavior)` to override the default, or `None` if no override
@@ -2852,6 +2933,56 @@ mod tests {
         assert_eq!(cx.windows().len(), 1);
     }
 
+    fn keep_projects_in_the_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.open_project_in = Some(settings::OpenProjectIn::Attach);
+                });
+            });
+        });
+    }
+
+    #[gpui::test]
+    async fn test_e2e_folders_are_opened_after_the_question(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        for project in [path!("/project_a"), path!("/project_b")] {
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(project, json!({ "file.txt": "content" }))
+                .await;
+        }
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.open_project_in = Some(settings::OpenProjectIn::NewWindow);
+                });
+            });
+        });
+        open_workspace_file(
+            path!("/project_a"),
+            Default::default(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+
+        let (status, prompt_shown) = run_cli_with_zed_handler(
+            cx,
+            app_state,
+            make_cli_open_request(
+                vec![path!("/project_b").to_string()],
+                cli::OpenBehavior::Default,
+            ),
+            None,
+        );
+
+        assert_eq!(status, 0);
+        assert!(!prompt_shown, "the setting answers the question");
+        assert_eq!(cx.windows().len(), 2);
+    }
+
     #[gpui::test]
     async fn test_e2e_prompt_user_picks_existing_window(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
@@ -2866,6 +2997,9 @@ mod tests {
             .as_fake()
             .insert_tree(path!("/project_b"), json!({ "file.txt": "content" }))
             .await;
+
+        // Feather: the terminal asks only while `open_project_in` adds to the window.
+        keep_projects_in_the_window(cx);
 
         // Create an existing window so the prompt triggers
         open_workspace_file(
@@ -2916,6 +3050,8 @@ mod tests {
             .as_fake()
             .insert_tree(path!("/project_b"), json!({ "file.txt": "content" }))
             .await;
+
+        keep_projects_in_the_window(cx);
 
         // Create an existing window with project_a
         open_workspace_file(

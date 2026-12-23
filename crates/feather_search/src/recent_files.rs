@@ -160,6 +160,19 @@ impl TwoColumns {
         self.column_mut(self.focused).step(forward);
     }
 
+    /// Takes the marked file out of the list, for one whose tab is closed.
+    pub fn remove_selected_file(&mut self) {
+        let files = &mut self.files;
+        if files.selected >= files.visible.len() {
+            return;
+        }
+        files.visible.remove(files.selected);
+        files.select(files.selected.min(files.visible.len().saturating_sub(1)));
+        if files.visible.is_empty() {
+            self.focus_column(Column::ToolWindows);
+        }
+    }
+
     pub fn focus_column(&mut self, column: Column) {
         if !self.column(column).is_empty() {
             self.focused = column;

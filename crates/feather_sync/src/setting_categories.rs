@@ -54,8 +54,10 @@ impl Category {
 }
 
 /// The files that are synced as a whole. `*` stands for any JSON file of the folder.
-const FILES: [(&str, Category); 5] = [
+const FILES: [(&str, Category); 6] = [
     ("keymap.json", Category::Keymap),
+    // The user's copies of keymaps, with the list of them.
+    ("keymaps/*", Category::Keymap),
     ("tasks.json", Category::Tools),
     ("debug.json", Category::Tools),
     ("snippets/*", Category::CodeEditing),
@@ -1207,6 +1209,7 @@ mod tests {
             "debug.json",
             "snippets/rust.json",
             "themes/My Theme.json",
+            "keymaps/index.json",
         ] {
             assert!(classify(key).is_some(), "{key}");
         }
