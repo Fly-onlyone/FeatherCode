@@ -783,7 +783,8 @@ impl EditorElement {
             editor.select(
                 SelectPhase::Begin {
                     position,
-                    add: adds_caret || Editor::is_alt_pressed(&modifiers, cx),
+                    add: Editor::adds_caret_with_shift(&modifiers, cx)
+                        || Editor::is_alt_pressed(&modifiers, cx),
                     click_count,
                 },
                 window,

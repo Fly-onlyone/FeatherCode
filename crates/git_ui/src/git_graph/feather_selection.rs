@@ -9,23 +9,28 @@ use crate::{
     create_tag_at_commit,
     feather_fields_modal::open_after_menu,
     feather_git_actions::{GitActions, current_branch_name},
+    feather_git_window::LogViewOptions,
+    feather_history::HistoryEntries,
 };
 use anyhow::Result;
+use collections::HashSet;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, Oid, ParsedGitRemote,
     feather_operations::{ChangeKind, ChangedFile, GitRequest, GitResetMode, GitResponse},
     parse_git_remote_url,
-    repository::{Branch, LogSource, RepoPath},
+    repository::{Branch, LogOrder, LogSource, RepoPath},
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
-    Action as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, Modifiers,
-    Pixels, SharedString, Task, UniformListScrollHandle, Window, actions, point, px, uniform_list,
+    Action as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, Hsla,
+    Modifiers, Pixels, SharedString, Task, UniformListScrollHandle, Window, actions, point, px,
+    uniform_list,
 };
-use project::git_store::{Repository, RepositoryId};
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use project::git_store::{CommitDataState, Repository, RepositoryId};
+use std::{collections::BTreeSet, ops::Range, rc::Rc, str::FromStr as _, time::Duration};
 use time::{OffsetDateTime, UtcOffset};
 use ui::{ContextMenu, Metrics, WithScrollbar as _, prelude::*, table_row::TableRow};
+use util::ResultExt as _;
 
 actions!(
     git_graph,
@@ -147,6 +152,54 @@ pub(super) struct FeatherGraph {
     layout: LogLayout,
     /// The width of the commits and the size of a rem, when the graph is fitted to its lanes.
     fitted_graph: Option<(Pixels, Pixels)>,
+    view: LogViewOptions,
+    current_branch: CurrentBranch,
+    /// The address in the commits of the user, once it is needed.
+    own_email: Option<SharedString>,
+    load_own_email: Option<Task<()>>,
+}
+
+/// The rows of the commits that the current branch has. Commits are added as the log loads.
+#[derive(Default)]
+struct CurrentBranch {
+    head: Option<Oid>,
+    /// How many commits of the log were looked at.
+    row_count: usize,
+    /// The parents of the commits so far, which come later in the log.
+    expected: HashSet<Oid>,
+    rows: Rc<HashSet<usize>>,
+}
+
+/// How the view options change the text of a commit.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CommitHighlight {
+    is_mine: bool,
+    is_merge: bool,
+}
+
+impl CommitHighlight {
+    pub(super) fn apply(self, label: Label, is_selected: bool) -> Label {
+        label
+            .when(self.is_mine, |label| label.weight(FontWeight::BOLD))
+            .when(self.is_merge && !is_selected, |label| {
+                label.color(Color::Disabled)
+            })
+    }
+}
+
+/// The background of the commits of the current branch, when they are highlighted.
+pub(super) fn current_branch_tint(cx: &App) -> Hsla {
+    cx.theme().colors().text_accent.opacity(0.08)
+}
+
+/// A column of the log for the menu that shows and hides columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ColumnChoice {
+    pub index: usize,
+    pub label: &'static str,
+    pub is_shown: bool,
+    /// The last column stays.
+    pub can_change: bool,
 }
 
 #[derive(Default)]
@@ -206,6 +259,61 @@ impl FeatherGraph {
         self.rows.clone()
     }
 
+    /// The commits are read again, so the rows are other ones.
+    pub(super) fn forget_rows(&mut self) {
+        self.current_branch = CurrentBranch::default();
+        self.clear_selection();
+    }
+
+    /// Empty unless the current branch is highlighted.
+    pub(super) fn current_branch_rows(&self) -> Rc<HashSet<usize>> {
+        self.current_branch.rows.clone()
+    }
+
+    /// Whether a line between two commits is drawn, although neither of them may be in view.
+    pub(super) fn draws_line(&self, line: &Range<usize>, viewport: &Range<usize>) -> bool {
+        !self.view.hides_long_edges || line.start >= viewport.start || line.end <= viewport.end
+    }
+
+    /// Puts the tags behind the branches when they are listed without their names.
+    pub(super) fn arrange_references(&self, names: &mut [SharedString]) {
+        if self.view.hides_tag_names {
+            names.sort_by_key(|name| name.starts_with("tag: "));
+        }
+    }
+
+    /// How many branches and tags of a commit may have their names in the list. The others are
+    /// counted, and the count names them.
+    pub(super) fn most_named_references(&self, names: &[SharedString]) -> usize {
+        let count = if self.view.hides_tag_names {
+            names
+                .iter()
+                .filter(|name| !name.starts_with("tag: "))
+                .count()
+        } else {
+            names.len()
+        };
+        if self.view.compact_references {
+            count.min(1)
+        } else {
+            count
+        }
+    }
+
+    pub(super) fn highlight(&self, commit: &CommitDataState) -> CommitHighlight {
+        let CommitDataState::Loaded(commit) = commit else {
+            return CommitHighlight::default();
+        };
+        CommitHighlight {
+            is_mine: self.view.highlights_mine
+                && self
+                    .own_email
+                    .as_ref()
+                    .is_some_and(|email| email.eq_ignore_ascii_case(&commit.author_email)),
+            is_merge: self.view.highlights_merges && commit.parents.len() > 1,
+        }
+    }
+
     /// Whether there was a selection of several rows.
     pub(super) fn clear_selection(&mut self) -> bool {
         self.range_end = None;
@@ -216,13 +324,144 @@ impl FeatherGraph {
 }
 
 impl GitGraph {
-    pub(crate) fn set_git_actions(&mut self, actions: Entity<GitActions>, is_in_tool_window: bool) {
+    pub(crate) fn set_git_actions(
+        &mut self,
+        actions: Entity<GitActions>,
+        is_in_tool_window: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // The menu says at once which commits can be edited.
+        let history = actions.read(cx).history.clone();
+        let repository_id = self.repo_id;
+        history.update(cx, |history, cx| history.watch(repository_id, cx));
         self.feather.actions = Some(actions);
         self.feather.is_in_tool_window = is_in_tool_window;
     }
 
     pub(crate) fn shows(&self, repository_id: RepositoryId, log_source: &LogSource) -> bool {
         self.repo_id == repository_id && self.log_source == *log_source
+    }
+
+    pub(crate) fn view_options(&self) -> LogViewOptions {
+        self.feather.view
+    }
+
+    pub(crate) fn set_view_options(&mut self, view: LogViewOptions, cx: &mut Context<Self>) {
+        self.feather.view = view;
+        self.feather.current_branch = CurrentBranch::default();
+        if view.highlights_mine && self.feather.load_own_email.is_none() {
+            self.load_own_email(cx);
+        }
+        let log_order = if view.is_topological {
+            LogOrder::TopoOrder
+        } else {
+            LogOrder::DateOrder
+        };
+        if log_order != self.log_order {
+            let old_order = std::mem::replace(&mut self.log_order, log_order);
+            if let Some(repository) = self.get_repository(cx) {
+                let log_source = self.log_source.clone();
+                repository.update(cx, |repository, _| {
+                    repository.release_filtered_log(&log_source, old_order);
+                });
+            }
+            self.invalidate_state(cx);
+        }
+        cx.notify();
+    }
+
+    fn load_own_email(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let email = repository.update(cx, |repository, cx| {
+            repository.feather_question(
+                |git, environment| async move { git.own_email(&environment).await },
+                cx,
+            )
+        });
+        self.feather.load_own_email = Some(cx.spawn(async move |this, cx| {
+            let email = email.await.log_err().flatten();
+            this.update(cx, |this, cx| {
+                this.feather.own_email = email.map(Into::into);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Finds the rows of the current branch among the commits that were loaded since the last time.
+    pub(super) fn update_current_branch(&mut self, cx: &App) {
+        if !self.feather.view.highlights_current_branch {
+            return;
+        }
+        let head = self.get_repository(cx).and_then(|repository| {
+            let head = repository.read(cx).head_commit.as_ref()?.sha.clone();
+            Oid::from_str(&head).ok()
+        });
+        let branch = &mut self.feather.current_branch;
+        if branch.head != head || branch.row_count > self.graph_data.commits.len() {
+            *branch = CurrentBranch {
+                head,
+                expected: head.into_iter().collect(),
+                ..CurrentBranch::default()
+            };
+        }
+        if branch.row_count == self.graph_data.commits.len() {
+            return;
+        }
+        let rows = Rc::make_mut(&mut branch.rows);
+        for (row, commit) in self
+            .graph_data
+            .commits
+            .iter()
+            .enumerate()
+            .skip(branch.row_count)
+        {
+            if branch.expected.remove(&commit.data.sha) {
+                rows.insert(row);
+                branch.expected.extend(commit.data.parents.iter().copied());
+            }
+        }
+        branch.row_count = self.graph_data.commits.len();
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selected_entry_idx.is_some()
+    }
+
+    /// Whether the commit is in the log as it is filtered now.
+    pub(crate) fn lists(&self, commit: Oid) -> bool {
+        self.graph_data
+            .commits
+            .iter()
+            .any(|listed| listed.data.sha == commit)
+    }
+
+    pub(crate) fn columns_to_choose(&self) -> Vec<ColumnChoice> {
+        let labels: &[&'static str] = if self.is_path_history() {
+            &["Description", "Date", "Author", "Commit"]
+        } else {
+            &["Refs", "Graph", "Description", "Date", "Author", "Commit"]
+        };
+        let hidden = self.column_visibility.as_slice();
+        let shown_count = hidden.iter().filter(|is_hidden| !**is_hidden).count();
+        labels
+            .iter()
+            .zip(hidden)
+            .enumerate()
+            .map(|(index, (&label, &is_hidden))| ColumnChoice {
+                index,
+                label,
+                is_shown: !is_hidden,
+                can_change: is_hidden || shown_count > 1,
+            })
+            .collect()
+    }
+
+    pub(crate) fn toggle_column(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.toggle_column_visibility(index, cx);
+        cx.notify();
     }
 
     pub(crate) fn repository_id(&self) -> RepositoryId {
@@ -387,7 +626,7 @@ impl GitGraph {
         self.select_range_to(row, cx);
     }
 
-    fn act(
+    pub(crate) fn act(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -418,7 +657,7 @@ impl GitGraph {
         if self.feather.actions.is_none() {
             return element;
         }
-        element
+        self.register_history_actions(element, cx)
             .on_action(cx.listener(|this, _: &CheckOutCommit, window, cx| {
                 this.act(window, cx, |actions, commits, repository, window, cx| {
                     if let [commit] = commits.as_slice() {
@@ -604,6 +843,7 @@ impl GitGraph {
             &self.workspace,
             cx,
         );
+        let history_entries = HistoryEntries::new(vec![commit], &actions, &repository, cx);
         let graph = cx.entity();
         let graph_for_tasks = graph.clone();
         let focus_handle = self.focus_handle(cx);
@@ -747,6 +987,9 @@ impl GitGraph {
                         menu
                     }
                 })
+                .map(|menu| history_entries.add_undo(menu))
+                .separator()
+                .map(|menu| history_entries.add_edits(menu))
                 .entry(
                     "Push up to Here…",
                     Some(PushUpToHere.boxed_clone()),
@@ -795,6 +1038,7 @@ impl GitGraph {
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         let focus_handle = self.focus_handle(cx);
+        let history_entries = HistoryEntries::new(commits.clone(), &actions, &repository, cx);
         ContextMenu::build(window, cx, move |menu, _, _| {
             let hashes = commits
                 .iter()
@@ -845,6 +1089,8 @@ impl GitGraph {
                         },
                     ),
                 )
+                .separator()
+                .map(|menu| history_entries.add_edits(menu))
         })
     }
 
@@ -997,28 +1243,32 @@ impl GitGraph {
             ))
         });
         Self::prioritize_head_ref(&mut names, &head_branch);
+        self.feather.arrange_references(&mut names);
         let first = names.first()?.clone();
+        let has_named_reference = self.feather.most_named_references(&names) > 0;
         let accent_color = cx
             .theme()
             .accents()
             .color_for_index(commit.color_idx as u32);
         let background = cx.theme().colors().editor_background;
         let is_head = Self::is_head_ref(&first, &head_branch);
-        let others = names.split_off(1);
+        let others = names.split_off(usize::from(has_named_reference));
         Some(
             h_flex()
                 .flex_none()
                 .max_w(relative(0.5))
                 .gap_1()
                 .overflow_hidden()
-                .child(div().min_w_0().child(self.render_ref_chip(
-                    first,
-                    accent_color,
-                    is_head,
-                    row,
-                    background,
-                    cx,
-                )))
+                .when(has_named_reference, |this| {
+                    this.child(div().min_w_0().child(self.render_ref_chip(
+                        first,
+                        accent_color,
+                        is_head,
+                        row,
+                        background,
+                        cx,
+                    )))
+                })
                 .when(!others.is_empty(), |this| {
                     this.child(self.render_ref_count_chip(others, accent_color, row, cx))
                 })

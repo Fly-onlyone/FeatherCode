@@ -23,6 +23,9 @@ use ui::{
 };
 use util::ResultExt as _;
 
+// Feather: two tool windows on one side.
+mod feather_split;
+
 pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
 
 pub enum PanelEvent {
@@ -298,6 +301,8 @@ pub struct Dock {
     restoration: DockRestoreState,
     zoom_layer_open: bool,
     modal_layer: Entity<ModalLayer>,
+    // Feather: the tool window of the other half.
+    split: feather_split::Split,
     _subscriptions: [Subscription; 2],
 }
 
@@ -465,6 +470,7 @@ impl Dock {
                 restoration: DockRestoreState::Restoring { pending: None },
                 zoom_layer_open: false,
                 modal_layer,
+                split: Default::default(),
             }
         });
 
@@ -474,6 +480,8 @@ impl Dock {
                 let Some(dock) = dock.upgrade() else {
                     return;
                 };
+                // Feather: the focus can enter the lower half.
+                dock.update(cx, |dock, cx| dock.feather_follow_focus(window, cx));
                 let Some(panel) = dock.read(cx).active_panel() else {
                     return;
                 };
@@ -596,6 +604,8 @@ impl Dock {
             if let Some(active_panel) = self.active_panel_entry() {
                 active_panel.panel.set_active(open, window, cx);
             }
+            // Feather: and the tool window of the other half with it.
+            self.feather_set_beside_active(open, window, cx);
 
             cx.notify();
         }
@@ -677,10 +687,8 @@ impl Dock {
                     };
 
                     let panel_id = Entity::entity_id(&panel);
-                    let was_visible = this.is_open()
-                        && this
-                            .visible_panel()
-                            .is_some_and(|active_panel| active_panel.panel_id() == panel_id);
+                    // Feather: a tool window of the lower half is visible too.
+                    let was_visible = this.feather_is_shown(panel_id);
                     let size_state = this
                         .panel_entries
                         .iter()
@@ -748,6 +756,8 @@ impl Dock {
                 window,
                 move |this, panel, event, window, cx| match event {
                     PanelEvent::ZoomIn => {
+                        // Feather: the dock follows the zoom of its active panel.
+                        this.feather_make_active(panel.entity_id(), cx);
                         this.set_panel_zoomed(&panel.to_any(), true, window, cx);
                         if !PanelHandle::panel_focus_handle(panel, cx).contains_focused(window, cx)
                         {
@@ -793,11 +803,9 @@ impl Dock {
                         }
                     }
                     PanelEvent::Close => {
-                        if this
-                            .visible_panel()
-                            .is_some_and(|p| p.panel_id() == Entity::entity_id(panel))
-                        {
-                            this.set_open(false, window, cx);
+                        // Feather: the other tool window of a split side stays.
+                        if this.feather_is_shown(Entity::entity_id(panel)) {
+                            this.feather_hide(Entity::entity_id(panel), window, cx);
                         }
                     }
                 },
@@ -827,6 +835,9 @@ impl Dock {
             *active_index += 1;
         }
         let size_state = panel.read(cx).initial_size_state(window, cx);
+        // Feather: view mode "Dock Unpinned".
+        let focus_handle = panel.read(cx).focus_handle(cx);
+        self.feather_watch_focus(&focus_handle, Entity::entity_id(&panel), window, cx);
 
         self.panel_entries.insert(
             index,
@@ -842,6 +853,10 @@ impl Dock {
         if panel.read(cx).starts_open(window, cx) && !PanelHandle::shown_in_tabs(&panel, cx) {
             self.activate_panel_internal(index, window, cx);
             self.set_open_internal(true, window, cx);
+        }
+        // Feather: the window that shares the side may be this one.
+        if self.is_open {
+            self.feather_restore_beside(window, cx);
         }
 
         cx.notify();
@@ -919,6 +934,10 @@ impl Dock {
             panel.set_zoomed(true, window, cx)
         }
         self.set_open_internal(serialized.visible, window, cx);
+        // Feather: the other half.
+        if serialized.visible {
+            self.feather_restore_beside(window, cx);
+        }
     }
 
     pub(crate) fn finish_restoration(&mut self) {
@@ -931,6 +950,8 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Feather: the tool window of the other half takes over.
+        self.feather_before_remove(Entity::entity_id(panel), cx);
         if let Some(panel_ix) = self
             .panel_entries
             .iter()
@@ -984,7 +1005,10 @@ impl Dock {
             {
                 return;
             }
-            if let Some(active_panel) = self.active_panel_entry() {
+            // Feather: a tool window of the other half stays on the screen.
+            if !self.feather_keep_beside(panel_ix, window, cx)
+                && let Some(active_panel) = self.active_panel_entry()
+            {
                 active_panel.panel.set_active(false, window, cx);
             }
 
@@ -1178,6 +1202,8 @@ impl Dock {
         } else {
             self.resize_active_panel(size, flex, window, cx);
         }
+        // Feather: both halves of a split side have one size.
+        self.feather_sync_sizes(window, cx);
     }
 
     /// Resets the active panel and, when this dock is included in
@@ -1321,6 +1347,8 @@ impl Render for Dock {
         let dispatch_context = Self::dispatch_context(cx);
         if let Some(entry) = self.visible_entry() {
             let position = self.position;
+            // Feather: the panel, or two halves.
+            let content = self.feather_content(&entry.panel, cx);
             let create_resize_handle = || {
                 let handle = div()
                     .id("resize-handle")
@@ -1406,12 +1434,7 @@ impl Render for Dock {
                             Axis::Horizontal => this.w_full().h_full(),
                             Axis::Vertical => this.h_full().w_full(),
                         })
-                        .child(
-                            entry
-                                .panel
-                                .to_any()
-                                .cached(StyleRefinement::default().v_flex().size_full()),
-                        ),
+                        .child(content),
                 )
                 .when(self.resizable(cx), |this| {
                     this.child(create_resize_handle())

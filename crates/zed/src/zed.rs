@@ -639,6 +639,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         // Feather: the JetBrains layout, with a navigation bar on the left and an indent widget.
         let navigation_bar = cx.new(|cx| feather_shell::NavigationBar::new(workspace, cx));
         let indent_indicator = cx.new(feather_shell::IndentIndicator::new);
+        // Feather: the lock of a read-only file.
+        let read_only_indicator = cx.new(|_| feather_shell::ReadOnlyIndicator::default());
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(navigation_bar, window, cx);
             status_bar.add_left_item(search_button, window, cx);
@@ -649,6 +651,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_right_item(edit_prediction_ui, window, cx);
             status_bar.add_right_item(active_toolchain_language, window, cx);
             status_bar.add_right_item(active_buffer_language, window, cx);
+            status_bar.add_right_item(read_only_indicator, window, cx);
             status_bar.add_right_item(indent_indicator, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(line_ending_indicator, window, cx);
@@ -815,6 +818,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         // Feather: the list of agent sessions.
         let agent_sessions =
             feather_agent_sessions::add_panel(workspace_handle.clone(), cx.clone());
+        // Feather: the Notifications window.
+        let notifications_panel =
+            feather_notifications::NotificationsPanel::load(workspace_handle.clone(), cx.clone());
 
         async fn add_panel_when_ready(
             panel_task: impl Future<Output = anyhow::Result<Entity<impl workspace::Panel>>> + 'static,
@@ -853,6 +859,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
             agent_sessions.map(|result| result.log_err()),
+            add_panel_when_ready(notifications_panel, workspace_handle.clone(), cx.clone()),
         );
 
         workspace_handle.update(cx, |workspace, cx| {
@@ -2393,6 +2400,8 @@ fn show_markdown_app_notification<F>(
 ) where
     F: 'static + Send + Sync + Fn(&mut Window, &mut Context<MessageNotification>),
 {
+    // Feather: the Notifications window shows the message as text.
+    let text = SharedString::from(message.0.clone());
     let markdown = cx.new(|cx| Markdown::new(message.0.into(), None, None, cx));
     let primary_button_on_click = Arc::new(primary_button_on_click);
 
@@ -2400,6 +2409,7 @@ fn show_markdown_app_notification<F>(
         let markdown = markdown.clone();
         let primary_button_message = primary_button_message.clone();
         let primary_button_on_click = primary_button_on_click.clone();
+        let text = text.clone();
 
         cx.new(move |cx| {
             MessageNotification::new_from_builder(cx, move |window, cx| {
@@ -2413,6 +2423,7 @@ fn show_markdown_app_notification<F>(
             .primary_message(primary_button_message)
             .primary_icon(IconName::Settings)
             .primary_on_click_arc(primary_button_on_click)
+            .log_text(text)
         })
     })
 }
@@ -2468,6 +2479,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/database.json",
         "keymaps/feather/http_client.json",
         "keymaps/feather/editor.json",
+        "keymaps/feather/git_history.json",
         "keymaps/feather/merge.json",
     ] {
         if let Some(key_bindings) =
@@ -6553,7 +6565,9 @@ mod tests {
                 "feather_find",
                 "feather_http",
                 "feather_merge",
+                "feather_notifications",
                 "feather_problems",
+                "feather_project",
                 "feather_push",
                 "feather_run",
                 "feather_run_window",
@@ -6562,10 +6576,12 @@ mod tests {
                 // Feather: Quick Switch Scheme.
                 "feather_settings",
                 "feather_shell",
+                "feather_status_bar",
                 "feather_templates",
                 "feather_todo",
                 "feather_tool_window",
                 "feather_vcs",
+                "feather_welcome",
                 "feedback",
                 "file_finder",
                 "git",

@@ -145,4 +145,28 @@
       "f4": "menu::Confirm",
     },
   },
+  // The search of the Project window, the one that typing in the tree starts, and its dialogs.
+  {
+    "context": "ProjectPanel && speed_search",
+    "use_key_equivalents": true,
+    "bindings": {
+      "escape": "menu::Cancel",
+      "enter": "project_panel::Open",
+      "space": "project_panel::SpeedSearchSpace",
+      "backspace": "project_panel::SpeedSearchBackspace",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+    },
+  },
+  {
+    // Tab goes through the fields, the boxes and the buttons.
+    "context": "FeatherProjectDialog || FeatherOpenProjectDialog",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+    },
+  },
 ]

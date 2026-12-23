@@ -359,6 +359,21 @@ fn general_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            // Feather: the question of a JetBrains IDE.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Project In",
+                description: "Where a project goes that is opened from a window that has a project.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("open_project_in"),
+                    pick: |settings_content| settings_content.workspace.open_project_in.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.open_project_in = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Default Open Behavior",
                 description: "How projects open from the UI by default.",
@@ -7982,10 +7997,108 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    // Feather: more options of the Project tool window.
+    fn feather_project_panel_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Confirm Drag and Drop",
+                description: "Ask before a drag and drop moves or copies files.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("project_panel.confirm_move"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .confirm_move
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .confirm_move = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Sort by Modification Time",
+                description: "Sort files by the time they were changed instead of by their name.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("project_panel.sort_by_time"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .sort_by_time
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .sort_by_time = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "External Libraries",
+                description: "Show the external libraries at the end of the Project view.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("project_panel.external_libraries"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .external_libraries
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .external_libraries = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Scratches and Consoles",
+                description: "Show the scratch files at the end of the Project view.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("project_panel.scratches_and_consoles"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .scratches_and_consoles
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .scratches_and_consoles = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
     SettingsPage {
         title: "Panels",
         items: concat_sections![
             project_panel_section(),
+            feather_project_panel_section(),
             terminal_panel_section(),
             run_window_section(),
             outline_panel_section(),

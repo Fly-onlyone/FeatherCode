@@ -1,5 +1,6 @@
 //! The parts Feather adds to the window around the workspace's panes and docks.
 
+mod feather_read_only_indicator;
 mod indent_indicator;
 mod main_toolbar;
 mod navigation_bar;
@@ -8,10 +9,11 @@ mod tool_window_stripe;
 mod tool_window_tree;
 mod zed_import;
 
-use gpui::{App, AppContext as _};
+use gpui::{App, AppContext as _, actions};
 use title_bar::TitleBar;
 use workspace::Workspace;
 
+pub use feather_read_only_indicator::ReadOnlyIndicator;
 pub use indent_indicator::IndentIndicator;
 pub use main_toolbar::{MainToolbar, NewSessionSlot};
 pub use navigation_bar::NavigationBar;
@@ -22,8 +24,27 @@ pub use tool_window_tree::{
     tree_row, tree_side_padding,
 };
 
+actions!(
+    feather_shell,
+    [
+        /// Open the popup of the navigation bar for the folder of the current file.
+        FocusNavigationBar
+    ]
+);
+
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+        workspace.register_action(|workspace, _: &FocusNavigationBar, window, cx| {
+            if let Some(navigation_bar) = workspace
+                .status_bar()
+                .read(cx)
+                .item_of_type::<NavigationBar>()
+            {
+                navigation_bar.update(cx, |navigation_bar, cx| {
+                    navigation_bar.open_folder_popup(window, cx)
+                });
+            }
+        });
         let left_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Left, workspace, cx));
         let right_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Right, workspace, cx));
         workspace.set_left_stripe(left_stripe.into(), cx);

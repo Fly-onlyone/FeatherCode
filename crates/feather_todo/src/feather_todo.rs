@@ -963,6 +963,8 @@ impl TodoPanel {
             .tab(project_tab)
             .tab(current_file_tab)
             .child(filter_field(&self.filter_editor, filter_is_focused, cx))
+            // Feather: Options and Hide, as every tool window has them.
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn notices(&self) -> Vec<SharedString> {

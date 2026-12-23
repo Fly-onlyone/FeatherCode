@@ -6929,6 +6929,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_notifications"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "db",
+ "fs",
+ "gpui",
+ "menu",
+ "notifications",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "feather_problems"
 version = "0.1.0"
 dependencies = [
@@ -7284,6 +7303,33 @@ dependencies = [
  "ui",
  "util",
  "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "feather_welcome"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "client",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "git",
+ "gpui",
+ "menu",
+ "onboarding",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "ui_input",
+ "util",
+ "which",
  "workspace",
  "zed_actions",
 ]
@@ -15950,10 +15996,12 @@ dependencies = [
  "itertools 0.14.0",
  "language",
  "log",
+ "lsp",
  "markdown",
  "markdown_preview",
  "menu",
  "notifications",
+ "paths",
  "pretty_assertions",
  "project",
  "rayon",
@@ -15968,6 +16016,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "util",
  "workspace",
  "worktree",
@@ -16758,6 +16807,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "fuzzy_nucleo",
+ "git",
  "gpui",
  "gpui_http_client",
  "indoc",
@@ -24745,6 +24795,7 @@ dependencies = [
  "feather_local_history",
  "feather_material",
  "feather_merge",
+ "feather_notifications",
  "feather_problems",
  "feather_run",
  "feather_run_window",
@@ -24756,6 +24807,7 @@ dependencies = [
  "feather_terminal_agents",
  "feather_todo",
  "feather_vcs",
+ "feather_welcome",
  "feature_flags",
  "feedback",
  "file_finder",

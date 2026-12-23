@@ -1356,6 +1356,7 @@ impl FindPanel {
         ToolWindowHeader::new("find-header")
             .title("Find")
             .tabs(tabs)
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn button(

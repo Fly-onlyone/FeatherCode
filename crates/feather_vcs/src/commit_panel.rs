@@ -19,7 +19,8 @@ use crate::{
     FocusChanges, ImportPatches, MoveToChangelist, NewChangelist, OpenContextMenu,
     OpenSelectedFile, RefreshChanges, RenameSelected, Rollback, SetActiveChangelist, SetAuthor,
     Shelve, ShelveSilently, ShowCommitOptions, ShowCommitOutput, ShowCommitTab, ShowHistory,
-    ShowMessageHistory, ShowShelfTab, ToggleAmend, ToggleTicked, Unshelve, UnshelveSilently,
+    ShowMessageHistory, ShowShelfTab, ShowStashTab, ToggleAmend, ToggleTicked, Unshelve,
+    UnshelveSilently,
     changelists::ChangeKind,
     changes::{
         ChangedFile, Changes, ChangesEvent, ChosenChanges, CommitReport, CommitRequest,
@@ -39,6 +40,7 @@ use git::{
     repository::{AskPassDelegate, CommitOptions, REMOTE_CANCELLED_BY_USER, RepoPath},
     status::{FileStatus, StatusCode},
 };
+use git_ui::feather_stash::StashTab;
 use git_ui::git_panel::feather_commit_window::{
     CommitWindowSettings, push_in_turn, uses_commit_window,
 };
@@ -69,6 +71,8 @@ use workspace::{
 };
 use zed_actions::{feather_merge::ShowConflicts, git_panel::ToggleFocus};
 
+mod history;
+
 const CONFLICTS: &str = "conflicts";
 const UNVERSIONED: &str = "unversioned";
 const LAST_COMMIT: &str = "last commit";
@@ -82,6 +86,7 @@ const MAXIMUM_NAMES: usize = 10;
 pub enum PanelTab {
     Commit,
     Shelf,
+    Stash,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,11 +168,13 @@ pub struct CommitPanel {
     pub(crate) notice: Option<Notice>,
     scroll_handle: UniformListScrollHandle,
     menu: Option<OpenMenu>,
+    pub(crate) stash: Entity<StashTab>,
     save_messages: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 pub fn register(workspace: &mut Workspace) {
+    history::register(workspace);
     // These are registered before the Git panel's own, and let them pass when that panel is used.
     workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
         if uses_commit_window(workspace.project().read(cx), cx) {
@@ -265,7 +272,10 @@ impl CommitPanel {
                 editor
             });
             let focus_handle = cx.focus_handle();
+            let stash = cx.new(|cx| StashTab::new(project.clone(), workspace.clone(), cx));
             let subscriptions = vec![
+                // The tab counts them.
+                cx.observe(&stash, |_, _, cx| cx.notify()),
                 // What the window lists is what is on disk, so what is saved by itself is saved
                 // when the user turns to it, as JetBrains IDEs do.
                 cx.on_focus_in(&focus_handle, window, |this: &mut Self, window, cx| {
@@ -330,6 +340,7 @@ impl CommitPanel {
                 notice: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 menu: None,
+                stash,
                 save_messages: None,
                 _subscriptions: subscriptions,
             };
@@ -464,6 +475,12 @@ impl CommitPanel {
                         _ => 0,
                     })
                     .collect();
+                self.files_of_groups.clear();
+            }
+            // The list of the stash draws its own rows.
+            PanelTab::Stash => {
+                self.rows.clear();
+                self.levels.clear();
                 self.files_of_groups.clear();
             }
         }
@@ -1937,8 +1954,7 @@ impl CommitPanel {
                     )
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_tab(tab, cx);
-                    this.list_focus_handle.focus(window, cx);
+                    this.show_tab(tab, window, cx);
                 }))
         };
         ToolWindowHeader::new("commit-tabs")
@@ -1949,6 +1965,14 @@ impl CommitPanel {
                 PanelTab::Commit,
             ))
             .tab(tab("shelf-tab", "Shelf", shelved, PanelTab::Shelf))
+            .tab(tab(
+                "stash-tab",
+                "Stash",
+                self.stash.read(cx).count(),
+                PanelTab::Stash,
+            ))
+            // Options and Hide, as every tool window has them.
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn render_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1991,6 +2015,7 @@ impl CommitPanel {
                             PanelTab::Shelf => {
                                 "The shelf is empty. Tick changes in the Commit tab and shelve them."
                             }
+                            PanelTab::Stash => "",
                         })
                         .color(Color::Muted),
                     ),
@@ -2872,8 +2897,8 @@ impl Panel for CommitPanel {
         "CommitPanel"
     }
 
-    fn activation_focus_handle(&self, _: &App) -> FocusHandle {
-        self.list_focus_handle.clone()
+    fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.focus_handle_of_tab(cx)
     }
 
     fn position(&self, _: &Window, cx: &App) -> DockPosition {
@@ -2962,6 +2987,10 @@ impl Render for CommitPanel {
             );
         }
 
+        if self.tab == PanelTab::Stash {
+            return self.render_stash_tab(base, cx);
+        }
+
         base.on_action(cx.listener(Self::commit))
             .on_action(cx.listener(Self::commit_and_push))
             .on_action(cx.listener(Self::toggle_amend))
@@ -2987,6 +3016,9 @@ impl Render for CommitPanel {
                 this.set_tab(PanelTab::Shelf, cx);
                 this.list_focus_handle.focus(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ShowStashTab, window, cx| {
+                this.show_tab(PanelTab::Stash, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusChanges, window, cx| {
                 this.list_focus_handle.focus(window, cx);
             }))
@@ -3002,6 +3034,7 @@ impl Render for CommitPanel {
             .map(|this| match self.tab {
                 PanelTab::Commit => this.child(self.render_message(window, cx)),
                 PanelTab::Shelf => this.child(self.render_shelf_buttons(cx)),
+                PanelTab::Stash => this,
             })
             .children(self.menu.as_ref().map(|menu| {
                 deferred(

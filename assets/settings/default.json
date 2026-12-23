@@ -203,6 +203,13 @@
   //  2. Open projects in a new window
   //         "default_open_behavior": "new_window"
   "default_open_behavior": "existing_window",
+  // Where a project goes that is opened from a window that has a project already.
+  //
+  //  "ask": ask each time
+  //  "this_window": replace the project of the window
+  //  "new_window": open a new window
+  //  "attach": keep the project and add the other one to the same window
+  "open_project_in": "ask",
   // Whether to attempt to restore previous file's state when opening it again.
   // The state is stored per pane.
   // When disabled, defaults are applied instead of the state restoration.
@@ -970,6 +977,14 @@
     // Whether to fold directories automatically and show compact folders
     // (e.g. "a/b/c" ) when a directory has only one subdirectory inside.
     "auto_fold_dirs": true,
+    // Whether to ask before a drag and drop moves or copies files.
+    "confirm_move": true,
+    // Sort files by the time they were changed: "off", "newest_first" or "oldest_first".
+    "sort_by_time": "off",
+    // Whether the Project view ends with the external libraries (Cargo, node_modules, Python).
+    "external_libraries": true,
+    // Whether the Project view ends with the scratch files.
+    "scratches_and_consoles": true,
     // Whether to show folder names with bold text in the project panel.
     "bold_folder_labels": false,
     // Scrollbar-related settings

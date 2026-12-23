@@ -221,6 +221,21 @@ impl ToastView for WorktreeFetchFailedToast {
         None
     }
 
+    // Feather: the Notifications window keeps every toast.
+    fn log_record(&self, _: &gpui::App) -> Option<workspace::NotificationRecord> {
+        Some(workspace::NotificationRecord {
+            text: format!(
+                "{} failed for {}: {}",
+                self.operation,
+                self.worktree_name.as_deref().unwrap_or("the new worktree"),
+                self.output
+            )
+            .into(),
+            severity: workspace::NotificationSeverity::Error,
+            ..Default::default()
+        })
+    }
+
     fn auto_dismiss(&self) -> bool {
         false
     }

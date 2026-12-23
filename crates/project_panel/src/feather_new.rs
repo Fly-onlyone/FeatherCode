@@ -1,4 +1,4 @@
-//! "New" in the project panel: a file, a folder, or a file from a template.
+//! "New" in the project panel: a file, a scratch file, a directory, or a file from a template.
 
 use std::sync::Arc;
 
@@ -80,8 +80,16 @@ impl NewSubmenu {
                         panel.new_file(&NewFile, window, cx);
                     });
                 })
+                // It belongs to no folder of the project.
                 .entry(
-                    "Folder",
+                    "Scratch File",
+                    Some(feather_templates::NewScratchFile.boxed_clone()),
+                    |window, cx| {
+                        window.dispatch_action(feather_templates::NewScratchFile.boxed_clone(), cx);
+                    },
+                )
+                .entry(
+                    "Directory",
                     Some(NewDirectory.boxed_clone()),
                     move |window, cx| {
                         Self::run(&folder_panel, window, cx, |panel, window, cx| {

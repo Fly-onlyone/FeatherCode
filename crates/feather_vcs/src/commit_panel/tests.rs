@@ -7,6 +7,8 @@ use settings::{KeybindSource, KeymapFile, SettingsStore};
 use std::fs as std_fs;
 use workspace::{AppState, MultiWorkspace};
 
+mod history;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_COUNT: usize = 1500;
 

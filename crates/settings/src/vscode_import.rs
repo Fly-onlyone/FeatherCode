@@ -907,6 +907,10 @@ impl VsCodeSettings {
             auto_open: None,
             diagnostic_badges: None,
             git_status_indicator: None,
+            confirm_move: None,
+            sort_by_time: None,
+            external_libraries: None,
+            scratches_and_consoles: None,
         };
 
         if let (Some(false), Some(false)) = (
@@ -1087,6 +1091,7 @@ impl VsCodeSettings {
             centered_layout: None,
             cli_default_open_behavior: None,
             default_open_behavior: None,
+            open_project_in: None,
             close_on_file_delete: None,
             close_panel_on_toggle: None,
             command_aliases: Default::default(),

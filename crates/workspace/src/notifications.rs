@@ -1,6 +1,10 @@
 use crate::{
     MultiWorkspace, SuppressNotification, Toast, Workspace, workspace_error::WorkspaceError,
 };
+// Feather: the list behind the Notifications window.
+use crate::feather_notification_log::{
+    NotificationAction, NotificationLog, NotificationRecord, NotificationSeverity,
+};
 use anyhow::Context as _;
 use gpui::{
     AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context, DismissEvent,
@@ -66,6 +70,10 @@ impl NotificationId {
 pub trait Notification:
     EventEmitter<DismissEvent> + EventEmitter<SuppressEvent> + Focusable + Render
 {
+    // Feather: what the Notifications window keeps of this notification.
+    fn log_record(&self, _: &mut Context<Self>) -> Option<NotificationRecord> {
+        None
+    }
 }
 
 pub struct SuppressEvent;
@@ -596,6 +604,10 @@ impl Workspace {
     ) {
         self.show_notification_without_handling_dismiss_events(&id, cx, |cx| {
             let notification = build_notification(cx);
+            // Feather: the Notifications window keeps every balloon.
+            if let Some(record) = notification.update(cx, |this, cx| this.log_record(cx)) {
+                NotificationLog::record(Some(cx.entity_id()), record, cx);
+            }
             cx.subscribe(&notification, {
                 let id = id.clone();
                 move |this, _, _: &DismissEvent, cx| {
@@ -776,7 +788,21 @@ impl Focusable for LanguageServerPrompt {
     }
 }
 
-impl Notification for LanguageServerPrompt {}
+impl Notification for LanguageServerPrompt {
+    fn log_record(&self, _: &mut Context<Self>) -> Option<NotificationRecord> {
+        let request = self.request.as_ref()?;
+        Some(NotificationRecord {
+            title: Some(request.lsp_name.clone().into()),
+            text: request.message.clone().into(),
+            severity: match request.level {
+                PromptLevel::Info => NotificationSeverity::Information,
+                PromptLevel::Warning => NotificationSeverity::Warning,
+                PromptLevel::Critical => NotificationSeverity::Error,
+            },
+            ..Default::default()
+        })
+    }
+}
 
 impl LanguageServerPrompt {
     pub fn new(request: project::LanguageServerPromptRequest, cx: &mut Context<Self>) -> Self {
@@ -1020,7 +1046,9 @@ pub mod simple_message_notification {
         ActionIcon, ErrorAction, ErrorActionHandler, ErrorSeverity, WorkspaceError,
     };
 
-    use super::{Notification, SuppressEvent};
+    use super::{
+        Notification, NotificationAction, NotificationRecord, NotificationSeverity, SuppressEvent,
+    };
 
     const FADE_OUT_DURATION: Duration = Duration::from_secs(2);
     const FADE_TO_FULL_OPACITY_DURATION: Duration = Duration::from_millis(200);
@@ -1202,6 +1230,8 @@ pub mod simple_message_notification {
         title: Option<SharedString>,
         scroll_handle: ScrollHandle,
         auto_hide: Option<AutoHideState>,
+        // Feather: the message as text, for the Notifications window.
+        log_text: Option<SharedString>,
     }
 
     impl Focusable for MessageNotification {
@@ -1213,7 +1243,50 @@ pub mod simple_message_notification {
     impl EventEmitter<DismissEvent> for MessageNotification {}
     impl EventEmitter<SuppressEvent> for MessageNotification {}
 
-    impl Notification for MessageNotification {}
+    impl Notification for MessageNotification {
+        fn log_record(&self, cx: &mut Context<Self>) -> Option<NotificationRecord> {
+            let text = self.log_text.clone().or_else(|| self.title.clone())?;
+            let title = self.log_text.as_ref().and_then(|_| self.title.clone());
+            let notification = cx.entity();
+            let mut actions = Vec::new();
+            for (label, on_click) in [
+                (&self.primary_message, &self.primary_on_click),
+                (&self.secondary_message, &self.secondary_on_click),
+            ] {
+                if let (Some(label), Some(on_click)) = (label, on_click) {
+                    let notification = notification.clone();
+                    let on_click = on_click.clone();
+                    actions.push(NotificationAction {
+                        label: label.clone(),
+                        run: std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                            notification.update(cx, |_, cx| on_click(window, cx))
+                        }),
+                    });
+                }
+            }
+            if let (Some(label), Some(url)) = (&self.more_info_message, &self.more_info_url) {
+                let url = url.clone();
+                actions.push(NotificationAction {
+                    label: label.clone(),
+                    run: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| cx.open_url(&url)),
+                });
+            }
+            let severity = match self.content_icon_color {
+                Some(Color::Error) => NotificationSeverity::Error,
+                Some(Color::Warning) => NotificationSeverity::Warning,
+                _ => NotificationSeverity::Information,
+            };
+            Some(NotificationRecord {
+                title,
+                text,
+                severity,
+                is_suggestion: !actions.is_empty()
+                    && self.auto_hide.is_none()
+                    && severity == NotificationSeverity::Information,
+                actions,
+            })
+        }
+    }
 
     impl FluentBuilder for MessageNotification {}
 
@@ -1223,9 +1296,17 @@ pub mod simple_message_notification {
             S: Into<SharedString>,
         {
             let message = message.into();
+            let log_text = message.clone();
             Self::new_from_builder(cx, move |_, _| {
                 Label::new(message.clone()).into_any_element()
             })
+            .log_text(log_text)
+        }
+
+        /// Feather: what the Notifications window shows for content that is built, not written.
+        pub fn log_text(mut self, text: impl Into<SharedString>) -> Self {
+            self.log_text = Some(text.into());
+            self
         }
 
         pub fn new_from_builder<F>(cx: &mut App, content: F) -> MessageNotification
@@ -1256,6 +1337,7 @@ pub mod simple_message_notification {
                 focus_handle: cx.focus_handle(),
                 scroll_handle: ScrollHandle::new(),
                 auto_hide: None,
+                log_text: None,
             }
         }
 
@@ -2061,6 +2143,10 @@ pub fn show_app_notification<V: Notification + 'static>(
                 let id = id.clone();
                 move |cx| {
                     let notification = build_notification(cx);
+                    // Feather: kept once for every window, which all show it.
+                    if let Some(record) = notification.update(cx, |this, cx| this.log_record(cx)) {
+                        NotificationLog::record(None, record, cx);
+                    }
                     cx.subscribe(&notification, {
                         let id = id.clone();
                         move |_, _, _: &DismissEvent, cx| {
