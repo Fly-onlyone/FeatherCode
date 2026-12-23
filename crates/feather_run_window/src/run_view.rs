@@ -2,12 +2,14 @@
 //! tests when it runs tests.
 
 use crate::{
-    ClearOutput, CloseRun, NextFailedTest, PreviousFailedTest, Rerun, RerunFailedTests,
-    ScrollToEnd, StopRun, ToggleIgnoredTests, TogglePassedTests, ToggleSoftWrap,
-    find_test::open_test,
+    ClearOutput, CloseRun, DownStackTrace, NextFailedTest, PauseOutput, PreviousFailedTest, Rerun,
+    RerunFailedTests, ScrollToEnd, StopRun, ToggleIgnoredTests, TogglePassedTests, ToggleSoftWrap,
+    Unsplit, UpStackTrace,
+    find_test::{OutputPlace, open_output_place, open_test, places_in_line},
     test_command::TestCommand,
-    test_results::{TestResults, TestResultsEvent, state_icon},
-    test_tree::{TestEvent, TestState},
+    test_report::{HistoryEntry, TestReport, read_report, to_html, to_junit_xml, to_text},
+    test_results::{ExportFormat, TestResults, TestResultsEvent, state_icon},
+    test_tree::{ReportNode, SortOrder, TestEvent, TestState},
 };
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc::UnboundedReceiver, future::Shared};
 use gpui::{
@@ -17,6 +19,7 @@ use gpui::{
 use project::Project;
 use settings::Settings as _;
 use std::{
+    path::PathBuf,
     process::ExitStatus,
     time::{Duration, Instant},
 };
@@ -26,7 +29,7 @@ use terminal_view::TerminalView;
 use ui::{Divider, Metrics, ProgressBar, ToolWindowHeader, Tooltip, prelude::*};
 use util::{ResultExt as _, paths::PathStyle, truncate_and_trailoff};
 use workspace::{
-    Toast, Workspace,
+    Toast, Workspace, WorkspaceId,
     item::{Item, ItemEvent, TabContentParams, TabTooltipContent},
     notifications::NotificationId,
     searchable::SearchableItemHandle,
@@ -69,6 +72,21 @@ pub enum RunViewEvent {
     RerunRequested,
     RerunFailedRequested,
     CloseRequested,
+    /// A run of tests has ended, for the history.
+    TestsFinished,
+    ImportRequested,
+    OpenFromHistoryRequested(PathBuf),
+    SortChanged(SortOrder),
+    UnsplitRequested,
+}
+
+/// Test results that were read from a file, without a program behind them.
+pub(crate) struct Recorded {
+    pub report: TestReport,
+    /// Where they come from, as a sentence.
+    pub origin: String,
+    /// The file is from somebody else, so nothing that it names outside of the project is opened.
+    pub is_from_elsewhere: bool,
 }
 
 pub struct RunView {
@@ -84,7 +102,20 @@ pub struct RunView {
     state: RunState,
     was_stopped: bool,
     started_at: Instant,
+    /// The local time of the start, as the files of the results have it.
+    started_at_text: String,
     exit: Shared<Task<Option<ExitStatus>>>,
+    /// Set for results that were read from a file.
+    origin: Option<String>,
+    is_from_elsewhere: bool,
+    can_rerun_failed: bool,
+    /// The output as it was when the user paused it.
+    paused: Option<Entity<TerminalView>>,
+    /// The row and the character of the place in the output that was opened last.
+    stack_position: Option<(usize, usize)>,
+    /// Whether the tab can move into a group of its own, and whether there are groups.
+    can_split: bool,
+    is_split: bool,
     wraps_lines: bool,
     console_scroll_handle: ScrollHandle,
     _progress: Task<()>,
@@ -113,7 +144,7 @@ impl Focusable for RunView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.results {
             Some(results) => results.focus_handle(cx),
-            None => self.console.focus_handle(cx),
+            None => self.shown_console().focus_handle(cx),
         }
     }
 }
@@ -135,6 +166,14 @@ impl RunView {
         let project = workspace.project().downgrade();
         let workspace_handle = workspace.weak_handle();
         let is_test_run = tests.is_some();
+        let report_file = tests
+            .as_ref()
+            .and_then(|tests| tests.command.report_file())
+            .map(|file| file.to_path_buf());
+        let can_rerun_failed = tests
+            .as_ref()
+            .is_some_and(|tests| tests.command.can_select_tests());
+        let fs = workspace.project().read(cx).fs().clone();
         // There is only one answer to wait for, so everybody shares it.
         let exit = terminal
             .update(cx, |terminal, cx| terminal.wait_for_completed_task(cx))
@@ -162,7 +201,8 @@ impl RunView {
         })];
         let (results, events) = match tests {
             Some(tests) => {
-                let results = cx.new(|cx| TestResults::new(tests.command.framework, cx));
+                let framework = tests.command.framework;
+                let results = cx.new(|cx| TestResults::new(framework, cx));
                 subscriptions.push(cx.subscribe_in(&results, window, Self::on_results_event));
                 (Some(results), Some(tests.events))
             }
@@ -182,6 +222,29 @@ impl RunView {
                     }
                 }
                 let status = exit.await;
+                if let Some(file) = report_file {
+                    let report = cx
+                        .background_spawn({
+                            let fs = fs.clone();
+                            async move {
+                                let report = read_report(fs.as_ref(), &file, false).await;
+                                let options = fs::RemoveOptions {
+                                    recursive: false,
+                                    ignore_if_not_exists: true,
+                                };
+                                fs.remove_file(&file, options).await.log_err();
+                                report
+                            }
+                        })
+                        .await;
+                    // Without one the run failed before its tests, and the console says why.
+                    if let Some(report) = report.log_err() {
+                        let events = ReportNode::events(&report.tests);
+                        if this.update(cx, |this, cx| this.apply(events, cx)).is_err() {
+                            return;
+                        }
+                    }
+                }
                 this.update(cx, |this, cx| this.finish(status, cx)).ok();
             }
         });
@@ -190,6 +253,7 @@ impl RunView {
         views.0.retain(|view| view.upgrade().is_some());
         let this = cx.weak_entity();
         cx.default_global::<RunViews>().0.push(this);
+        let started_at_text = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
 
         Self {
             task,
@@ -202,12 +266,117 @@ impl RunView {
             state: RunState::Running,
             was_stopped: false,
             started_at: Instant::now(),
+            started_at_text,
             exit,
+            origin: None,
+            is_from_elsewhere: false,
+            can_rerun_failed,
+            paused: None,
+            stack_position: None,
+            can_split: false,
+            is_split: false,
             wraps_lines,
             console_scroll_handle: ScrollHandle::new(),
             _progress: progress,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// A tab for test results from a file.
+    pub(crate) fn recorded(
+        recorded: Recorded,
+        workspace: &Workspace,
+        wraps_lines: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Recorded {
+            report,
+            origin,
+            is_from_elsewhere,
+        } = recorded;
+        let project = workspace.project().downgrade();
+        let workspace_handle = workspace.weak_handle();
+        let console = display_console(
+            workspace_handle.clone(),
+            project.clone(),
+            !is_from_elsewhere,
+            window,
+            cx,
+        );
+        show_text(&console, &to_text(&report), None, cx);
+        let results = cx.new(|cx| {
+            let mut results = TestResults::new(report.framework, cx);
+            results.apply(ReportNode::events(&report.tests), cx);
+            results.end(false, report.duration, cx);
+            results
+        });
+        let subscriptions = vec![cx.subscribe_in(&results, window, Self::on_results_event)];
+        let name = if report.name.is_empty() {
+            "Test Results".to_string()
+        } else {
+            report.name
+        };
+        Self {
+            task: SpawnInTerminal {
+                full_label: name.clone(),
+                label: name,
+                ..SpawnInTerminal::default()
+            },
+            icon: IconName::Check,
+            workspace: workspace_handle,
+            project,
+            console,
+            results: Some(results),
+            test_console: None,
+            state: RunState::Finished { code: None },
+            was_stopped: false,
+            started_at: Instant::now(),
+            started_at_text: report.started_at,
+            exit: Task::ready(None).shared(),
+            origin: Some(origin),
+            is_from_elsewhere,
+            can_rerun_failed: false,
+            paused: None,
+            stack_position: None,
+            can_split: false,
+            is_split: false,
+            wraps_lines,
+            console_scroll_handle: ScrollHandle::new(),
+            _progress: Task::ready(()),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Whether the tab holds results from a file and ran nothing.
+    pub(crate) fn is_recorded(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    pub(crate) fn set_split(&mut self, can_split: bool, is_split: bool, cx: &mut Context<Self>) {
+        if (self.can_split, self.is_split) != (can_split, is_split) {
+            self.can_split = can_split;
+            self.is_split = is_split;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_history(&mut self, history: Vec<HistoryEntry>, cx: &mut Context<Self>) {
+        if let Some(results) = &self.results {
+            results.update(cx, |results, cx| results.set_history(history, cx));
+        }
+    }
+
+    /// The tests of the tab as they are now, for a file. `None` without any.
+    pub(crate) fn test_report(&self, cx: &App) -> Option<TestReport> {
+        let results = self.results.as_ref()?.read(cx);
+        (!results.is_empty()).then(|| TestReport {
+            name: self.task.full_label.clone(),
+            framework: results.framework(),
+            started_at: self.started_at_text.clone(),
+            duration: results.elapsed(),
+            tests: results.report(),
+        })
     }
 
     pub fn task(&self) -> &SpawnInTerminal {
@@ -265,8 +434,27 @@ impl RunView {
             let elapsed = self.started_at.elapsed();
             results.update(cx, |results, cx| results.end(self.was_stopped, elapsed, cx));
         }
+        self.write_closing_line(status.and_then(|status| status.code()), cx);
         cx.emit(RunViewEvent::StateChanged);
+        if self.results.is_some() {
+            cx.emit(RunViewEvent::TestsFinished);
+        }
         cx.notify();
+    }
+
+    /// The last line of the output, as in the Run window of JetBrains IDEs.
+    fn write_closing_line(&self, code: Option<i32>, cx: &mut Context<Self>) {
+        let (line, is_failure) = match code {
+            Some(code) => (format!("Process finished with exit code {code}"), code != 0),
+            None if self.was_stopped => ("Process was stopped".to_string(), false),
+            None => ("Process finished without an exit code".to_string(), false),
+        };
+        self.console.update(cx, |console, cx| {
+            console.terminal().clone().update(cx, |terminal, cx| {
+                terminal.write_closing_line(&line, is_failure, cx);
+            });
+            cx.notify();
+        });
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
@@ -291,6 +479,12 @@ impl RunView {
                 let output = results.read(cx).selected_output();
                 self.show_output(output, window, cx);
             }
+            TestResultsEvent::SortChanged(sort) => cx.emit(RunViewEvent::SortChanged(*sort)),
+            TestResultsEvent::Import => cx.emit(RunViewEvent::ImportRequested),
+            TestResultsEvent::OpenFromHistory(path) => {
+                cx.emit(RunViewEvent::OpenFromHistoryRequested(path.clone()))
+            }
+            TestResultsEvent::Export(format) => self.export(*format, window, cx),
             TestResultsEvent::Open(target) => {
                 let workspace = self.workspace.clone();
                 let target = target.clone();
@@ -322,15 +516,15 @@ impl RunView {
                 };
                 let console = match &self.test_console {
                     Some(console) => console.clone(),
-                    None => self.new_test_console(window, cx),
+                    None => display_console(
+                        self.workspace.clone(),
+                        self.project.clone(),
+                        !self.is_from_elsewhere,
+                        window,
+                        cx,
+                    ),
                 };
-                let directory = self.task.cwd.clone();
-                let terminal = console.read(cx).terminal().clone();
-                terminal.update(cx, |terminal, cx| {
-                    terminal
-                        .show_output(output.as_bytes(), directory, cx)
-                        .log_err();
-                });
+                show_text(&console, &output, self.task.cwd.clone(), cx);
                 self.test_console = Some(console);
             }
         }
@@ -340,38 +534,140 @@ impl RunView {
         cx.notify();
     }
 
-    fn new_test_console(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<TerminalView> {
-        let settings = TerminalSettings::get_global(cx).clone();
-        let builder = TerminalBuilder::new_display_only(
-            settings.cursor_shape,
-            settings.alternate_scroll,
-            settings.max_scroll_history_lines,
-            window.window_handle().window_id().as_u64(),
-            cx.background_executor(),
-            PathStyle::local(),
-        )
-        .with_path_links(
-            settings.path_hyperlink_regexes.clone(),
-            Duration::from_millis(settings.path_hyperlink_timeout_ms),
+    fn export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(report) = self.test_report(cx) else {
+            return;
+        };
+        let Some(project) = self.project.upgrade() else {
+            return;
+        };
+        let project = project.read(cx);
+        let fs = project.fs().clone();
+        let directory = project.visible_worktrees(cx).next().map_or_else(
+            || util::paths::home_dir().clone(),
+            |worktree| worktree.read(cx).abs_path().to_path_buf(),
         );
-        let terminal = cx.new(|cx| builder.subscribe(cx));
+        // A name of a configuration can hold what a file name cannot.
+        let name = report
+            .name
+            .replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_");
+        let name = format!("Test Results - {name}.{}", format.extension());
+        let chosen = cx.prompt_for_new_path(&directory, Some(&name));
         let workspace = self.workspace.clone();
-        let project = self.project.clone();
-        let console = cx.new(|cx| {
-            TerminalView::new(terminal, workspace, None, project, window, cx).with_read_only(true)
-        });
-        console.update(cx, |console, cx| {
-            console.set_show_workspace_actions(false, cx)
-        });
-        console
+        cx.spawn_in(window, async move |_, cx| {
+            let result = match chosen.await {
+                Ok(Ok(Some(path))) => {
+                    let text = match format {
+                        ExportFormat::Html => to_html(&report),
+                        ExportFormat::Xml => to_junit_xml(&report),
+                        ExportFormat::Text => to_text(&report),
+                    };
+                    fs.atomic_write(path.clone(), text)
+                        .await
+                        .map(|()| format!("The test results are in {}.", path.display()))
+                }
+                Ok(Err(error)) => Err(error),
+                Ok(Ok(None)) | Err(_) => return,
+            };
+            let message = result
+                .unwrap_or_else(|error| format!("The test results were not written: {error:#}"));
+            workspace
+                .update(cx, |workspace, cx| show_notice(workspace, message, cx))
+                .log_err();
+        })
+        .detach();
+    }
+
+    /// Holds the output as it is while the program goes on, or shows all that has come since.
+    fn toggle_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paused.take().is_none() {
+            if !self.is_running() {
+                return;
+            }
+            let paused = display_console(
+                self.workspace.clone(),
+                self.project.clone(),
+                true,
+                window,
+                cx,
+            );
+            let screen = self.console.read(cx).terminal().read(cx).screen();
+            let directory = self.task.cwd.clone();
+            let terminal = paused.read(cx).terminal().clone();
+            terminal.update(cx, |terminal, cx| {
+                terminal.show_screen(&screen, directory, cx)
+            });
+            self.paused = Some(paused);
+        }
+        cx.emit(RunViewEvent::ConsoleChanged);
+        cx.notify();
+    }
+
+    /// Goes to the file and line that the output names after, or before, the one of the last time.
+    fn go_to_place(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let console = self.shown_console().clone();
+        let terminal = console.read(cx).terminal().clone();
+        let mut places = terminal
+            .read(cx)
+            .output_lines()
+            .into_iter()
+            .flat_map(|line| {
+                places_in_line(&line.text)
+                    .into_iter()
+                    .map(move |(characters, place)| OutputPlace {
+                        row: line.row,
+                        characters,
+                        place,
+                    })
+            })
+            .collect::<Vec<_>>();
+        // The next one comes first, around the end.
+        let key = |found: &OutputPlace| (found.row, found.characters.start);
+        if let Some(current) = self.stack_position {
+            let index = if forward {
+                places.partition_point(|found| key(found) <= current)
+            } else {
+                places.partition_point(|found| key(found) < current)
+            };
+            places.rotate_left(index);
+        }
+        if !forward {
+            places.reverse();
+        }
+        let workspace = self.workspace.clone();
+        let directory = self.task.cwd.clone();
+        let only_project = self.is_from_elsewhere;
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = open_output_place(&workspace, &places, directory, only_project, cx).await;
+            let message = match opened {
+                Ok(Some(index)) => {
+                    let Some(found) = places.get(index) else {
+                        return;
+                    };
+                    this.update(cx, |this, cx| {
+                        this.stack_position = Some((found.row, found.characters.start));
+                        terminal.update(cx, |terminal, cx| {
+                            terminal.show_in_output(found.row, found.characters.clone(), cx)
+                        });
+                    })
+                    .log_err();
+                    return;
+                }
+                Ok(None) => "The output names no file that can be opened.".to_string(),
+                Err(error) => format!("{error:#}"),
+            };
+            workspace
+                .update(cx, |workspace, cx| show_notice(workspace, message, cx))
+                .log_err();
+        })
+        .detach();
     }
 
     pub fn shown_console(&self) -> &Entity<TerminalView> {
-        self.test_console.as_ref().unwrap_or(&self.console)
+        self.test_console
+            .as_ref()
+            .or(self.paused.as_ref())
+            .unwrap_or(&self.console)
     }
 
     fn update_shown_terminal(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut Terminal)) {
@@ -399,18 +695,25 @@ impl RunView {
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
+        self.stack_position = None;
         self.update_shown_terminal(cx, |terminal| terminal.clear());
+        // What was cleared must not come back when the output goes on.
+        if self.paused.is_some() && self.test_console.is_none() {
+            self.console.update(cx, |console, cx| {
+                console
+                    .terminal()
+                    .clone()
+                    .update(cx, |terminal, _| terminal.clear());
+                cx.notify();
+            });
+        }
     }
 
     fn status_text(&self, cx: &App) -> String {
         if let Some(results) = &self.results {
             let mut text = results.read(cx).summary();
-            // Such as a build that failed before the first test.
-            if let RunState::Finished { code: Some(code) } = self.state
-                && code != 0
-                && results.read(cx).state() != TestState::Failed
-            {
-                text.push_str(&format!(". Process finished with exit code {code}"));
+            if let Some(origin) = &self.origin {
+                text = format!("{origin}. {text}");
             }
             return text;
         }
@@ -426,12 +729,21 @@ impl RunView {
         }
     }
 
+    /// Whether the strip above the output says what the last line of the output does not: how the
+    /// tests went, or that the user stopped the run.
+    fn shows_status(&self) -> bool {
+        self.results.is_some() || self.state == RunState::Stopped
+    }
+
     /// The mark of the state for the tab, next to the icon of the configuration.
     fn state_mark(&self, cx: &App) -> (IconName, Color) {
         if let Some(results) = &self.results {
             let state = results.read(cx).state();
             // A test that failed is shown while the others still run.
-            if state == TestState::Failed || self.state == (RunState::Finished { code: Some(0) }) {
+            if state == TestState::Failed
+                || self.is_recorded()
+                || self.state == (RunState::Finished { code: Some(0) })
+            {
                 return state_icon(state);
             }
         }
@@ -447,13 +759,14 @@ impl RunView {
         let metrics = Metrics::get(cx);
         let is_running = self.is_running();
         let is_test_run = self.results.is_some();
-        let has_failed_tests = self.has_failed_tests(cx) && !is_running;
+        let has_failed_tests = self.can_rerun_failed && self.has_failed_tests(cx) && !is_running;
         toolbar_column(cx)
             .debug_selector(|| "run-toolbar".into())
             .border_r_1()
             .child(
                 tool_button("rerun", IconName::Rerun, "Rerun", &Rerun)
                     .icon_color(Color::Success)
+                    .disabled(self.is_recorded())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::RerunRequested))),
             )
             .when(is_test_run, |this| {
@@ -493,9 +806,39 @@ impl RunView {
     }
 
     fn render_console_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_paused = self.paused.is_some();
         toolbar_column(cx)
             .debug_selector(|| "run-console-toolbar".into())
             .border_l_1()
+            .child(
+                tool_button(
+                    "up-stack-trace",
+                    IconName::ArrowUp,
+                    "Up the Stack Trace",
+                    &UpStackTrace,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.go_to_place(false, window, cx))),
+            )
+            .child(
+                tool_button(
+                    "down-stack-trace",
+                    IconName::ArrowDown,
+                    "Down the Stack Trace",
+                    &DownStackTrace,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.go_to_place(true, window, cx))),
+            )
+            .child(
+                tool_button(
+                    "pause-output",
+                    IconName::DebugPause,
+                    "Pause Output",
+                    &PauseOutput,
+                )
+                .toggle_state(is_paused)
+                .disabled(!is_paused && !self.is_running())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_pause(window, cx))),
+            )
             .child(
                 tool_button(
                     "soft-wrap",
@@ -598,6 +941,54 @@ impl RunView {
     }
 }
 
+/// A terminal that shows a text and runs nothing. Paths in it are links only with `with_links`,
+/// because a link looks for its file as soon as the pointer is on it.
+fn display_console(
+    workspace: WeakEntity<Workspace>,
+    project: WeakEntity<Project>,
+    with_links: bool,
+    window: &mut Window,
+    cx: &mut Context<RunView>,
+) -> Entity<TerminalView> {
+    let settings = TerminalSettings::get_global(cx).clone();
+    let mut builder = TerminalBuilder::new_display_only(
+        settings.cursor_shape,
+        settings.alternate_scroll,
+        settings.max_scroll_history_lines,
+        window.window_handle().window_id().as_u64(),
+        cx.background_executor(),
+        PathStyle::local(),
+    );
+    if with_links {
+        builder = builder.with_path_links(
+            settings.path_hyperlink_regexes.clone(),
+            Duration::from_millis(settings.path_hyperlink_timeout_ms),
+        );
+    }
+    let terminal = cx.new(|cx| builder.subscribe(cx));
+    let console = cx.new(|cx| {
+        TerminalView::new(terminal, workspace, None, project, window, cx).with_read_only(true)
+    });
+    console.update(cx, |console, cx| {
+        console.set_show_workspace_actions(false, cx)
+    });
+    console
+}
+
+fn show_text(
+    console: &Entity<TerminalView>,
+    text: &str,
+    directory: Option<PathBuf>,
+    cx: &mut Context<RunView>,
+) {
+    let terminal = console.read(cx).terminal().clone();
+    terminal.update(cx, |terminal, cx| {
+        terminal
+            .show_output(text.as_bytes(), directory, cx)
+            .log_err();
+    });
+}
+
 fn toolbar_column(cx: &App) -> Div {
     let metrics = Metrics::get(cx);
     v_flex()
@@ -642,9 +1033,13 @@ impl Render for RunView {
             .size_full()
             .items_start()
             .overflow_hidden()
-            .on_action(cx.listener(|_, _: &Rerun, _, cx| cx.emit(RunViewEvent::RerunRequested)))
+            .on_action(cx.listener(|this, _: &Rerun, _, cx| {
+                if !this.is_recorded() {
+                    cx.emit(RunViewEvent::RerunRequested);
+                }
+            }))
             .on_action(cx.listener(|this, _: &RerunFailedTests, _, cx| {
-                if this.has_failed_tests(cx) && !this.is_running() {
+                if this.can_rerun_failed && this.has_failed_tests(cx) && !this.is_running() {
                     cx.emit(RunViewEvent::RerunFailedRequested);
                 }
             }))
@@ -653,6 +1048,18 @@ impl Render for RunView {
             .on_action(cx.listener(|this, _: &ToggleSoftWrap, _, cx| this.toggle_soft_wrap(cx)))
             .on_action(cx.listener(|this, _: &ScrollToEnd, _, cx| this.scroll_to_end(cx)))
             .on_action(cx.listener(|this, _: &ClearOutput, _, cx| this.clear(cx)))
+            .on_action(
+                cx.listener(|this, _: &UpStackTrace, window, cx| {
+                    this.go_to_place(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &DownStackTrace, window, cx| {
+                this.go_to_place(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &PauseOutput, window, cx| this.toggle_pause(window, cx)),
+            )
+            .on_action(cx.listener(|_, _: &Unsplit, _, cx| cx.emit(RunViewEvent::UnsplitRequested)))
             .when_some(self.results.clone(), |this, results| {
                 let on_passed = results.clone();
                 let on_ignored = results.clone();
@@ -686,7 +1093,7 @@ impl Render for RunView {
                     .h_full()
                     .flex_1()
                     .min_w_0()
-                    .child(self.render_status(cx))
+                    .children(self.shows_status().then(|| self.render_status(cx)))
                     .child(self.render_console(cx)),
             )
             .child(self.render_console_toolbar(cx))
@@ -702,12 +1109,43 @@ impl Item for RunView {
             RunViewEvent::CloseRequested => f(ItemEvent::CloseItem),
             RunViewEvent::ConsoleChanged
             | RunViewEvent::RerunRequested
-            | RunViewEvent::RerunFailedRequested => {}
+            | RunViewEvent::RerunFailedRequested
+            | RunViewEvent::TestsFinished
+            | RunViewEvent::ImportRequested
+            | RunViewEvent::OpenFromHistoryRequested(_)
+            | RunViewEvent::SortChanged(_)
+            | RunViewEvent::UnsplitRequested => {}
         }
     }
 
     fn closes_at_tab_limit(&self) -> bool {
         false
+    }
+
+    fn can_split(&self) -> bool {
+        self.can_split
+    }
+
+    // A run cannot be doubled. The panel moves the tab into the new group instead.
+    fn clone_on_split(
+        &self,
+        _: Option<WorkspaceId>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Task<Option<Entity<Self>>> {
+        Task::ready(None)
+    }
+
+    fn tab_extra_context_menu_actions(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Vec<(SharedString, Box<dyn Action>)> {
+        if self.is_split {
+            vec![("Unsplit".into(), Unsplit.boxed_clone())]
+        } else {
+            Vec::new()
+        }
     }
 
     fn include_in_nav_history() -> bool {
@@ -749,6 +1187,10 @@ impl Item for RunView {
 
 #[cfg(test)]
 impl RunView {
+    pub fn is_paused(&self) -> bool {
+        self.paused.is_some()
+    }
+
     pub fn status(&self, cx: &App) -> String {
         self.status_text(cx)
     }

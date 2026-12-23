@@ -3,7 +3,11 @@
 use crate::{
     NextFailedTest, PreviousFailedTest, ToggleIgnoredTests, TogglePassedTests,
     test_command::Framework,
-    test_tree::{Counts, NodeId, TestEvent, TestPath, TestPlace, TestRow, TestState, TestTree},
+    test_report::HistoryEntry,
+    test_tree::{
+        Counts, NodeId, ReportNode, SortOrder, TestEvent, TestPath, TestPlace, TestRow, TestState,
+        TestTree,
+    },
 };
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, Render,
@@ -12,8 +16,12 @@ use gpui::{
 use menu::{
     Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
 };
-use std::{ops::Range, time::Duration};
-use ui::{Disclosure, Metrics, ToolWindowHeader, Tooltip, WithScrollbar as _, prelude::*};
+use std::{ops::Range, path::PathBuf, time::Duration};
+use ui::{
+    ContextMenu, Disclosure, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, WithScrollbar as _,
+    prelude::*,
+};
+use util::ResultExt as _;
 
 const ROOT_LABEL: &str = "Test Results";
 
@@ -21,19 +29,43 @@ pub enum TestResultsEvent {
     /// Another row, or the output of the chosen one has grown.
     ShownOutputChanged,
     Open(TestTarget),
+    SortChanged(SortOrder),
+    Export(ExportFormat),
+    Import,
+    OpenFromHistory(PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Html,
+    Xml,
+    Text,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::Xml => "xml",
+            Self::Text => "txt",
+        }
+    }
 }
 
 /// What a double click on a test leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestTarget {
-    pub framework: Framework,
+    /// `None` for results from a file that does not say which.
+    pub framework: Option<Framework>,
     pub path: TestPath,
     /// Where it failed.
     pub place: Option<TestPlace>,
 }
 
 pub struct TestResults {
-    framework: Framework,
+    framework: Option<Framework>,
+    /// The kept runs of the project, the newest first.
+    history: Vec<HistoryEntry>,
     tree: TestTree,
     /// `None` is the row of the whole run.
     selected: Option<NodeId>,
@@ -57,9 +89,10 @@ impl Focusable for TestResults {
 }
 
 impl TestResults {
-    pub fn new(framework: Framework, cx: &mut Context<Self>) -> Self {
+    pub fn new(framework: impl Into<Option<Framework>>, cx: &mut Context<Self>) -> Self {
         Self {
-            framework,
+            framework: framework.into(),
+            history: Vec::new(),
             tree: TestTree::default(),
             selected: None,
             rows: Vec::new(),
@@ -89,12 +122,55 @@ impl TestResults {
         }
     }
 
-    pub fn end(&mut self, was_stopped: bool, elapsed: Duration, cx: &mut Context<Self>) {
+    pub fn end(
+        &mut self,
+        was_stopped: bool,
+        elapsed: impl Into<Option<Duration>>,
+        cx: &mut Context<Self>,
+    ) {
         self.is_running = false;
         self.was_stopped = was_stopped;
-        self.elapsed = Some(elapsed);
+        self.elapsed = elapsed.into();
         self.tree.end();
         self.update_rows(cx);
+    }
+
+    pub fn framework(&self) -> Option<Framework> {
+        self.framework
+    }
+
+    pub fn elapsed(&self) -> Option<Duration> {
+        self.elapsed
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tree.is_empty()
+    }
+
+    /// All the tests with their outputs, for a file.
+    pub fn report(&self) -> Vec<ReportNode> {
+        self.tree.report()
+    }
+
+    pub fn set_history(&mut self, history: Vec<HistoryEntry>, cx: &mut Context<Self>) {
+        self.history = history;
+        cx.notify();
+    }
+
+    pub fn set_sort(&mut self, sort: SortOrder, cx: &mut Context<Self>) {
+        self.tree.set_sort(sort);
+        self.update_rows(cx);
+    }
+
+    /// Checks an order in the menu, or unchecks it and goes back to that of the runner.
+    fn choose_sort(&mut self, sort: SortOrder, cx: &mut Context<Self>) {
+        let sort = if self.tree.sort() == sort {
+            SortOrder::Declared
+        } else {
+            sort
+        };
+        self.set_sort(sort, cx);
+        cx.emit(TestResultsEvent::SortChanged(sort));
     }
 
     pub fn counts(&self) -> Counts {
@@ -432,6 +508,7 @@ impl TestResults {
         h_flex()
             .debug_selector(|| "test-results-toolbar".into())
             .flex_none()
+            .flex_wrap()
             .w_full()
             .px(metrics.panel_toolbar_inset_x.rems())
             .py(metrics.panel_toolbar_inset_y.rems())
@@ -482,6 +559,131 @@ impl TestResults {
                 .disabled(!has_failed)
                 .on_click(cx.listener(|this, _, _, cx| this.go_to_failed(true, cx))),
             )
+            .child(self.render_sort_menu(cx))
+            .child(self.render_history_menu(cx))
+            .child(self.render_export_menu(cx))
+    }
+
+    fn render_sort_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let results = cx.entity().downgrade();
+        let sort = self.tree.sort();
+        let has_durations = self.tree.has_durations();
+        PopoverMenu::new("sort-tests")
+            .trigger_with_tooltip(
+                ToolWindowHeader::button("sort-tests-button", IconName::Filter)
+                    .aria_label("Sort")
+                    .tab_index(0isize),
+                Tooltip::text("Sort"),
+            )
+            .menu(move |window, cx| {
+                let results = results.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    let choose = |order: SortOrder| {
+                        let results = results.clone();
+                        move |_: &mut Window, cx: &mut App| {
+                            results
+                                .update(cx, |results, cx| results.choose_sort(order, cx))
+                                .log_err();
+                        }
+                    };
+                    menu = menu.toggleable_entry(
+                        "Sort Alphabetically",
+                        sort == SortOrder::Name,
+                        IconPosition::Start,
+                        None,
+                        choose(SortOrder::Name),
+                    );
+                    menu = menu.toggleable_entry_disabled_when(
+                        "Sort by Duration",
+                        sort == SortOrder::Duration,
+                        !has_durations,
+                        IconPosition::Start,
+                        None,
+                        choose(SortOrder::Duration),
+                    );
+                    if !has_durations {
+                        menu = menu.label("The test runner gave no times");
+                    }
+                    menu
+                }))
+            })
+    }
+
+    fn render_history_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let results = cx.entity().downgrade();
+        let history = self.history.clone();
+        PopoverMenu::new("test-history")
+            .trigger_with_tooltip(
+                ToolWindowHeader::button("test-history-button", IconName::Clock)
+                    .aria_label("Test History")
+                    .tab_index(0isize),
+                Tooltip::text("Test History and Import"),
+            )
+            .menu(move |window, cx| {
+                let results = results.clone();
+                let history = history.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    menu = menu.header("Test History");
+                    if history.is_empty() {
+                        menu = menu.label("No earlier test runs");
+                    }
+                    for entry in history {
+                        let results = results.clone();
+                        let label = entry.label();
+                        menu = menu.entry(label, None, move |_, cx| {
+                            let path = entry.path.clone();
+                            results
+                                .update(cx, |_, cx| {
+                                    cx.emit(TestResultsEvent::OpenFromHistory(path))
+                                })
+                                .log_err();
+                        });
+                    }
+                    let results = results.clone();
+                    menu.separator()
+                        .entry("Import Tests from File…", None, move |_, cx| {
+                            results
+                                .update(cx, |_, cx| cx.emit(TestResultsEvent::Import))
+                                .log_err();
+                        })
+                }))
+            })
+    }
+
+    fn render_export_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let results = cx.entity().downgrade();
+        let is_empty = self.tree.is_empty();
+        PopoverMenu::new("export-tests")
+            .trigger_with_tooltip(
+                ToolWindowHeader::button("export-tests-button", IconName::Share)
+                    .aria_label("Export Test Results")
+                    .disabled(is_empty)
+                    .tab_index(0isize),
+                Tooltip::text("Export Test Results"),
+            )
+            .menu(move |window, cx| {
+                let results = results.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for (label, format) in [
+                        ("Export as HTML…", ExportFormat::Html),
+                        ("Export as XML…", ExportFormat::Xml),
+                        ("Export as Text…", ExportFormat::Text),
+                    ] {
+                        let results = results.clone();
+                        menu = menu.entry(label, None, move |_, cx| {
+                            results
+                                .update(cx, |_, cx| cx.emit(TestResultsEvent::Export(format)))
+                                .log_err();
+                        });
+                    }
+                    menu
+                }))
+            })
+    }
+
+    #[cfg(test)]
+    pub fn history_labels(&self) -> Vec<String> {
+        self.history.iter().map(HistoryEntry::label).collect()
     }
 
     #[cfg(test)]

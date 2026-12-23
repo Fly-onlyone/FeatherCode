@@ -42,6 +42,8 @@ actions!(
         DebugContext,
         /// Opens the settings with which what is at the caret, or the current file, would run.
         ModifyContext,
+        /// Opens “Modify options” in the dialog with the run configurations.
+        ModifyOptions,
     ]
 );
 

@@ -1,7 +1,8 @@
-//! The outputs of `jest --verbose` and `vitest --reporter=verbose`.
+//! The outputs of `jest --verbose`, `vitest --reporter=verbose` and `mocha --reporter=json-stream`.
 
 use super::{LineParser, Shown, milliseconds, output, parse_place, seconds};
 use crate::test_tree::{Comparison, TestEvent, TestPath, TestPlace, TestState};
+use serde::Deserialize;
 use std::time::Duration;
 
 /// The end of a line such as `… (12 ms)`, `… 12ms` or `… (1.5 s)`.
@@ -376,6 +377,140 @@ impl LineParser for Vitest {
     }
 }
 
+/// How many lines that the tests wrote are kept until the next test ends.
+const MAX_WRITTEN_LINES: usize = 2000;
+
+/// An event of `json-stream`, a list of its name and what it says.
+#[derive(Deserialize)]
+struct MochaEvent(String, MochaData);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MochaData {
+    #[serde(default)]
+    total: Option<usize>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    full_title: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    /// In milliseconds.
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    err: Option<String>,
+    #[serde(default)]
+    stack: Option<String>,
+    #[serde(default)]
+    passes: Option<usize>,
+    #[serde(default)]
+    failures: Option<usize>,
+    #[serde(default)]
+    pending: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct Mocha {
+    has_started: bool,
+    /// What was written since the last test ended, which the next one that ends has written.
+    written: Vec<String>,
+}
+
+impl Mocha {
+    fn finish(&mut self, data: MochaData, state: TestState, events: &mut Vec<TestEvent>) -> Shown {
+        let (Some(title), Some(full_title)) = (data.title, data.full_title) else {
+            return Shown::Unchanged;
+        };
+        let file = data.file.unwrap_or_default();
+        let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = if name.is_empty() { "Tests" } else { name };
+        let suite = full_title
+            .strip_suffix(title.as_str())
+            .unwrap_or_default()
+            .trim_end();
+        let mut path = vec![name.to_string()];
+        if !suite.is_empty() {
+            path.push(suite.to_string());
+        }
+        path.push(title);
+        let duration = data
+            .duration
+            .and_then(|duration| Duration::try_from_secs_f64(duration / 1000.).ok());
+        events.push(TestEvent::Finished {
+            path: path.clone(),
+            state,
+            duration,
+        });
+        for line in self.written.drain(..) {
+            events.push(output(&path, &line));
+        }
+
+        let mut shown = match state {
+            TestState::Failed => format!("  \x1b[31m✗\x1b[0m {full_title}"),
+            _ => format!("  \x1b[32m✓\x1b[0m {full_title}"),
+        };
+        if let Some(duration) = data.duration {
+            shown.push_str(&format!(" ({duration} ms)"));
+        }
+        shown.push('\n');
+        if state == TestState::Failed {
+            let stack = data.stack.or(data.err).unwrap_or_default();
+            for line in stack.lines() {
+                events.push(output(&path, line));
+                shown.push_str(&format!("      {line}\n"));
+            }
+            if let Some(place) = stack
+                .lines()
+                .filter(|line| line.trim_start().starts_with("at "))
+                .find_map(|line| stack_place(line.trim(), name))
+            {
+                events.push(TestEvent::Place { path, place });
+            }
+        }
+        Shown::Text(shown)
+    }
+}
+
+impl LineParser for Mocha {
+    fn line(&mut self, line: &str, events: &mut Vec<TestEvent>) -> Shown {
+        let event = line
+            .starts_with("[\"")
+            .then(|| serde_json::from_str::<MochaEvent>(line).ok())
+            .flatten();
+        let Some(MochaEvent(kind, data)) = event else {
+            if self.has_started && self.written.len() < MAX_WRITTEN_LINES {
+                self.written.push(line.to_string());
+            }
+            return Shown::Unchanged;
+        };
+        match kind.as_str() {
+            "start" => {
+                self.has_started = true;
+                events.extend(data.total.map(TestEvent::Expected));
+                Shown::Nothing
+            }
+            "pass" => self.finish(data, TestState::Passed, events),
+            "fail" => self.finish(data, TestState::Failed, events),
+            "end" => {
+                let mut shown = format!(
+                    "\n{} passing, {} failing\n",
+                    data.passes.unwrap_or_default(),
+                    data.failures.unwrap_or_default()
+                );
+                // The reporter says nothing about each of them.
+                if let Some(pending) = data.pending.filter(|pending| *pending > 0) {
+                    shown.push_str(&format!(
+                        "{pending} pending, which the reporter does not name\n"
+                    ));
+                }
+                Shown::Text(shown)
+            }
+            _ => Shown::Unchanged,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{node, read, summary};
@@ -532,6 +667,43 @@ AssertionError: expected 2 to be 3 // Object.is equality
                 .output
                 .contains("Cannot find module")
         );
+    }
+
+    // The events are those that `lib/reporters/json-stream.js` writes.
+    const MOCHA: &str = r#"["start",{"total":4}]
+reading the file
+["pass",{"title":"adds","fullTitle":"math adds","file":"C:\\demo\\test\\math.js","duration":3,"currentRetry":0,"speed":"fast"}]
+["fail",{"title":"divides","fullTitle":"math divides","file":"C:\\demo\\test\\math.js","duration":1,"err":"expected 2","stack":"AssertionError: expected 2\n    at Context.<anonymous> (C:\\demo\\test\\math.js:9:5)"}]
+["pass",{"title":"works","fullTitle":"works","file":"C:\\demo\\test\\math.js","duration":0}]
+["end",{"suites":1,"tests":3,"passes":2,"pending":1,"failures":1}]
+"#;
+
+    #[test]
+    fn reads_the_events_of_mocha() {
+        let (tree, shown) = read(Framework::Mocha, MOCHA);
+        assert_eq!(
+            summary(&tree),
+            [
+                "math.js / math / adds: Passed",
+                "math.js / math / divides: Failed",
+                "math.js / works: Passed",
+            ]
+        );
+        assert_eq!(tree.counts().expected, 4);
+        let adds = node(&tree, &["math.js", "math", "adds"]);
+        assert_eq!(adds.duration, Some(Duration::from_millis(3)));
+        assert_eq!(adds.output, "reading the file\n");
+        let failed = node(&tree, &["math.js", "math", "divides"]);
+        assert!(failed.output.starts_with("AssertionError: expected 2\n"));
+        let place = failed.place.as_ref().expect("the stack has a place");
+        assert_eq!(
+            (place.file.as_str(), place.line),
+            (r"C:\demo\test\math.js", 9)
+        );
+        assert!(shown.contains("reading the file\n"), "{shown}");
+        assert!(shown.contains("2 passing, 1 failing"), "{shown}");
+        assert!(shown.contains("1 pending"), "{shown}");
+        assert!(!shown.contains("fullTitle"), "{shown}");
     }
 
     #[test]

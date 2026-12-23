@@ -1029,6 +1029,60 @@ pub(super) fn last_non_empty_lines(term: &Term<ZedListener>, line_count: usize) 
     lines
 }
 
+/// Feather: the lines as the program wrote them, without the breaks of the screen width, each with
+/// the grid line at which it starts.
+pub(super) fn logical_lines(term: &AlacrittyTerm) -> Vec<(i32, String)> {
+    let grid = term.grid();
+    let topmost_line = grid.topmost_line().0;
+    let mut current_line = grid.bottommost_line().0;
+    let mut lines = Vec::new();
+    while current_line >= topmost_line {
+        let (start, line) = logical_line_for_row(grid, current_line, topmost_line);
+        lines.push((start, line));
+        current_line = start - 1;
+    }
+    lines.reverse();
+    lines
+}
+
+pub(super) fn grid_columns(term: &AlacrittyTerm) -> usize {
+    term.columns()
+}
+
+pub(super) fn cursor_column(term: &AlacrittyTerm) -> usize {
+    term.grid().cursor.point.column.0
+}
+
+/// Feather: puts a copy of everything that `source` shows and keeps, colors included, into `target`.
+pub(super) fn copy_screen(source: &AlacrittyTerm, target: &mut AlacrittyTerm) {
+    struct Size {
+        lines: usize,
+        columns: usize,
+    }
+
+    impl Dimensions for Size {
+        fn total_lines(&self) -> usize {
+            self.lines
+        }
+
+        fn screen_lines(&self) -> usize {
+            self.lines
+        }
+
+        fn columns(&self) -> usize {
+            self.columns
+        }
+    }
+
+    let grid = source.grid().clone();
+    // The rest of the terminal has to know the size of the grid that it gets.
+    target.resize(Size {
+        lines: grid.screen_lines(),
+        columns: grid.columns(),
+    });
+    *target.grid_mut() = grid;
+}
+
 pub(super) fn update_vi_cursor_for_scroll(term: &mut Term<ZedListener>, scroll: Scroll) {
     match scroll {
         Scroll::Delta(delta) => {

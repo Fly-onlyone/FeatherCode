@@ -127,8 +127,8 @@
     "bindings": {
       "ctrl-f5": "feather_run_window::Rerun",
       "ctrl-shift-f4": "feather_run_window::CloseRun",
-      "ctrl-alt-down": "feather_run_window::NextFailedTest",
-      "ctrl-alt-up": "feather_run_window::PreviousFailedTest",
+      "ctrl-alt-down": "feather_run_window::DownStackTrace",
+      "ctrl-alt-up": "feather_run_window::UpStackTrace",
     },
   },
   {
@@ -143,6 +143,9 @@
       "end": "menu::SelectLast",
       "enter": "menu::Confirm",
       "f4": "menu::Confirm",
+      // In the tree these two keys go through the failed tests, and not through the output.
+      "ctrl-alt-down": "feather_run_window::NextFailedTest",
+      "ctrl-alt-up": "feather_run_window::PreviousFailedTest",
     },
   },
 ]
