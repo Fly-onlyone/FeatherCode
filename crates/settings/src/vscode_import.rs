@@ -227,6 +227,7 @@ impl VsCodeSettings {
             todo: None,
             bookmarks_panel: None,
             live_templates: None,
+            hierarchy_panel: None,
             database: None,
             http_client: None,
             run_window: None,
