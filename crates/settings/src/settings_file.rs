@@ -162,6 +162,29 @@ pub fn test_settings() -> &'static str {
             }),
             &mut value,
         );
+        // Feather: the tests of the editor and the workspace are written for the defaults of the
+        // code Feather is built from. Tests of Feather's own defaults set them or read them from
+        // the default settings.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({
+                "autosave": "off",
+                "auto_signature_help": false,
+                "bottom_dock_layout": "contained",
+                "code_lens": "off",
+                "sticky_scroll": { "enabled": false },
+                "inlay_hints": { "enabled": false, "show_other_hints": true },
+                "preview_tabs": { "enabled": true },
+                "project_panel": { "open_files_with_single_click": true },
+                "tab_bar": { "show_nav_history_buttons": true, "show_tab_bar_buttons": true },
+                "tabs": { "git_status": false },
+                "git": { "inline_blame": { "enabled": true } },
+                "status_bar": {
+                    "line_endings_button": false,
+                    "active_encoding_button": "non_utf8",
+                },
+            }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });

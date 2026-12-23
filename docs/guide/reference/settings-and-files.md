@@ -18,7 +18,7 @@ For the settings of one project, press `Ctrl+Alt+Shift+S`. Feather keeps them in
 | --- | --- | --- |
 | `base_keymap` | `JetBrains` | The set of shortcuts. |
 | `auto_update` | `true` | Check for and install updates. |
-| `autosave` | `off` | When files are saved by themselves. |
+| `autosave` | `on_window_change` | When files are saved by themselves. `off` turns it off. |
 | `restore_on_startup` | `last_session` | What opens when Feather starts. |
 | `telemetry.diagnostics` | `false` | Send crash reports. |
 | `disable_ai` | `false` | Turn off all AI features. |

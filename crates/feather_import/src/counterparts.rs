@@ -250,6 +250,16 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
         &[target(IN_EDITOR, "editor::MoveLineDown")],
     ),
     entry(
+        "MethodUp",
+        &["alt UP"],
+        &[target(IN_FULL_EDITOR, "editor::GoToPreviousSymbol")],
+    ),
+    entry(
+        "MethodDown",
+        &["alt DOWN"],
+        &[target(IN_FULL_EDITOR, "editor::GoToNextSymbol")],
+    ),
+    entry(
         "MoveStatementUp",
         &["control shift UP"],
         &[target(IN_EDITOR, "editor::MoveLineUp")],
@@ -1003,7 +1013,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "Stop",
         &["control F2"],
-        &[target(ANYWHERE, "debugger::Stop")],
+        &[target(ANYWHERE, "feather_shell::Stop")],
     ),
     entry("Resume", &["F9"], &[target(ANYWHERE, "debugger::Continue")]),
     entry("Pause", &[], &[target(ANYWHERE, "debugger::Pause")]),

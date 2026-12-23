@@ -6,14 +6,14 @@ use fs::Fs;
 use gpui::{
     Action, Anchor, App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Window,
 };
-use project::ProjectEntryId;
+use project::{ProjectEntryId, WorktreeId};
 use settings::{
     ProjectPanelSettingsContent, ProjectPanelSortMode, ProjectPanelSortOrder, Settings as _,
     update_settings_file,
 };
 use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
-use workspace::{CloseActiveDock, RevealInProjectPanel};
+use workspace::{CloseActiveDock, PreviewTabsSettings, RevealInProjectPanel, SelectedEntry};
 
 use crate::{
     CollapseAllEntries, ExpandSelectedEntryAndChildren, FocusHeader, ProjectPanel,
@@ -54,7 +54,7 @@ fn options_menu(
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     let settings = *ProjectPanelSettings::get_global(cx);
-    ContextMenu::build(window, cx, move |menu, _, _| {
+    ContextMenu::build(window, cx, move |menu, _, cx| {
         let toggle = |menu: ContextMenu,
                       label: &'static str,
                       is_on: bool,
@@ -67,6 +67,29 @@ fn options_menu(
         };
 
         let menu = menu.context(focus_handle);
+        let preview_tabs = PreviewTabsSettings::get_global(cx);
+        let is_preview_on = preview_tabs.enabled && preview_tabs.enable_preview_from_project_panel;
+        let menu = toggle(
+            menu,
+            "Open Files with Single Click",
+            settings.open_files_with_single_click,
+            None,
+            |settings, is_on| settings.open_files_with_single_click = Some(is_on),
+        );
+        let preview_fs = fs.clone();
+        let menu = menu.toggleable_entry(
+            "Enable Preview Tab",
+            is_preview_on,
+            IconPosition::Start,
+            None,
+            move |_, cx| {
+                update_settings_file(preview_fs.clone(), cx, move |settings, _| {
+                    let preview_tabs = settings.preview_tabs.get_or_insert_default();
+                    preview_tabs.enabled = Some(!is_preview_on);
+                    preview_tabs.enable_preview_from_project_panel = Some(!is_preview_on);
+                });
+            },
+        );
         let menu = toggle(
             menu,
             "Always Select Opened File",
@@ -131,6 +154,23 @@ fn options_menu(
 }
 
 impl ProjectPanel {
+    /// What a single click does to a file that it does not open.
+    pub(crate) fn select_clicked(
+        &mut self,
+        entry_id: ProjectEntryId,
+        worktree_id: WorktreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_entries.clear();
+        self.selection = Some(SelectedEntry {
+            worktree_id,
+            entry_id,
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     /// The entry of the file in the active tab, when the tree can show it.
     fn opened_entry(&self, cx: &App) -> Option<ProjectEntryId> {
         let project = self.project.read(cx);

@@ -6,14 +6,15 @@ use gpui::{App, AppContext, AsyncWindowContext, Context, Entity, Task, TaskExt, 
 use language::Buffer;
 use project::{TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use remote::ConnectionState;
+use settings::Settings as _;
 use task::{
     DebugScenario, ResolvedTask, SaveStrategy, SharedTaskContext, SpawnInTerminal, TaskContext,
     TaskHook, TaskTemplate, TaskVariables, VariableName,
 };
 use ui::Window;
-use util::TryFutureExt;
+use util::{ResultExt as _, TryFutureExt};
 
-use crate::{SaveIntent, Toast, Workspace, notifications::NotificationId};
+use crate::{SaveIntent, Toast, Workspace, WorkspaceSettings, notifications::NotificationId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledTaskResult {
@@ -183,6 +184,10 @@ impl Workspace {
         save_strategy: SaveStrategy,
         cx: &mut AsyncWindowContext,
     ) {
+        // Feather: what is saved by itself is saved before a run too, and without a formatter.
+        if save_strategy != SaveStrategy::None {
+            Self::save_automatically_first(workspace, cx).await;
+        }
         let save_action = match save_strategy {
             SaveStrategy::All => {
                 let save_all = workspace.update_in(cx, |workspace, window, cx| {
@@ -205,6 +210,49 @@ impl Workspace {
     }
 
     pub fn start_debug_session(
+        &mut self,
+        scenario: DebugScenario,
+        task_context: SharedTaskContext,
+        active_buffer: Option<Entity<Buffer>>,
+        worktree_id: Option<WorktreeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Feather: a debug session reads the files just as a run does.
+        if WorkspaceSettings::get_global(cx)
+            .autosave
+            .should_save_on_close()
+        {
+            let save = self.save_automatically(window, cx);
+            cx.spawn_in(window, async move |workspace, cx| {
+                save.await;
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.start_debug_session_now(
+                            scenario,
+                            task_context,
+                            active_buffer,
+                            worktree_id,
+                            window,
+                            cx,
+                        )
+                    })
+                    .log_err();
+            })
+            .detach();
+        } else {
+            self.start_debug_session_now(
+                scenario,
+                task_context,
+                active_buffer,
+                worktree_id,
+                window,
+                cx,
+            )
+        }
+    }
+
+    fn start_debug_session_now(
         &mut self,
         scenario: DebugScenario,
         task_context: SharedTaskContext,

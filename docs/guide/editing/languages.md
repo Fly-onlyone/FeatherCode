@@ -39,4 +39,4 @@ There is no plugin system. You cannot add more languages from a marketplace.
 
 ## Format on save
 
-Format on save is off for most languages. Some languages turn it on. To format a file now, press `Ctrl+Alt+L`. To set it for yourself, use `format_on_save` in your settings.
+Format on save is off for most languages. Some languages turn it on. It runs when you press `Ctrl+S`, not when Feather saves a file by itself. To format a file now, press `Ctrl+Alt+L`. To set it for yourself, use `format_on_save` in your settings.

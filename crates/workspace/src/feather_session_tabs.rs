@@ -350,8 +350,9 @@ mod tests {
     #[gpui::test]
     async fn test_only_a_project_in_the_background_is_unloaded(cx: &mut TestAppContext) {
         init_test(cx);
+        // Of its own: a client takes the handlers of only one workspace store.
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
         let (multi_workspace, shown, cx) = open_window(cx).await;
-        let project = shown.read_with(cx, |workspace, _| workspace.project().clone());
         multi_workspace.update_in(cx, |multi_workspace, window, cx| {
             assert!(!multi_workspace.unload_background(&shown, cx));
             let hidden = cx.new(|cx| Workspace::test_new(project, window, cx));

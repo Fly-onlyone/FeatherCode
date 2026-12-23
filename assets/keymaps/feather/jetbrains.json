@@ -8,6 +8,9 @@
     "use_key_equivalents": true,
     "unbind": {
       "ctrl-q": "zed::Quit",
+      // Stops a plain run as well, not only a debug session. Bound below by context, so that the
+      // database console and the HTTP client keep the chord for their own requests.
+      "ctrl-f2": "debugger::Stop",
     },
     "bindings": {
       "ctrl-alt-shift-s": "zed::OpenProjectSettings",
@@ -54,6 +57,52 @@
     },
   },
   {
+    // The default keymap selects all occurrences with this chord in an editor.
+    "context": "Editor && !DatabaseConsole && !HttpRequestFile",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-f2": "feather_shell::Stop",
+    },
+  },
+  {
+    // IntelliJ's chords for the editor, where the default keymap has other actions on them.
+    "context": "Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-f1": "editor::Hover",
+      "ctrl-shift-delete": "editor::UnwrapSyntaxNode",
+      "alt-/": "editor::ShowWordCompletions",
+      "ctrl-shift-space": "editor::ShowCompletions",
+      "ctrl-alt-shift-j": "editor::SelectAllMatches",
+    },
+  },
+  {
+    "context": "Editor && mode == full",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-up": "editor::GoToPreviousSymbol",
+      "alt-down": "editor::GoToNextSymbol",
+      "ctrl--": "editor::Fold",
+      "ctrl-=": "editor::UnfoldLines",
+      "ctrl-shift--": "editor::FoldAll",
+      "ctrl-shift-=": "editor::UnfoldAll",
+      "ctrl-[": "feather_editor::MoveToCodeBlockStart",
+      "ctrl-]": "feather_editor::MoveToCodeBlockEnd",
+      "ctrl-shift-[": "feather_editor::SelectToCodeBlockStart",
+      "ctrl-shift-]": "feather_editor::SelectToCodeBlockEnd",
+      "alt-f9": "debugger::RunToCursor",
+    },
+  },
+  {
+    // Enter inserts the completion before the rest of the word, Tab replaces that word.
+    "context": "Editor && showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::ConfirmCompletionInsert",
+      "tab": "editor::ConfirmCompletionReplace",
+    },
+  },
+  {
     // Splitting a line has this chord above. In a file with SQL it runs the statement.
     "context": "Editor && DatabaseConsole",
     "use_key_equivalents": true,
@@ -68,6 +117,7 @@
       "ctrl-j": "workspace::ToggleBottomDock",
     },
     "bindings": {
+      "ctrl-f2": "feather_shell::Stop",
       "shift-f10": "feather_run::RunSelected",
       "shift-f9": "feather_run::DebugSelected",
       "alt-shift-f10": "feather_run::ToggleConfigurationList",

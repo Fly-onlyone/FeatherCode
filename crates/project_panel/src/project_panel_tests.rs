@@ -14294,3 +14294,39 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
         size(viewport.size.width, row_height),
     )
 }
+
+#[gpui::test]
+async fn test_without_preview_tabs_a_click_only_selects_a_file(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.preview_tabs.get_or_insert_default().enabled = Some(false);
+                settings
+                    .project_panel
+                    .get_or_insert_default()
+                    .open_files_with_single_click = Some(false);
+            });
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), json!({ "root": { "first.txt": "" } }))
+        .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let (window, panel) = create_drag_test_panel(&project, cx);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+    let workspace = panel
+        .read_with(cx, |panel, _| panel.workspace.upgrade())
+        .expect("the panel has a workspace");
+    toggle_expand_dir(&panel, "project/root", cx);
+
+    click_project_entry(&panel, "project/root/first.txt", Modifiers::none(), cx);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.active_item(cx).is_none())
+    });
+
+    // Enter opens what the click selected.
+    panel.update_in(cx, |panel, window, cx| panel.open(&Open, window, cx));
+    cx.run_until_parked();
+    ensure_single_file_is_opened(&workspace, "root/first.txt", cx);
+}

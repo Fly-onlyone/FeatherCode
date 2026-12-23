@@ -4032,13 +4032,16 @@ impl GitPanel {
         self.tracked_staged_count + self.new_staged_count + self.conflicted_staged_count
     }
 
-    pub fn stash_pop(&mut self, _: &StashPop, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn stash_pop(&mut self, _: &StashPop, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
 
-        cx.spawn({
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, {
             async move |this, cx| {
+                // Feather: what is saved by itself is saved first.
+                Workspace::save_automatically_first(&workspace, cx).await;
                 let stash_task = active_repository
                     .update(cx, |repo, cx| repo.stash_pop(None, cx))
                     .await;
@@ -4055,13 +4058,16 @@ impl GitPanel {
         .detach();
     }
 
-    pub fn stash_apply(&mut self, _: &StashApply, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn stash_apply(&mut self, _: &StashApply, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
 
-        cx.spawn({
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, {
             async move |this, cx| {
+                // Feather: what is saved by itself is saved first.
+                Workspace::save_automatically_first(&workspace, cx).await;
                 let stash_task = active_repository
                     .update(cx, |repo, cx| repo.stash_apply(None, cx))
                     .await;
@@ -4105,6 +4111,8 @@ impl GitPanel {
             let panel = cx.entity().downgrade();
             this.workspace
                 .update(cx, |workspace, cx| {
+                    // Feather: what is saved by itself goes into the stash too.
+                    workspace.save_automatically(window, cx).detach();
                     workspace.toggle_modal(window, cx, |window, cx| {
                         StashMessageModal::new(panel, kind, window, cx)
                     });
@@ -5275,6 +5283,10 @@ impl GitPanel {
                     return Ok(());
                 }
             };
+
+            // Feather: a pull replaces files, so what is saved by itself is saved first.
+            let workspace = this.read_with(cx, |this, _| this.workspace.clone())?;
+            Workspace::save_automatically_first(&workspace, cx).await;
 
             let askpass = this.update_in(cx, |this, window, cx| {
                 this.askpass_delegate(format!("git pull {}", remote.name), window, cx)

@@ -11,7 +11,7 @@ use gpui::{
 };
 use multi_buffer::MultiBufferRow;
 use project::DisableAiSettings;
-use settings::Settings;
+use settings::{BaseKeymap, Settings};
 use sum_tree::Bias;
 use text::SelectionGoal;
 use util::{RangeExt, debug_panic};
@@ -751,7 +751,15 @@ impl EditorElement {
         }
 
         let position = point_for_position.nearest_valid;
-        if let Some(mode) = Editor::columnar_selection_mode(&modifiers, cx) {
+        // Feather: with the JetBrains keymap, Alt+Shift+Click adds a caret, as in those IDEs. A
+        // column is selected with the middle button, or with Ctrl+Shift held.
+        let adds_caret = *BaseKeymap::get_global(cx) == BaseKeymap::JetBrains
+            && modifiers.alt
+            && modifiers.shift
+            && modifiers.number_of_modifiers() == 2;
+        if let Some(mode) = Editor::columnar_selection_mode(&modifiers, cx)
+            && !adds_caret
+        {
             editor.select(
                 SelectPhase::BeginColumnar {
                     position,
@@ -782,7 +790,7 @@ impl EditorElement {
             editor.select(
                 SelectPhase::Begin {
                     position,
-                    add: Editor::is_alt_pressed(&modifiers, cx),
+                    add: adds_caret || Editor::is_alt_pressed(&modifiers, cx),
                     click_count,
                 },
                 window,

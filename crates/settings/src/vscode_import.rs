@@ -861,6 +861,7 @@ impl VsCodeSettings {
         let mut project_panel_settings = ProjectPanelSettingsContent {
             auto_fold_dirs: self.read_bool("explorer.compactFolders"),
             auto_reveal_entries: self.read_bool("explorer.autoReveal"),
+            open_files_with_single_click: None,
             bold_folder_labels: None,
             button: None,
             title_tooltip_delay: None,

@@ -4,7 +4,7 @@ description: Open, move and hide the panels around the editor.
 
 # Tool windows
 
-A tool window is a panel beside or below the editor. Click its button on an edge of the window to open or close it. The buttons of bottom tool windows are at the lower left.
+A tool window is a panel beside or below the editor. Click its button on an edge of the window to open or close it. The buttons of bottom tool windows are at the lower left. A bottom tool window spans the whole width of the window.
 
 | Tool window | Shortcut | What it shows |
 | --- | --- | --- |
@@ -23,6 +23,10 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 For a tool window without a shortcut, click its button or search its name with `Ctrl+Shift+A`. `Alt+3` opens the search across the project, and `Alt+6` opens the list of problems.
 
 ![The TODO tool window below the editor, listing two TODO comments by file](../.gitbook/assets/todo-tool-window.png)
+
+## Project
+
+One click selects a file. A double click or `Enter` opens it. To change this, open the options menu of the Project window and turn on **Open Files with Single Click** or **Enable Preview Tab**.
 
 ## Move and hide
 

@@ -1576,7 +1576,10 @@ impl PickerDelegate for BranchListDelegate {
                 };
 
                 let branch = branch.clone();
-                cx.spawn(async move |_, cx| {
+                let workspace = self.workspace.clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    // Feather: a switch replaces files, so what is saved by itself is saved first.
+                    Workspace::save_automatically_first(&workspace, cx).await;
                     repo.update(cx, |repo, _| repo.change_branch(branch.name().to_string()))
                         .await??;
 

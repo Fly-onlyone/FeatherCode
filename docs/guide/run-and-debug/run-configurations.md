@@ -10,6 +10,8 @@ Feather reads and writes the same run configurations as JetBrains IDEs.
 
 Use the buttons in the main toolbar: the name of the configuration, **Run**, **Debug** and **Stop**.
 
+**Stop** and `Ctrl+F2` stop the running program. If several programs run, Feather asks which one to stop.
+
 | To | Press |
 | --- | --- |
 | Run the selected configuration | `Shift+F10` |

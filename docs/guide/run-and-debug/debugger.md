@@ -32,7 +32,7 @@ Feather keeps your breakpoints after a restart. **Run > Clear All Breakpoints** 
 | Stop | `Ctrl+F2` |
 | Open or close the Debug window | `Alt+5` |
 
-To run up to a line, right-click it and choose **Run to Cursor**.
+To run up to a line, put the cursor in it and press `Alt+F9`, or right-click it and choose **Run to Cursor**.
 
 ## Inspect values
 

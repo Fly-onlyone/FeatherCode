@@ -6505,6 +6505,7 @@ dependencies = [
  "settings",
  "theme",
  "theme_settings",
+ "title_bar",
  "ui",
  "util",
  "workspace",

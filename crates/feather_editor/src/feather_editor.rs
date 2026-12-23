@@ -8,6 +8,7 @@ mod templates;
 
 use editor::Editor;
 use gpui::{Action, App, Context, Window, actions};
+use statements::BlockEdge;
 use util::ResultExt as _;
 use workspace::Workspace;
 use zed_actions::feather_clipboard::ClipboardObserver;
@@ -29,6 +30,14 @@ actions!(
         ToggleRecentLocations,
         /// Goes to the method that the method at the cursor implements.
         GoToSuperMethod,
+        /// Moves the cursor to the start of the code block around it.
+        MoveToCodeBlockStart,
+        /// Moves the cursor to the end of the code block around it.
+        MoveToCodeBlockEnd,
+        /// Selects up to the start of the code block around the cursor.
+        SelectToCodeBlockStart,
+        /// Selects up to the end of the code block around the cursor.
+        SelectToCodeBlockEnd,
     ]
 );
 
@@ -42,6 +51,34 @@ pub fn init(cx: &mut App) {
         register::<InsertLiveTemplate>(editor, templates::insert_live_template, cx);
         register::<PasteFromHistory>(editor, history::paste_from_history, cx);
         register::<GoToSuperMethod>(editor, super_method::go_to_super_method, cx);
+        register::<MoveToCodeBlockStart>(
+            editor,
+            |editor, window, cx| {
+                statements::go_to_code_block_edge(editor, BlockEdge::Start, false, window, cx)
+            },
+            cx,
+        );
+        register::<MoveToCodeBlockEnd>(
+            editor,
+            |editor, window, cx| {
+                statements::go_to_code_block_edge(editor, BlockEdge::End, false, window, cx)
+            },
+            cx,
+        );
+        register::<SelectToCodeBlockStart>(
+            editor,
+            |editor, window, cx| {
+                statements::go_to_code_block_edge(editor, BlockEdge::Start, true, window, cx)
+            },
+            cx,
+        );
+        register::<SelectToCodeBlockEnd>(
+            editor,
+            |editor, window, cx| {
+                statements::go_to_code_block_edge(editor, BlockEdge::End, true, window, cx)
+            },
+            cx,
+        );
     })
     .detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
@@ -123,6 +160,24 @@ mod tests {
         cx.set_state("fn main() {\n    if a {ˇ}\n}\n");
         cx.dispatch_action(CompleteStatement);
         cx.assert_editor_state("fn main() {\n    if a {\n        ˇ\n    }\n}\n");
+    }
+
+    #[gpui::test]
+    async fn test_code_block_start_and_end(cx: &mut TestAppContext) {
+        let (_, mut cx) = open_editor("main.rs", cx).await;
+
+        cx.set_state("fn a() {\n    if b {\n        cˇ;\n    }\n}\n");
+        cx.dispatch_action(MoveToCodeBlockStart);
+        cx.assert_editor_state("fn a() {\n    if b {ˇ\n        c;\n    }\n}\n");
+        // Again goes to the block outside.
+        cx.dispatch_action(MoveToCodeBlockStart);
+        cx.assert_editor_state("fn a() {ˇ\n    if b {\n        c;\n    }\n}\n");
+        cx.dispatch_action(SelectToCodeBlockEnd);
+        cx.assert_editor_state("fn a() {«\n    if b {\n        c;\n    }\nˇ»}\n");
+
+        cx.set_state("no blockˇ here\n");
+        cx.dispatch_action(MoveToCodeBlockEnd);
+        cx.assert_editor_state("no blockˇ here\n");
     }
 
     #[gpui::test]
@@ -491,6 +546,54 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    #[gpui::test]
+    async fn test_jetbrains_editor_chords_resolve(cx: &mut TestAppContext) {
+        let (_, mut cx) = open_editor("notes.txt", cx).await;
+        cx.cx.update(|_, cx| {
+            bind_jetbrains_keymaps(cx);
+            let resolved = |chord: &'static str, editor: &str| {
+                let keystroke = Keystroke::parse(chord).expect("the chord parses");
+                let context_stack = [
+                    KeyContext::parse("Workspace").expect("the context parses"),
+                    KeyContext::parse("Pane").expect("the context parses"),
+                    KeyContext::parse(editor).expect("the context parses"),
+                ];
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[keystroke], &context_stack);
+                bindings
+                    .first()
+                    .map(|binding| binding.action().name().to_string())
+            };
+
+            for (chord, action) in [
+                ("alt-up", "editor::GoToPreviousSymbol"),
+                ("alt-down", "editor::GoToNextSymbol"),
+                ("ctrl--", "editor::Fold"),
+                ("ctrl-=", "editor::UnfoldLines"),
+                ("ctrl-shift--", "editor::FoldAll"),
+                ("ctrl-[", "feather_editor::MoveToCodeBlockStart"),
+                ("ctrl-shift-]", "feather_editor::SelectToCodeBlockEnd"),
+                ("ctrl-alt-shift-j", "editor::SelectAllMatches"),
+            ] {
+                assert_eq!(
+                    resolved(chord, "Editor mode=full"),
+                    Some(action.to_string()),
+                    "{chord}"
+                );
+            }
+            assert_eq!(
+                resolved("enter", "Editor mode=full showing_completions"),
+                Some("editor::ConfirmCompletionInsert".to_string())
+            );
+            assert_eq!(
+                resolved("tab", "Editor mode=full showing_completions"),
+                Some("editor::ConfirmCompletionReplace".to_string())
+            );
         });
     }
 

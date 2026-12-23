@@ -3,6 +3,7 @@
 mod indent_indicator;
 mod main_toolbar;
 mod navigation_bar;
+mod stop;
 mod tool_window_stripe;
 mod tool_window_tree;
 mod zed_import;
@@ -14,6 +15,7 @@ use workspace::Workspace;
 pub use indent_indicator::IndentIndicator;
 pub use main_toolbar::{MainToolbar, NewSessionSlot};
 pub use navigation_bar::NavigationBar;
+pub use stop::Stop;
 pub use tool_window_stripe::{StripeSide, ToolWindowStripe};
 pub use tool_window_tree::{
     FileTree, FocusFilter, PreviewSelectedEntry, empty_state, file_label, file_row, filter_field,
@@ -27,6 +29,7 @@ pub fn init(cx: &mut App) {
         workspace.set_left_stripe(left_stripe.into(), cx);
         workspace.set_right_stripe(right_stripe.into(), cx);
         zed_import::init(workspace, cx);
+        stop::register(workspace);
     })
     .detach();
 
@@ -44,12 +47,44 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use fs::FakeFs;
-    use gpui::{Focusable as _, Keystroke, TestAppContext};
+    use gpui::{Focusable as _, KeyContext, Keystroke, TestAppContext};
     use project::Project;
     use serde_json::{Value, json};
     use settings::{KeybindSource, KeymapFile, SettingsStore};
     use util::path;
     use workspace::MultiWorkspace;
+
+    #[gpui::test]
+    fn ctrl_f2_stops_wherever_the_focus_is(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            // In the order in which the program loads them.
+            for asset_path in [
+                settings::DEFAULT_KEYMAP_PATH,
+                "keymaps/linux/jetbrains.json",
+                "keymaps/feather/jetbrains.json",
+            ] {
+                let bindings =
+                    KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap();
+                cx.bind_keys(bindings);
+            }
+            let keystroke = Keystroke::parse("ctrl-f2").unwrap();
+            for focused in ["Editor mode=full", "Terminal", "ProjectPanel"] {
+                let context_stack =
+                    ["Workspace", focused].map(|context| KeyContext::parse(context).unwrap());
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(std::slice::from_ref(&keystroke), &context_stack);
+                assert_eq!(
+                    bindings.first().map(|binding| binding.action().name()),
+                    Some("feather_shell::Stop"),
+                    "{focused}"
+                );
+            }
+        });
+    }
 
     /// What hints and tooltips say in an empty editor area, with the JetBrains keymap.
     #[gpui::test]

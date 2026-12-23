@@ -27,6 +27,8 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Go to implementation | `Ctrl+Alt+B` |
 | Go to type definition | `Ctrl+Shift+B` |
 | Go to super method | `Ctrl+U` |
+| Previous or next method | `Alt+Up`, `Alt+Down` |
+| Start or end of the code block (with `Shift` to select) | `Ctrl+[`, `Ctrl+]` |
 | Find usages | `Alt+F7` |
 | Call hierarchy | `Ctrl+Alt+H` |
 | Next or previous problem | `F2`, `Shift+F2` |
@@ -48,8 +50,11 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Task | Shortcut |
 | --- | --- |
 | Complete code | `Ctrl+Space` |
+| Accept a completion: insert it, or replace the word | `Enter`, `Tab` |
+| Complete a word from the open files | `Alt+/` |
 | Show parameters | `Ctrl+P` |
 | Show documentation | `Ctrl+Q` |
+| Show the problem at the cursor | `Ctrl+F1` |
 | Quick fixes and actions | `Alt+Enter` |
 | Complete the statement | `Ctrl+Shift+Enter` |
 | Split the line | `Ctrl+Enter` |
@@ -60,6 +65,10 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Move line up or down | `Ctrl+Shift+Up`, `Ctrl+Shift+Down` |
 | Extend or shrink the selection | `Ctrl+W`, `Ctrl+Shift+W` |
 | Add the next match to the selection | `Alt+J` |
+| Select all matches | `Ctrl+Alt+Shift+J` |
+| Add a caret | `Alt+Click`, `Alt+Shift+Click` |
+| Fold or unfold (with `Shift` for everything) | `Ctrl+-`, `Ctrl+=` |
+| Remove the surrounding block | `Ctrl+Shift+Delete` |
 | Line comment | `Ctrl+/` |
 | Block comment | `Ctrl+Shift+/` |
 | Change case | `Ctrl+Shift+U` |
@@ -86,6 +95,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Run the selected configuration | `Shift+F10` |
 | Choose a configuration | `Alt+Shift+F10` |
 | Run the last task again | `Ctrl+F5` |
+| Stop what runs | `Ctrl+F2` |
 
 ## Debug
 
@@ -99,6 +109,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Step out | `Shift+F8` |
 | Resume | `F9` |
 | Pause | `F6` |
+| Run to the cursor | `Alt+F9` |
 | Stop | `Ctrl+F2` |
 
 ## Git

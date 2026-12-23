@@ -2022,8 +2022,10 @@ impl ProjectPanel {
     }
 
     fn open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: preview tabs are off by default, and then Enter has to focus what it opens.
+        let preview_tabs = PreviewTabsSettings::get_global(cx);
         let preview_tabs_enabled =
-            PreviewTabsSettings::get_global(cx).enable_preview_from_project_panel;
+            preview_tabs.enabled && preview_tabs.enable_preview_from_project_panel;
         self.open_internal(
             preview_tabs_enabled,
             !preview_tabs_enabled,
@@ -6712,11 +6714,20 @@ impl ProjectPanel {
                             project_panel.toggle_expanded(entry_id, window, cx);
                         }
                     } else {
+                        let preview_tabs = PreviewTabsSettings::get_global(cx);
                         let preview_tabs_enabled =
-                            PreviewTabsSettings::get_global(cx).enable_preview_from_project_panel;
+                            preview_tabs.enabled && preview_tabs.enable_preview_from_project_panel;
                         let click_count = event.click_count();
                         let focus_opened_item = click_count > 1;
                         let allow_preview = preview_tabs_enabled && click_count == 1;
+                        // Feather: one click only selects, unless the settings say otherwise.
+                        if click_count == 1
+                            && !preview_tabs_enabled
+                            && !ProjectPanelSettings::get_global(cx).open_files_with_single_click
+                        {
+                            project_panel.select_clicked(entry_id, worktree_id, window, cx);
+                            return;
+                        }
                         project_panel.open_entry(entry_id, focus_opened_item, allow_preview, cx);
                     }
                 }),

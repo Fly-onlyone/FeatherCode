@@ -61,6 +61,10 @@ fn list_action(_: &App) -> Option<Box<dyn Action>> {
     Some(Box::new(feather_run::ToggleConfigurationList))
 }
 
+fn stop_action(_: &App) -> Option<Box<dyn Action>> {
+    Some(Box::new(crate::stop::Stop))
+}
+
 fn run_action(_: &App) -> Option<Box<dyn Action>> {
     Some(Box::new(feather_run::RunSelected))
 }
@@ -90,7 +94,7 @@ fn action_tooltip(
     }
 }
 
-fn running_task_terminals(workspace: &Workspace, cx: &App) -> Vec<Entity<Terminal>> {
+pub(crate) fn running_task_terminals(workspace: &Workspace, cx: &App) -> Vec<Entity<Terminal>> {
     let mut terminal_views = workspace
         .items_of_type::<TerminalView>(cx)
         .collect::<Vec<_>>();
@@ -118,23 +122,6 @@ fn has_live_debug_session(project: &Entity<Project>, cx: &App) -> bool {
         .read(cx)
         .sessions()
         .any(|session| !session.read(cx).is_terminated())
-}
-
-fn stop_tasks_and_debug_sessions(
-    workspace: &WeakEntity<Workspace>,
-    project: &Entity<Project>,
-    cx: &mut App,
-) {
-    if let Some(workspace) = workspace.upgrade() {
-        let terminals = running_task_terminals(workspace.read(cx), cx);
-        for terminal in terminals {
-            terminal.update(cx, |terminal, _| terminal.kill_active_task());
-        }
-    }
-    let dap_store = project.read(cx).dap_store();
-    dap_store
-        .update(cx, |dap_store, cx| dap_store.shutdown_sessions(cx))
-        .detach();
 }
 
 impl MainToolbar {
@@ -198,13 +185,8 @@ impl MainToolbar {
             .upgrade()
             .is_some_and(|workspace| !running_task_terminals(workspace.read(cx), cx).is_empty());
         let has_debug_session = has_live_debug_session(&self.project, cx);
-        let stop = shows_stop_button(has_running_task, has_debug_session).then(|| {
-            let workspace = self.workspace.clone();
-            let project = self.project.clone();
-            Rc::new(move |_: &mut Window, cx: &mut App| {
-                stop_tasks_and_debug_sessions(&workspace, &project, cx)
-            }) as ToolbarCallback
-        });
+        let stop = shows_stop_button(has_running_task, has_debug_session)
+            .then(|| self.dispatching(stop_action));
         let run_store = self.run_store.read(cx);
         let (name, can_debug) = if run_store.is_supported(cx) {
             let selected = run_store.selected();
@@ -315,7 +297,7 @@ impl Render for MainToolbar {
                         .icon_color(Color::Error)
                         .tab_index(0isize)
                         .aria_label("Stop")
-                        .tooltip(Tooltip::text("Stop"))
+                        .tooltip(action_tooltip("Stop", stop_action))
                         .on_click(move |_, window, cx| stop(window, cx)),
                 )
             })

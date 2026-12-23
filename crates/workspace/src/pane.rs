@@ -12,7 +12,7 @@ use crate::{
     move_item,
     notifications::NotifyResultExt,
     toolbar::Toolbar,
-    workspace_settings::{AutosaveSetting, FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
+    workspace_settings::{FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
 };
 use anyhow::Result;
 use collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -430,6 +430,8 @@ pub struct Pane {
     >,
     render_tab_bar: Rc<dyn Fn(&mut Pane, &mut Window, &mut Context<Pane>) -> AnyElement>,
     show_tab_bar_buttons: bool,
+    /// Feather: a pane with buttons of its own, such as a terminal's, keeps them.
+    has_own_tab_bar_buttons: bool,
     max_tabs: Option<NonZeroUsize>,
     use_max_tabs: bool,
     _subscriptions: Vec<Subscription>,
@@ -606,6 +608,7 @@ impl Pane {
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
             show_tab_bar_buttons: TabBarSettings::get_global(cx).show_tab_bar_buttons,
+            has_own_tab_bar_buttons: false,
             display_nav_history_buttons: Some(
                 TabBarSettings::get_global(cx).show_nav_history_buttons,
             ),
@@ -866,6 +869,7 @@ impl Pane {
             ) -> (Option<AnyElement>, Option<AnyElement>),
     {
         self.render_tab_bar_buttons = Rc::new(render);
+        self.has_own_tab_bar_buttons = true;
         cx.notify();
     }
 
@@ -1995,7 +1999,11 @@ impl Pane {
                 items_to_close
                     .iter()
                     .filter(|item| {
-                        item.is_dirty(cx) && !Self::skip_save_on_close(item.as_ref(), workspace, cx)
+                        item.is_dirty(cx)
+                            && !Self::skip_save_on_close(item.as_ref(), workspace, cx)
+                            // Feather: these are saved without a question.
+                            && !(item.can_autosave(cx)
+                                && item.workspace_settings(cx).autosave.should_save_on_close())
                     })
                     .map(|item| item.boxed_clone())
                     .collect::<Vec<_>>()
@@ -2316,7 +2324,7 @@ impl Pane {
             has_conflict = false;
         }
 
-        let should_format = save_intent != SaveIntent::SaveWithoutFormat;
+        let mut should_format = save_intent != SaveIntent::SaveWithoutFormat;
         let force_format = save_intent == SaveIntent::FormatAndSave;
 
         if has_conflict && can_save {
@@ -2395,6 +2403,10 @@ impl Pane {
                     item.can_autosave(cx)
                         && item.workspace_settings(cx).autosave.should_save_on_close()
                 })?;
+                // Feather: closing saves by itself then, and that runs no formatter.
+                if will_autosave {
+                    should_format = false;
+                }
                 if !will_autosave {
                     let item_id = item.item_id();
                     let answer_task = pane.update_in(cx, |pane, window, cx| {
@@ -2544,14 +2556,12 @@ impl Pane {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
-        let format = !matches!(
-            item.workspace_settings(cx).autosave,
-            AutosaveSetting::AfterDelay { .. }
-        );
         if item.can_autosave(cx) {
             item.save(
                 SaveOptions {
-                    format,
+                    // Feather: a formatter runs when the user saves, not on a save of its own
+                    // accord, which would change text under the cursor.
+                    format: false,
                     force_format: false,
                     autosave: true,
                 },
@@ -3673,7 +3683,7 @@ impl Pane {
                 },
             )
             .map(|tab_bar| {
-                if self.show_tab_bar_buttons {
+                if self.show_tab_bar_buttons || self.has_own_tab_bar_buttons {
                     let render_tab_buttons = self.render_tab_bar_buttons.clone();
                     let (left_children, right_children) = render_tab_buttons(self, window, cx);
                     tab_bar
@@ -3682,6 +3692,59 @@ impl Pane {
                 } else {
                     tab_bar
                 }
+            })
+            // Feather: the tabs that are scrolled out of sight are listed, as JetBrains IDEs do.
+            .when(
+                self.tab_bar_scroll_handle.max_offset().x > px(2.0),
+                |tab_bar| tab_bar.end_child(self.render_all_tabs_button(cx)),
+            )
+    }
+
+    /// Feather: lists every tab of the pane.
+    fn render_all_tabs_button(&self, cx: &mut Context<Pane>) -> impl IntoElement {
+        let pane = cx.entity();
+        PopoverMenu::new("pane-tab-bar-all-tabs")
+            .trigger_with_tooltip(
+                IconButton::new("all-tabs", IconName::ChevronDown).icon_size(IconSize::Small),
+                Tooltip::text("Show All Tabs"),
+            )
+            .anchor(Anchor::TopRight)
+            .menu(move |window, cx| {
+                let tabs = {
+                    let this = pane.read(cx);
+                    this.items
+                        .iter()
+                        .zip(tab_details(&this.items, window, cx))
+                        .enumerate()
+                        .map(|(index, (item, detail))| {
+                            (
+                                item.item_id(),
+                                item.tab_content_text(detail, cx),
+                                index == this.active_item_index,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let pane = pane.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for (item_id, label, is_active) in tabs {
+                        let pane = pane.clone();
+                        menu = menu.toggleable_entry(
+                            label,
+                            is_active,
+                            IconPosition::Start,
+                            None,
+                            move |window, cx| {
+                                pane.update(cx, |pane, cx| {
+                                    if let Some(index) = pane.index_for_item_id(item_id) {
+                                        pane.activate_item(index, true, true, window, cx);
+                                    }
+                                });
+                            },
+                        );
+                    }
+                    menu
+                }))
             })
     }
 

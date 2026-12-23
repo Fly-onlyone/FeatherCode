@@ -11,10 +11,11 @@ use editor::actions::{
 use editor::code_context_menus::{CodeContextMenu, ContextMenuOrigin};
 use editor::{Editor, EditorSettings};
 use gpui::{
-    Action, Anchor, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window, anchored,
-    deferred,
+    Action, Anchor, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window,
+    anchored, deferred,
 };
+use markdown_preview::markdown_preview_view::MarkdownPreviewView;
 use project::{
     DisableAiSettings,
     project_settings::{DiagnosticSeverity, ProjectSettings},
@@ -92,13 +93,17 @@ impl QuickActionBar {
         if new_show != self.show {
             self.show = new_show;
             cx.emit(ToolbarItemEvent::ChangeLocation(
-                self.get_toolbar_item_location(),
+                self.get_toolbar_item_location(cx),
             ));
         }
     }
 
-    fn get_toolbar_item_location(&self) -> ToolbarItemLocation {
-        if self.show && self.active_editor().is_some() {
+    fn get_toolbar_item_location(&self, cx: &App) -> ToolbarItemLocation {
+        // Feather: a Markdown file has its preview buttons even with the bar switched off.
+        let is_markdown = self
+            .active_editor()
+            .is_some_and(|editor| MarkdownPreviewView::is_markdown_file(&editor, cx));
+        if (self.show && self.active_editor().is_some()) || is_markdown {
             ToolbarItemLocation::PrimaryRight
         } else {
             ToolbarItemLocation::Hidden
@@ -111,6 +116,9 @@ impl Render for QuickActionBar {
         let Some(editor) = self.active_editor() else {
             return div().id("empty quick action bar");
         };
+        if !self.show {
+            return self.render_markdown_modes(&editor, cx);
+        }
 
         let supports_inlay_hints = editor.update(cx, |editor, cx| editor.supports_inlay_hints(cx));
         let supports_semantic_tokens =
@@ -784,9 +792,8 @@ impl ToolbarItemView for QuickActionBar {
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
         self.active_item = active_pane_item.map(ItemHandle::boxed_clone);
+        self._inlay_hints_enabled_subscription.take();
         if let Some(active_item) = active_pane_item {
-            self._inlay_hints_enabled_subscription.take();
-
             if let Some(editor) = active_item.downcast::<Editor>() {
                 let (
                     mut inlay_hints_enabled,
@@ -799,8 +806,17 @@ impl ToolbarItemView for QuickActionBar {
                         editor.supports_semantic_tokens(cx),
                     )
                 });
+                // Feather: the language of a new file is found after the file is shown.
+                let mut is_markdown = MarkdownPreviewView::is_markdown_file(&editor, cx);
                 self._inlay_hints_enabled_subscription =
-                    Some(cx.observe(&editor, move |_, editor, cx| {
+                    Some(cx.observe(&editor, move |this, editor, cx| {
+                        let new_is_markdown = MarkdownPreviewView::is_markdown_file(&editor, cx);
+                        if is_markdown != new_is_markdown {
+                            is_markdown = new_is_markdown;
+                            cx.emit(ToolbarItemEvent::ChangeLocation(
+                                this.get_toolbar_item_location(cx),
+                            ));
+                        }
                         let (
                             new_inlay_hints_enabled,
                             new_supports_inlay_hints,
@@ -824,6 +840,6 @@ impl ToolbarItemView for QuickActionBar {
                     }));
             }
         }
-        self.get_toolbar_item_location()
+        self.get_toolbar_item_location(cx)
     }
 }

@@ -873,6 +873,12 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: true
     pub auto_reveal_entries: Option<bool>,
+    /// Feather: whether one click opens a file in the project panel. When false, one click
+    /// selects and a double click or Enter opens. With preview tabs on, one click opens a
+    /// preview either way.
+    ///
+    /// Default: false
+    pub open_files_with_single_click: Option<bool>,
     /// Whether to fold directories automatically
     /// when directory has only one directory inside.
     ///

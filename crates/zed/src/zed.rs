@@ -6528,6 +6528,7 @@ mod tests {
                 "feather_run",
                 "feather_search",
                 "feather_sessions",
+                "feather_shell",
                 "feather_templates",
                 "feather_todo",
                 "feather_tool_window",

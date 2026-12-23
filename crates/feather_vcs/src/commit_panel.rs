@@ -221,7 +221,20 @@ impl CommitPanel {
                 editor.set_use_autoclose(false);
                 editor
             });
+            let focus_handle = cx.focus_handle();
             let subscriptions = vec![
+                // What the window lists is what is on disk, so what is saved by itself is saved
+                // when the user turns to it, as JetBrains IDEs do.
+                cx.on_focus_in(&focus_handle, window, |this: &mut Self, window, cx| {
+                    let workspace = this.workspace.clone();
+                    window.defer(cx, move |window, cx| {
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.save_automatically(window, cx).detach();
+                            })
+                            .log_err();
+                    });
+                }),
                 cx.observe_in(&changes, window, |this: &mut Self, _, window, cx| {
                     this.changes_changed(window, cx);
                 }),
@@ -246,7 +259,7 @@ impl CommitPanel {
                 project,
                 fs,
                 changes,
-                focus_handle: cx.focus_handle(),
+                focus_handle,
                 list_focus_handle: cx.focus_handle(),
                 tab: PanelTab::Commit,
                 rows: Vec::new(),

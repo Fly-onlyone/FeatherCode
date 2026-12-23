@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use editor::{Editor, EditorMode, MultiBufferSnapshot, ToPoint as _, actions::Newline};
 use gpui::{App, Context, Window};
-use language::Point;
+use language::{Point, SelectionGoal};
 use multi_buffer::MultiBufferRow;
 
 /// How far above the cursor the brackets of a statement are looked for.
@@ -435,4 +435,49 @@ fn is_within(
 fn line_text(snapshot: &MultiBufferSnapshot, row: u32) -> String {
     let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
     snapshot.text_for_range(Point::new(row, 0)..end).collect()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BlockEdge {
+    Start,
+    End,
+}
+
+/// Code Block Start and End: just inside the braces around the cursor. A cursor that is there
+/// already goes to the block outside.
+pub(crate) fn go_to_code_block_edge(
+    editor: &mut Editor,
+    edge: BlockEdge,
+    is_selecting: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.move_offsets_with(&mut |snapshot, selection| {
+            let head = selection.head();
+            let Some(pairs) = snapshot.enclosing_bracket_ranges(head..head) else {
+                return;
+            };
+            let blocks =
+                pairs.filter(|(open, _)| snapshot.chars_at(open.start).next() == Some('{'));
+            let target = match edge {
+                BlockEdge::Start => blocks
+                    .map(|(open, _)| open.end)
+                    .filter(|start| *start < head)
+                    .max(),
+                BlockEdge::End => blocks
+                    .map(|(_, close)| close.start)
+                    .filter(|end| *end > head)
+                    .min(),
+            };
+            let Some(target) = target else {
+                return;
+            };
+            if is_selecting {
+                selection.set_head(target, SelectionGoal::None);
+            } else {
+                selection.collapse_to(target, SelectionGoal::None);
+            }
+        })
+    });
 }

@@ -4071,6 +4071,9 @@ impl Workspace {
                             .is_some()
                     })
                     .unwrap_or(false);
+            // Feather: closing writes the files, not only the copy that restores them.
+            this.update_in(cx, |this, window, cx| this.save_automatically(window, cx))?
+                .await;
             let save_result = this
                 .update_in(cx, |this, window, cx| {
                     this.save_all_internal(
@@ -4104,6 +4107,51 @@ impl Workspace {
             cx,
         )
         .detach_and_log_err(cx);
+    }
+
+    /// Feather: saves what the automatic saving of the settings covers, before something reads
+    /// the files, as JetBrains IDEs do before a run or a version control operation. No formatter
+    /// runs and nothing is asked. A file that changed or was deleted on disk keeps its edits and
+    /// its question. With automatic saving off, nothing happens.
+    pub fn save_automatically(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        if self.project.read(cx).is_disconnected(cx) {
+            return Task::ready(());
+        }
+        let items = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items().map(|item| item.boxed_clone()))
+            .collect::<Vec<_>>();
+        let mut saves = Vec::new();
+        for item in items {
+            if item.workspace_settings(cx).autosave.should_save_on_close() {
+                saves.push(Pane::autosave_item(
+                    item.as_ref(),
+                    self.project.clone(),
+                    window,
+                    cx,
+                ));
+            }
+        }
+        cx.spawn(async move |_, _| {
+            for save in saves {
+                // What could not be written stays unsaved, and its tab says so.
+                save.await.log_err();
+            }
+        })
+    }
+
+    /// [`Self::save_automatically`] for a task that holds the workspace weakly. A workspace that
+    /// is gone has nothing to save.
+    pub async fn save_automatically_first(
+        workspace: &WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) {
+        if let Ok(save) = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.save_automatically(window, cx)
+        }) {
+            save.await;
+        }
     }
 
     fn send_keystrokes(
@@ -15605,6 +15653,97 @@ mod tests {
         left_pane.read_with(cx, |pane, _| {
             assert_eq!(pane.items_len(), 0);
         });
+    }
+
+    #[gpui::test]
+    async fn test_saving_automatically_before_an_operation(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let edited = cx.new(|cx| {
+            TestItem::new(cx)
+                .with_dirty(true)
+                .with_project_items(&[TestProjectItem::new(1, "1.txt", cx)])
+        });
+        let changed_on_disk = cx.new(|cx| {
+            TestItem::new(cx)
+                .with_dirty(true)
+                .with_conflict(true)
+                .with_project_items(&[TestProjectItem::new(2, "2.txt", cx)])
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            for item in [&edited, &changed_on_disk] {
+                workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+            }
+        });
+
+        // With automatic saving off, nothing is written.
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.save_automatically(window, cx)
+            })
+            .await;
+        edited.read_with(cx, |item, _| assert_eq!(item.save_count, 0));
+
+        cx.update_global::<SettingsStore, _>(|settings, cx| {
+            settings.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::OnWindowChange);
+            })
+        });
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.save_automatically(window, cx)
+            })
+            .await;
+        edited.read_with(cx, |item, _| assert_eq!(item.save_count, 1));
+        changed_on_disk.read_with(cx, |item, _| {
+            assert_eq!(item.save_count, 0);
+            assert!(item.is_dirty);
+        });
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    async fn test_closing_several_edited_files_asks_nothing_with_autosave(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update_global::<SettingsStore, _>(|settings, cx| {
+            settings.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::OnWindowChange);
+            })
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let items = [(1, "1.txt"), (2, "2.txt")].map(|(id, path)| {
+            cx.new(|cx| {
+                TestItem::new(cx)
+                    .with_dirty(true)
+                    .with_project_items(&[TestProjectItem::new(id, path, cx)])
+            })
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            for item in &items {
+                workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+            }
+        });
+
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_all_items(&Default::default(), window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        close.await.expect("the tabs close");
+        for item in &items {
+            item.read_with(cx, |item, _| assert_eq!(item.save_count, 1));
+        }
     }
 
     #[gpui::test]

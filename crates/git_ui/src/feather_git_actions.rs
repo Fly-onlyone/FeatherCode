@@ -169,7 +169,10 @@ impl GitActions {
         self.running = Some(name);
         cx.notify();
 
+        let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |this, cx| {
+            // Feather: Git reads and replaces files, so what is saved by itself is saved first.
+            Workspace::save_automatically_first(&workspace, cx).await;
             let result = flow(repository, cx).await;
             this.update_in(cx, |this, window, cx| {
                 this.running = None;
