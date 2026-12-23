@@ -3,6 +3,7 @@
 use super::{
     ChangedFileEntry, GRAPH_COLUMN_INDEX, GitGraph, LANE_WIDTH, LEFT_PADDING, REFS_COLUMN_INDEX,
     ScrollStrategy,
+    feather_linear::{CollapseLinearBranches, ExpandLinearBranches, LinearBranches},
 };
 use crate::{
     commit_context_menu::{git_context_menu_tasks, git_task_context},
@@ -154,6 +155,8 @@ pub(super) struct FeatherGraph {
     fitted_graph: Option<(Pixels, Pixels)>,
     view: LogViewOptions,
     current_branch: CurrentBranch,
+    branch_history: BranchHistory,
+    pub(super) linear: LinearBranches,
     /// The address in the commits of the user, once it is needed.
     own_email: Option<SharedString>,
     load_own_email: Option<Task<()>>,
@@ -168,6 +171,16 @@ struct CurrentBranch {
     /// The parents of the commits so far, which come later in the log.
     expected: HashSet<Oid>,
     rows: Rc<HashSet<usize>>,
+}
+
+/// All commits of the current branch. A log with a filter leaves some out, and then the parents of the
+/// others do not lead to all rows of the branch.
+#[derive(Default)]
+struct BranchHistory {
+    head: Option<Oid>,
+    /// `None` until Git has answered.
+    commits: Option<Rc<HashSet<Oid>>>,
+    load: Option<Task<()>>,
 }
 
 /// How the view options change the text of a commit.
@@ -262,6 +275,7 @@ impl FeatherGraph {
     /// The commits are read again, so the rows are other ones.
     pub(super) fn forget_rows(&mut self) {
         self.current_branch = CurrentBranch::default();
+        self.linear.forget_rows();
         self.clear_selection();
     }
 
@@ -391,7 +405,7 @@ impl GitGraph {
     }
 
     /// Finds the rows of the current branch among the commits that were loaded since the last time.
-    pub(super) fn update_current_branch(&mut self, cx: &App) {
+    pub(super) fn update_current_branch(&mut self, cx: &mut Context<Self>) {
         if !self.feather.view.highlights_current_branch {
             return;
         }
@@ -399,6 +413,14 @@ impl GitGraph {
             let head = repository.read(cx).head_commit.as_ref()?.sha.clone();
             Oid::from_str(&head).ok()
         });
+        let history = if self.log_source == LogSource::All {
+            None
+        } else {
+            if self.feather.branch_history.head != head {
+                self.load_branch_history(head, cx);
+            }
+            self.feather.branch_history.commits.clone()
+        };
         let branch = &mut self.feather.current_branch;
         if branch.head != head || branch.row_count > self.graph_data.commits.len() {
             *branch = CurrentBranch {
@@ -418,12 +440,45 @@ impl GitGraph {
             .enumerate()
             .skip(branch.row_count)
         {
-            if branch.expected.remove(&commit.data.sha) {
+            let is_expected = branch.expected.remove(&commit.data.sha);
+            let is_in_branch = match &history {
+                Some(history) => history.contains(&commit.data.sha),
+                None => is_expected,
+            };
+            if is_in_branch {
                 rows.insert(row);
                 branch.expected.extend(commit.data.parents.iter().copied());
             }
         }
         branch.row_count = self.graph_data.commits.len();
+    }
+
+    /// In a project on another computer nobody answers, and there the parents have to do.
+    fn load_branch_history(&mut self, head: Option<Oid>, cx: &mut Context<Self>) {
+        self.feather.branch_history = BranchHistory {
+            head,
+            ..BranchHistory::default()
+        };
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let commits = repository.update(cx, |repository, cx| {
+            repository.feather_question(
+                |git, environment| async move { git.commits_of_head(&environment).await },
+                cx,
+            )
+        });
+        self.feather.branch_history.load = Some(cx.spawn(async move |this, cx| {
+            let Some(commits) = commits.await.log_err() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.feather.branch_history.commits = Some(Rc::new(commits));
+                this.feather.current_branch = CurrentBranch::default();
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub(crate) fn has_selection(&self) -> bool {
@@ -432,10 +487,12 @@ impl GitGraph {
 
     /// Whether the commit is in the log as it is filtered now.
     pub(crate) fn lists(&self, commit: Oid) -> bool {
-        self.graph_data
-            .commits
-            .iter()
-            .any(|listed| listed.data.sha == commit)
+        self.feather.linear.hides(commit)
+            || self
+                .graph_data
+                .commits
+                .iter()
+                .any(|listed| listed.data.sha == commit)
     }
 
     pub(crate) fn columns_to_choose(&self) -> Vec<ColumnChoice> {
@@ -734,6 +791,12 @@ impl GitGraph {
             }))
             .on_action(cx.listener(|this, _: &OpenContextMenu, window, cx| {
                 this.open_context_menu_of_selection(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CollapseLinearBranches, _, cx| {
+                this.set_linear_branches_collapsed(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExpandLinearBranches, _, cx| {
+                this.set_linear_branches_collapsed(false, cx);
             }))
             .on_action(cx.listener(|this, _: &ExtendSelectionUp, _, cx| {
                 this.extend_selection_by_key(false, cx);

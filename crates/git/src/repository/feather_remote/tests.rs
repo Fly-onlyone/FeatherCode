@@ -480,3 +480,58 @@ async fn two_branches_are_compared_both_ways(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(subjects(&ours), ["on main"]);
 }
+
+#[gpui::test]
+async fn an_update_does_not_overwrite_an_ignored_file(cx: &mut TestAppContext) {
+    for method in [UpdateMethod::Merge, UpdateMethod::Rebase] {
+        let fixture = Fixture::new(cx);
+        fixture.push_from_other("main", "local.env", "theirs\n", "theirs");
+        fixture.write(".git/info/exclude", "*.env\n");
+        fixture.write("local.env", "my secret\n");
+        fixture.write("a.txt", "edited\n");
+        let head = fixture.run(&["rev-parse", "HEAD"]);
+
+        let error = fixture.update(method, cx).await.unwrap_err();
+        assert!(error.to_string().contains("local.env"), "{error}");
+        assert_eq!(fixture.read("local.env"), "my secret\n");
+        assert_eq!(fixture.read("a.txt"), "edited\n");
+        assert_eq!(fixture.run(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fixture.run(&["stash", "list"]), "");
+    }
+}
+
+#[gpui::test]
+async fn an_update_in_steps_notices_a_branch_that_moved(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    let prepare = |cx: &mut TestAppContext| {
+        let askpass = Fixture::askpass(cx);
+        fixture
+            .git
+            .prepare_update(UpdateMethod::Merge, askpass, &fixture.environment)
+    };
+    let PreparedUpdate::Incoming(incoming) = prepare(cx).await.unwrap() else {
+        panic!("there is a commit to bring");
+    };
+    assert_eq!(subjects(&incoming.commits), ["theirs"]);
+    fixture.write("d.txt", "local\n");
+    fixture.commit_all("local");
+    let head = fixture.run(&["rev-parse", "HEAD"]);
+    fixture
+        .git
+        .integrate(UpdateMethod::Merge, &incoming, &fixture.environment)
+        .await
+        .unwrap_err();
+    assert_eq!(fixture.run(&["rev-parse", "HEAD"]), head);
+
+    let PreparedUpdate::Incoming(incoming) = prepare(cx).await.unwrap() else {
+        panic!("there is still a commit to bring");
+    };
+    let outcome = fixture
+        .git
+        .integrate(UpdateMethod::Merge, &incoming, &fixture.environment)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, UpdateOutcome::Updated { .. }));
+    assert_eq!(fixture.read("c.txt"), "theirs\n");
+}

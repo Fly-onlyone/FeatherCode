@@ -371,3 +371,60 @@ fn the_message_of_a_merge_names_its_branch() {
         assert_eq!(name_in_merge_message(message).as_deref(), name, "{message}");
     }
 }
+
+#[gpui::test]
+async fn a_resolved_conflict_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.with_two_branches();
+    repository.run(&["checkout", "--quiet", "topic"]);
+    // The sides are the other way round here.
+    repository.run_into_conflict(&["rebase", "main"]);
+    let unmerged = repository.run(&["ls-files", "--unmerged"]);
+    let conflicts = repository.conflicts().await;
+    let file = &conflicts.files[0];
+    let previous = repository.contents(file).await.working_file;
+    let resolve = || {
+        repository.git.resolve_conflict_for_now(
+            file,
+            b"one\nboth\nthree\n".to_vec(),
+            previous.clone(),
+            &repository.environment,
+        )
+    };
+
+    let resolved = resolve().await.unwrap().unwrap();
+    assert_eq!(repository.read("file.txt"), b"one\nboth\nthree\n");
+    assert_eq!(repository.run(&["ls-files", "--unmerged"]), "");
+    repository
+        .git
+        .restore_conflict(&resolved, &repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(repository.run(&["ls-files", "--unmerged"]), unmerged);
+    assert_eq!(repository.read("file.txt"), previous.clone().unwrap());
+
+    // Something else that was staged since then is not lost.
+    let resolved = resolve().await.unwrap().unwrap();
+    repository.write("file.txt", "staged\n");
+    repository.run(&["add", "file.txt"]);
+    repository.write("file.txt", "one\nboth\nthree\n");
+    let staged = repository.run(&["ls-files", "--stage"]);
+    repository
+        .git
+        .restore_conflict(&resolved, &repository.environment)
+        .await
+        .unwrap_err();
+    assert_eq!(repository.run(&["ls-files", "--stage"]), staged);
+
+    // The rebase has gone on.
+    repository.run(&["add", "file.txt"]);
+    repository.run(&["-c", "core.editor=true", "rebase", "--continue"]);
+    let head = repository.run(&["rev-parse", "HEAD"]);
+    repository
+        .git
+        .restore_conflict(&resolved, &repository.environment)
+        .await
+        .unwrap_err();
+    assert_eq!(repository.run(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repository.run(&["status", "--porcelain"]), "");
+}

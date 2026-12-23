@@ -634,3 +634,90 @@ async fn an_imported_patch_is_a_shelved_list(cx: &mut TestAppContext) {
     test.unshelve(&list.files).await.unwrap();
     assert_eq!(test.get("a.txt").unwrap(), b"two\n");
 }
+
+#[gpui::test]
+async fn unshelved_files_leave_their_list(cx: &mut TestAppContext) {
+    let test = TestShelf::new(cx);
+    let files = [
+        test.file(at("a.txt", b"one\n"), at("a.txt", b"two\n")),
+        test.file(at("b.txt", b"one\n"), at("b.txt", b"two\n")),
+        test.file(None, at("c.bin", b"\x89PNG\r\n\x1a\nc")),
+        test.file(None, at("d.bin", b"\x89PNG\r\n\x1a\nd")),
+    ];
+    let (list, _) = test
+        .shelf
+        .write(test.fs.as_ref(), "Work", &files)
+        .await
+        .unwrap();
+    // What only a JetBrains IDE understands stays with the files that stay.
+    let patch = String::from_utf8(test.get(".idea/shelf/Work/shelved.patch").unwrap()).unwrap();
+    let unknown = "Subsystem: com.example.Unknown\n<+>kept\n";
+    let marked = patch.replace(
+        "IDEA additional info:\n",
+        &format!("IDEA additional info:\n{unknown}"),
+    );
+    assert_ne!(marked, patch);
+    test.put(".idea/shelf/Work/shelved.patch", &marked);
+
+    let taken: Vec<ShelvedFile> = list
+        .files
+        .iter()
+        .filter(|file| ["a.txt", "d.bin"].contains(&file.path()))
+        .cloned()
+        .collect();
+    test.shelf
+        .keep_rest(test.fs.as_ref(), &list, &taken)
+        .await
+        .unwrap();
+
+    let lists = test.load().await;
+    assert_eq!(lists.len(), 2);
+    let paths = |list: &ShelvedList| {
+        list.files
+            .iter()
+            .map(|file| file.path().to_string())
+            .collect::<Vec<_>>()
+    };
+    let rest = lists.iter().find(|list| !list.is_unshelved).unwrap();
+    let copy = lists.iter().find(|list| list.is_unshelved).unwrap();
+    assert_eq!(rest.file, list.file);
+    assert_eq!(paths(rest), ["b.txt", "c.bin"]);
+    assert_eq!(paths(copy), ["a.txt", "d.bin"]);
+    assert_eq!(copy.description, "Work");
+    let patch = String::from_utf8(test.get(".idea/shelf/Work/shelved.patch").unwrap()).unwrap();
+    assert_eq!(patch.matches(unknown).count(), 1);
+
+    // Both can still be unshelved.
+    test.put("a.txt", "one\n");
+    test.put("b.txt", "one\n");
+    test.unshelve(&rest.files).await.unwrap();
+    test.unshelve(&copy.files).await.unwrap();
+    assert_eq!(test.get("a.txt").unwrap(), b"two\n");
+    assert_eq!(test.get("b.txt").unwrap(), b"two\n");
+    assert_eq!(test.get("c.bin").unwrap(), b"\x89PNG\r\n\x1a\nc");
+    assert_eq!(test.get("d.bin").unwrap(), b"\x89PNG\r\n\x1a\nd");
+}
+
+#[gpui::test]
+async fn a_list_that_changed_meanwhile_is_not_written(cx: &mut TestAppContext) {
+    let test = TestShelf::new(cx);
+    let files = [
+        test.file(at("a.txt", b"one\n"), at("a.txt", b"two\n")),
+        test.file(at("b.txt", b"one\n"), at("b.txt", b"two\n")),
+    ];
+    let (list, _) = test
+        .shelf
+        .write(test.fs.as_ref(), "Work", &files)
+        .await
+        .unwrap();
+    let patch_file = ".idea/shelf/Work/shelved.patch";
+    let patch = String::from_utf8(test.get(patch_file).unwrap()).unwrap();
+    let changed = patch.replace("+two", "+three");
+    test.put(patch_file, &changed);
+    test.shelf
+        .keep_rest(test.fs.as_ref(), &list, &list.files[..1])
+        .await
+        .unwrap_err();
+    assert_eq!(test.get(patch_file).unwrap(), changed.as_bytes());
+    assert_eq!(test.load().await.len(), 1);
+}

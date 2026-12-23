@@ -41,6 +41,8 @@ async fn a_fixup_message_does_not_lose_the_one_that_was_there(cx: &mut TestAppCo
     });
     cx.dispatch_action(WriteCommitMessage {
         message: "fixup! base".into(),
+        repository_id: 1,
+        target: "0".repeat(40),
     });
     cx.run_until_parked();
     panel.read_with(cx, |panel, cx| {
@@ -107,4 +109,48 @@ fn names_in(panel: &CommitPanel, list: &str, cx: &App) -> Vec<String> {
         .files_in(&list.id)
         .filter_map(|file| file.path.rsplit('/').next().map(str::to_string))
         .collect()
+}
+
+#[gpui::test]
+async fn nothing_is_committed_for_a_target_that_cannot_be_edited(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("a.txt", "base\n")]);
+    let root = directory.path();
+    write(root, "a.txt", "changed\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the change", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    let repository_id = panel.read_with(cx, |panel, cx| {
+        let project = panel.project.read(cx);
+        project.active_repository(cx).unwrap().read(cx).id
+    });
+    cx.dispatch_action(WriteCommitMessage {
+        message: "fixup! base".into(),
+        repository_id: repository_id.to_proto(),
+        target: "0".repeat(40),
+    });
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.fixup_target(cx).is_some());
+        // With another first line it is an ordinary commit.
+        panel.set_message("something else", window, cx);
+        assert!(panel.fixup_target(cx).is_none());
+        panel.commit_and_rebase(&CommitAndRebase, window, cx);
+        assert_eq!(panel.busy, None);
+        panel.set_message("fixup! base\n\nwith a body", window, cx);
+        assert!(panel.fixup_target(cx).is_some());
+        panel.commit_and_rebase(&CommitAndRebase, window, cx);
+    });
+    wait_for(&panel, cx, "the refusal", |panel, _| {
+        panel.busy.is_none() && panel.notice.is_some()
+    });
+    panel.read_with(cx, |panel, cx| {
+        let notice = panel.notice.as_ref().unwrap();
+        assert!(notice.is_error);
+        assert!(notice.text.starts_with("Nothing was committed."));
+        assert_eq!(panel.message(cx), "fixup! base\n\nwith a body");
+    });
+    assert_eq!(run_git(root, &["log", "--format=%s"]), "base");
+    assert_eq!(read(root, "a.txt"), "changed\n");
 }

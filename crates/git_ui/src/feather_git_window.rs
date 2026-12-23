@@ -65,6 +65,7 @@ struct SavedState {
     /// Branches are listed under their whole names and not in folders.
     flat_branches: bool,
     hides_tags: bool,
+    shows_only_my_branches: bool,
 }
 
 pub struct GitWindow {
@@ -284,6 +285,7 @@ impl GitWindow {
             );
             tree.set_shown_references(filter.references.clone(), cx);
             tree.set_view_options(state.flat_branches, state.hides_tags, cx);
+            tree.set_shows_only_mine(state.shows_only_my_branches, cx);
             tree
         });
         let graph = cx.new(|cx| {
@@ -366,6 +368,7 @@ impl GitWindow {
             hides_branches: self.hides_branches,
             flat_branches,
             hides_tags,
+            shows_only_my_branches: tree.shows_only_mine(),
         };
         write_state(state_key(&log.repository, cx), state, cx);
     }

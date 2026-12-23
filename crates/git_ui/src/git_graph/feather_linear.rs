@@ -1,0 +1,394 @@
+//! Linear branches of the log: rows of commits with one parent and one child each. Collapsed, only
+//! their first and their last commit are shown, and the first one says how many are hidden.
+
+use super::{AllCommitCount, GitGraph};
+use collections::{HashMap, HashSet};
+use git::{Oid, repository::InitialGraphCommitData};
+use gpui::{AnyElement, Context, Entity, ScrollStrategy, actions};
+use project::git_store::{GraphDataResponse, Repository};
+use smallvec::smallvec;
+use std::sync::Arc;
+use ui::{Tooltip, prelude::*};
+
+actions!(
+    git_graph,
+    [
+        /// Shows only the first and the last commit of every linear branch.
+        CollapseLinearBranches,
+        /// Shows all commits of the linear branches again.
+        ExpandLinearBranches,
+    ]
+);
+
+#[derive(Default)]
+pub(super) struct LinearBranches {
+    is_collapsed: bool,
+    /// The first commits of the branches that the user has opened again.
+    opened: HashSet<Oid>,
+    /// How many commits are hidden below a commit.
+    hidden_below: HashMap<Oid, usize>,
+    /// The first commit of the branch that a hidden commit is in.
+    hidden_in: HashMap<Oid, Oid>,
+    rows: HashMap<Oid, usize>,
+    /// How many commits of the log the rows were made of.
+    commit_count: usize,
+}
+
+impl LinearBranches {
+    pub(super) fn hides(&self, commit: Oid) -> bool {
+        self.hidden_in.contains_key(&commit)
+    }
+
+    /// The log is read again. The opened branches stay open.
+    pub(super) fn forget_rows(&mut self) {
+        self.hidden_below.clear();
+        self.hidden_in.clear();
+        self.rows.clear();
+        self.commit_count = 0;
+    }
+}
+
+#[derive(Default)]
+struct CollapsedLog {
+    commits: Vec<Arc<InitialGraphCommitData>>,
+    hidden_below: HashMap<Oid, usize>,
+    hidden_in: HashMap<Oid, Oid>,
+}
+
+/// Leaves out the commits between the ends of each linear branch. The first one gets the last one as
+/// its parent, so that the graph draws a line between them. A commit with a branch or a tag always
+/// stays. Git lists every commit before its parents.
+fn collapse(commits: &[Arc<InitialGraphCommitData>], opened: &HashSet<Oid>) -> CollapsedLog {
+    let mut listed: HashMap<Oid, &InitialGraphCommitData> = HashMap::default();
+    let mut child_counts: HashMap<Oid, usize> = HashMap::default();
+    for commit in commits {
+        listed.insert(commit.sha, commit);
+        for parent in &commit.parents {
+            *child_counts.entry(*parent).or_default() += 1;
+        }
+    }
+    let only_child_of = |parent: &Oid| {
+        (child_counts.get(parent) == Some(&1))
+            .then(|| listed.get(parent).copied())
+            .flatten()
+    };
+
+    let mut collapsed = CollapsedLog::default();
+    // Every commit of an opened branch would be the first one of a shorter branch.
+    let mut inside_opened = HashSet::default();
+    for commit in commits {
+        if collapsed.hidden_in.contains_key(&commit.sha) {
+            continue;
+        }
+        let mut last = None;
+        let mut between = Vec::new();
+        if let [parent] = commit.parents.as_slice()
+            && !inside_opened.contains(&commit.sha)
+        {
+            let mut next = only_child_of(parent);
+            while let Some(current) = next {
+                let after = match current.parents.as_slice() {
+                    [parent] if current.ref_names.is_empty() => only_child_of(parent),
+                    _ => None,
+                };
+                if after.is_none() {
+                    last = Some(current.sha);
+                } else {
+                    between.push(current.sha);
+                }
+                next = after;
+            }
+        }
+        let Some(last) = last.filter(|_| !between.is_empty()) else {
+            collapsed.commits.push(commit.clone());
+            continue;
+        };
+        if opened.contains(&commit.sha) {
+            inside_opened.extend(between);
+            collapsed.commits.push(commit.clone());
+            continue;
+        }
+        collapsed.hidden_below.insert(commit.sha, between.len());
+        collapsed
+            .hidden_in
+            .extend(between.into_iter().map(|hidden| (hidden, commit.sha)));
+        collapsed.commits.push(Arc::new(InitialGraphCommitData {
+            sha: commit.sha,
+            parents: smallvec![last],
+            ref_names: commit.ref_names.clone(),
+        }));
+    }
+    collapsed
+}
+
+impl GitGraph {
+    /// Takes the commits of the log over, all of them so far. The rows have to be empty.
+    pub(super) fn add_loaded_commits(&mut self, commits: &[Arc<InitialGraphCommitData>]) {
+        if !self.feather.linear.is_collapsed {
+            self.graph_data.add_commits(commits);
+            return;
+        }
+        let collapsed = collapse(commits, &self.feather.linear.opened);
+        self.graph_data.add_commits(&collapsed.commits);
+        let linear = &mut self.feather.linear;
+        linear.rows = collapsed
+            .commits
+            .iter()
+            .enumerate()
+            .map(|(row, commit)| (commit.sha, row))
+            .collect();
+        linear.hidden_below = collapsed.hidden_below;
+        linear.hidden_in = collapsed.hidden_in;
+        linear.commit_count = commits.len();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_commit_for_test(&self) -> Option<Oid> {
+        self.selected_commit_sha
+    }
+
+    pub(crate) fn has_collapsed_linear_branches(&self) -> bool {
+        self.feather.linear.is_collapsed
+    }
+
+    pub(crate) fn set_linear_branches_collapsed(
+        &mut self,
+        is_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let linear = &mut self.feather.linear;
+        if linear.is_collapsed == is_collapsed && linear.opened.is_empty() {
+            return;
+        }
+        linear.is_collapsed = is_collapsed;
+        linear.opened.clear();
+        if let Some(repository) = self.get_repository(cx) {
+            self.rebuild_rows(&repository, cx);
+        }
+    }
+
+    /// Makes the rows anew from the commits that are loaded, and keeps the selected commit. Of a
+    /// commit that is hidden now, the first one of its branch is selected.
+    fn rebuild_rows(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
+        let selected = self.selected_commit_sha;
+        let wanted = self.pending_select_sha;
+        self.graph_data.clear();
+        self.feather.forget_rows();
+        self.selected_entry_idx = None;
+        self.hovered_entry_idx = None;
+        let (log_source, log_order) = (self.log_source.clone(), self.log_order);
+        repository.update(cx, |repository, cx| {
+            let GraphDataResponse {
+                commits,
+                is_loading,
+                error: _,
+            } = repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
+            self.add_loaded_commits(commits);
+            if !is_loading {
+                self.graph_data.max_commit_count =
+                    AllCommitCount::FullyLoaded(self.graph_data.commits.len());
+            }
+        });
+        let commit = wanted.or(selected).map(|commit| {
+            let linear = &self.feather.linear;
+            if wanted.is_some() {
+                commit
+            } else {
+                linear.hidden_in.get(&commit).copied().unwrap_or(commit)
+            }
+        });
+        if let Some(row) = commit.and_then(|commit| self.row_of(commit)) {
+            self.select_entry(row, ScrollStrategy::Nearest, cx);
+        } else {
+            self.pending_select_sha = wanted.or(selected);
+        }
+        cx.notify();
+    }
+
+    fn row_of(&self, commit: Oid) -> Option<usize> {
+        let linear = &self.feather.linear;
+        if linear.is_collapsed {
+            return linear.rows.get(&commit).copied();
+        }
+        self.graph_data
+            .commits
+            .iter()
+            .position(|listed| listed.data.sha == commit)
+    }
+
+    /// Whether the log is collapsed, so that its rows are not the commits that Git lists. They are
+    /// made anew then, but not for every few commits that a long log gets while it loads.
+    pub(super) fn update_collapsed_rows(
+        &mut self,
+        repository: &Entity<Repository>,
+        loaded_count: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        const MINIMUM_GROWTH: usize = 1000;
+
+        if !self.feather.linear.is_collapsed {
+            return false;
+        }
+        let known = self.feather.linear.commit_count;
+        let is_worth_it = match loaded_count {
+            Some(count) => count > known + (known / 2).max(MINIMUM_GROWTH) || known == 0,
+            // The log is complete.
+            None => true,
+        };
+        if is_worth_it {
+            self.rebuild_rows(repository, cx);
+            if loaded_count.is_none() && self.pending_select_sha.is_some() {
+                match self.pending_select_sha {
+                    Some(commit) if self.feather.linear.hides(commit) => {
+                        self.select_in_collapsed_rows(commit, cx);
+                    }
+                    _ => self.pending_selection_not_found(),
+                }
+            }
+        }
+        true
+    }
+
+    /// Selects a commit of a collapsed log, and opens the branch that hides it. `false` for a log that
+    /// is not collapsed.
+    pub(super) fn select_in_collapsed_rows(&mut self, commit: Oid, cx: &mut Context<Self>) -> bool {
+        if !self.feather.linear.is_collapsed {
+            return false;
+        }
+        let first = self.feather.linear.hidden_in.get(&commit).copied();
+        if let Some(first) = first {
+            self.open_linear_branch(first, cx);
+        }
+        match self.row_of(commit) {
+            Some(row) => {
+                self.pending_select_sha = None;
+                self.select_entry(row, ScrollStrategy::Center, cx);
+            }
+            None => self.pending_select_sha = Some(commit),
+        }
+        true
+    }
+
+    fn open_linear_branch(&mut self, first: Oid, cx: &mut Context<Self>) {
+        self.feather.linear.opened.insert(first);
+        if let Some(repository) = self.get_repository(cx) {
+            self.rebuild_rows(&repository, cx);
+        }
+    }
+
+    /// What the first commit of a collapsed branch says about the others. A click shows them.
+    pub(super) fn render_hidden_commits(
+        &self,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let commit = self.graph_data.commits.get(row)?.data.sha;
+        let count = *self.feather.linear.hidden_below.get(&commit)?;
+        let label = match count {
+            1 => "+1 commit".to_string(),
+            count => format!("+{count} commits"),
+        };
+        Some(
+            div()
+                .flex_none()
+                .child(
+                    Button::new(("expand-linear-branch", row), label)
+                        .label_size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .tooltip(Tooltip::text("Expand Linear Branch"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_linear_branch(commit, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn oid(number: u8) -> Oid {
+        Oid::from_bytes(&[number; 20]).unwrap()
+    }
+
+    fn commit(number: u8, parents: &[u8], name: Option<&str>) -> Arc<InitialGraphCommitData> {
+        Arc::new(InitialGraphCommitData {
+            sha: oid(number),
+            parents: parents.iter().map(|parent| oid(*parent)).collect(),
+            ref_names: name
+                .map(|name| name.to_string().into())
+                .into_iter()
+                .collect(),
+        })
+    }
+
+    fn listed(log: &CollapsedLog) -> Vec<(Oid, Vec<Oid>)> {
+        log.commits
+            .iter()
+            .map(|commit| (commit.sha, commit.parents.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_ends_of_a_linear_branch_are_listed() {
+        // 9 and 7 are two branches that meet at 2.
+        let commits = [
+            commit(9, &[8], Some("HEAD -> main")),
+            commit(7, &[2], Some("topic")),
+            commit(8, &[6], None),
+            commit(6, &[5], None),
+            commit(5, &[4], None),
+            commit(4, &[2], None),
+            commit(2, &[1], None),
+            commit(1, &[], None),
+        ];
+        let log = collapse(&commits, &HashSet::default());
+        assert_eq!(
+            listed(&log),
+            [
+                (oid(9), vec![oid(4)]),
+                (oid(7), vec![oid(2)]),
+                (oid(4), vec![oid(2)]),
+                (oid(2), vec![oid(1)]),
+                (oid(1), vec![]),
+            ]
+        );
+        assert_eq!(log.hidden_below.get(&oid(9)), Some(&3));
+        assert_eq!(log.hidden_in.get(&oid(5)), Some(&oid(9)));
+
+        // An opened branch shows all of its commits, and no shorter one is made of them.
+        let opened = HashSet::from_iter([oid(9)]);
+        let log = collapse(&commits, &opened);
+        assert_eq!(log.commits.len(), commits.len());
+        assert!(log.hidden_in.is_empty());
+    }
+
+    #[test]
+    fn named_commits_merges_and_the_end_of_the_log_stay() {
+        let commits = [
+            commit(9, &[8], None),
+            commit(8, &[7], None),
+            commit(7, &[6], Some("tag: v1")),
+            commit(6, &[5], None),
+            commit(5, &[4, 3], None),
+            commit(4, &[2], None),
+            commit(3, &[2], None),
+            // Its parent was filtered out.
+            commit(2, &[1], None),
+        ];
+        let log = collapse(&commits, &HashSet::default());
+        assert_eq!(
+            listed(&log)
+                .into_iter()
+                .map(|(sha, _)| sha)
+                .collect::<Vec<_>>(),
+            [9, 7, 5, 4, 3, 2].map(oid)
+        );
+        assert_eq!(log.hidden_below.get(&oid(9)), Some(&1));
+        assert_eq!(log.hidden_below.get(&oid(7)), Some(&1));
+    }
+}

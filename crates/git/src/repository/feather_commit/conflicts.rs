@@ -3,7 +3,7 @@
 
 use super::{
     FeatherGit, GitBinary, REGULAR_FILE_MODE, SUBMODULE_MODE, UnfinishedOperation, head,
-    push_entry, records, run, split_at_tab, staged_entries,
+    push_entry, records, refresh_index, run, split_at_tab, staged_entries,
 };
 use crate::repository::RepoPath;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -126,6 +126,18 @@ pub enum ResolveOutcome {
     Resolved,
     /// Something else changed the file in the working tree. Nothing was done.
     WorkingFileChanged,
+}
+
+/// A conflict that was resolved with a merged text, and what is needed to bring it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedConflict {
+    pub file: ConflictedFile,
+    content: Vec<u8>,
+    /// The file as it was, mostly with conflict markers.
+    previous: Option<Vec<u8>>,
+    operation: Option<UnfinishedOperation>,
+    head: Option<String>,
+    unshelved: Option<String>,
 }
 
 /// A shelved change that has no place in the file as it is now.
@@ -418,6 +430,142 @@ impl FeatherGit {
         }
         self.forget_unshelved(&git).await;
         Ok(ResolveOutcome::Resolved)
+    }
+
+    /// Resolves a conflict with a merged text, so that it can be brought back. `None` when something
+    /// else changed the file, and then nothing was done.
+    pub async fn resolve_conflict_for_now(
+        &self,
+        file: &ConflictedFile,
+        content: Vec<u8>,
+        previous: Option<Vec<u8>>,
+        environment: &HashMap<String, String>,
+    ) -> Result<Option<ResolvedConflict>> {
+        let git = self.git(environment, None);
+        let resolved = ResolvedConflict {
+            file: file.clone(),
+            content: content.clone(),
+            previous: previous.clone(),
+            operation: self.unfinished_operation(),
+            head: head(&git).await?,
+            unshelved: self.state(UNSHELVED_FILE),
+        };
+        let outcome = self
+            .resolve_conflict(
+                file,
+                ConflictResolution::Merged(content),
+                ExpectedFile::Content(previous),
+                environment,
+            )
+            .await;
+        match outcome {
+            Ok(ResolveOutcome::Resolved) => Ok(Some(resolved)),
+            Ok(ResolveOutcome::WorkingFileChanged) => Ok(None),
+            Err(error) => {
+                // The file can be written already while Git still waits for its conflict.
+                if self
+                    .working_file(&file.path)
+                    .await
+                    .log_err()
+                    .flatten()
+                    .as_ref()
+                    == Some(&resolved.content)
+                {
+                    self.write_previous(&resolved)
+                        .await
+                        .context("The file could not be put back")?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Puts the three versions back into Git's index and the file back to what it was. Refuses when
+    /// anything has changed since then.
+    pub async fn restore_conflict(
+        &self,
+        resolved: &ResolvedConflict,
+        environment: &HashMap<String, String>,
+    ) -> Result<()> {
+        let git = self.git(environment, None);
+        let name = resolved.file.path.as_unix_str();
+        ensure!(
+            self.unfinished_operation() == resolved.operation && head(&git).await? == resolved.head,
+            "{name} stays resolved, because Git has gone on since then."
+        );
+        let changed = || format!("{name} was changed since then, so it stays as it is.");
+        ensure!(
+            self.working_file(&resolved.file.path).await?.as_ref() == Some(&resolved.content),
+            changed()
+        );
+        let is_reversed = self.has_reversed_sides();
+        ensure!(
+            unmerged_files(&git, Some(&resolved.file.path), is_reversed)
+                .await?
+                .is_empty(),
+            changed()
+        );
+        // Whatever else was staged for this file would be lost.
+        refresh_index(&git).await;
+        let tracked = run(
+            &git,
+            &["--literal-pathspecs", "ls-files", "-z", "--", name],
+            None,
+        )
+        .await?;
+        let different = run(
+            &git,
+            &[
+                "--literal-pathspecs",
+                "diff-files",
+                "--name-only",
+                "-z",
+                "--",
+                name,
+            ],
+            None,
+        )
+        .await?;
+        ensure!(!tracked.is_empty() && different.is_empty(), changed());
+
+        let file = &resolved.file;
+        let (second, third) = if is_reversed {
+            (&file.theirs, &file.yours)
+        } else {
+            (&file.yours, &file.theirs)
+        };
+        let mut input = Vec::new();
+        push_entry(&mut input, "0", &no_sha(), name.as_bytes());
+        for (stage, version) in [(1, &file.base), (2, second), (3, third)] {
+            if let Some(version) = version {
+                let staged = format!("{} {stage}", version.sha);
+                push_entry(&mut input, &version.mode, &staged, name.as_bytes());
+            }
+        }
+        self.write_index(&git, &["update-index", "-z", "--index-info"], Some(&input))
+            .await?;
+        self.write_previous(resolved)
+            .await
+            .with_context(|| format!("The conflict in {name} is back, but not its markers"))?;
+        if let Some(unshelved) = &resolved.unshelved
+            && self.state(UNSHELVED_FILE).is_none()
+        {
+            smol::fs::write(self.git_directory.join(UNSHELVED_FILE), unshelved)
+                .await
+                .log_err();
+        }
+        Ok(())
+    }
+
+    async fn write_previous(&self, resolved: &ResolvedConflict) -> Result<()> {
+        let path = self
+            .working_directory
+            .join(resolved.file.path.as_std_path());
+        match &resolved.previous {
+            Some(previous) => smol::fs::write(&path, previous).await?,
+            None => smol::fs::remove_file(&path).await?,
+        }
+        Ok(())
     }
 
     async fn write_merged(&self, file: &ConflictedFile, content: &[u8]) -> Result<()> {

@@ -18,8 +18,10 @@ use util::{ResultExt as _, command::Stdio};
 use uuid::Uuid;
 
 mod amend;
+mod branches;
 mod conflicts;
 mod history;
+mod remotes;
 mod revisions;
 mod stashes;
 #[cfg(test)]
@@ -28,6 +30,7 @@ mod tests;
 pub use amend::UnpushedCommit;
 pub use conflicts::*;
 pub use history::*;
+pub use remotes::ConfiguredRemote;
 pub use revisions::FileRevision;
 pub use stashes::*;
 

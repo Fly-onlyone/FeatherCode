@@ -40,6 +40,14 @@ To change the last commit, press `Alt+M` for **Amend**. The list beside it offer
 
 What you staged outside Feather stays staged.
 
+### Fix an earlier commit
+
+**Fixup…** and **Squash Into…** in the [log](log.md#change-commits-that-are-not-pushed) open the Commit window with a message for that commit. **Commit and Rebase…** then commits and puts the changes into that commit at once. A message offers **Undo**, which brings the separate commit back. If the changes do not fit there, Git stops at the conflict, and **Abort** leaves you with the separate commit.
+
+## Several files at once
+
+Select rows with `Ctrl` or `Shift`, with `Shift+Up` and `Shift+Down`, or all with `Ctrl+A`. `Space` ticks them, and the menu works on all of them: commit, roll back, move, shelve, delete, ignore, or create a patch.
+
 ## Differences
 
 `Ctrl+D` opens the difference of the selected file. The left side is the last commit, the right side is your file, and you can edit it there. While the tab is visible, it follows the selection in the list.
@@ -70,18 +78,24 @@ At the last difference, press `F7` twice to go to the next file. The toolbar swi
 | Roll back | `Ctrl+Alt+Z` |
 
 {% hint style="warning" %}
-**Roll Back** throws away the changes since the last commit. Feather asks first. New files go to the recycle bin.
+**Roll Back** throws away the changes since the last commit. Feather asks first. New files that Git knows go to the recycle bin. Unversioned files stay.
 {% endhint %}
 
 **View Options** in the toolbar groups the files by directory, module or repository. The menu of a new file has **Git Ignore**.
 
+A file with conflicts opens the [merge window](conflicts.md#merge-a-file).
+
 ## Shelf
 
-To put changes aside, right-click them and choose **Shelve Changes…**. `Ctrl+Shift+H` shelves the ticked changes without a question. Open the shelf with `Ctrl+2`, select an entry and press **Unshelve…** to choose a changelist. `Ctrl+Alt+U` puts the changes back without a question. `Ctrl+1` goes back to the changes. Shelved changes are kept in `.idea/shelf`, unless your project names another folder.
+To put changes aside, right-click them and choose **Shelve Changes…**. `Ctrl+Shift+H` shelves the ticked changes without a question. Open the shelf with `Ctrl+2`, select an entry and press **Unshelve…** to choose a changelist. `Ctrl+Alt+U` puts the changes back without a question. `Ctrl+1` goes back to the changes.
+
+You can unshelve single files or folders of an entry. Only what you did not unshelve stays in the entry. The rest is listed under **Already Unshelved**, which you show with **View Options**. There you also group the shelved files by directory, module or repository.
+
+Shelved changes are kept in `.idea/shelf`, unless your project names another folder.
 
 ## Patches
 
-The button **Patches** in the toolbar creates a patch from the selected changes and applies a patch from a file or from the clipboard. Feather lists the files first. When one part of a patch has no place, nothing is changed.
+The button **Patches** in the toolbar and **Git**, **Patch** in the main menu create a patch from your changes and apply a patch from a file or from the clipboard. Feather lists the files first. When one part of a patch has no place, nothing is changed.
 
 ## Stash
 

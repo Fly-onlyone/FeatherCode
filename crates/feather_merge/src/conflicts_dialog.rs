@@ -2,8 +2,9 @@
 //! offers to finish what Git was doing.
 
 use crate::{
-    ExtendSelectionDown, ExtendSelectionUp, SelectAllFiles,
+    ExtendSelectionDown, ExtendSelectionUp, ResolveAllSimpleConflicts, SelectAllFiles,
     merge_window::{self, MergeTarget, resolve},
+    simple_conflicts::{Proposal, count_files, name_of, offer_way_back, propose, resolve_all},
     versions::is_edited_by_hand,
 };
 use anyhow::Result;
@@ -18,21 +19,26 @@ use git::{
 };
 use gpui::{
     AnyElement, App, AsyncApp, ClickEvent, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, PromptLevel, Render, ScrollStrategy, SharedString, Task,
+    FocusHandle, Focusable, PromptLevel, Render, ScrollHandle, ScrollStrategy, SharedString, Task,
     UniformListScrollHandle, WeakEntity, Window, uniform_list,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use notifications::status_toast::StatusToast;
-use project::{Project, git_store::Repository};
-use std::ops::Range;
+use project::{
+    Project,
+    git_store::{Repository, RepositoryId},
+};
+use std::{ops::Range, rc::Rc};
 use ui::{
     Checkbox, Metrics, ToggleState, Tooltip, WithScrollbar as _, focus_ring_color, prelude::*,
 };
 use util::ResultExt as _;
-use workspace::{ModalView, Workspace};
+use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
+use zed_actions::feather_merge::MergeConflictedFile;
 
 const MOST_NAMED_FILES: usize = 12;
 const STATUS_WIDTH: Rems = rems(9.);
+const ONLY_ONE_SIDE: &str = "This file can only be taken from one side. Accept yours or theirs.";
 
 /// The conflicts of one repository. It stays in the list without files while its operation waits.
 struct Source {
@@ -59,8 +65,11 @@ pub struct ConflictsDialog {
     anchor: Option<FileKey>,
     is_grouped_by_directory: bool,
     busy: Option<&'static str>,
+    /// The files that can be resolved without a decision, while the user looks at them.
+    pub(crate) proposal: Option<Proposal>,
     pub(crate) notice: Option<(SharedString, Color)>,
     scroll_handle: UniformListScrollHandle,
+    proposal_scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
     reload: Task<()>,
 }
@@ -82,6 +91,74 @@ impl ConflictsDialog {
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Merges one file. When it can only be taken from one side, the dialog opens with that file.
+    pub(crate) fn show_file(
+        workspace: &mut Workspace,
+        action: &MergeConflictedFile,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let project = workspace.project().clone();
+        let repository = project
+            .read(cx)
+            .repositories(cx)
+            .get(&RepositoryId::from_proto(action.repository_id))
+            .cloned();
+        let Some(repository) = repository else {
+            return;
+        };
+        let path = action.path.clone();
+        cx.spawn_in(window, async move |workspace, cx| {
+            let conflicts = read_conflicts(&repository, cx).await?;
+            let file = conflicts
+                .files
+                .iter()
+                .find(|file| file.path.as_unix_str() == path)
+                .cloned();
+            let Some(file) = file else {
+                return workspace.update(cx, |workspace, cx| {
+                    show_toast(
+                        workspace,
+                        format!("The conflicts of {path} are resolved already."),
+                        cx,
+                    );
+                });
+            };
+            let refused = if is_regular_on_both_sides(&file) {
+                let (yours_title, theirs_title) = titles(&conflicts);
+                let target = MergeTarget {
+                    project: project.clone(),
+                    repository: repository.clone(),
+                    file: file.clone(),
+                    yours_title,
+                    theirs_title,
+                };
+                let opened = cx.update(|_, cx| merge_window::open(target, |_| {}, cx))?;
+                match opened.await? {
+                    None => return Ok(()),
+                    Some(reason) => reason.reason(),
+                }
+            } else {
+                ONLY_ONE_SIDE
+            };
+            let sources = read_sources(&project, cx).await?;
+            let key = (repository.entity_id(), file.path.clone());
+            workspace.update_in(cx, |workspace, window, cx| {
+                Self::open(workspace, project, sources, window, cx);
+                if let Some(dialog) = workspace.active_modal::<Self>(cx) {
+                    dialog.update(cx, |dialog, cx| {
+                        if dialog.keys().contains(&key) {
+                            dialog.select_only(key);
+                        }
+                        dialog.notice = Some((format!("{path}: {refused}").into(), Color::Warning));
+                        cx.notify();
+                    });
+                }
+            })
+        })
+        .detach_and_notify_err(workspace.weak_handle(), window, cx);
     }
 
     /// Opens the dialog when a job of this window stopped at conflicts.
@@ -136,8 +213,10 @@ impl ConflictsDialog {
                 anchor: None,
                 is_grouped_by_directory: false,
                 busy: None,
+                proposal: None,
                 notice: None,
                 scroll_handle: UniformListScrollHandle::new(),
+                proposal_scroll_handle: ScrollHandle::new(),
                 focus_handle: cx.focus_handle(),
                 reload: Task::ready(()),
             };
@@ -475,6 +554,84 @@ impl ConflictsDialog {
         .detach_and_log_err(cx);
     }
 
+    /// Looks for the files whose conflicts need no decision. Nothing is written before the user has
+    /// seen them.
+    pub(crate) fn find_simple_conflicts(
+        &mut self,
+        _: &ResolveAllSimpleConflicts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() || self.proposal.is_some() {
+            return;
+        }
+        let files: Vec<(Entity<Repository>, ConflictedFile)> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let (source, file) = self.file(row)?;
+                Some((source.repository.clone(), file.clone()))
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        self.busy = Some("Looking for simple conflicts…");
+        self.notice = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let proposal = propose(files, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match proposal {
+                    Ok(proposal) if proposal.solved.is_empty() => {
+                        this.notice = Some((
+                            "Every file has a conflict that needs a decision.".into(),
+                            Color::Warning,
+                        ));
+                    }
+                    Ok(proposal) => {
+                        this.proposal = Some(proposal);
+                        this.focus_handle.focus(window, cx);
+                    }
+                    Err(error) => {
+                        this.show_problem(format!("The conflicts cannot be read: {error:#}"), cx);
+                    }
+                }
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Resolves the files that the user has seen, and offers the way back.
+    pub(crate) fn resolve_proposed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(proposal) = self.proposal.take() else {
+            return;
+        };
+        self.busy = Some("Resolving…");
+        self.notice = None;
+        cx.notify();
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (resolved, result) = resolve_all(proposal.solved, cx).await;
+            if !resolved.is_empty() {
+                workspace.update(cx, |workspace, cx| {
+                    offer_way_back(workspace, Rc::new(resolved), cx);
+                })?;
+            }
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Err(error) = result {
+                    this.show_problem(format!("{error:#}"), cx);
+                }
+                this.reload(cx);
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     /// The file at the cursor, when it is a file with text on both sides as far as the index says.
     fn file_to_merge(&self) -> Option<(&Source, &ConflictedFile)> {
         let cursor = self.cursor.as_ref()?;
@@ -482,15 +639,15 @@ impl ConflictsDialog {
             .iter()
             .find(|row| self.key(row).as_ref() == Some(cursor))
             .and_then(|row| self.file(row))
-            .filter(|(_, file)| {
-                [&file.yours, &file.theirs]
-                    .into_iter()
-                    .all(|version| version.as_ref().is_some_and(StagedVersion::is_regular_file))
-            })
+            .filter(|(_, file)| is_regular_on_both_sides(file))
     }
 
     pub(crate) fn merge(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
+            return;
+        }
+        if self.proposal.is_some() {
+            self.resolve_proposed(window, cx);
             return;
         }
         if self.is_resolved() {
@@ -498,10 +655,7 @@ impl ConflictsDialog {
             return;
         }
         let Some((source, file)) = self.file_to_merge() else {
-            self.show_problem(
-                "This file can only be taken from one side. Accept yours or theirs.",
-                cx,
-            );
+            self.show_problem(ONLY_ONE_SIDE, cx);
             return;
         };
         let (yours_title, theirs_title) = titles(&source.conflicts);
@@ -635,8 +789,12 @@ impl ConflictsDialog {
         self.reload(cx);
     }
 
-    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
+    pub(crate) fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.proposal.take().is_some() {
+            cx.notify();
+        } else {
+            cx.emit(DismissEvent);
+        }
     }
 
     // Drawing
@@ -836,6 +994,115 @@ impl ConflictsDialog {
             )
     }
 
+    /// Which files would be resolved, and which ones stay as they are.
+    fn render_proposal(
+        &self,
+        proposal: &Proposal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let metrics = Metrics::get(cx);
+        let has_several_sources = self.has_several_sources();
+        let file_row = |name: SharedString, reason: Option<&'static str>| {
+            h_flex()
+                .flex_none()
+                .h(metrics.row_height.rems())
+                .px_2()
+                .gap_2()
+                .child(
+                    Label::new(name)
+                        .color(if reason.is_some() {
+                            Color::Muted
+                        } else {
+                            Color::Default
+                        })
+                        .truncate_start(),
+                )
+                .children(reason.map(|reason| {
+                    Label::new(reason)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .flex_none()
+                }))
+        };
+        let solved: Vec<Div> = proposal
+            .solved
+            .iter()
+            .map(|solved| {
+                let repository = has_several_sources.then_some(&solved.repository);
+                file_row(name_of(repository, &solved.file, cx), None)
+            })
+            .collect();
+        let others: Vec<Div> = proposal
+            .others
+            .iter()
+            .map(|(repository, file, reason)| {
+                let repository = has_several_sources.then_some(repository);
+                file_row(name_of(repository, file, cx), Some(*reason))
+            })
+            .collect();
+        v_flex()
+            .gap(metrics.dialog_button_gap.rems())
+            .child(Label::new(format!(
+                "All conflicts of {} can be resolved without a decision, because both sides changed \
+                 different words:",
+                count_files(proposal.solved.len())
+            )))
+            .child(
+                div()
+                    .key_context("ConflictsList")
+                    .track_focus(&self.focus_handle)
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
+                    .rounded_sm()
+                    .child(
+                        v_flex()
+                            .id("simple-conflicts")
+                            .h(rems(18.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.proposal_scroll_handle)
+                            .children(solved)
+                            .when(!proposal.others.is_empty(), |this| {
+                                this.child(
+                                    div().flex_none().px_2().pt_2().child(
+                                        Label::new("These files stay as they are:")
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    ),
+                                )
+                            })
+                            .children(others),
+                    )
+                    .vertical_scrollbar_for(&self.proposal_scroll_handle, window, cx),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(metrics.dialog_button_gap.rems())
+                    .child(
+                        Button::new("cancel-simple", "Cancel")
+                            .for_dialog()
+                            .tab_index(0isize)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel(&Cancel, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            "resolve-simple",
+                            format!("Resolve {}", count_files(proposal.solved.len())),
+                        )
+                        .for_dialog()
+                        .style(ButtonStyle::Filled)
+                        .tab_index(0isize)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.resolve_proposed(window, cx);
+                        })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_busy = self.busy.is_some();
         let is_resolved = self.is_resolved();
@@ -917,10 +1184,11 @@ impl Render for ConflictsDialog {
             .busy
             .map(|busy| (SharedString::from(busy), Color::Muted))
             .or_else(|| self.notice.clone());
-        v_flex()
+        let dialog = v_flex()
             .key_context("ConflictsDialog")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::merge))
+            .on_action(cx.listener(Self::find_simple_conflicts))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -933,17 +1201,44 @@ impl Render for ConflictsDialog {
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap(metrics.dialog_button_gap.rems())
-            .child(Headline::new("Conflicts").size(HeadlineSize::XSmall))
+            .child(Headline::new("Conflicts").size(HeadlineSize::XSmall));
+        if let Some(proposal) = &self.proposal {
+            return dialog.child(self.render_proposal(proposal, window, cx));
+        }
+        dialog
             .child(self.render_description(cx))
             .child(self.render_list(window, cx))
             .child(
-                Checkbox::new("group-by-directory", ToggleState::from(is_grouped))
-                    .label("Group by directory")
-                    .label_size(LabelSize::Small)
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.is_grouped_by_directory = state.selected();
-                        this.rebuild_rows(cx);
-                    })),
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Checkbox::new("group-by-directory", ToggleState::from(is_grouped))
+                            .label("Group by directory")
+                            .label_size(LabelSize::Small)
+                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                                this.is_grouped_by_directory = state.selected();
+                                this.rebuild_rows(cx);
+                            })),
+                    )
+                    .when(!self.is_resolved(), |this| {
+                        this.child(
+                            Button::new("simple-conflicts", "Resolve All Simple Conflicts…")
+                                .label_size(LabelSize::Small)
+                                .tab_index(0isize)
+                                .disabled(self.busy.is_some())
+                                .tooltip(Tooltip::text(
+                                    "Shows the files where both sides changed different words, \
+                                     and resolves them after a confirmation",
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.find_simple_conflicts(
+                                        &ResolveAllSimpleConflicts,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
             )
             .children(status.map(|(text, color)| {
                 div()
@@ -1054,6 +1349,12 @@ fn titles(conflicts: &Conflicts) -> (SharedString, SharedString) {
         }
         None => ("Local Changes".into(), changes.into()),
     }
+}
+
+fn is_regular_on_both_sides(file: &ConflictedFile) -> bool {
+    [&file.yours, &file.theirs]
+        .into_iter()
+        .all(|version| version.as_ref().is_some_and(StagedVersion::is_regular_file))
 }
 
 fn folder_of(path: &RepoPath) -> String {

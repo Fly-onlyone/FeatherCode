@@ -282,6 +282,19 @@ pub(crate) fn windows(cx: &App) -> Vec<WindowHandle<MergeWindow>> {
         .collect()
 }
 
+/// Whether somebody is merging this file right now.
+pub(crate) fn is_open_for(
+    repository: &Entity<Repository>,
+    file: &ConflictedFile,
+    cx: &App,
+) -> bool {
+    windows(cx).into_iter().any(|window| {
+        window
+            .read(cx)
+            .is_ok_and(|this| this.target.repository == *repository && this.target.file == *file)
+    })
+}
+
 /// Asks about every merge that is not applied yet. False when the user wants to go on with one.
 pub async fn may_quit(cx: &mut AsyncApp) -> bool {
     for window in cx.update(|cx| windows(cx)) {

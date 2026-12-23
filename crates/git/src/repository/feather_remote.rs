@@ -2,9 +2,10 @@
 //! computer.
 
 use super::{AskPassDelegate, FeatherGit, GitBinary};
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use util::command::Stdio;
 
 #[cfg(test)]
@@ -138,6 +139,25 @@ pub enum UpdateOutcome {
         saved: Option<SavedChanges>,
         message: String,
     },
+}
+
+/// What an update has to bring into the current branch. Nothing but the remote branches has changed
+/// so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingChanges {
+    /// The name that the user knows the tracked branch by.
+    pub upstream: String,
+    pub commits: Vec<ListedCommit>,
+    reference: String,
+    branch: String,
+    head: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreparedUpdate {
+    /// There is nothing to do, or it cannot be done.
+    Done(UpdateOutcome),
+    Incoming(IncomingChanges),
 }
 
 struct Ran {
@@ -633,8 +653,72 @@ impl FeatherGit {
         askpass: AskPassDelegate,
         environment: &HashMap<String, String>,
     ) -> Result<UpdateOutcome> {
-        let skipped =
-            |reason: String| -> Result<UpdateOutcome> { Ok(UpdateOutcome::Skipped { reason }) };
+        let incoming = match self.prepare_update(method, askpass, environment).await? {
+            PreparedUpdate::Done(outcome) => return Ok(outcome),
+            PreparedUpdate::Incoming(incoming) => incoming,
+        };
+        let saved = self
+            .save_changes(
+                format!(
+                    "Uncommitted changes before Update Project ({})",
+                    incoming.branch
+                ),
+                environment,
+            )
+            .await?;
+        // From here on every way out has to bring the changes back or say where they are.
+        let integrated = self.integrate(method, &incoming, environment).await;
+        let Some(saved) = saved else {
+            return integrated;
+        };
+        match integrated {
+            Ok(UpdateOutcome::Stopped {
+                upstream, message, ..
+            }) => Ok(UpdateOutcome::Stopped {
+                upstream,
+                saved: Some(saved),
+                message,
+            }),
+            Ok(UpdateOutcome::Updated {
+                upstream, commits, ..
+            }) => Ok(UpdateOutcome::Updated {
+                upstream,
+                commits,
+                changes: match self.restore_saved_changes(&saved, environment).await {
+                    Ok(changes) => changes,
+                    Err(error) => RestoredChanges::Kept {
+                        saved,
+                        reason: format!("{error:#}"),
+                    },
+                },
+            }),
+            other => {
+                let restored = self.restore_saved_changes(&saved, environment).await;
+                if matches!(restored, Ok(RestoredChanges::Restored)) {
+                    return other;
+                }
+                let reason = match other {
+                    Ok(_) => "The update was not made".to_string(),
+                    Err(error) => format!("{error:#}"),
+                };
+                bail!(
+                    "{reason}\n\nYour uncommitted changes are in the stash \"{}\".",
+                    saved.message
+                )
+            }
+        }
+    }
+
+    /// Fetches, and looks at what an update would do.
+    pub async fn prepare_update(
+        &self,
+        method: UpdateMethod,
+        askpass: AskPassDelegate,
+        environment: &HashMap<String, String>,
+    ) -> Result<PreparedUpdate> {
+        let skipped = |reason: String| -> Result<PreparedUpdate> {
+            Ok(PreparedUpdate::Done(UpdateOutcome::Skipped { reason }))
+        };
         if let Some(operation) = self.unfinished_operation() {
             return skipped(format!(
                 "A {} is not finished yet. Continue or abort it first.",
@@ -682,9 +766,9 @@ impl FeatherGit {
             .unwrap_or(&upstream)
             .to_string();
         if self.is_contained(environment, &upstream, "HEAD").await? {
-            return Ok(UpdateOutcome::UpToDate {
+            return Ok(PreparedUpdate::Done(UpdateOutcome::UpToDate {
                 upstream: upstream_name,
-            });
+            }));
         }
         let commits = self
             .listed_commits(environment, &[&format!("HEAD..{upstream}")])
@@ -694,74 +778,94 @@ impl FeatherGit {
             "Resolve the conflicts first."
         );
 
-        let saved = self
-            .save_changes(
-                format!("Uncommitted changes before Update Project ({branch})"),
+        // Git overwrites a file that it ignores without a word. A merge writes what is new on the other
+        // side, and a rebase starts with all of the files there.
+        let compared = match method {
+            UpdateMethod::Merge => format!("HEAD...{upstream}"),
+            UpdateMethod::Rebase => format!("HEAD..{upstream}"),
+        };
+        let new_files = self
+            .output_of(
                 environment,
+                &[
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "--diff-filter=A",
+                    "-z",
+                    &compared,
+                    "--",
+                ],
             )
             .await?;
-        let ran = {
-            let arguments: [&str; 5] = match method {
-                UpdateMethod::Merge => [
-                    "-c",
-                    "merge.autoStash=false",
-                    "merge",
-                    "--no-edit",
-                    &upstream_name,
-                ],
-                UpdateMethod::Rebase => [
-                    "-c",
-                    "rebase.autoStash=false",
-                    "rebase",
-                    "--rebase-merges",
-                    &upstream,
-                ],
-            };
-            self.try_run(environment, &arguments).await
+        let new_files: BTreeSet<String> = new_files
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.ensure_no_file_in_the_way(&self.remote_git(environment), &new_files)
+            .await?;
+        let head = self
+            .resolve(environment, "HEAD")
+            .await?
+            .context("There is no commit yet.")?;
+        Ok(PreparedUpdate::Incoming(IncomingChanges {
+            upstream: upstream_name,
+            commits,
+            reference: upstream,
+            branch,
+            head,
+        }))
+    }
+
+    /// Merges or rebases without looking after uncommitted changes, which have to wait somewhere
+    /// already. Git refuses when one of them is in the way. After an error everything is as it was.
+    pub async fn integrate(
+        &self,
+        method: UpdateMethod,
+        incoming: &IncomingChanges,
+        environment: &HashMap<String, String>,
+    ) -> Result<UpdateOutcome> {
+        ensure!(
+            self.unfinished_operation().is_none()
+                && self.resolve(environment, "HEAD").await?.as_ref() == Some(&incoming.head)
+                && self.current_branch(environment).await?.as_ref() == Some(&incoming.branch),
+            "The branch has changed in the meantime. Update again."
+        );
+        let arguments: [&str; 5] = match method {
+            UpdateMethod::Merge => [
+                "-c",
+                "merge.autoStash=false",
+                "merge",
+                "--no-edit",
+                &incoming.upstream,
+            ],
+            UpdateMethod::Rebase => [
+                "-c",
+                "rebase.autoStash=false",
+                "rebase",
+                "--rebase-merges",
+                &incoming.reference,
+            ],
         };
-        // From here on every way out has to bring the changes back or say where they are.
-        let failure = match ran {
+        let failure = match self.try_run(environment, &arguments).await {
             Ok(ran) if ran.succeeded => None,
             Ok(ran) => Some(ran.message()),
             Err(error) => Some(format!("{error:#}")),
         };
-        if let Some(message) = failure {
-            if self.unfinished_operation().is_some() {
-                return Ok(UpdateOutcome::Stopped {
-                    upstream: upstream_name,
-                    saved,
-                    message,
-                });
-            }
-            let Some(saved) = saved else {
-                bail!(message);
-            };
-            return Err(
-                match self.restore_saved_changes(&saved, environment).await {
-                    Ok(RestoredChanges::Restored) => anyhow!(message),
-                    _ => anyhow!(
-                        "{message}\n\nYour uncommitted changes are in the stash \"{}\".",
-                        saved.message
-                    ),
-                },
-            );
+        match failure {
+            Some(message) if self.unfinished_operation().is_some() => Ok(UpdateOutcome::Stopped {
+                upstream: incoming.upstream.clone(),
+                saved: None,
+                message,
+            }),
+            Some(message) => bail!(message),
+            None => Ok(UpdateOutcome::Updated {
+                upstream: incoming.upstream.clone(),
+                commits: incoming.commits.clone(),
+                changes: RestoredChanges::NothingSaved,
+            }),
         }
-
-        let changes = match saved {
-            None => RestoredChanges::NothingSaved,
-            Some(saved) => match self.restore_saved_changes(&saved, environment).await {
-                Ok(changes) => changes,
-                Err(error) => RestoredChanges::Kept {
-                    saved,
-                    reason: format!("{error:#}"),
-                },
-            },
-        };
-        Ok(UpdateOutcome::Updated {
-            upstream: upstream_name,
-            commits,
-            changes,
-        })
     }
 }
 

@@ -173,7 +173,7 @@ impl CommitPanel {
             .read_with(cx, |this, _| {
                 (
                     this.selected_list().is_some(),
-                    matches!(this.selected_row(), Some(Row::List(_))),
+                    matches!(this.selected_rows().as_slice(), [Row::List(_)]),
                 )
             })
             .log_err()?;
@@ -223,18 +223,24 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<ContextMenu>> {
-        let (tab, grouping, shows_unshelved) = this
+        let (is_shelf, grouping, shows_unshelved) = this
             .read_with(cx, |this, _| {
+                let is_shelf = this.tab == PanelTab::Shelf;
                 (
-                    this.tab,
-                    this.messages.grouping(),
+                    is_shelf,
+                    if is_shelf {
+                        this.messages.shelf_grouping()
+                    } else {
+                        this.messages.grouping()
+                    },
                     this.messages.shows_unshelved(),
                 )
             })
             .log_err()?;
         Some(ContextMenu::build(window, cx, move |menu, _, _| {
-            if tab == PanelTab::Shelf {
-                return menu.header("Show").toggleable_entry(
+            let menu = if is_shelf {
+                let this = this.clone();
+                menu.header("Show").toggleable_entry(
                     "Already Unshelved",
                     shows_unshelved,
                     IconPosition::Start,
@@ -248,8 +254,10 @@ impl CommitPanel {
                         })
                         .log_err();
                     },
-                );
-            }
+                )
+            } else {
+                menu
+            };
             let choices = [
                 (
                     "Directory",
@@ -289,7 +297,11 @@ impl CommitPanel {
     }
 
     pub(crate) fn set_grouping(&mut self, grouping: Grouping, cx: &mut Context<Self>) {
-        self.messages.set_grouping(grouping);
+        if self.tab == PanelTab::Shelf {
+            self.messages.set_shelf_grouping(grouping);
+        } else {
+            self.messages.set_grouping(grouping);
+        }
         self.save_messages_later(cx);
         self.rebuild_rows(cx);
     }
@@ -328,7 +340,9 @@ impl CommitPanel {
             .filter_map(|row| match row {
                 Row::List(id) => Some(id.clone()),
                 Row::Group(group) => Some(group.to_string()),
-                Row::Folder { key, .. } => Some(super::tree::collapse_key(key)),
+                Row::Folder { key, .. } | Row::ShelvedFolder { key, .. } => {
+                    Some(super::tree::collapse_key(key))
+                }
                 _ => None,
             })
             .collect();

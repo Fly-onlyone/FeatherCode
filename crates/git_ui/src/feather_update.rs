@@ -6,21 +6,24 @@ use crate::{
     commit_view::{CommitView, CommitViewOptions},
     feather_git_actions::{Finished, GitActions, NOT_TRUSTED, is_restricted, save_unsaved_files},
     feather_git_window::git_actions,
-    git_panel::GitPanel,
+    git_panel::{GitPanel, feather_commit_window::uses_commit_window},
 };
 use anyhow::{Context as _, Result};
 use collections::HashSet;
 use db::kvp::KeyValueStore;
 use git::repository::{
-    ListedCommit, RepoPath, RestoredChanges, SavedChanges, UpdateMethod, UpdateOutcome,
+    ListedCommit, PreparedUpdate, RepoPath, RestoredChanges, SavedChanges, UpdateMethod,
+    UpdateOutcome,
 };
 use gpui::{
-    App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    ScrollHandle, SharedString, WeakEntity, Window, actions,
+    App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, ScrollHandle, SharedString, Task, WeakEntity, Window, actions,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
-use project::git_store::Repository;
-use ui::{ListItem, ListItemSpacing, Metrics, WithScrollbar as _, prelude::*};
+use project::{Project, git_store::Repository};
+use ui::{
+    Checkbox, ListItem, ListItemSpacing, Metrics, ToggleState, WithScrollbar as _, prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace, item::Item};
 
@@ -28,20 +31,127 @@ actions!(
     git,
     [
         /// Brings the incoming commits into every repository of the project.
-        UpdateProject
+        UpdateProject,
+        /// Asks how Update Project works, also when it does not ask any more.
+        UpdateProjectOptions,
     ]
 );
 
 const STORE_NAMESPACE: &str = "feather_update";
 const METHOD_KEY: &str = "method";
+const PLACE_KEY: &str = "uncommitted changes";
+const SHELF: &str = "shelf";
+const SILENT_KEY: &str = "silent";
+const SHELVED_CHANGES: &str = "Uncommitted changes before Update Project";
 
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &UpdateProject, window, cx| {
             open_update_project(workspace, window, cx);
         });
+        workspace.register_action(|workspace, _: &UpdateProjectOptions, window, cx| {
+            open_update(workspace, true, window, cx);
+        });
     })
     .detach();
+}
+
+/// Where uncommitted changes wait during an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitingPlace {
+    Stash,
+    Shelf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShelfRestored {
+    Restored,
+    /// They are in the files with conflicts, and the shelf still has them too.
+    Conflicts,
+}
+
+type Restore = Box<dyn FnOnce(&mut App) -> Task<Result<ShelfRestored>>>;
+
+/// Uncommitted changes that wait on the shelf of the Commit window.
+pub struct ShelvedChanges {
+    name: String,
+    restore: Restore,
+}
+
+impl ShelvedChanges {
+    pub fn new(
+        name: String,
+        restore: impl FnOnce(&mut App) -> Task<Result<ShelfRestored>> + 'static,
+    ) -> Self {
+        Self {
+            name,
+            restore: Box::new(restore),
+        }
+    }
+
+    /// The answer is what the user has to know when they did not simply come back.
+    pub async fn bring_back(self, cx: &mut AsyncApp) -> Option<String> {
+        let Self { name, restore } = self;
+        match cx.update(restore).await {
+            Ok(ShelfRestored::Restored) => None,
+            Ok(ShelfRestored::Conflicts) => Some(format!(
+                "Your uncommitted changes are back with conflicts. Resolve them in the Commit window. \
+                 The list \"{name}\" stays on the shelf until you delete it."
+            )),
+            Err(error) => Some(format!(
+                "Your uncommitted changes are on the shelf in \"{name}\". Get them in the Commit \
+                 window, Shelf.\n\n{error:#}"
+            )),
+        }
+    }
+}
+
+/// The shelf belongs to the Commit window, which this crate cannot depend on.
+#[derive(Clone, Copy)]
+pub struct UpdateShelf(
+    pub  fn(
+        Entity<Repository>,
+        String,
+        &mut Workspace,
+        &mut Context<Workspace>,
+    ) -> Task<Result<Option<ShelvedChanges>>>,
+);
+
+impl Global for UpdateShelf {}
+
+/// What waits for the end of a merge or a rebase that stopped.
+pub(crate) enum WaitingChanges {
+    Stash(SavedChanges),
+    Shelf(ShelvedChanges),
+}
+
+pub(crate) struct RepositoryUpdate {
+    pub outcome: UpdateOutcome,
+    /// What the user has to know about shelved changes.
+    shelf_note: Option<String>,
+    waiting: Option<ShelvedChanges>,
+}
+
+impl RepositoryUpdate {
+    /// The repository has all incoming commits, and the uncommitted changes are back as they were.
+    pub(crate) fn is_clean(&self) -> bool {
+        self.shelf_note.is_none()
+            && match &self.outcome {
+                UpdateOutcome::Updated { changes, .. } => describe_restore(changes).is_none(),
+                UpdateOutcome::UpToDate { .. } => true,
+                UpdateOutcome::Skipped { .. } | UpdateOutcome::Stopped { .. } => false,
+            }
+    }
+}
+
+impl From<UpdateOutcome> for RepositoryUpdate {
+    fn from(outcome: UpdateOutcome) -> Self {
+        Self {
+            outcome,
+            shelf_note: None,
+            waiting: None,
+        }
+    }
 }
 
 /// The repositories of the project, in the order of their folders.
@@ -57,35 +167,75 @@ pub(crate) fn project_repositories(workspace: &Workspace, cx: &App) -> Vec<Entit
     repositories
 }
 
+fn remembered(key: &str, cx: &App) -> Option<String> {
+    KeyValueStore::global(cx)
+        .scoped(STORE_NAMESPACE)
+        .read(key)
+        .log_err()
+        .flatten()
+}
+
 /// Merge or rebase, as the user chose the last time.
 pub(crate) fn remembered_method(cx: &App) -> UpdateMethod {
-    let method = KeyValueStore::global(cx)
-        .scoped(STORE_NAMESPACE)
-        .read(METHOD_KEY)
-        .log_err()
-        .flatten();
-    match method.as_deref() {
+    match remembered(METHOD_KEY, cx).as_deref() {
         Some("rebase") => UpdateMethod::Rebase,
         _ => UpdateMethod::Merge,
     }
 }
 
-fn remember_method(method: UpdateMethod, cx: &App) {
-    let store = KeyValueStore::global(cx);
-    let method = match method {
-        UpdateMethod::Merge => "merge",
-        UpdateMethod::Rebase => "rebase",
-    };
-    db::write_and_log(cx, move || async move {
-        store
-            .scoped(STORE_NAMESPACE)
-            .write(METHOD_KEY.to_string(), method.to_string())
-            .await
-    });
+/// Only the Commit window has a shelf.
+fn has_shelf(project: &Entity<Project>, cx: &App) -> bool {
+    cx.try_global::<UpdateShelf>().is_some() && uses_commit_window(project.read(cx), cx)
+}
+
+pub(crate) fn remembered_place(project: &Entity<Project>, cx: &App) -> WaitingPlace {
+    if has_shelf(project, cx) && remembered(PLACE_KEY, cx).as_deref() == Some(SHELF) {
+        WaitingPlace::Shelf
+    } else {
+        WaitingPlace::Stash
+    }
+}
+
+fn remember_choices(method: UpdateMethod, place: WaitingPlace, is_silent: bool, cx: &App) {
+    let choices = [
+        (
+            METHOD_KEY,
+            match method {
+                UpdateMethod::Merge => "merge",
+                UpdateMethod::Rebase => "rebase",
+            },
+        ),
+        (
+            PLACE_KEY,
+            match place {
+                WaitingPlace::Stash => "stash",
+                WaitingPlace::Shelf => SHELF,
+            },
+        ),
+        (SILENT_KEY, if is_silent { "true" } else { "false" }),
+    ];
+    for (key, value) in choices {
+        let store = KeyValueStore::global(cx);
+        db::write_and_log(cx, move || async move {
+            store
+                .scoped(STORE_NAMESPACE)
+                .write(key.to_string(), value.to_string())
+                .await
+        });
+    }
 }
 
 pub(crate) fn open_update_project(
     workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_update(workspace, false, window, cx);
+}
+
+fn open_update(
+    workspace: &mut Workspace,
+    always_asks: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -112,11 +262,23 @@ pub(crate) fn open_update_project(
         return;
     }
     let method = remembered_method(cx);
+    let place = remembered_place(workspace.project(), cx);
+    let is_silent = remembered(SILENT_KEY, cx).as_deref() == Some("true");
+    if is_silent && !always_asks {
+        actions.update(cx, |actions, cx| {
+            actions.update_project(method, place, repositories, window, cx);
+        });
+        return;
+    }
+    let has_shelf = has_shelf(workspace.project(), cx);
     workspace.toggle_modal(window, cx, |_, cx| UpdateDialog {
         focus_handle: cx.focus_handle(),
         actions,
         repositories,
         method,
+        place,
+        is_silent,
+        has_shelf,
     });
 }
 
@@ -125,6 +287,9 @@ pub(crate) struct UpdateDialog {
     actions: Entity<GitActions>,
     repositories: Vec<Entity<Repository>>,
     method: UpdateMethod,
+    pub(crate) place: WaitingPlace,
+    pub(crate) is_silent: bool,
+    has_shelf: bool,
 }
 
 impl UpdateDialog {
@@ -137,22 +302,22 @@ impl UpdateDialog {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let method = self.method;
+        let (method, place) = (self.method, self.place);
         let repositories = self.repositories.clone();
-        remember_method(method, cx);
+        remember_choices(method, place, self.is_silent, cx);
         cx.emit(DismissEvent);
         self.actions.update(cx, |actions, cx| {
-            actions.update_project(method, repositories, window, cx);
+            actions.update_project(method, place, repositories, window, cx);
         });
     }
 
     fn render_choice(
         &self,
-        method: UpdateMethod,
+        is_chosen: bool,
         label: &'static str,
+        choose: fn(&mut Self),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let is_chosen = self.method == method;
         ListItem::new(label)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(is_chosen)
@@ -167,7 +332,7 @@ impl UpdateDialog {
             )
             .child(Label::new(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.method = method;
+                choose(this);
                 cx.notify();
             }))
     }
@@ -199,20 +364,54 @@ impl Render for UpdateDialog {
             .gap_2()
             .child(Headline::new("Update Project").size(HeadlineSize::XSmall))
             .child(self.render_choice(
-                UpdateMethod::Merge,
+                self.method == UpdateMethod::Merge,
                 "Merge incoming changes into the current branch",
+                |this| this.method = UpdateMethod::Merge,
                 cx,
             ))
             .child(self.render_choice(
-                UpdateMethod::Rebase,
+                self.method == UpdateMethod::Rebase,
                 "Rebase the current branch on top of incoming changes",
+                |this| this.method = UpdateMethod::Rebase,
                 cx,
             ))
             .child(
-                Label::new("Uncommitted changes wait in a stash and come back afterwards.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                Label::new(
+                    "Uncommitted changes wait and come back afterwards. Clean the files with:",
+                )
+                .size(LabelSize::Small)
+                .color(Color::Muted),
             )
+            .child(self.render_choice(
+                self.place == WaitingPlace::Stash,
+                "Stash",
+                |this| this.place = WaitingPlace::Stash,
+                cx,
+            ))
+            .when(self.has_shelf, |this| {
+                this.child(self.render_choice(
+                    self.place == WaitingPlace::Shelf,
+                    "Shelve",
+                    |this| this.place = WaitingPlace::Shelf,
+                    cx,
+                ))
+            })
+            .child(
+                Checkbox::new("update-silent", ToggleState::from(self.is_silent))
+                    .label("Do not ask again")
+                    .label_size(LabelSize::Small)
+                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                        this.is_silent = state.selected();
+                        cx.notify();
+                    })),
+            )
+            .when(self.is_silent, |this| {
+                this.child(
+                    Label::new("Git, Update Project Options… asks again.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            })
             .child(
                 h_flex()
                     .justify_end()
@@ -238,8 +437,12 @@ pub(crate) async fn update_repository(
     actions: &WeakEntity<GitActions>,
     repository: &Entity<Repository>,
     method: UpdateMethod,
+    place: WaitingPlace,
     cx: &mut AsyncWindowContext,
-) -> Result<UpdateOutcome> {
+) -> Result<RepositoryUpdate> {
+    if place == WaitingPlace::Shelf {
+        return update_with_shelf(actions, repository, method, cx).await;
+    }
     let askpass = actions.update_in(cx, |this, window, cx| {
         this.askpass_delegate("git fetch".into(), window, cx)
     })?;
@@ -252,14 +455,97 @@ pub(crate) async fn update_repository(
     });
     let outcome = update.await.context("The Git job was dropped")?;
     repository.update(cx, |repository, cx| repository.rescan(cx));
-    outcome
+    outcome.map(RepositoryUpdate::from)
 }
 
+/// Like the update of the Git crate, but the uncommitted changes wait on the shelf. Every way out
+/// after they are there brings them back or says where they are.
+async fn update_with_shelf(
+    actions: &WeakEntity<GitActions>,
+    repository: &Entity<Repository>,
+    method: UpdateMethod,
+    cx: &mut AsyncWindowContext,
+) -> Result<RepositoryUpdate> {
+    let (askpass, workspace) = actions.update_in(cx, |this, window, cx| {
+        (
+            this.askpass_delegate("git fetch".into(), window, cx),
+            this.workspace.clone(),
+        )
+    })?;
+    let prepared = repository.update(cx, |repository, _| {
+        repository.feather_job(
+            "feather_prepare_update",
+            Some("Updating the project".into()),
+            move |git, environment| async move {
+                git.prepare_update(method, askpass, &environment).await
+            },
+        )
+    });
+    let incoming = match prepared.await.context("The Git job was dropped")?? {
+        PreparedUpdate::Done(outcome) => {
+            repository.update(cx, |repository, cx| repository.rescan(cx));
+            return Ok(outcome.into());
+        }
+        PreparedUpdate::Incoming(incoming) => incoming,
+    };
+    let shelve = workspace.update(cx, |workspace, cx| {
+        let shelf = cx.try_global::<UpdateShelf>().copied();
+        shelf.map(|shelf| (shelf.0)(repository.clone(), SHELVED_CHANGES.into(), workspace, cx))
+    })?;
+    let shelved = shelve
+        .context("There is no shelf")?
+        .await
+        .context("Your uncommitted changes could not be shelved, so nothing was updated")?;
+
+    let integrated = repository.update(cx, |repository, _| {
+        repository.feather_job(
+            "feather_update",
+            Some("Updating the project".into()),
+            move |git, environment| async move {
+                git.integrate(method, &incoming, &environment).await
+            },
+        )
+    });
+    let integrated = match integrated.await {
+        Ok(integrated) => integrated,
+        Err(_) => Err(anyhow::anyhow!("The Git job was dropped")),
+    };
+    repository.update(cx, |repository, cx| repository.rescan(cx));
+    match integrated {
+        Ok(outcome @ UpdateOutcome::Stopped { .. }) => Ok(RepositoryUpdate {
+            outcome,
+            shelf_note: None,
+            waiting: shelved,
+        }),
+        Ok(outcome) => Ok(RepositoryUpdate {
+            outcome,
+            shelf_note: match shelved {
+                Some(shelved) => shelved.bring_back(cx).await,
+                None => None,
+            },
+            waiting: None,
+        }),
+        Err(error) => {
+            if let Some(shelved) = shelved
+                && let Some(note) = shelved.bring_back(cx).await
+            {
+                return Err(anyhow::anyhow!("{error:#}\n\n{note}"));
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The answer is what the user has to know when the changes did not simply come back.
 pub(crate) async fn restore_changes(
     repository: &Entity<Repository>,
-    saved: SavedChanges,
+    saved: WaitingChanges,
     cx: &mut AsyncWindowContext,
-) -> Result<RestoredChanges> {
+) -> Result<Option<String>> {
+    let saved = match saved {
+        WaitingChanges::Stash(saved) => saved,
+        WaitingChanges::Shelf(shelved) => return Ok(shelved.bring_back(cx).await),
+    };
     let restore = repository.update(cx, |repository, _| {
         repository.feather_job(
             "feather_restore_changes",
@@ -269,11 +555,12 @@ pub(crate) async fn restore_changes(
             },
         )
     });
-    restore.await.context("The Git job was dropped")?
+    let restored = restore.await.context("The Git job was dropped")??;
+    Ok(describe_restore(&restored))
 }
 
 /// What the user has to know about changes that did not simply come back.
-pub(crate) fn describe_restore(restored: &RestoredChanges) -> Option<String> {
+fn describe_restore(restored: &RestoredChanges) -> Option<String> {
     match restored {
         RestoredChanges::NothingSaved | RestoredChanges::Restored => None,
         RestoredChanges::Conflicts(saved) => Some(format!(
@@ -291,6 +578,7 @@ impl GitActions {
     pub(crate) fn update_project(
         &mut self,
         method: UpdateMethod,
+        place: WaitingPlace,
         repositories: Vec<Entity<Repository>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -308,7 +596,7 @@ impl GitActions {
             let mut results = Vec::new();
             for repository in repositories {
                 // One repository that fails does not keep the others from being updated.
-                let outcome = update_repository(&actions, &repository, method, cx).await;
+                let outcome = update_repository(&actions, &repository, method, place, cx).await;
                 results.push((repository, outcome));
             }
             actions.update_in(cx, |this, window, cx| {
@@ -321,7 +609,7 @@ impl GitActions {
     pub(crate) fn report_update(
         &mut self,
         method: UpdateMethod,
-        results: Vec<(Entity<Repository>, Result<UpdateOutcome>)>,
+        results: Vec<(Entity<Repository>, Result<RepositoryUpdate>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -334,7 +622,11 @@ impl GitActions {
         let mut up_to_date = 0;
         let mut has_stopped = false;
         let count = results.len();
-        for (repository, outcome) in results {
+        for (repository, update) in results {
+            let (outcome, shelf_note, waiting) = match update {
+                Ok(update) => (Ok(update.outcome), update.shelf_note, update.waiting),
+                Err(error) => (Err(error), None, None),
+            };
             let name = repository.read(cx).display_name();
             let weak = repository.downgrade();
             let section = |heading: String, note: Option<String>, commits| CommitSection {
@@ -371,7 +663,8 @@ impl GitActions {
                             count => format!("{count} commits"),
                         }
                     );
-                    sections.push(section(heading, describe_restore(&changes), commits));
+                    let note = shelf_note.or_else(|| describe_restore(&changes));
+                    sections.push(section(heading, note, commits));
                 }
                 Ok(UpdateOutcome::Stopped {
                     upstream,
@@ -382,13 +675,22 @@ impl GitActions {
                     let mut note = format!(
                         "The {method_name} stopped. Resolve the conflicts, then press Continue in the Git window, or Abort."
                     );
-                    if let Some(saved) = saved {
-                        note.push_str(&format!(
-                            " Your uncommitted changes wait in the stash \"{}\" and come back after that.",
-                            saved.message
-                        ));
+                    let waiting = saved
+                        .map(WaitingChanges::Stash)
+                        .or(waiting.map(WaitingChanges::Shelf));
+                    if let Some(waiting) = waiting {
+                        note.push_str(&match &waiting {
+                            WaitingChanges::Stash(saved) => format!(
+                                " Your uncommitted changes wait in the stash \"{}\" and come back after that.",
+                                saved.message
+                            ),
+                            WaitingChanges::Shelf(shelved) => format!(
+                                " Your uncommitted changes wait on the shelf in \"{}\" and come back after that.",
+                                shelved.name
+                            ),
+                        });
                         let repository_id = repository.read(cx).id;
-                        self.saved_changes.insert(repository_id, saved);
+                        self.saved_changes.insert(repository_id, waiting);
                     }
                     note.push_str("\n\n");
                     note.push_str(&message);

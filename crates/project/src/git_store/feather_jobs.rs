@@ -30,7 +30,8 @@ fn can_leave_conflicts(description: &str) -> bool {
         "stash_apply",
         "continue",
         "skip",
-        "update_project",
+        "feather_update",
+        "restore_changes",
         "unshelve",
     ]
     .into_iter()
@@ -53,6 +54,8 @@ mod tests {
             "feather_revert",
             "feather_continue",
             "feather_skip",
+            "feather_update",
+            "feather_restore_changes",
             "unshelve with conflicts",
         ] {
             assert!(can_leave_conflicts(job), "{job}");
@@ -62,6 +65,7 @@ mod tests {
             "feather_checkout",
             "commit",
             "fetch",
+            "feather_prepare_update",
             "push",
             "discard changes",
             "read conflicts",

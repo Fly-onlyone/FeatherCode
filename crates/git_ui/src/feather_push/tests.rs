@@ -5,7 +5,9 @@ use super::*;
 use crate::{
     feather_branches_dialogs::{GitOptionsDialog, MergeBranch},
     feather_git_window::{GitWindow, git_actions},
-    feather_update::{CommitListView, UpdateDialog, open_update_project},
+    feather_update::{
+        CommitListView, UpdateDialog, UpdateProjectOptions, WaitingPlace, open_update_project,
+    },
 };
 use ::fs::RealFs;
 use gpui::{TestAppContext, VisualTestContext};
@@ -456,4 +458,43 @@ async fn test_update_does_not_overwrite_a_file_changed_elsewhere(cx: &mut TestAp
     wait_until_idle(&actions, cx);
     assert_eq!(read(&work, "b.txt"), "changed elsewhere\n");
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), before);
+}
+
+#[gpui::test]
+async fn test_an_update_can_stop_asking_and_asks_again(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let work = repositories.work();
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    let actions = actions(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        open_update_project(workspace, window, cx);
+    });
+    cx.run_until_parked();
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<UpdateDialog>(cx)
+        })
+        .expect("the dialog is open");
+    dialog.update(cx, |dialog, cx| {
+        // The shelf is in the Commit window, which this crate does not have.
+        assert_eq!(dialog.place, WaitingPlace::Stash);
+        dialog.is_silent = true;
+        cx.notify();
+    });
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    wait_until_idle(&actions, cx);
+
+    repositories.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    workspace.update_in(cx, |workspace, window, cx| {
+        open_update_project(workspace, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!has_dialog::<UpdateDialog>(&workspace, cx));
+    wait_for(cx, "the update", |_| work.join("c.txt").exists());
+    wait_until_idle(&actions, cx);
+
+    cx.dispatch_action(UpdateProjectOptions);
+    cx.run_until_parked();
+    assert!(has_dialog::<UpdateDialog>(&workspace, cx));
 }

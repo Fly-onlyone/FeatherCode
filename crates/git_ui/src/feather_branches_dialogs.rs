@@ -41,7 +41,11 @@ actions!(
         /// Moves the current branch to a commit that the user names.
         ResetHead,
         /// Creates a branch at the current commit.
-        NewBranch
+        NewBranch,
+        /// Creates a worktree for a branch.
+        NewWorktree,
+        /// Opens the dialog that reorders, joins and drops the commits that no remote branch has.
+        InteractiveRebase,
     ]
 );
 
@@ -67,12 +71,26 @@ pub(crate) fn init(cx: &mut App) {
                 actions.create_branch("HEAD".into(), &current, repository, window, cx);
             });
         });
+        workspace.register_action(|workspace, _: &NewWorktree, window, cx| {
+            if let Some((actions, repository)) = actions_and_repository(workspace, cx) {
+                actions.update(cx, |actions, cx| {
+                    actions.ask_for_worktree(None, repository, window, cx);
+                });
+            }
+        });
+        workspace.register_action(|workspace, _: &InteractiveRebase, window, cx| {
+            if let Some((actions, repository)) = actions_and_repository(workspace, cx) {
+                actions.update(cx, |actions, cx| {
+                    actions.rebase_unpushed(repository, window, cx);
+                });
+            }
+        });
     })
     .detach();
 }
 
 /// What the actions of the Git menu work on. It says why when there is nothing to work on.
-fn actions_and_repository(
+pub(crate) fn actions_and_repository(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Option<(Entity<GitActions>, Entity<Repository>)> {

@@ -56,6 +56,7 @@ mod feather_history;
 mod feather_history_rebase;
 mod feather_log_filters;
 mod feather_push;
+pub mod feather_remotes;
 pub mod feather_review;
 pub mod feather_stash;
 pub mod feather_update;
@@ -86,6 +87,7 @@ pub fn init(cx: &mut App) {
     feather_git_window::init(cx);
     // Feather: Update Project and the dialogs for merge, rebase, pull and reset.
     feather_update::init(cx);
+    feather_remotes::init(cx);
     feather_branches_dialogs::init(cx);
 
     // Feather: the branch widget opens the popup of JetBrains IDEs.

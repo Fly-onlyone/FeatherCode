@@ -8,9 +8,9 @@ description: The branch widget, Push Commits, Update Project, and the dialogs fo
 
 Click the branch name at the top of the window, or press ``Alt+` ``. Type to search branches and actions.
 
-* **Update Project…**, **Commit…**, **Push…**, **New Branch…** and **Checkout Tag or Revision…** are at the top.
+* **Update Project…**, **Commit…**, **Push…**, **New Branch…**, **New Worktree…** and **Checkout Tag or Revision…** are at the top.
 * Below are your recent, local and remote branches and your tags. A `/` in a name makes a folder. Favorites come first.
-* Choose a branch to open its actions: check out, new branch, compare, show the difference to your files, rebase, merge, update, push, rename and delete.
+* Choose a branch to open its actions: check out, new branch, compare, show the difference to your files, rebase, merge, update, push, rename and delete. **Tracked Branch** has the actions for the remote branch that it follows.
 
 An arrow down counts commits that wait on the remote. An arrow up counts commits that you have not pushed. Feather fetches for these numbers in the background and never asks for a password then.
 
@@ -30,14 +30,23 @@ If the remote has new commits, a push is rejected. Feather then offers to **Merg
 
 ## Update Project
 
-Press `Ctrl+T`. Choose **Merge** or **Rebase**. Feather remembers the choice. Every repository of the project is updated, and the tab **Update Info** lists the new commits.
+Press `Ctrl+T`. Choose **Merge** or **Rebase**, and whether your uncommitted changes wait in a **Stash** or on the **Shelf** of the Commit window. Feather remembers the choice. With **Do not ask again**, `Ctrl+T` updates at once. **Git**, **Update Project Options…** brings the questions back. Every repository of the project is updated, and the tab **Update Info** lists the new commits.
 
-Your uncommitted changes wait in a stash meanwhile and come back afterwards. If the update stops at a conflict, resolve it and press **Continue** in the Git window, or **Abort**. Your changes then come back. If they cannot, Feather says which stash holds them.
+Your uncommitted changes come back afterwards. If the update stops at a conflict, resolve it and press **Continue** in the Git window, or **Abort**. Your changes then come back. If they cannot, Feather says which stash or which entry of the shelf holds them.
+
+* From the shelf, each file goes back to its changelist, and what was staged is staged again. The shelf cannot hold a file that is staged only in part. Use the stash then.
+* If the update would write over a file that Git does not track, also one that it ignores, Feather names the file and changes nothing.
 
 ## Merge, rebase and pull
 
 The **Git** menu has **Merge…**, **Rebase…** and **Pull…**. Each dialog asks for the branch and offers the common options of the Git command.
 
+## Remotes
+
+**Git**, **Manage Remotes…** lists the remotes of your repositories. `Alt+Insert` adds one, `Enter` changes the name or the address, and `Delete` removes it after a question. Nothing changes on the server. A password in an address is not shown.
+
+## Limits
+
 A project on another computer pushes at once, without the Push Commits dialog.
 
-In a project that you have not trusted, Feather pushes, pulls and fetches nothing.
+In a project that you have not trusted, Feather pushes, pulls and fetches nothing, and changes no remote.

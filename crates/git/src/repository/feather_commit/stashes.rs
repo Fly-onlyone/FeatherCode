@@ -4,10 +4,10 @@
 use super::{
     FeatherGit,
     history::{ensure_no_unmerged_files, unmerged_files},
-    records, run,
+    joined_paths, records, run,
 };
 use crate::repository::{GitBinary, RepoPath};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use collections::HashMap;
 use util::ResultExt as _;
 
@@ -37,7 +37,74 @@ pub struct NewStash {
     pub include_untracked: bool,
 }
 
+/// The changed files that Git tracks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackedChanges {
+    pub paths: Vec<RepoPath>,
+    pub staged: Vec<RepoPath>,
+    /// Files whose staged version is neither the last commit nor the file.
+    pub partly_staged: Vec<RepoPath>,
+}
+
 impl FeatherGit {
+    pub async fn tracked_changes(
+        &self,
+        environment: &HashMap<String, String>,
+    ) -> Result<TrackedChanges> {
+        let output = run(
+            &self.git(environment, None),
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=no",
+                "--ignore-submodules=all",
+            ],
+            None,
+        )
+        .await?;
+        let mut changes = TrackedChanges::default();
+        for record in records(&output) {
+            let (Some([index, file]), Some(path)) = (record.first_chunk::<2>(), record.get(3..))
+            else {
+                bail!("Git listed a change in an unknown form");
+            };
+            let path = str::from_utf8(path).map_err(|_| {
+                anyhow!(
+                    "The name of {} is not Unicode text.",
+                    String::from_utf8_lossy(path)
+                )
+            })?;
+            let path = RepoPath::new(path)?;
+            if *index != b' ' {
+                changes.staged.push(path.clone());
+                if *file != b' ' {
+                    changes.partly_staged.push(path.clone());
+                }
+            }
+            changes.paths.push(path);
+        }
+        Ok(changes)
+    }
+
+    /// Stages files as they are now, also when they are deleted.
+    pub async fn stage_files(
+        &self,
+        paths: &[RepoPath],
+        environment: &HashMap<String, String>,
+    ) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.write_index(
+            &self.git(environment, None),
+            &["update-index", "--add", "--remove", "-z", "--stdin"],
+            Some(&joined_paths(paths)),
+        )
+        .await
+    }
+
     fn stash_git(&self, environment: &HashMap<String, String>) -> GitBinary {
         let mut environment = environment.clone();
         // Some messages are read below, so they must not be translated.

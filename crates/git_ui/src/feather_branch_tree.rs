@@ -1,7 +1,9 @@
 //! The branches and tags at the left of the log window.
 
 use crate::{
-    feather_branches::{BranchCommand, branch_commands, run_branch_command, tracking_arrows},
+    feather_branches::{
+        BranchCommand, add_tracked_branch, branch_commands, run_branch_command, tracking_arrows,
+    },
     feather_git_actions::{GitActions, current_branch_name},
     git_graph::handler,
 };
@@ -239,6 +241,11 @@ pub(crate) struct BranchTree {
     closed: HashSet<SharedString>,
     is_flat: bool,
     hides_tags: bool,
+    /// Only branches whose own commits are all of the user, and the tags.
+    shows_only_mine: bool,
+    /// `None` until they are known.
+    my_branches: Option<collections::HashSet<String>>,
+    load_my_branches: Task<()>,
     rows: Vec<Row>,
     selected: Option<usize>,
     /// The branches the log shows, which are not always the row with the focus. Empty means all.
@@ -268,6 +275,7 @@ impl BranchTree {
             cx.subscribe(&repository, |this, _, event, cx| match event {
                 RepositoryEvent::BranchListChanged | RepositoryEvent::HeadChanged => {
                     this.reload_tags(cx);
+                    this.reload_my_branches(cx);
                     this.rebuild(cx);
                 }
                 RepositoryEvent::TagsChanged => this.reload_tags(cx),
@@ -290,6 +298,9 @@ impl BranchTree {
             closed: HashSet::from_iter([SharedString::from(Group::Tags.title())]),
             is_flat: false,
             hides_tags: false,
+            shows_only_mine: false,
+            my_branches: None,
+            load_my_branches: Task::ready(()),
             rows: Vec::new(),
             selected: None,
             shown_references: Vec::new(),
@@ -340,6 +351,39 @@ impl BranchTree {
         });
     }
 
+    fn reload_my_branches(&mut self, cx: &mut Context<Self>) {
+        if !self.shows_only_mine || !self.actions.read(cx).project.read(cx).is_local() {
+            return;
+        }
+        let question = self.repository.update(cx, |repository, cx| {
+            repository.feather_question(
+                |git, environment| async move { git.my_branches(&environment).await },
+                cx,
+            )
+        });
+        self.load_my_branches = cx.spawn(async move |this, cx| {
+            // Without an answer all branches stay in the tree.
+            let my_branches = question.await.log_err();
+            this.update(cx, |this, cx| {
+                this.my_branches = my_branches;
+                this.rebuild(cx);
+            })
+            .ok();
+        });
+    }
+
+    pub(crate) fn shows_only_mine(&self) -> bool {
+        self.shows_only_mine
+    }
+
+    pub(crate) fn set_shows_only_mine(&mut self, is_on: bool, cx: &mut Context<Self>) {
+        if self.shows_only_mine != is_on {
+            self.shows_only_mine = is_on;
+            self.reload_my_branches(cx);
+            self.rebuild(cx);
+        }
+    }
+
     fn effective_favorites(&self) -> HashSet<String> {
         self.favorites.clone().unwrap_or_else(default_favorites)
     }
@@ -378,6 +422,11 @@ impl BranchTree {
                     !(reference.starts_with("refs/remotes/") && reference.ends_with("/HEAD"))
                 })
                 .collect::<Vec<_>>();
+            if self.shows_only_mine
+                && let Some(my_branches) = &self.my_branches
+            {
+                references.retain(|reference| my_branches.contains(reference.as_str()));
+            }
             references.sort_by_key(|reference| reference.to_lowercase());
             if !self.hides_tags {
                 references.extend(self.tags.iter().cloned());
@@ -614,7 +663,8 @@ impl BranchTree {
         let repository = self.repository.clone();
         let branch = self.branch(&reference, cx);
         let is_head = branch.as_ref().is_some_and(|branch| branch.is_head);
-        let has_upstream = branch.is_some_and(|branch| branch.upstream.is_some());
+        let upstream = branch.and_then(|branch| branch.upstream);
+        let has_upstream = upstream.is_some();
         let is_favorite = self.effective_favorites().contains(reference.as_str());
         let current_branch = repository
             .read(cx)
@@ -661,6 +711,14 @@ impl BranchTree {
                     }
                     menu = menu.separator();
                 }
+                menu = add_tracked_branch(
+                    menu,
+                    upstream.as_ref().map(|upstream| upstream.ref_name.clone()),
+                    current_branch.as_deref(),
+                    &actions,
+                    &repository,
+                    |_, _| {},
+                );
             }
             menu.entry("Copy Name", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(name.to_string()));
@@ -734,6 +792,7 @@ impl BranchTree {
             .map(|branch| branch.ref_name.clone());
         let can_compare = current.is_some() && selected.is_some() && selected != current;
         let is_available = self.actions.read(cx).are_available(cx);
+        let is_local = self.actions.read(cx).project.read(cx).is_local();
         let button = |id: &'static str, icon: IconName, label: &'static str| {
             IconButton::new(id, icon)
                 .icon_size(IconSize::Small)
@@ -778,6 +837,18 @@ impl BranchTree {
                         if let Some(reference) = this.selected_reference() {
                             this.run_command(BranchCommand::Compare, reference, window, cx);
                         }
+                    })),
+            )
+            .child(
+                button("branches-mine", IconName::Person, "Show My Branches")
+                    .tooltip(Tooltip::text(
+                        "Show My Branches: all commits that only this branch has are yours",
+                    ))
+                    .disabled(!is_available || !is_local)
+                    .toggle_state(self.shows_only_mine)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_shows_only_mine(!this.shows_only_mine, cx);
+                        cx.emit(BranchTreeEvent::StateChanged);
                     })),
             )
             .child(

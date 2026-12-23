@@ -1,6 +1,6 @@
 //! Patches: made from changes, applied to the project, and put on the shelf.
 
-use super::{CommitPanel, Row, names_of};
+use super::{CommitPanel, PanelTab, names_of};
 use crate::{
     ApplyPatch, ApplyPatchFromClipboard, CopyAsPatch, CreatePatch, ImportPatches,
     changes::ChosenChanges,
@@ -13,27 +13,16 @@ use std::path::Path;
 use util::ResultExt as _;
 
 impl CommitPanel {
-    /// The patches of the selected row. A row of a list, a group or a file stands for its files, and
+    /// The patches of the selected rows. A row of a list, a group or a file stands for its files, and
     /// ticked lines are not looked at. On the shelf they are the shelved patches.
     fn selected_patches(&mut self, cx: &mut Context<Self>) -> Task<Result<Vec<FilePatch>>> {
-        let shelved: Vec<ShelvedFile> = match self.selected_row() {
-            Some(Row::Shelved(file)) => self
-                .shelved_list(file, cx)
-                .map(|list| list.files.clone())
-                .unwrap_or_default(),
-            Some(Row::ShelvedFile { list, index }) => self
-                .shelved_list(list, cx)
-                .and_then(|list| list.files.get(*index))
-                .cloned()
-                .into_iter()
-                .collect(),
-            _ => {
-                let paths = self.selected_paths(cx);
-                let chosen = self.changes.read(cx).whole_files(&paths);
-                return self.patches_of(chosen, cx);
-            }
-        };
-        let patches = shelved
+        if self.tab != PanelTab::Shelf {
+            let paths = self.selected_paths(cx);
+            let chosen = self.changes.read(cx).whole_files(&paths);
+            return self.patches_of(chosen, cx);
+        }
+        let patches = self
+            .selected_shelved_files(cx)
             .into_iter()
             .map(|file| match file {
                 ShelvedFile::Text(patch) => Ok(patch),
@@ -64,6 +53,36 @@ impl CommitPanel {
 
     pub(super) fn create_patch(&mut self, _: &CreatePatch, _: &mut Window, cx: &mut Context<Self>) {
         let patches = self.selected_patches(cx);
+        self.save_patch(patches, cx);
+    }
+
+    /// For the main menu, where no row is meant: a patch of the ticked files, or without ticks of the
+    /// active changelist.
+    pub(super) fn create_patch_of_changes(&mut self, cx: &mut Context<Self>) {
+        self.set_tab(PanelTab::Commit, cx);
+        let paths: Vec<String> = {
+            let changes = self.changes.read(cx);
+            let ticked: Vec<String> = changes
+                .chosen()
+                .iter()
+                .flat_map(ChosenChanges::files)
+                .map(|file| file.path.clone())
+                .collect();
+            if ticked.is_empty() {
+                changes
+                    .files_in(&changes.lists().active().id)
+                    .map(|file| file.path.clone())
+                    .collect()
+            } else {
+                ticked
+            }
+        };
+        if paths.is_empty() {
+            self.show_error("There are no changes for a patch.", cx);
+            return;
+        }
+        let chosen = self.changes.read(cx).whole_files(&paths);
+        let patches = self.patches_of(chosen, cx);
         self.save_patch(patches, cx);
     }
 

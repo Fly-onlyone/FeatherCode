@@ -12,7 +12,11 @@ Press `Alt+9` to open the **Git** window. It shows your branches and tags on the
 
 Type a message or a hash in the search field. You can turn on **Match Case** and **Regular Expression**. The buttons **Branch**, **Author**, **Date** and **Path** filter the list. With some filters the list has no graph lines.
 
-The buttons at the top right refresh the log, fetch, cherry-pick the selected commits, choose what the log shows, and go to a hash, a branch or a tag (`Ctrl+G`). **View Options** has the order of the commits, **First Parent**, **No Merges**, how branches and tags are shown, the columns, and highlights for your commits, merges and the current branch.
+The buttons at the top right refresh the log, fetch, cherry-pick the selected commits, choose what the log shows, and go to a hash, a branch or a tag (`Ctrl+G`). **View Options** has the order of the commits, **First Parent**, **No Merges**, how branches and tags are shown, the columns, and highlights for your commits, merges and the current branch. The current branch is also marked in a filtered list.
+
+**Collapse Linear Branches** in **View Options** hides the commits between the first and the last one of a straight line. The first one says how many are hidden, for example **+12 commits**. Click that to see them. Commits with a branch or a tag stay visible. If you go to a hidden commit, its line opens.
+
+If a project has several repositories, the log shows the active one.
 
 To see the history of one file, right-click in the editor and choose **View File History**. It opens as a tab of the Git window.
 
@@ -37,17 +41,17 @@ These entries work for commits of the current branch that no remote branch has. 
 | --- | --- |
 | **Undo Commit…** | Takes the last commit back. Its changes stay in your files, in the changelist you name. |
 | **Edit Commit Message…** (`F2`) | Changes the message, also of an older commit. |
-| **Fixup…**, **Squash Into…** | Open the Commit window. The next interactive rebase puts that commit into the selected one. |
+| **Fixup…**, **Squash Into…** | Open the Commit window. [**Commit and Rebase…**](commit.md#fix-an-earlier-commit) there puts your changes into the selected commit at once. After a plain **Commit**, the next interactive rebase does it. |
 | **Drop Commit** | Removes the commit and its changes. |
 | **Extract Selected Changes to Separate Commit…** | Moves files that you tick into a new commit after this one. |
 | **Squash Commits…** | Makes one commit of several selected ones. |
-| **Interactively Rebase from Here…** | Opens a dialog for all commits from this one on. |
+| **Interactively Rebase from Here…** | Opens a dialog for all commits from this one on. **Git**, **Interactively Rebase…** opens it for all commits that are not pushed. |
 
 In the dialog you can move commits with the mouse or with `Alt+Up` and `Alt+Down`, and pick, reword, squash, fix up or drop them, or stop to edit one. On the right you see the message and the branch as it will be. Nothing happens before you press **Start Rebasing**.
 
 After each change a message offers **Undo**. It works until the branch changes again.
 
-Right-click a changed file in the details of a commit to compare it with your file, open that version, revert or cherry-pick only this file, create a patch, get the file from the commit, or see its history up to there. **Get** and **Revert** ask first.
+Right-click a changed file in the details of a commit to compare it with your file, open that version, revert or cherry-pick only this file, move this file into a commit of its own, create a patch, get the file from the commit, or see its history up to there. **Get** and **Revert** ask first.
 
 ## The Git menu of a file
 
@@ -57,7 +61,9 @@ Right-click a file in the project or in the editor and open **Git**. You can com
 
 Right-click a branch or tag to check it out, create a branch from it, compare it, merge it, rebase onto it, update, push, rename or delete it. The [branch widget](push-and-update.md#the-branch-widget) offers the same. You can also mark a branch as a favorite.
 
-The buttons above the branches create, update, delete and compare a branch, fetch all remotes, mark a favorite, open or close all folders, and show or hide folders and tags.
+The buttons above the branches create, update, delete and compare a branch, fetch all remotes, mark a favorite, open or close all folders, and show or hide folders and tags. **Show My Branches** leaves only branches whose own commits, the ones that no other branch has, are all yours.
+
+**New Worktree from…** checks a branch out into a second folder, so that you can work on both at the same time. Name an existing or a new branch and an empty folder.
 
 ## Safety
 

@@ -1,4 +1,5 @@
-//! The rows of the changes: lists, and in them the files, grouped by repository, module and folder.
+//! The rows of the changes and of the shelf: lists, and in them the files, grouped by repository,
+//! module and folder.
 
 use super::{CONFLICTS, CommitPanel, LAST_COMMIT, Row, UNVERSIONED};
 use crate::{
@@ -6,9 +7,12 @@ use crate::{
     changes::{ChangedFile, Changes},
     messages::Grouping,
     modules::module_of,
+    shelf::ShelvedList,
 };
 use collections::{BTreeMap, HashMap, HashSet};
 use gpui::App;
+use std::path::Path;
+use util::paths::normalize_path;
 
 /// The order in which groups enclose each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -21,7 +25,7 @@ pub(crate) enum GroupKind {
 /// A row that holds files. Groups of the same folder in two lists are two groups.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GroupKey {
-    /// `None` for unversioned files.
+    /// A changelist, or the file of a shelved list. `None` for unversioned files.
     pub list: Option<String>,
     pub kind: GroupKind,
     /// An absolute path with forward slashes.
@@ -34,10 +38,10 @@ struct Group {
     folder: String,
 }
 
-struct Node<'a> {
+struct Node<T> {
     folder: String,
-    groups: BTreeMap<(GroupKind, String), Node<'a>>,
-    files: Vec<&'a ChangedFile>,
+    groups: BTreeMap<(GroupKind, String), Node<T>>,
+    files: Vec<T>,
 }
 
 #[derive(Default)]
@@ -55,7 +59,7 @@ impl Rows {
     }
 }
 
-impl<'a> Node<'a> {
+impl<T> Node<T> {
     fn new(folder: String) -> Self {
         Self {
             folder,
@@ -64,7 +68,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    fn add(&mut self, groups: Vec<Group>, file: &'a ChangedFile) {
+    fn add(&mut self, groups: Vec<Group>, file: T) {
         let mut node = self;
         for group in groups {
             node = node
@@ -75,11 +79,23 @@ impl<'a> Node<'a> {
         node.files.push(file);
     }
 
-    fn paths(&self, paths: &mut Vec<String>) {
+    fn paths(&self, path_of: &impl Fn(&T) -> String, paths: &mut Vec<String>) {
         for node in self.groups.values() {
-            node.paths(paths);
+            node.paths(path_of, paths);
         }
-        paths.extend(self.files.iter().map(|file| file.path.clone()));
+        paths.extend(self.files.iter().map(path_of));
+    }
+
+    /// A folder that holds only another one gets no row of its own.
+    fn joined_with_only_folder(mut self, kind: GroupKind, mut name: String) -> (String, Self) {
+        while kind == GroupKind::Folder && self.files.is_empty() && self.groups.len() == 1 {
+            let Some(((_, inner_name), inner)) = self.groups.pop_first() else {
+                break;
+            };
+            name = format!("{name}/{inner_name}");
+            self = inner;
+        }
+        (name, self)
     }
 }
 
@@ -150,6 +166,25 @@ impl CommitPanel {
         result
     }
 
+    /// The files of an open shelved list, below their folders.
+    pub(super) fn push_shelved_files(&self, list: &ShelvedList, rows: &mut Rows, cx: &App) {
+        let changes = self.changes.read(cx);
+        let grouping = self.messages.shelf_grouping();
+        let mut root = Node::new(String::new());
+        for file in &list.files {
+            let path = match changes.root() {
+                Some(project_root) => crate::changes::key_of(&normalize_path(
+                    &project_root.join(Path::new(file.path())),
+                )),
+                None => file.path().to_string(),
+            };
+            let repository = changes.repository_of(&path, cx);
+            let groups = groups_of(&path, repository, changes, grouping, cx);
+            root.add(groups, file.path().to_string());
+        }
+        push_shelved_node(1, list, root, &self.collapsed, rows);
+    }
+
     /// Every changed file once, in the order of the tree, also when its group is closed.
     pub(crate) fn files_in_order(&self, cx: &App) -> Vec<String> {
         let mut known = HashSet::default();
@@ -170,23 +205,16 @@ impl Builder<'_> {
         self.is_everything_open || !self.panel.collapsed.contains(key)
     }
 
-    fn add_node(&mut self, level: usize, list: Option<&str>, node: Node) {
-        for ((kind, mut name), mut child) in node.groups {
-            // A folder that holds only another one gets no row of its own.
-            while kind == GroupKind::Folder && child.files.is_empty() && child.groups.len() == 1 {
-                let Some(((_, inner_name), inner)) = child.groups.pop_first() else {
-                    break;
-                };
-                name = format!("{name}/{inner_name}");
-                child = inner;
-            }
+    fn add_node(&mut self, level: usize, list: Option<&str>, node: Node<&ChangedFile>) {
+        for ((kind, name), child) in node.groups {
+            let (name, child) = child.joined_with_only_folder(kind, name);
             let key = GroupKey {
                 list: list.map(str::to_string),
                 kind,
                 folder: child.folder.clone(),
             };
             let mut paths = Vec::new();
-            child.paths(&mut paths);
+            child.paths(&|file: &&ChangedFile| file.path.clone(), &mut paths);
             self.result.files_of_groups.insert(key.clone(), paths);
             let is_open = self.is_open(&collapse_key(&key));
             self.result.push(
@@ -240,6 +268,47 @@ impl Builder<'_> {
     }
 }
 
+fn push_shelved_node(
+    level: usize,
+    list: &ShelvedList,
+    node: Node<String>,
+    collapsed: &HashSet<String>,
+    rows: &mut Rows,
+) {
+    for ((kind, name), child) in node.groups {
+        let (name, child) = child.joined_with_only_folder(kind, name);
+        let key = GroupKey {
+            list: Some(list.file.to_string_lossy().into_owned()),
+            kind,
+            folder: child.folder.clone(),
+        };
+        let mut paths = Vec::new();
+        child.paths(&String::clone, &mut paths);
+        rows.files_of_groups.insert(key.clone(), paths);
+        let is_open = !collapsed.contains(&collapse_key(&key));
+        rows.push(
+            level,
+            Row::ShelvedFolder {
+                list: list.file.clone(),
+                key,
+                name: name.into(),
+            },
+        );
+        if is_open {
+            push_shelved_node(level + 1, list, child, collapsed, rows);
+        }
+    }
+    for path in node.files {
+        rows.push(
+            level,
+            Row::ShelvedFile {
+                list: list.file.clone(),
+                path,
+            },
+        );
+    }
+}
+
 /// By which a closed group is remembered. No name of a list has a line break.
 pub(super) fn collapse_key(key: &GroupKey) -> String {
     format!(
@@ -255,37 +324,53 @@ fn grouped<'a>(
     changes: &Changes,
     grouping: Grouping,
     cx: &App,
-) -> Node<'a> {
+) -> Node<&'a ChangedFile> {
     let mut root = Node::new(String::new());
     for file in files {
-        root.add(groups_of(file, changes, grouping, cx), file);
+        let repository_folder = file
+            .path
+            .strip_suffix(file.repo_path.as_unix_str())
+            .map(|folder| folder.trim_end_matches('/'))
+            .unwrap_or_default();
+        let repository = (
+            file.repository.read(cx).display_name().to_string(),
+            repository_folder.to_string(),
+        );
+        let groups = groups_of(&file.path, Some(repository), changes, grouping, cx);
+        root.add(groups, file);
     }
     root
 }
 
-fn groups_of(file: &ChangedFile, changes: &Changes, grouping: Grouping, cx: &App) -> Vec<Group> {
-    let repository_folder = file
-        .path
-        .strip_suffix(file.repo_path.as_unix_str())
-        .map(|folder| folder.trim_end_matches('/'))
-        .unwrap_or_default();
+/// `repository` is the name and the folder of the repository that holds the file.
+fn groups_of(
+    path: &str,
+    repository: Option<(String, String)>,
+    changes: &Changes,
+    grouping: Grouping,
+    cx: &App,
+) -> Vec<Group> {
     let project_folder = changes.root().map(crate::changes::key_of);
     let mut start = project_folder
-        .filter(|folder| is_inside(&file.path, folder))
-        .unwrap_or_else(|| repository_folder.to_string());
+        .filter(|folder| is_inside(path, folder))
+        .or_else(|| repository.as_ref().map(|(_, folder)| folder.clone()))
+        .unwrap_or_default();
     let mut groups = Vec::new();
-    if grouping.by_repository && changes.has_several_repositories(cx) {
-        start = repository_folder.to_string();
+    if grouping.by_repository
+        && changes.has_several_repositories(cx)
+        && let Some((name, folder)) = repository
+    {
+        start = folder;
         groups.push(Group {
             kind: GroupKind::Repository,
-            name: file.repository.read(cx).display_name().to_string(),
+            name,
             folder: start.clone(),
         });
     }
     // With one module, it would only be one more level around everything.
     if grouping.by_module
         && changes.modules().len() > 1
-        && let Some((module, folder)) = module_of(changes.modules(), &file.path)
+        && let Some((module, folder)) = module_of(changes.modules(), path)
     {
         if is_inside(folder, &start) || folder == start {
             start = folder.to_string();
@@ -297,8 +382,7 @@ fn groups_of(file: &ChangedFile, changes: &Changes, grouping: Grouping, cx: &App
         });
     }
     if grouping.by_folder
-        && let Some((folders, _)) = file
-            .path
+        && let Some((folders, _)) = path
             .strip_prefix(&start)
             .and_then(|path| path.strip_prefix('/'))
             .and_then(|path| path.rsplit_once('/'))

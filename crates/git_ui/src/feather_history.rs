@@ -7,6 +7,7 @@ use crate::{
         Finished, GitActions, ask, count_commits, current_branch_name, save_unsaved_files,
         stopped_operation,
     },
+    feather_git_window::git_actions,
     feather_history_rebase::RebaseDialog,
     git_graph::{GitGraph, handler},
     git_panel::feather_commit_window::uses_commit_window,
@@ -38,7 +39,7 @@ use ui::{
     field_shape, focus_ring_color, prelude::*,
 };
 use util::ResultExt as _;
-use workspace::ModalView;
+use workspace::{ModalView, Workspace};
 use zed_actions::feather_history::{KeepUndoneCommit, WriteCommitMessage};
 
 #[cfg(test)]
@@ -227,6 +228,22 @@ fn refusal_of(history: &EditableHistory, commits: &[Oid]) -> Option<String> {
 
 fn hashes_of(commits: &[Oid]) -> Vec<String> {
     commits.iter().map(Oid::to_string).collect()
+}
+
+/// The second half of "Commit and Rebase": puts the commit that was just made into its target.
+pub(crate) fn rebase_into_target(
+    workspace: &mut Workspace,
+    repository: Entity<Repository>,
+    target: String,
+    commit: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let Some(actions) = git_actions(workspace, cx) {
+        actions.update(cx, |actions, cx| {
+            actions.put_last_commit_into(target, commit, repository, window, cx);
+        });
+    }
 }
 
 impl GitActions {
@@ -453,11 +470,75 @@ impl GitActions {
             repository,
             window,
             cx,
-            move |_, history, _, window, cx| {
+            move |_, history, repository, window, cx| {
                 if let Some(commit) = history.commit(&commit.to_string()) {
-                    let message = format!("{mark}! {}", commit.subject());
-                    window.dispatch_action(WriteCommitMessage { message }.boxed_clone(), cx);
+                    let write = WriteCommitMessage {
+                        message: format!("{mark}! {}", commit.subject()),
+                        repository_id: repository.read(cx).id.to_proto(),
+                        target: commit.sha.clone(),
+                    };
+                    window.dispatch_action(write.boxed_clone(), cx);
                 }
+            },
+        );
+    }
+
+    /// Puts the last commit into an earlier one. When that is not possible, the commit stays as it
+    /// is, and the message says why.
+    fn put_last_commit_into(
+        &mut self,
+        target: String,
+        commit: String,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let short_commit = commit.get(..8).unwrap_or(&commit).to_string();
+        if let Some(running) = self.running() {
+            self.explain(
+                PromptLevel::Warning,
+                "The commit is made, but not rebased",
+                &format!(
+                    "Wait for the {running}, then squash {short_commit} into its commit in the log."
+                ),
+                window,
+                cx,
+            );
+            return;
+        }
+        let project = self.project.clone();
+        let actions = cx.weak_entity();
+        self.perform(
+            "rebase",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let put = async {
+                    let history = repository
+                        .update(cx, |repository, cx| read_history(repository, cx))
+                        .await?;
+                    let edit = history.put_into(&target, &commit)?;
+                    let done = match history.commit(&target) {
+                        Some(target) => format!("Put {short_commit} into \"{}\"", target.subject()),
+                        None => format!("Put {short_commit} into its commit"),
+                    };
+                    run_edit(project, &actions, repository, edit, done.into(), cx).await
+                };
+                let error = match put.await {
+                    Ok(finished) => return Ok(finished),
+                    Err(error) => error,
+                };
+                actions.update_in(cx, |this, window, cx| {
+                    this.explain(
+                        PromptLevel::Warning,
+                        "The commit is made, but not rebased",
+                        &format!("{short_commit} stays the last commit. {error:#}"),
+                        window,
+                        cx,
+                    );
+                })?;
+                Ok(Finished::Nothing)
             },
         );
     }
@@ -579,6 +660,18 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.extract_with_chosen(commit, Vec::new(), repository, window, cx);
+    }
+
+    /// Opens the dialog with these files ticked.
+    fn extract_with_chosen(
+        &mut self,
+        commit: Oid,
+        chosen: Vec<RepoPath>,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.with_history(
             vec![commit],
             repository,
@@ -599,8 +692,14 @@ impl GitActions {
                         })
                         .await;
                     this.update_in(cx, |this, window, cx| {
-                        let files = match files {
-                            Ok(files) => files,
+                        let files: Vec<(RepoPath, bool)> = match files {
+                            Ok(files) => files
+                                .into_iter()
+                                .map(|file| {
+                                    let is_chosen = chosen.contains(&file);
+                                    (file, is_chosen)
+                                })
+                                .collect(),
                             Err(error) => {
                                 this.report_error("rebase", error, window, cx);
                                 return;
@@ -618,7 +717,7 @@ impl GitActions {
     fn choose_extracted_files(
         &mut self,
         sha: String,
-        files: Vec<RepoPath>,
+        files: Vec<(RepoPath, bool)>,
         history: Arc<EditableHistory>,
         repository: Entity<Repository>,
         window: &mut Window,
@@ -717,6 +816,38 @@ impl GitActions {
                 );
             },
         );
+    }
+
+    /// Opens the dialog for an interactive rebase with every commit that can be edited.
+    pub(crate) fn rebase_unpushed(
+        &mut self,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_running() || !self.are_available(cx) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let oldest = repository
+                .update(cx, |repository, cx| read_history(repository, cx))
+                .await
+                .and_then(|history| {
+                    let oldest = history.commits.last().map(|commit| commit.sha.clone());
+                    match (oldest, history.head) {
+                        (Some(oldest), _) => oldest.parse::<Oid>(),
+                        // The commit says itself why it cannot be edited.
+                        (None, Some(head)) => head.parse::<Oid>(),
+                        (None, None) => Err(anyhow!("There is no commit yet.")),
+                    }
+                });
+            this.update_in(cx, |this, window, cx| match oldest {
+                Ok(oldest) => this.rebase_from(oldest, repository, window, cx),
+                Err(error) => this.report_error("rebase", error, window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn ask_for_message(
@@ -995,6 +1126,21 @@ impl HistoryEntries {
         ))
     }
 
+    /// For the menu of a file of the commit.
+    pub(crate) fn add_extract_file(&self, menu: ContextMenu, path: RepoPath) -> ContextMenu {
+        let [commit] = *self.commits.as_slice() else {
+            return menu;
+        };
+        menu.item(self.entry(
+            "Extract Selected Changes to Separate Commit…",
+            ExtractChanges.boxed_clone(),
+            &self.refusal,
+            move |actions, repository, window, cx| {
+                actions.extract_with_chosen(commit, vec![path.clone()], repository, window, cx);
+            },
+        ))
+    }
+
     pub(crate) fn add_edits(&self, menu: ContextMenu) -> ContextMenu {
         let commits = self.commits.clone();
         let drop_commits = move |actions: &mut GitActions,
@@ -1130,8 +1276,8 @@ struct CommitMessage {
     description: SharedString,
     button: &'static str,
     text: String,
-    /// Files to choose from. Without any, there is no list.
-    files: Vec<RepoPath>,
+    /// Files to choose from, and whether they are chosen already. Without any, there is no list.
+    files: Vec<(RepoPath, bool)>,
 }
 
 type OnMessage = Box<dyn FnOnce(String, Vec<RepoPath>, &mut Window, &mut App)>;
@@ -1162,12 +1308,12 @@ impl CommitMessageModal {
             description: message.description,
             button: message.button,
             editor: message_editor(&message.text, window, cx),
-            files: message
+            selected_file: message
                 .files
-                .into_iter()
-                .map(|file| (file, false))
-                .collect(),
-            selected_file: 0,
+                .iter()
+                .position(|(_, is_chosen)| *is_chosen)
+                .unwrap_or(0),
+            files: message.files,
             list_focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             error: None,

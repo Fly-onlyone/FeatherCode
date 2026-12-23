@@ -6,6 +6,7 @@ use std::fs;
 
 mod conflicts;
 mod history;
+mod remotes;
 mod stashes;
 
 struct TestRepository {

@@ -238,6 +238,30 @@ impl EditableHistory {
         self.edit(squashed, format!("squash {}", self.names(shas)))
     }
 
+    /// Puts the last commit, a fixup or a squash that was just made, into the one it is about.
+    pub fn put_into(&self, target: &str, commit: &str) -> Result<HistoryEdit> {
+        ensure!(self.head.as_deref() == Some(commit), BRANCH_MOVED);
+        let mut steps = self.steps_from(target)?;
+        ensure!(steps.len() > 1, "A commit cannot be put into itself.");
+        let mut added = steps.pop().context(BRANCH_MOVED)?;
+        ensure!(added.sha == commit, BRANCH_MOVED);
+        let is_squash = self
+            .commit(commit)
+            .is_some_and(|commit| commit.message.starts_with("squash! "));
+        added.kind = if is_squash {
+            StepKind::Squash
+        } else {
+            StepKind::Fixup
+        };
+        steps.insert(1, added);
+        let reason = format!(
+            "put {} into {}",
+            commit.get(..8).unwrap_or(commit),
+            self.names(&[target.to_string()])
+        );
+        self.edit(steps, reason)
+    }
+
     /// The result of the dialog for an interactive rebase.
     pub fn rebase(&self, steps: Vec<HistoryStep>) -> Result<HistoryEdit> {
         let oldest = self
@@ -863,7 +887,7 @@ impl FeatherGit {
 
     /// Git overwrites a file that it ignores without a word. So the files that it does not track are
     /// looked up at the places of `paths`, before anything changes.
-    pub(super) async fn ensure_no_file_in_the_way(
+    pub(in crate::repository) async fn ensure_no_file_in_the_way(
         &self,
         git: &GitBinary,
         paths: &BTreeSet<String>,

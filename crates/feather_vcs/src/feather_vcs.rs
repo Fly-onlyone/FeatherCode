@@ -13,6 +13,7 @@ mod name_modal;
 mod patch;
 mod shelf;
 mod unshelve_modal;
+mod update_shelf;
 
 pub use commit_panel::CommitPanel;
 
@@ -26,6 +27,8 @@ actions!(
         Commit,
         /// Commits the ticked changes and pushes the branch.
         CommitAndPush,
+        /// Commits the ticked changes and puts them into the commit that they fix.
+        CommitAndRebase,
         /// Replaces the last commit instead of adding one, or stops doing that.
         ToggleAmend,
         /// Shows the last commit messages of the project.
@@ -46,6 +49,12 @@ actions!(
         ShowStashTab,
         /// Ticks the selected change, or takes the tick away.
         ToggleTicked,
+        /// Selects the row above as well.
+        ExtendSelectionUp,
+        /// Selects the row below as well.
+        ExtendSelectionDown,
+        /// Selects every row of the list.
+        SelectAllRows,
         /// Opens the selected list or file to show what is in it.
         ExpandSelected,
         /// Closes the selected list or file.
@@ -123,4 +132,5 @@ actions!(
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| commit_panel::register(workspace))
         .detach();
+    update_shelf::init(cx);
 }
