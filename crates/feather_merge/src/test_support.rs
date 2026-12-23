@@ -6,7 +6,7 @@ use crate::{
 };
 use fs::RealFs;
 use git::feather_operations::GitOperation;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
 use menu::Confirm;
 use project::{Project, git_store::Repository};
 use settings::{KeybindSource, KeymapFile};
