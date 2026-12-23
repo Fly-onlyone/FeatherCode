@@ -764,6 +764,9 @@ fn main() {
         workspace::init(app_state.clone(), cx);
         zed::feather_efficiency_signals::init(cx);
         zed::feather_background_windows::init(received_background_requests, cx);
+        // Feather: tabs that are dragged out of their window.
+        #[cfg(target_os = "windows")]
+        zed::feather_side_windows::init(cx);
         // Feather: the Feather crates' own startup. Material is first for the other two to draw with.
         feather_material::init(cx);
         feather_shell::init(cx);

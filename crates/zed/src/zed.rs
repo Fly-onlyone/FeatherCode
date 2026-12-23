@@ -6,6 +6,9 @@ pub(crate) mod feather_background_windows;
 // Feather: tasks in `.idea/feather.xml`.
 mod feather_component;
 pub(crate) mod feather_efficiency_signals;
+// Feather: tabs that are dragged out of their window.
+#[cfg(target_os = "windows")]
+pub(crate) mod feather_side_windows;
 #[cfg(test)]
 mod feather_side_windows_tests;
 #[cfg(target_os = "macos")]

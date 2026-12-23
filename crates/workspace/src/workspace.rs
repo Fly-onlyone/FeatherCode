@@ -11155,7 +11155,9 @@ impl Render for Workspace {
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
                     })
-                    .child(self.toast_layer.clone()),
+                    .child(self.toast_layer.clone())
+                    // Feather: a tab can be dragged out of its window.
+                    .child(feather_side_windows::drag_end_listener()),
             )
             .into_any_element()
     }

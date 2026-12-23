@@ -8,6 +8,7 @@
 //! GPUI takes the window that drew an entity last for its window, and sends its events there.
 
 mod closing;
+mod dragging;
 mod opening;
 mod passing_on;
 mod saved;
@@ -20,6 +21,8 @@ pub(crate) use closing::{
     may_close_side_window, save_other_windows,
 };
 use collections::{HashMap, HashSet};
+pub use dragging::{FindPlaceUnderPointer, PlaceUnderPointer};
+pub(crate) use dragging::{drag_end_listener, tab_was_grabbed};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, WeakEntity, Window,
     WindowHandle, WindowId,
@@ -47,6 +50,8 @@ struct SideWindows {
     asking: HashMap<EntityId, AskingWindow>,
     /// The main workspaces that close next with their texts in the database.
     putting_away: HashSet<EntityId>,
+    /// The tab that the user drags.
+    in_hand: Option<dragging::TabInHand>,
 }
 
 impl Global for SideWindows {}

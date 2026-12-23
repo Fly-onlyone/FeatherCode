@@ -3029,7 +3029,11 @@ impl Pane {
                     is_active,
                     ix,
                 },
-                |tab, _, _, cx| cx.new(|_| tab.clone()),
+                |tab, _, _, cx| {
+                    // Feather: a tab can be dragged out of its window.
+                    feather_side_windows::tab_was_grabbed(tab, cx);
+                    cx.new(|_| tab.clone())
+                },
             )
             .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
                 let mut styled_tab = tab

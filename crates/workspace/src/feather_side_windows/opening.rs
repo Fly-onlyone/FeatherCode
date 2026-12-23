@@ -3,7 +3,7 @@
 //! nothing stays bound to the window it was made in, and a tab whose move fails stays where it was.
 
 use super::{
-    SideWindows,
+    PlaceUnderPointer, SideWindows,
     closing::{Tab, context_of, copy_into, holds_text_of},
     saved,
 };
@@ -12,8 +12,8 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityId, Pixels, Point, TaskExt as _,
-    Window, WindowBounds, WindowHandle, actions, point, px,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityId, Pixels, Size, TaskExt as _,
+    Window, WindowBounds, WindowHandle, actions, point, px, size,
 };
 use util::ResultExt as _;
 
@@ -29,19 +29,31 @@ actions!(
 
 /// How far a new window is from the one its tab was in, so that both can be seen.
 const OFFSET: Pixels = px(24.);
+const SMALLEST_DROPPED_WINDOW: Size<Pixels> = Size {
+    width: px(480.),
+    height: px(320.),
+};
 
-/// Why a tab stays in its window. `None` when it can move.
+/// Why no other window can show what is in this tab.
+pub(super) fn reason_against_moving(item: &dyn ItemHandle, cx: &App) -> Option<&'static str> {
+    if !item.closes_at_tab_limit(cx) {
+        return Some("A tab with a running program stays in its window.");
+    }
+    if !item.can_split(cx) {
+        return Some("This tab can only be shown in the main window.");
+    }
+    None
+}
+
+/// Why a tab does not get a window of its own. `None` when it can move.
 pub(crate) fn reason_to_stay(
     pane: &Pane,
     item: &dyn ItemHandle,
     window: &Window,
     cx: &App,
 ) -> Option<&'static str> {
-    if !item.closes_at_tab_limit(cx) {
-        return Some("A tab with a running program stays in its window.");
-    }
-    if !item.can_split(cx) {
-        return Some("This tab can only be shown in the main window.");
+    if let Some(reason) = reason_against_moving(item, cx) {
+        return Some(reason);
     }
     let is_alone = pane.items_len() == 1
         && super::is_side_window(window.window_handle().window_id(), cx)
@@ -63,12 +75,12 @@ impl Workspace {
         self.move_to_new_window(pane, item.item_id(), None, window, cx);
     }
 
-    /// Moves a tab into a window of its own, at `origin` of the screen or beside its window.
+    /// Moves a tab into a window of its own, at a place of the screen or beside its window.
     pub(crate) fn move_to_new_window(
         &mut self,
         pane: Entity<Pane>,
         item: EntityId,
-        origin: Option<Point<Pixels>>,
+        place: Option<PlaceUnderPointer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -95,17 +107,30 @@ impl Workspace {
             return;
         };
         let window_bounds = window.bounds();
-        let size = self
+        let pane_size = self
             .center
             .bounding_box_for_pane(&pane)
             .map_or(window_bounds.size, |bounds| bounds.size);
-        let bounds = Bounds {
-            origin: origin.unwrap_or(window_bounds.origin + point(OFFSET, OFFSET)),
-            size,
+        let display = place
+            .and_then(|place| place.display)
+            .and_then(|display| cx.find_display(display))
+            .or_else(|| window.display(cx));
+        let mut bounds = Bounds {
+            origin: window_bounds.origin + point(OFFSET, OFFSET),
+            size: pane_size,
         };
-        let display = window.display(cx).and_then(|display| display.uuid().ok());
-        let mut options = (self.app_state.build_window_options)(display, cx);
+        if let Some(place) = place {
+            bounds.origin = place.on_screen;
+            if let Some(display) = &display {
+                bounds = fit_into_screen(bounds, display.visible_bounds());
+            }
+        }
+        let display_uuid = display.as_ref().and_then(|display| display.uuid().ok());
+        let mut options = (self.app_state.build_window_options)(display_uuid, cx);
         options.window_bounds = Some(WindowBounds::Windowed(bounds));
+        if place.is_some() {
+            options.display_id = display.map(|display| display.id());
+        }
         let tab = Tab {
             window: window.window_handle(),
             pane,
@@ -133,6 +158,39 @@ impl Workspace {
                 workspace.update(cx, |workspace, cx| {
                     workspace.explain_side_window(format!("The tab stays here: {error}"), cx);
                 })?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Moves a tab into another window of this project, which comes to the front.
+    pub(super) fn move_to_window(
+        &mut self,
+        pane: Entity<Pane>,
+        item: Box<dyn ItemHandle>,
+        source: AnyWindowHandle,
+        target_window: WindowHandle<MultiWorkspace>,
+        target_pane: Option<Entity<Pane>>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = Tab {
+            window: source,
+            pane,
+            item,
+        };
+        cx.spawn(async move |workspace, cx| {
+            let target = target_window.read_with(cx, |target, _| target.workspace().clone())?;
+            match move_to(tab, target_window, &target, target_pane, cx).await {
+                Ok(()) => {
+                    target_window.update(cx, |_, window, _| window.activate_window())?;
+                }
+                Err(error) => {
+                    log::error!("a tab did not move to another window: {error:#}");
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.explain_side_window(format!("The tab stays here: {error}"), cx);
+                    })?;
+                }
             }
             anyhow::Ok(())
         })
@@ -170,7 +228,7 @@ impl Workspace {
                 main_window.activate(main.clone(), None, window, cx);
             })?;
             for tab in tabs {
-                if let Err(error) = move_to(tab, main_window, &main, cx).await {
+                if let Err(error) = move_to(tab, main_window, &main, None, cx).await {
                     log::error!("a tab did not move to the main window: {error:#}");
                     workspace.update(cx, |workspace, cx| {
                         workspace.explain_side_window(format!("A tab stays here: {error}"), cx);
@@ -182,7 +240,7 @@ impl Workspace {
         .detach_and_log_err(cx);
     }
 
-    fn explain_side_window(
+    pub(super) fn explain_side_window(
         &mut self,
         message: impl Into<std::borrow::Cow<'static, str>>,
         cx: &mut Context<Self>,
@@ -212,6 +270,23 @@ impl Workspace {
     }
 }
 
+/// Keeps the tab under the pointer where it was dropped. The window gets smaller when the screen
+/// ends, and at the edge of the screen it moves.
+fn fit_into_screen(mut bounds: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let screen_end = screen.bottom_right();
+    let room = size(
+        screen_end.x - bounds.origin.x,
+        screen_end.y - bounds.origin.y,
+    );
+    bounds.size = bounds
+        .size
+        .min(&room.max(&SMALLEST_DROPPED_WINDOW))
+        .min(&screen.size);
+    let last_origin = screen_end - point(bounds.size.width, bounds.size.height);
+    bounds.origin = bounds.origin.min(&last_origin).max(&screen.origin);
+    bounds
+}
+
 async fn keep_place(side_window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
     let side = side_window.read_with(cx, |side_window, _| side_window.workspace().clone())?;
     saved::add(&side, cx).await
@@ -223,7 +298,7 @@ async fn move_into(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let target = target_window.read_with(cx, |target, _| target.workspace().clone())?;
-    move_to(tab, target_window, &target, cx).await
+    move_to(tab, target_window, &target, None, cx).await
 }
 
 /// Shows the text of a tab in another window, looks whether it is there, and closes the tab.
@@ -231,11 +306,12 @@ pub(crate) async fn move_to(
     tab: Tab,
     target_window: WindowHandle<MultiWorkspace>,
     target: &Entity<Workspace>,
+    target_pane: Option<Entity<Pane>>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let item = tab.item.as_ref();
     let mut target_cx = context_of(AnyWindowHandle::from(target_window), cx)?;
-    let (pane, copy) = copy_into(target, item, true, &mut target_cx)
+    let (pane, copy) = copy_into(target, item, true, target_pane, &mut target_cx)
         .await?
         .context("it cannot be shown twice")?;
     let is_there = cx.update(|cx| holds_text_of(&pane, copy.item_id(), item, cx));

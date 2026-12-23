@@ -456,7 +456,8 @@ impl PutAway {
             tabs
         })?;
         for tab in left {
-            let Some((pane, copy)) = copy_into(main, tab.item.as_ref(), false, cx).await? else {
+            let Some((pane, copy)) = copy_into(main, tab.item.as_ref(), false, None, cx).await?
+            else {
                 continue;
             };
             if write_text(main, copy.as_ref(), cx).await {
@@ -559,12 +560,14 @@ pub(super) fn holds_text_of(
     })
 }
 
-/// Adds a tab over the same text to a workspace, behind the tab that is shown or in front of it.
+/// Adds a tab over the same text to a workspace, behind the tab that is shown or in front of it. In
+/// `target_pane` it is the last one, and without a pane it goes where files open.
 /// `cx` is the window of that workspace. `None` for a tab that cannot be made twice.
 pub(super) async fn copy_into(
     workspace: &Entity<Workspace>,
     item: &dyn ItemHandle,
     activates: bool,
+    target_pane: Option<Entity<Pane>>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<(Entity<Pane>, Box<dyn ItemHandle>)>> {
     let copy = cx.update(|window, cx| {
@@ -579,21 +582,24 @@ pub(super) async fn copy_into(
         return Ok(None);
     };
     cx.update(|window, cx| {
-        let pane = {
+        // The pane can have closed while the copy was made.
+        let target_pane = target_pane.filter(|pane| workspace.read(cx).panes.contains(pane));
+        let index = target_pane.as_ref().map(|pane| pane.read(cx).items_len());
+        let pane = target_pane.unwrap_or_else(|| {
             let workspace = workspace.read(cx);
             workspace
                 .last_active_center_pane
                 .as_ref()
                 .and_then(|pane| pane.upgrade())
                 .unwrap_or_else(|| workspace.active_pane.clone())
-        };
+        });
         pane.update(cx, |pane, cx| {
             pane.add_item_inner(
                 copy.boxed_clone(),
                 activates,
                 activates,
                 activates,
-                None,
+                index,
                 window,
                 cx,
             );
@@ -928,7 +934,7 @@ pub(super) fn bring_texts_back(side_window: SideWindow, cx: &mut App) {
         cx.spawn(async move |cx| {
             let mut cx = main_window.update(cx, |_, window, cx| window.to_async(cx))?;
             for tab in &tabs {
-                if copy_into(&main, tab.item.as_ref(), false, &mut cx)
+                if copy_into(&main, tab.item.as_ref(), false, None, &mut cx)
                     .await?
                     .is_none()
                 {
