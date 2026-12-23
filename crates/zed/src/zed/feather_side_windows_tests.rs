@@ -87,8 +87,10 @@ impl Family {
         editor
     }
 
+    /// What a file has, without the line end that saving adds.
     async fn on_disk(&self, path: &str) -> String {
-        self.app_state.fs.load(path.as_ref()).await.unwrap()
+        let content = self.app_state.fs.load(path.as_ref()).await.unwrap();
+        content.trim_end().to_string()
     }
 }
 
@@ -448,16 +450,17 @@ async fn side_windows_come_back_with_their_project(cx: &mut TestAppContext) {
     let first = project.to_new_window(cx);
     assert_eq!(first.texts(cx), [unsaved("changed b")]);
     // It gets a split with another file.
+    first.open(path!("/shop/c.txt"), cx).await;
     first
         .window
         .update(cx, |_, window, cx| {
             first.workspace.update(cx, |workspace, cx| {
                 let pane = workspace.active_pane().clone();
-                workspace.split_pane(pane, SplitDirection::Right, window, cx);
+                workspace.split_and_move(pane, SplitDirection::Right, window, cx);
             });
         })
         .unwrap();
-    first.open(path!("/shop/c.txt"), cx).await;
+    settle(cx);
     project.open(path!("/shop/d.txt"), cx).await;
     let second = project.to_new_window(cx);
     assert_eq!(second.texts(cx), [clean("d")]);
