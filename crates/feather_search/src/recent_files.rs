@@ -6,7 +6,7 @@ use editor::{Editor, EditorEvent};
 use fuzzy_nucleo::{StringMatchCandidate, StringMatchOptions};
 use gpui::{
     App, Context, DismissEvent, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Render, ScrollHandle, Stateful, Subscription, TaskExt as _, WeakEntity, Window, rems,
+    Render, ScrollHandle, Stateful, Subscription, Task, TaskExt as _, WeakEntity, Window, rems,
 };
 use project::ProjectPath;
 use ui::{Checkbox, Divider, ListItem, ListItemSpacing, Metrics, prelude::*};
@@ -126,9 +126,12 @@ impl ColumnEntries {
 
     /// Takes the selected entry off the list.
     pub fn remove_selected(&mut self) {
-        let Some(index) = self.visible.get(self.selected).copied() else {
-            return;
-        };
+        if let Some(index) = self.visible.get(self.selected).copied() {
+            self.remove(index);
+        }
+    }
+
+    fn remove(&mut self, index: usize) {
         if index >= self.entries.len() {
             return;
         }
@@ -382,12 +385,13 @@ fn file_entries(workspace: &Workspace, cx: &App) -> Vec<Entry> {
 }
 
 /// Closes the tabs of a file in all panes, and once they are gone takes it out of the history.
-pub(crate) fn remove_recent_file(
+/// Answers `false` when the user kept one of them.
+fn remove_recent_file(
     workspace: &Entity<Workspace>,
     project_path: ProjectPath,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Task<anyhow::Result<bool>> {
     let closing = workspace.update(cx, |workspace, cx| {
         let mut closing = Vec::new();
         for pane in workspace.panes().to_vec() {
@@ -406,22 +410,21 @@ pub(crate) fn remove_recent_file(
         closing
     });
     let workspace = workspace.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            for task in closing {
-                task.await?;
+    window.spawn(cx, async move |cx| {
+        for task in closing {
+            task.await?;
+        }
+        workspace.update_in(cx, |workspace, window, cx| {
+            // A file whose changes the user wanted to keep open stays in the list.
+            let still_open = workspace
+                .items(cx)
+                .any(|item| item.project_path(cx).as_ref() == Some(&project_path));
+            if !still_open {
+                workspace.forget_recent_path(&project_path, window, cx);
             }
-            workspace.update_in(cx, |workspace, window, cx| {
-                // A file whose changes the user wanted to keep open stays in the list.
-                let still_open = workspace
-                    .items(cx)
-                    .any(|item| item.project_path(cx).as_ref() == Some(&project_path));
-                if !still_open {
-                    workspace.forget_recent_path(&project_path, window, cx);
-                }
-            })
+            !still_open
         })
-        .detach_and_log_err(cx);
+    })
 }
 
 /// Opens what was picked. The popup must be dismissed before this is called.
@@ -611,13 +614,31 @@ impl RecentFiles {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        self.all_files
-            .retain(|entry| !matches!(&entry.target, Target::File(path) if *path == project_path));
-        self.columns.files.remove_selected();
-        cx.notify();
-        window.defer(cx, move |window, cx| {
-            remove_recent_file(&workspace, project_path, window, cx)
-        });
+        cx.spawn_in(window, async move |this, cx| {
+            let removed = cx
+                .update(|window, cx| {
+                    remove_recent_file(&workspace, project_path.clone(), window, cx)
+                })?
+                .await?;
+            this.update_in(cx, |this, window, cx| {
+                if removed {
+                    this.drop_file(&project_path);
+                }
+                // A question about unsaved changes takes the focus to the editor.
+                window.focus(&this.query_editor.focus_handle(cx), cx);
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn drop_file(&mut self, project_path: &ProjectPath) {
+        let is_it =
+            |entry: &Entry| matches!(&entry.target, Target::File(path) if path == project_path);
+        self.all_files.retain(|entry| !is_it(entry));
+        if let Some(index) = self.columns.files.entries.iter().position(is_it) {
+            self.columns.files.remove(index);
+        }
     }
 
     fn pick_tool_window(

@@ -209,7 +209,13 @@ impl Switcher {
     fn remove_entry(&mut self, _: &RemoveRecentEntry, window: &mut Window, cx: &mut Context<Self>) {
         match self.columns.selected_target() {
             Some(Target::Tab(item)) => {
-                self.columns.files.remove_selected();
+                // Closing can ask about unsaved changes. The question takes the focus from the
+                // popup, and after "Cancel" the tab is still there.
+                if item.is_dirty(cx) {
+                    cx.emit(DismissEvent);
+                } else {
+                    self.columns.files.remove_selected();
+                }
                 let workspace = self.workspace.clone();
                 window.defer(cx, move |window, cx| {
                     workspace

@@ -97,6 +97,10 @@ async fn test_type_hierarchy_shows_supertypes_above(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_server_without_type_hierarchy_says_so(cx: &mut TestAppContext) {
     let (mut cx, panel) = open(Default::default(), cx).await;
+    // A real server answers so. The fake one leaves a request without a handler unanswered.
+    cx.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>(|_, _, _| async move {
+        Err(anyhow::anyhow!("Unrecognized method"))
+    });
 
     cx.dispatch_action(TypeHierarchy);
     cx.run_until_parked();

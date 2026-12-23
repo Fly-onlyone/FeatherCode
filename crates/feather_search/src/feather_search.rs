@@ -60,7 +60,8 @@ mod tests {
 
     use editor::Editor;
     use gpui::{
-        AppContext as _, Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext,
+        AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, UpdateGlobal as _,
+        VisualTestContext,
     };
     use language::Point;
     use picker::Picker;
@@ -426,12 +427,13 @@ mod tests {
             assert_eq!(workspace.items(cx).count(), 2);
         });
         editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "unsaved"));
-        cx.simulate_keystrokes("escape");
-        cx.dispatch_action(ToggleRecentFiles);
-        cx.run_until_parked();
-        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
-            let names = recent_files.columns.files.visible_names();
-            assert!(names.contains(&"one.txt".to_string()), "{names:?}");
+        // The popup is as before, and has the keyboard again.
+        active_modal::<RecentFiles>(&workspace, cx).update_in(cx, |recent_files, window, cx| {
+            assert_eq!(
+                recent_files.columns.files.visible_names(),
+                ["one.txt", "two.txt"]
+            );
+            assert!(recent_files.focus_handle(cx).is_focused(window));
         });
     }
 
