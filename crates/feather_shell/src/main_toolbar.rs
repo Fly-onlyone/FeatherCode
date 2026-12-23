@@ -426,6 +426,37 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_the_toolbar_has_the_button_for_a_session(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.weak_entity();
+            let project = workspace.project().clone();
+            let main_toolbar = cx.new(|cx| MainToolbar::new(weak_workspace, project, cx));
+            workspace.set_titlebar_item(main_toolbar.into(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("new-session").is_none());
+
+        cx.update(|window, cx| {
+            cx.set_global(NewSessionSlot(|_, _, _| {
+                div()
+                    .debug_selector(|| "new-session".into())
+                    .size_4()
+                    .into_any_element()
+            }));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("new-session").is_some());
+    }
+
+    #[gpui::test]
     async fn test_setting_hides_the_toolbar(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = fs::FakeFs::new(cx.executor());

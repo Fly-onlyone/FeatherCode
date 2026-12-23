@@ -2,12 +2,14 @@
 
 use agent_ui::{Agent, AgentPanel};
 use editor::{Editor, EditorEvent};
-use feather_terminal_agents::TerminalAgent;
+use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
+use fs::Fs;
 use git_ui::branch_picker;
 use gpui::{
     Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
     Subscription, Task, TaskExt as _, WeakEntity, Window,
 };
+use settings::Settings as _;
 use std::{path::Path, sync::Arc};
 use ui::{
     ContextMenu, DropdownMenu, IconPosition, KeyBinding, Metrics, Modal, ModalFooter, ModalHeader,
@@ -15,10 +17,13 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
-use zed_actions::feather_sessions::{NewSession as StartNewSession, NewSessionInWorktree};
+use zed_actions::feather_sessions::NewSessionInWorktree;
 
 use crate::{
-    names::{branch_for_task, branch_problem, folder_for_branch},
+    SessionSettings,
+    names::{branch_for_task, branch_problem, folder_for_branch, title_for_task},
+    new_session::{last_choice, remember_choice},
+    presets::{Start, StartChoice, preset_for},
     session::{
         NewSession, ProjectInfo, SessionAgent, Source, folder_name, is_cancellation, load_project,
         show_message, start_session, worktree_paths,
@@ -34,15 +39,14 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &NewSessionInWorktree, window, cx| {
         open_dialog(workspace, window, cx);
     });
-    // Until a session can start at once, this asks in the dialog as well.
-    workspace.register_action(|workspace, _: &StartNewSession, window, cx| {
-        open_dialog(workspace, window, cx);
-    });
 }
 
-fn open_dialog(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+/// Asks for the task of a session that gets a worktree of its own.
+pub fn open_dialog(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project_info = load_project(workspace, cx);
-    let agents = agents(workspace, cx);
+    let agents = agents_of(workspace, cx);
+    let project = workspace.project().clone();
+    let last = last_choice(cx).and_then(|choice| choice.resolve(&project, cx).ok());
     let panel = workspace.panel::<AgentPanel>(cx);
     let selected_agent = panel
         .as_ref()
@@ -59,10 +63,21 @@ fn open_dialog(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             agents,
             terminal_agents,
             selected_agent,
+            last,
             window,
             cx,
         )
     });
+}
+
+/// The agents that can start in a project, in the order of the menus: those of the chat, each with
+/// its program for the terminal, and the plain terminal.
+pub fn agents_of(workspace: &Workspace, cx: &App) -> Vec<(SessionAgent, SharedString)> {
+    let mut agents = agents(workspace, cx);
+    if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+        add_terminal_agents(&mut agents, panel.read(cx).terminal_agents());
+    }
+    agents
 }
 
 /// Puts each agent next to its entry for the chat view. The built-in agent stays the first one and
@@ -129,6 +144,13 @@ pub(crate) struct NewSessionModal {
     suggested_branch: String,
     agents: Vec<(SessionAgent, SharedString)>,
     agent: SessionAgent,
+    /// What the preset chooses for the agent.
+    options: TerminalAgentOptions,
+    preset: Option<SharedString>,
+    /// The task that the preset brought. The user's own task stays when the preset changes.
+    preset_text: String,
+    /// The name of the preset that is about to be saved.
+    preset_name_editor: Option<Entity<Editor>>,
     /// `None` stands for what is checked out.
     base: Option<SharedString>,
     take_changes: bool,
@@ -151,6 +173,7 @@ impl NewSessionModal {
         agents: Vec<(SessionAgent, SharedString)>,
         terminal_agents: Task<Vec<&'static TerminalAgent>>,
         selected_agent: Option<Agent>,
+        last: Option<Start>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -217,7 +240,7 @@ impl NewSessionModal {
             .find(|agent| Some(*agent) == selected_agent.as_ref())
             .cloned()
             .unwrap_or(SessionAgent::Agent(Agent::NativeAgent));
-        Self {
+        let mut this = Self {
             workspace,
             focus_handle: task_editor.focus_handle(cx),
             task_editor,
@@ -225,6 +248,10 @@ impl NewSessionModal {
             suggested_branch: String::new(),
             agents,
             agent,
+            options: TerminalAgentOptions::default(),
+            preset: None,
+            preset_text: String::new(),
+            preset_name_editor: None,
             base: None,
             take_changes: false,
             copy_files: true,
@@ -235,7 +262,151 @@ impl NewSessionModal {
             scroll_handle: ScrollHandle::new(),
             _loading: [loading, loading_agents],
             _subscriptions: subscriptions,
+        };
+        if let Some(last) = last {
+            this.choose(last, window, cx);
         }
+        this
+    }
+
+    fn choose(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent = start.agent;
+        self.options = start.options;
+        self.preset = start.preset;
+        self.error = None;
+        let text = start.text.unwrap_or_default();
+        let task = self.task_editor.read(cx).text(cx);
+        if task != text && (task.trim().is_empty() || task == self.preset_text) {
+            self.task_editor
+                .update(cx, |editor, cx| editor.set_text(text.clone(), window, cx));
+        }
+        self.preset_text = text;
+        cx.notify();
+    }
+
+    /// Without a name, the agent stays and gets no choices.
+    fn choose_preset(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = name else {
+            let start = Start {
+                agent: self.agent.clone(),
+                options: TerminalAgentOptions::default(),
+                text: None,
+                preset: None,
+            };
+            return self.choose(start, window, cx);
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let project = workspace.read(cx).project().clone();
+        match StartChoice::Preset(name).resolve(&project, cx) {
+            Ok(start) => self.choose(start, window, cx),
+            Err(error) => {
+                self.error = Some(format!("{error:#}").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn choose_agent(&mut self, agent: SessionAgent, cx: &mut Context<Self>) {
+        if self.agent != agent {
+            // The choices of a preset are in the words of its agent.
+            self.agent = agent;
+            self.options = TerminalAgentOptions::default();
+            self.preset = None;
+        }
+        cx.notify();
+    }
+
+    fn name_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match &self.preset {
+            Some(preset) => preset.to_string(),
+            None => {
+                let task = self.task_editor.read(cx).text(cx);
+                if task.trim().is_empty() {
+                    String::new()
+                } else {
+                    title_for_task(&task)
+                }
+            }
+        };
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Name of the preset", window, cx);
+            editor.set_text(name, window, cx);
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        self.preset_name_editor = Some(editor);
+        self.error = None;
+        cx.notify();
+    }
+
+    fn save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.preset_name_editor else {
+            return;
+        };
+        let name = editor.read(cx).text(cx).trim().to_string();
+        let is_taken = self.preset.as_ref().is_none_or(|preset| *preset != name)
+            && SessionSettings::get_global(cx)
+                .presets
+                .iter()
+                .any(|preset| preset.name == name);
+        let task = self.task_editor.read(cx).text(cx);
+        let preset = preset_for(name.clone(), &self.agent, &self.options, task);
+        let problem = if name.is_empty() {
+            Some("Give the preset a name.")
+        } else if is_taken {
+            Some("There is a preset with this name already.")
+        } else if preset.is_none() {
+            Some("A preset needs an agent, and the plain terminal has none.")
+        } else {
+            None
+        };
+        let (None, Some(preset)) = (problem, preset) else {
+            self.error = problem.map(SharedString::from);
+            cx.notify();
+            return;
+        };
+        let saved = settings::update_settings_file_with_completion(
+            <dyn Fs>::global(cx),
+            cx,
+            move |settings, _| {
+                let presets = settings
+                    .agent
+                    .get_or_insert_default()
+                    .session_presets
+                    .get_or_insert_default();
+                match presets.iter_mut().find(|known| known.name == preset.name) {
+                    Some(known) => *known = preset,
+                    None => presets.push(preset),
+                }
+            },
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match saved.await {
+                Ok(result) => result,
+                Err(_) => Err(anyhow::anyhow!("Feather stopped writing the settings.")),
+            };
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(()) => {
+                        this.preset = Some(name.into());
+                        this.preset_text = this.task_editor.read(cx).text(cx);
+                        this.preset_name_editor = None;
+                        window.focus(&this.focus_handle, cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("The preset was not saved. {error:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            // The dialog can be closed by now, and the preset is saved.
+            .ok();
+        })
+        .detach();
     }
 
     fn sources(&self) -> &[Source] {
@@ -300,6 +471,13 @@ impl NewSessionModal {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let names_preset = self
+            .preset_name_editor
+            .as_ref()
+            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+        if names_preset {
+            return self.save_preset(window, cx);
+        }
         if self.running.is_some() || self.project.is_none() {
             return;
         }
@@ -320,10 +498,15 @@ impl NewSessionModal {
         let request = NewSession {
             task,
             agent: self.agent.clone(),
+            options: self.options.clone(),
             branch: self.branch_editor.read(cx).text(cx),
             base: self.base.as_ref().map(ToString::to_string),
             take_changes: self.take_changes && self.can_take_changes(),
             copy_files: self.copy_files,
+        };
+        let choice = match &self.preset {
+            Some(preset) => StartChoice::Preset(preset.to_string()),
+            None => StartChoice::for_agent(&self.agent),
         };
         let cancellation = Cancellation::default();
         self.running = Some(cancellation.clone());
@@ -339,6 +522,9 @@ impl NewSessionModal {
         // Detached, so that what was created is deleted even when the window's dialog is gone.
         cx.spawn_in(window, async move |this, cx| {
             let result = session.await;
+            if result.is_ok() {
+                cx.update(|_, cx| remember_choice(choice, cx))?;
+            }
             let is_dialog_open = this
                 .update(cx, |this, cx| {
                     this.running = None;
@@ -369,7 +555,12 @@ impl NewSessionModal {
         cx.notify();
     }
 
-    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preset_name_editor.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
         match &self.running {
             // The dialog closes when everything that was created is deleted.
             Some(cancellation) => cancellation.cancel(),
@@ -420,7 +611,12 @@ impl NewSessionModal {
             .iter()
             .find(|(agent, _)| *agent == self.agent)
             .map(|(_, name)| name.clone())
-            .unwrap_or_default();
+            // Until the search is over, an agent in a terminal is not in the list.
+            .unwrap_or_else(|| match &self.agent {
+                SessionAgent::Agent(agent) => agent.label(),
+                SessionAgent::Terminal => "Terminal".into(),
+                SessionAgent::AgentInTerminal(agent) => agent.name_in_terminal().into(),
+            });
         let agents = self.agents.clone();
         let current = self.agent.clone();
         let this = cx.weak_entity();
@@ -433,11 +629,8 @@ impl NewSessionModal {
                     IconPosition::Start,
                     None,
                     move |_, cx| {
-                        this.update(cx, |this, cx| {
-                            this.agent = agent.clone();
-                            cx.notify();
-                        })
-                        .log_err();
+                        this.update(cx, |this, cx| this.choose_agent(agent.clone(), cx))
+                            .log_err();
                     },
                 );
             }
@@ -447,6 +640,74 @@ impl NewSessionModal {
             .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(Label::new("Agent").size(LabelSize::Small))
             .child(DropdownMenu::new("session-agent", selected, menu).tab_index(0))
+    }
+
+    fn render_preset(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        const NO_PRESET: &str = "None";
+        let presets = SessionSettings::get_global(cx)
+            .presets
+            .iter()
+            .map(|preset| preset.name.clone())
+            .collect::<Vec<_>>();
+        if presets.is_empty() {
+            return None;
+        }
+        let current = self.preset.clone();
+        let selected = current.clone().unwrap_or_else(|| NO_PRESET.into());
+        let this = cx.weak_entity();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for name in std::iter::once(None).chain(presets.into_iter().map(Some)) {
+                let this = this.clone();
+                let is_current = name.as_deref() == current.as_deref();
+                menu = menu.toggleable_entry(
+                    name.clone().unwrap_or_else(|| NO_PRESET.to_string()),
+                    is_current,
+                    IconPosition::Start,
+                    None,
+                    move |window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.choose_preset(name.clone(), window, cx);
+                        })
+                        .log_err();
+                    },
+                );
+            }
+            menu
+        });
+        Some(
+            v_flex()
+                .gap(Metrics::get(cx).dialog_label_gap.rems())
+                .child(Label::new("Preset").size(LabelSize::Small))
+                .child(DropdownMenu::new("session-preset", selected, menu).tab_index(0)),
+        )
+    }
+
+    fn render_preset_name(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let editor = self.preset_name_editor.clone()?;
+        Some(
+            h_flex()
+                .w_full()
+                .items_end()
+                .gap(Metrics::get(cx).dialog_button_gap.rems())
+                .child(self.render_field("Preset Name", &editor, None, window, cx))
+                .child(
+                    Button::new("save-session-preset", "Save")
+                        .for_dialog()
+                        .style(ButtonStyle::Outlined)
+                        .tab_index(0_isize)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_preset(window, cx);
+                        })),
+                ),
+        )
     }
 
     fn render_base(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -534,8 +795,22 @@ impl NewSessionModal {
             ));
         }
         notes.extend(terminal_note(&self.agent));
+        notes.extend(options_note(&self.options));
         notes
     }
+}
+
+/// What the preset chooses, which nothing else in the dialog shows.
+fn options_note(options: &TerminalAgentOptions) -> Option<String> {
+    let chosen = [
+        ("model", &options.model),
+        ("effort", &options.effort),
+        ("mode", &options.mode),
+    ]
+    .into_iter()
+    .filter_map(|(kind, value)| Some(format!("the {kind} “{}”", value.as_ref()?)))
+    .collect::<Vec<_>>();
+    (!chosen.is_empty()).then(|| format!("The preset chooses {}.", chosen.join(", ")))
 }
 
 fn terminal_note(agent: &SessionAgent) -> Option<String> {
@@ -700,6 +975,7 @@ impl Render for NewSessionModal {
                 h_flex()
                     .w_full()
                     .gap(Metrics::get(cx).dialog_column_gap.rems())
+                    .children(self.render_preset(window, cx))
                     .child(self.render_agent(window, cx))
                     .children(self.render_base(cx)),
             );
@@ -742,7 +1018,7 @@ impl Render for NewSessionModal {
                 .tab_index(0),
             );
         }
-        form = form.child(
+        form = form.children(self.render_preset_name(window, cx)).child(
             v_flex()
                 .w_full()
                 .gap(Metrics::get(cx).dialog_row_gap.rems())
@@ -782,40 +1058,53 @@ impl Render for NewSessionModal {
                     )
                     .child(form)
                     .footer(
-                        ModalFooter::new().end_slot(
-                            h_flex()
-                                .gap(Metrics::get(cx).dialog_button_gap.rems())
-                                .child(
-                                    Button::new(
-                                        "cancel-session",
-                                        if is_cancelling {
-                                            "Canceling…"
-                                        } else {
-                                            "Cancel"
-                                        },
-                                    )
+                        ModalFooter::new()
+                            .start_slot(
+                                Button::new("name-session-preset", "Save as Preset…")
                                     .for_dialog()
                                     .tab_index(0_isize)
-                                    .disabled(is_cancelling)
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.cancel(&menu::Cancel, window, cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    Button::new("start-session", "Start Session")
+                                    .disabled(self.agent == SessionAgent::Terminal)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.name_preset(window, cx);
+                                    })),
+                            )
+                            .end_slot(
+                                h_flex()
+                                    .gap(Metrics::get(cx).dialog_button_gap.rems())
+                                    .child(
+                                        Button::new(
+                                            "cancel-session",
+                                            if is_cancelling {
+                                                "Canceling…"
+                                            } else {
+                                                "Cancel"
+                                            },
+                                        )
                                         .for_dialog()
-                                        .style(ButtonStyle::Filled)
                                         .tab_index(0_isize)
-                                        .loading(self.running.is_some())
-                                        .disabled(self.running.is_some() || self.project.is_none())
-                                        .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm(&menu::Confirm, window, cx);
-                                        })),
-                                ),
-                        ),
+                                        .disabled(is_cancelling)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.preset_name_editor = None;
+                                                this.cancel(&menu::Cancel, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("start-session", "Start Session")
+                                            .for_dialog()
+                                            .style(ButtonStyle::Filled)
+                                            .tab_index(0_isize)
+                                            .loading(self.running.is_some())
+                                            .disabled(
+                                                self.running.is_some() || self.project.is_none(),
+                                            )
+                                            .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.confirm(&menu::Confirm, window, cx);
+                                            })),
+                                    ),
+                            ),
                     ),
             )
     }
@@ -945,6 +1234,20 @@ mod tests {
         assert_eq!(
             terminal_note(&SessionAgent::Agent(Agent::NativeAgent)),
             None
+        );
+    }
+
+    #[test]
+    fn test_the_dialog_says_what_a_preset_chooses() {
+        assert_eq!(options_note(&TerminalAgentOptions::default()), None);
+        let options = TerminalAgentOptions {
+            model: Some("opus".into()),
+            effort: None,
+            mode: Some("plan".into()),
+        };
+        assert_eq!(
+            options_note(&options).as_deref(),
+            Some("The preset chooses the model “opus”, the mode “plan”.")
         );
     }
 

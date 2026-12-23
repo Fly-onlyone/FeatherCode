@@ -1,46 +1,68 @@
-//! Feather: opens the worktrees of a new agent session the way the worktree picker opens its own, so
-//! that trust and the `create_worktree` task hook work the same.
+//! Feather: opens the worktrees of a new agent session behind the project that is on the screen, with
+//! the trust and the `create_worktree` task hook of the worktrees that the picker creates.
 
 use std::path::PathBuf;
 
 use anyhow::Result;
+use futures::future::join_all;
 use gpui::{AsyncWindowContext, Entity, WeakEntity};
-use workspace::{MultiWorkspace, Workspace};
+use util::ResultExt as _;
+use workspace::{MultiWorkspace, OpenMode, Workspace};
 
-use crate::worktree_service::{WorktreeOperation, open_worktree_workspace};
+use crate::worktree_service::maybe_propagate_worktree_trust;
 
-/// Opens worktrees that exist already, beside the current project. `other_paths` are folders of
-/// the project that are not in a Git repository.
+/// Opens worktrees that exist already, without showing them. `other_paths` are folders of the
+/// project that are not in a Git repository.
 pub async fn open_session_worktrees(
     source: WeakEntity<Workspace>,
     worktree_paths: Vec<PathBuf>,
     other_paths: Vec<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Entity<Workspace>> {
-    let (previous_state, window_handle) = source.update_in(cx, |workspace, window, cx| {
-        (
-            workspace.capture_state_for_worktree_switch(window, None, cx),
+    let mut all_paths = worktree_paths;
+    all_paths.extend(other_paths);
+    let opening = source.update_in(cx, |workspace, window, cx| {
+        Workspace::new_local(
+            all_paths.clone(),
+            workspace.app_state().clone(),
             window.window_handle().downcast::<MultiWorkspace>(),
+            None,
+            None,
+            OpenMode::Background,
+            cx,
         )
     })?;
-    let mut all_paths = worktree_paths;
-    all_paths.extend(other_paths.iter().cloned());
-    let has_other_paths = !other_paths.is_empty();
+    let opened = opening.await?.workspace;
 
-    open_worktree_workspace(
-        all_paths,
-        Vec::new(),
-        other_paths,
-        has_other_paths,
-        previous_state,
-        source,
-        window_handle,
-        None,
-        WorktreeOperation::Create,
-        // The caller shows the workspace once the agent runs in it. A clean checkout suits a
-        // session better than the tabs of the project it came from.
-        false,
-        cx,
-    )
-    .await
+    let panels = opened.update(cx, |workspace, _| workspace.take_panels_task());
+    if let Some(panels) = panels {
+        panels.await.log_err();
+    }
+    opened
+        .update(cx, |workspace, cx| {
+            workspace.project().read(cx).wait_for_initial_scan(cx)
+        })
+        .await;
+    opened
+        .update(cx, |workspace, cx| {
+            let repositories = workspace
+                .project()
+                .read(cx)
+                .repositories(cx)
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            join_all(
+                repositories
+                    .into_iter()
+                    .map(|repository| repository.update(cx, |repository, _| repository.barrier())),
+            )
+        })
+        .await;
+
+    maybe_propagate_worktree_trust(&source, &opened, &all_paths, cx).await;
+    opened.update_in(cx, |workspace, window, cx| {
+        workspace.run_create_worktree_tasks(window, cx);
+    })?;
+    Ok(opened)
 }

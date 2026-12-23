@@ -7,7 +7,7 @@ use editor::Editor;
 use git_ui_core::feather_session_records::save_session;
 use gpui::{
     Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, Task,
-    TaskExt as _, Window,
+    TaskExt as _, WeakEntity, Window,
 };
 use ui::{
     KeyBinding, Metrics, Modal, ModalFooter, ModalHeader, ToggleButtonGroup, ToggleButtonSimple,
@@ -15,30 +15,46 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{ModalView, MultiWorkspace, Workspace};
-use zed_actions::feather_sessions::{BringSessionBack, RemoveSession};
+use zed_actions::feather_sessions::BringSessionBack;
 
 use crate::{
     bring_back::{Check, Method, Obstacle, bring_back, check, commit_session_work},
-    review::show_not_a_session,
+    remove_modal,
+    review::{create_pull_request, in_front, show_not_a_session},
     session::{OpenSession, folder_name, open_session, with_git},
+    session_changes::shown_workspace,
 };
 
 const WIDTH_REMS: f32 = 40.;
 
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &BringSessionBack, window, cx| {
-        let Some(session) = open_session(workspace, cx) else {
-            show_not_a_session(workspace, cx);
-            return;
-        };
+        in_front(workspace, window, cx, |target, window, cx| {
+            open_dialog(&target.owner, window, cx);
+        });
+    });
+}
+
+/// Asks here, whatever project the session belongs to. No workspace of the window may be updating.
+pub fn open_dialog(owner: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let Some(shown) = shown_workspace(window, cx) else {
+        return;
+    };
+    let Some(session) = open_session(owner.read(cx), cx) else {
+        return show_not_a_session(window, cx);
+    };
+    let owner = owner.downgrade();
+    shown.update(cx, |workspace, cx| {
         workspace.toggle_modal(window, cx, |window, cx| {
-            BringBackModal::new(session, window, cx)
+            BringBackModal::new(session, owner, window, cx)
         });
     });
 }
 
 pub(crate) struct BringBackModal {
     session: OpenSession,
+    /// The workspace of the session's project.
+    owner: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     method: Method,
     message_editor: Entity<Editor>,
@@ -55,7 +71,12 @@ pub(crate) struct BringBackModal {
 }
 
 impl BringBackModal {
-    fn new(session: OpenSession, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        session: OpenSession,
+        owner: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title = session.record.title.clone();
         let message = default_message(&session, Method::Merge);
         let message_editor = cx.new(|cx| {
@@ -72,6 +93,7 @@ impl BringBackModal {
         cx.defer_in(window, |this, window, cx| this.look(window, cx));
         Self {
             session,
+            owner,
             focus_handle: message_editor.focus_handle(cx),
             method: Method::Merge,
             message_editor,
@@ -245,16 +267,29 @@ impl BringBackModal {
     }
 
     fn offer_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
-        cx.defer_in(window, |_, window, cx| {
-            window.dispatch_action(Box::new(RemoveSession), cx);
-        });
+        self.close_and(remove_modal::open_dialog, window, cx);
     }
 
     fn create_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_and(create_pull_request, window, cx);
+    }
+
+    /// The next step is about the same session, and not about the one of the tab in front.
+    fn close_and(
+        &mut self,
+        next: fn(&Entity<Workspace>, &mut Window, &mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.emit(DismissEvent);
-        cx.defer_in(window, |_, window, cx| {
-            window.dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
+        let owner = self.owner.clone();
+        // The dialog closes in the first round, and gives the focus back.
+        window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                if let Some(owner) = owner.upgrade() {
+                    next(&owner, window, cx);
+                }
+            });
         });
     }
 

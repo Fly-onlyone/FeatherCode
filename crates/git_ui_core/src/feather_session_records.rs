@@ -38,6 +38,9 @@ pub struct SessionRepository {
     pub branch: String,
     /// The commit the branch began at.
     pub base_sha: String,
+    /// The branch it began at, if it was one.
+    #[serde(default)]
+    pub base_branch: Option<String>,
     /// Ignored files that were copied into the worktree, relative to it.
     #[serde(default)]
     pub copied_files: Vec<String>,
@@ -116,6 +119,7 @@ mod tests {
             source_path: PathBuf::from(format!("/code/{name}")),
             branch: "feather/task".into(),
             base_sha: "0123".into(),
+            base_branch: Some("main".into()),
             copied_files: vec![".env".into()],
             brought_back: false,
         }

@@ -629,7 +629,8 @@ pub async fn await_and_rollback_on_failure(
 /// Propagates worktree trust from the source workspace to the new workspace.
 /// If the source project's worktrees are all trusted, the new worktree paths
 /// will also be trusted automatically.
-async fn maybe_propagate_worktree_trust(
+// Feather: the worktrees of an agent session need it as well.
+pub(crate) async fn maybe_propagate_worktree_trust(
     source_workspace: &WeakEntity<Workspace>,
     new_workspace: &Entity<Workspace>,
     paths: &[PathBuf],
