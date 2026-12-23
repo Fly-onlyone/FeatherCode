@@ -1055,3 +1055,42 @@ async fn test_a_file_that_changes_while_it_is_read_is_read_again(_cx: &mut TestA
     assert_eq!(read(vec![1, 2, 3, 4, 5, 6]).await.unwrap(), None);
     assert_eq!(read(Vec::new()).await.unwrap(), None);
 }
+
+#[gpui::test]
+async fn test_revisions_are_searched_and_written_as_a_patch(cx: &mut TestAppContext) {
+    let (fs, workspace, cx) = open_workspace(json!({ "src": {} }), cx).await;
+    let file = path!("/project/src/notes.txt");
+    fs.insert_file(file, b"first needle\n".to_vec()).await;
+    settle(cx);
+    fs.insert_file(file, b"second\n".to_vec()).await;
+    settle(cx);
+
+    cx.dispatch_action(ShowProjectHistory);
+    settle(cx);
+    let view = workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<LocalHistoryView>(cx).unwrap()
+    });
+    let count = view.read_with(cx, |view, _| view.revisions().len());
+
+    view.update_in(cx, |view, window, cx| {
+        view.search_for_test("needle", window, cx)
+    });
+    settle(cx);
+    let found = view.read_with(cx, |view, _| view.revisions().to_vec());
+    assert!(!found.is_empty() && found.len() < count, "{found:?}");
+
+    view.update_in(cx, |view, window, cx| {
+        view.create_patch_for_test(window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/project/changes.patch"))));
+    settle(cx);
+
+    let patch = fs
+        .load(path!("/project/changes.patch").as_ref())
+        .await
+        .unwrap();
+    assert!(patch.contains("+++ b/src/notes.txt\n"), "{patch}");
+    assert!(patch.contains("-first needle\n"), "{patch}");
+    assert!(patch.contains("+second\n"), "{patch}");
+}

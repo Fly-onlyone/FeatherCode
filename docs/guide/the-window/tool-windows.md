@@ -15,6 +15,7 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | Problems | `Alt+6` | Errors and warnings. |
 | Structure | `Alt+7` | The symbols of the current file. |
 | Run | `Alt+4` | The output of your programs and tests. See [The Run window](../run-and-debug/run-configurations.md#the-run-window). |
+| Hierarchy | `Ctrl+H` | Types and calls. See [Search](search.md#hierarchies). |
 | Terminal | `Alt+F12` | A shell. See [Terminal](../run-and-debug/terminal.md). |
 | Debugger | `Alt+5` | The debug session. See [Debugger](../run-and-debug/debugger.md). |
 | TODO | none | Comments with TODO or FIXME. |
@@ -83,10 +84,10 @@ To see all problems as code excerpts in an editor tab, run **diagnostics: deploy
 
 ## TODO
 
-The TODO tool window lists comments for the whole project or for the current file. Press `Alt+Left` or `Alt+Right` to switch between the two. To search for other words, change `todo.patterns` in your settings.
+The TODO tool window has the tabs **Project**, **Current File**, **Scope Based** and **Current Changelist**. **Scope Based** lists the open files. Press `Alt+Left` or `Alt+Right` to change tabs. The header buttons go to the previous or next item, group by directory and show the source below the list. To search for other words, change `todo.patterns` in your settings.
 
 ## Bookmarks
 
-Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` to add one with a description. In the Bookmarks window, press `F2` to edit a description and `Delete` to remove a bookmark.
+Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` and a digit or letter to give it a mnemonic. `Ctrl+Shift` and a digit does this at once, and `Ctrl` and the digit goes there. In the Project window, `Ctrl+F11` bookmarks a file or a folder. In the Bookmarks window, press `F2` to edit a description and `Delete` to remove a bookmark.
 
 In both windows, `Ctrl+F` filters the list and `Space` shows the selected entry without leaving the list.
