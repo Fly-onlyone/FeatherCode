@@ -1,3 +1,4 @@
+use feather_background::{BackgroundAgent, BackgroundAgentState, BackgroundRequest};
 use ui::{ButtonLike, Divider, ProgressBar, Switch, ToggleState, Tooltip, prelude::*};
 
 use super::{Activity, Loadable, Page, TrayPopup, VersionChange};
@@ -31,6 +32,8 @@ impl Render for TrayPopup {
                 true,
                 cx,
             ),
+            Activity::WaitingForAgents(count) => self.render_waiting_for_agents(*count, cx),
+            Activity::ConfirmUninstall => Self::render_uninstall_question(cx),
             Activity::Starting => Self::render_work(
                 "Starting the installer…".to_string(),
                 "This window closes in a moment.",
@@ -121,6 +124,7 @@ impl TrayPopup {
                     ),
             )
             .children(self.render_problem())
+            .children(self.render_background_agents(cx))
             .child(self.render_update(cx))
             .children(self.render_older_versions(cx))
             .child(Divider::horizontal())
@@ -137,7 +141,11 @@ impl TrayPopup {
                             .disabled(!is_installed)
                             .tab_index(TAB_INDEX)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open(target.clone(), window, cx);
+                                if target == OpenTarget::Uninstaller {
+                                    this.ask_to_uninstall(window, cx);
+                                } else {
+                                    this.open(target.clone(), window, cx);
+                                }
                             }))
                     }),
                 ),
@@ -148,6 +156,77 @@ impl TrayPopup {
     fn render_problem(&self) -> Option<AnyElement> {
         let problem = self.problem.clone()?;
         Some(Label::new(problem).color(Color::Error).into_any_element())
+    }
+
+    fn render_background_agents(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.background_agents.is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .gap_1()
+                .child(Label::new("Working in the background").color(Color::Muted))
+                .children(
+                    self.background_agents
+                        .iter()
+                        .map(|agent| Self::render_agent(agent, cx)),
+                )
+                .child(Divider::horizontal())
+                .into_any_element(),
+        )
+    }
+
+    fn render_agent(agent: &BackgroundAgent, cx: &mut Context<Self>) -> AnyElement {
+        let id = agent.id;
+        let origin = format!("{} · {}", agent.agent, agent.project);
+        let state = state_in_words(&agent.state);
+        h_flex()
+            .gap_1()
+            .child(
+                div().flex_1().min_w_0().child(
+                    ButtonLike::new(("background-agent", id))
+                        .full_width()
+                        .height(rems(3.75).into())
+                        .aria_label(format!(
+                            "Open {}, {} in {}, {state}",
+                            agent.session, agent.agent, agent.project
+                        ))
+                        .tab_index(TAB_INDEX)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.send_to_ide(BackgroundRequest::Open(id), window, cx);
+                        }))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .text_left()
+                                .child(Label::new(agent.session.clone()).single_line().truncate())
+                                .child(
+                                    Label::new(origin)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                )
+                                .child(
+                                    Label::new(state)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .single_line()
+                                        .truncate(),
+                                ),
+                        ),
+                ),
+            )
+            .child(
+                Button::new(("stop-agent", id), "Stop")
+                    .size(ButtonSize::Large)
+                    .aria_label(format!("Stop {}", agent.session))
+                    .tab_index(TAB_INDEX)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.send_to_ide(BackgroundRequest::Stop(id), window, cx);
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_update(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -429,6 +508,65 @@ impl TrayPopup {
             .into_any_element()
     }
 
+    fn render_waiting_for_agents(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let title = if count == 1 {
+            "Waiting for 1 agent to finish".to_string()
+        } else {
+            format!("Waiting for {count} agents to finish")
+        };
+        let now_button = self
+            .closing
+            .as_ref()
+            .map_or("Update Now", |closing| closing.now_button);
+        render_message(
+            title,
+            vec![
+                "Feather closes when the work in its closed windows is done. You can also end \
+                 the agents now. Their conversations are saved first.",
+            ],
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(Self::render_cancel_button("Cancel", cx))
+                .child(
+                    Button::new("end-agents", now_button)
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Large)
+                        .tab_index(TAB_INDEX)
+                        .on_click(cx.listener(|this, _, window, cx| this.end_agents(window, cx))),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_uninstall_question(cx: &mut Context<Self>) -> AnyElement {
+        render_message(
+            "Uninstall Feather?".to_string(),
+            vec![
+                "Agents still work in closed windows of Feather. Feather is closed first, and \
+                 the uninstaller starts when they are done.",
+            ],
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .justify_end()
+                .child(Self::render_cancel_button("Cancel", cx))
+                .child(
+                    Button::new("accept-uninstall", "Close Feather and Uninstall")
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Large)
+                        .tab_index(TAB_INDEX)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.start_uninstall(window, cx)),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
+
     fn render_stopped(reason: SharedString, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_1()
@@ -449,6 +587,16 @@ impl TrayPopup {
             .size(ButtonSize::Large)
             .tab_index(TAB_INDEX)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_change(window, cx)))
+    }
+}
+
+fn state_in_words(state: &BackgroundAgentState) -> String {
+    match state {
+        BackgroundAgentState::Working => "Working".to_string(),
+        BackgroundAgentState::WaitingForAnswer => "Waiting for your answer".to_string(),
+        BackgroundAgentState::CommandsLeft { commands } => {
+            format!("Still running: {}", commands.join(", "))
+        }
     }
 }
 

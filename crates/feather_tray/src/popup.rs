@@ -4,10 +4,11 @@ mod page;
 #[cfg(test)]
 mod tests;
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use assets::Assets;
+use feather_background::{BackgroundAgent, BackgroundRequest};
 use feather_material::AssetsWithFallback;
 use feather_update::AvailableRelease;
 use futures::{StreamExt as _, channel::mpsc};
@@ -26,6 +27,7 @@ use util::ResultExt as _;
 use crate::{
     POPUP_MUTEX,
     backend::{OpenTarget, PreparedChange, SystemBackend, TrayBackend},
+    installation::{CloseStep, CloseWait, IdeState},
     processes::{self, SingleInstance},
     projects::Project,
 };
@@ -51,6 +53,12 @@ const WINDOW_SIZE: Size<Pixels> = Size {
 const DEFAULT_FONT_SIZE: Pixels = px(16.);
 const LARGEST_SCALE: f32 = 1.5;
 const MARGIN: Pixels = px(12.);
+/// How often the list of the agents that work in the background is read again.
+const AGENTS_REFRESH: Duration = Duration::from_secs(2);
+/// How often a closing IDE is looked at.
+const CLOSE_INTERVAL: Duration = Duration::from_millis(250);
+/// As above, while it waits for its agents, which can take hours.
+const AGENTS_WAIT_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -252,6 +260,10 @@ enum Activity {
         fraction: Option<f32>,
     },
     WaitingForIde,
+    /// The IDE ends when this many agents in closed windows are done.
+    WaitingForAgents(usize),
+    /// Asks before Feather is closed for the uninstaller, when agents work in closed windows.
+    ConfirmUninstall,
     Starting,
     /// Tells why a change did not happen.
     Stopped(SharedString),
@@ -266,6 +278,13 @@ enum ChangeOutcome {
     IdeStayedOpen,
 }
 
+/// The closing of the IDE that a change waits for.
+struct Closing {
+    wait: CloseWait,
+    /// The title of the button that ends the agents instead of waiting for them.
+    now_button: &'static str,
+}
+
 pub struct TrayPopup {
     backend: Arc<dyn TrayBackend>,
     focus_handle: FocusHandle,
@@ -275,13 +294,19 @@ pub struct TrayPopup {
     projects: Loadable<Vec<Project>>,
     starts_with_windows: bool,
     activity: Activity,
+    closing: Option<Closing>,
+    background_agents: Vec<BackgroundAgent>,
+    /// Why the agents could not be read, so that the log says it once and not at every refresh.
+    background_problem: Option<String>,
     /// A failure of something that is not a change of the version.
     problem: Option<SharedString>,
     was_active: bool,
     _change_task: Option<Task<()>>,
     _releases_task: Task<()>,
     _load_task: Task<()>,
+    _agents_task: Task<()>,
     _activation: Subscription,
+    _focus_lost: Subscription,
 }
 
 impl Focusable for TrayPopup {
@@ -302,6 +327,11 @@ impl TrayPopup {
         let activation = cx.observe_window_activation(window, Self::window_activation_changed);
         let load_task = Self::load(backend.clone(), cx);
         let releases_task = Self::fetch_releases(backend.clone(), cx);
+        let agents_task = Self::watch_background_agents(backend.clone(), cx);
+        // The row of an agent that has finished takes the focus with it.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            window.focus(&this.focus_handle, cx);
+        });
         Self {
             backend,
             focus_handle,
@@ -311,12 +341,17 @@ impl TrayPopup {
             projects: Loadable::Loading,
             starts_with_windows: false,
             activity: Activity::Idle,
+            closing: None,
+            background_agents: Vec::new(),
+            background_problem: None,
             problem: None,
             was_active: window.is_window_active(),
             _change_task: None,
             _releases_task: releases_task,
             _load_task: load_task,
+            _agents_task: agents_task,
             _activation: activation,
+            _focus_lost: focus_lost,
         }
     }
 
@@ -352,6 +387,67 @@ impl TrayPopup {
         })
     }
 
+    /// Runs as long as the popup is open.
+    fn watch_background_agents(backend: Arc<dyn TrayBackend>, cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let agents = cx
+                    .background_spawn({
+                        let backend = backend.clone();
+                        async move { backend.background_agents() }
+                    })
+                    .await;
+                let shown = this.update(cx, |this, cx| this.show_background_agents(agents, cx));
+                if shown.is_err() {
+                    // The popup is gone.
+                    return;
+                }
+                cx.background_executor().timer(AGENTS_REFRESH).await;
+            }
+        })
+    }
+
+    fn show_background_agents(
+        &mut self,
+        agents: Result<Vec<BackgroundAgent>>,
+        cx: &mut Context<Self>,
+    ) {
+        let agents = match agents {
+            Ok(agents) => {
+                self.background_problem = None;
+                agents
+            }
+            Err(error) => {
+                let problem = format!("{error:#}");
+                if self.background_problem.as_ref() != Some(&problem) {
+                    log::warn!("failed to find the agents that work in the background: {problem}");
+                    self.background_problem = Some(problem);
+                }
+                Vec::new()
+            }
+        };
+        if self.background_agents != agents {
+            self.background_agents = agents;
+            cx.notify();
+        }
+    }
+
+    fn send_to_ide(
+        &mut self,
+        request: BackgroundRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.backend.send_to_ide(request) {
+            Ok(()) if matches!(request, BackgroundRequest::Open(_)) => window.remove_window(),
+            Ok(()) => {
+                self.problem = None;
+                cx.notify();
+            }
+            Err(error) => self.report_problem(&error, cx),
+        }
+    }
+
     fn fetch_releases_again(&mut self, cx: &mut Context<Self>) {
         self.releases = Loadable::Loading;
         self._releases_task = Self::fetch_releases(self.backend.clone(), cx);
@@ -369,8 +465,14 @@ impl TrayPopup {
 
     fn is_working(&self) -> bool {
         match self.activity {
-            Activity::Downloading { .. } | Activity::WaitingForIde | Activity::Starting => true,
-            Activity::Idle | Activity::Confirm(_) | Activity::Stopped(_) => false,
+            Activity::Downloading { .. }
+            | Activity::WaitingForIde
+            | Activity::WaitingForAgents(_)
+            | Activity::Starting => true,
+            Activity::Idle
+            | Activity::Confirm(_)
+            | Activity::ConfirmUninstall
+            | Activity::Stopped(_) => false,
         }
     }
 
@@ -386,9 +488,11 @@ impl TrayPopup {
         match self.activity {
             Activity::Idle => window.remove_window(),
             Activity::Confirm(_)
+            | Activity::ConfirmUninstall
             | Activity::Stopped(_)
             | Activity::Downloading { .. }
-            | Activity::WaitingForIde => self.cancel_change(window, cx),
+            | Activity::WaitingForIde
+            | Activity::WaitingForAgents(_) => self.cancel_change(window, cx),
             // The other process is already on its way.
             Activity::Starting => {}
         }
@@ -402,6 +506,7 @@ impl TrayPopup {
 
     fn cancel_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self._change_task = None;
+        self.closing = None;
         self.activity = Activity::Idle;
         // The focused button is gone.
         window.focus(&self.focus_handle, cx);
@@ -521,14 +626,12 @@ impl TrayPopup {
             if !change.closes_ide {
                 return Ok(ChangeOutcome::IdeWasOpened);
             }
-            Self::set_activity(this, Activity::WaitingForIde, cx)?;
-            let has_closed = cx
-                .background_spawn({
-                    let backend = backend.clone();
-                    async move { backend.close_ide() }
-                })
-                .await?;
-            if !has_closed {
+            let now_button = if change.is_roll_back {
+                "Go Back Now"
+            } else {
+                "Update Now"
+            };
+            if !Self::close_ide(this, &backend, now_button, cx).await? {
                 return Ok(ChangeOutcome::IdeStayedOpen);
             }
         }
@@ -544,6 +647,138 @@ impl TrayPopup {
         cx.background_spawn(async move { backend.start_installation(prepared) })
             .await?;
         Ok(ChangeOutcome::Started)
+    }
+
+    /// Closes the IDE and waits until it has ended, which takes as long as agents work in
+    /// closed windows. Returns `false` when it stays open.
+    async fn close_ide(
+        this: &WeakEntity<Self>,
+        backend: &Arc<dyn TrayBackend>,
+        now_button: &'static str,
+        cx: &mut AsyncApp,
+    ) -> Result<bool> {
+        this.update(cx, |this, cx| {
+            this.closing = Some(Closing {
+                wait: CloseWait::new(cx.background_executor().now()),
+                now_button,
+            });
+            this.activity = Activity::WaitingForIde;
+            cx.notify();
+        })?;
+        cx.background_spawn({
+            let backend = backend.clone();
+            async move { backend.close_ide_windows() }
+        })
+        .await?;
+        loop {
+            let ide = cx
+                .background_spawn({
+                    let backend = backend.clone();
+                    async move { backend.ide_state() }
+                })
+                .await?;
+            let step = this.update(cx, |this, cx| this.follow_close(&ide, cx))??;
+            let interval = match step {
+                CloseStep::Closed => return Ok(true),
+                CloseStep::StayedOpen => return Ok(false),
+                CloseStep::Closing => CLOSE_INTERVAL,
+                CloseStep::WaitingForAgents(_) => AGENTS_WAIT_INTERVAL,
+            };
+            cx.background_executor().timer(interval).await;
+        }
+    }
+
+    fn follow_close(&mut self, ide: &IdeState, cx: &mut Context<Self>) -> Result<CloseStep> {
+        let closing = self.closing.as_mut().context("nothing waits for Feather")?;
+        let step = closing.wait.step(cx.background_executor().now(), ide);
+        let activity = match step {
+            CloseStep::WaitingForAgents(count) => Activity::WaitingForAgents(count),
+            CloseStep::Closing | CloseStep::Closed | CloseStep::StayedOpen => {
+                Activity::WaitingForIde
+            }
+        };
+        if self.activity != activity {
+            self.activity = activity;
+            cx.notify();
+        }
+        Ok(step)
+    }
+
+    /// Ends the agents that the change waits for. The IDE saves their sessions and exits.
+    fn end_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closing) = self.closing.as_mut() else {
+            return;
+        };
+        closing.wait.end_agents(cx.background_executor().now());
+        self.activity = Activity::WaitingForIde;
+        // The focused button is gone.
+        window.focus(&self.focus_handle, cx);
+        // An IDE that does not get this stays open, and the wait then ends as it always does.
+        if let Err(error) = self.backend.send_to_ide(BackgroundRequest::ExitNow) {
+            log::error!("failed to end the agents: {error:#}");
+        }
+        cx.notify();
+    }
+
+    /// The uninstaller asks the user to close Feather, which nobody can do with a hidden window.
+    fn ask_to_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.backend.background_agents() {
+            Ok(agents) if !agents.is_empty() => {
+                self.activity = Activity::ConfirmUninstall;
+                self.problem = None;
+                window.focus(&self.focus_handle, cx);
+                cx.notify();
+            }
+            Ok(_) => self.open(OpenTarget::Uninstaller, window, cx),
+            // A stale or broken status is no reason to keep the user from uninstalling.
+            Err(error) => {
+                log::warn!("{error:#}");
+                self.open(OpenTarget::Uninstaller, window, cx);
+            }
+        }
+    }
+
+    fn start_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activity = Activity::WaitingForIde;
+        window.focus(&self.focus_handle, cx);
+        let backend = self.backend.clone();
+        self._change_task = Some(cx.spawn(async move |this, cx| {
+            let result = Self::uninstall(&this, backend, cx).await;
+            this.update(cx, |this, cx| this.finish_uninstall(result, cx))
+                .log_err();
+        }));
+        cx.notify();
+    }
+
+    /// Returns `false` when the IDE stays open.
+    async fn uninstall(
+        this: &WeakEntity<Self>,
+        backend: Arc<dyn TrayBackend>,
+        cx: &mut AsyncApp,
+    ) -> Result<bool> {
+        if !Self::close_ide(this, &backend, "Uninstall Now", cx).await? {
+            return Ok(false);
+        }
+        cx.background_spawn(async move { backend.open(OpenTarget::Uninstaller) })
+            .await?;
+        Ok(true)
+    }
+
+    fn finish_uninstall(&mut self, result: Result<bool>, cx: &mut Context<Self>) {
+        self.activity = match result {
+            Ok(true) => {
+                cx.quit();
+                return;
+            }
+            Ok(false) => Activity::Stopped(
+                "Feather is still open, so it was not uninstalled. Close it and try again.".into(),
+            ),
+            Err(error) => {
+                log::error!("failed to uninstall: {error:#}");
+                Activity::Stopped(format!("Feather was not uninstalled. {error:#}").into())
+            }
+        };
+        cx.notify();
     }
 
     fn set_activity(this: &WeakEntity<Self>, activity: Activity, cx: &mut AsyncApp) -> Result<()> {

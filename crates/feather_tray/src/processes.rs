@@ -32,8 +32,8 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
-                PostMessageW, SetForegroundWindow, WM_CLOSE,
+                AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetWindowThreadProcessId,
+                IsWindowVisible, PostMessageW, SetForegroundWindow, WM_CLOSE,
             },
         },
     },
@@ -209,6 +209,15 @@ pub fn is_enabled(window: HWND) -> bool {
 pub fn request_close(window: HWND) {
     // SAFETY: the message carries no pointers.
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.log_err();
+}
+
+/// Lets another process bring its window to the front. Windows only allows it to the process
+/// that the user worked with last, which is this one after a click on the icon or in the popup.
+pub fn allow_foreground(process_id: u32) {
+    // SAFETY: takes no pointers.
+    if let Err(error) = unsafe { AllowSetForegroundWindow(process_id) } {
+        log::info!("the window of process {process_id} may open behind others: {error}");
+    }
 }
 
 /// Brings the window of an open popup to the front. Returns `false` when it has none yet.

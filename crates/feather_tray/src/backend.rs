@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
+use feather_background::{BackgroundAgent, BackgroundRequest};
 use feather_update::{AvailableRelease, Sha256Digest};
 use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture};
 use http_client::HttpClient;
@@ -11,7 +12,7 @@ use semver::Version;
 
 use crate::{
     install::{self, InstallRequest},
-    installation::{self, Installation},
+    installation::{self, IdeState, Installation},
     projects::{self, Project},
     releases,
     tray_settings::{LoginStart, TraySettings},
@@ -47,8 +48,12 @@ pub trait TrayBackend: Send + Sync + 'static {
         progress: UnboundedSender<f32>,
     ) -> BoxFuture<'static, Result<(PathBuf, Sha256Digest)>>;
     fn ide_is_running(&self) -> Result<bool>;
-    /// Returns `false` when the IDE stays open.
-    fn close_ide(&self) -> Result<bool>;
+    /// Asks the windows of the IDE to close, as a click on their close button does.
+    fn close_ide_windows(&self) -> Result<()>;
+    fn ide_state(&self) -> Result<IdeState>;
+    /// The agents that work in closed windows of the running IDE.
+    fn background_agents(&self) -> Result<Vec<BackgroundAgent>>;
+    fn send_to_ide(&self, request: BackgroundRequest) -> Result<()>;
     fn has_database_copy(&self, version: &Version) -> bool;
     /// Starts the installation in another process. This one has to end afterwards.
     fn start_installation(&self, change: PreparedChange) -> Result<()>;
@@ -107,8 +112,20 @@ impl TrayBackend for SystemBackend {
         self.installation.ide_is_running()
     }
 
-    fn close_ide(&self) -> Result<bool> {
-        self.installation.close_ide()
+    fn close_ide_windows(&self) -> Result<()> {
+        self.installation.close_ide_windows()
+    }
+
+    fn ide_state(&self) -> Result<IdeState> {
+        self.installation.ide_state()
+    }
+
+    fn background_agents(&self) -> Result<Vec<BackgroundAgent>> {
+        self.installation.background_agents()
+    }
+
+    fn send_to_ide(&self, request: BackgroundRequest) -> Result<()> {
+        self.installation.send_to_ide(request)
     }
 
     fn has_database_copy(&self, version: &Version) -> bool {

@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use feather_background::BackgroundRequest;
 use semver::Version;
 use util::{ResultExt as _, command::new_std_command};
 use windows::{
@@ -33,16 +34,15 @@ use windows::{
                 Shell_NotifyIconGetRect, Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW,
-                DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-                FindWindowW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-                GetWindowThreadProcessId, HICON, HMENU, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR,
-                LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-                RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
-                SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_NONOTIFY,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WM_APP,
-                WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NULL,
-                WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+                DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
+                GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, HICON,
+                HMENU, IMAGE_ICON, KillTimer, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR, MF_STRING,
+                MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+                SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+                TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+                WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WM_NULL, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
             },
         },
     },
@@ -53,7 +53,7 @@ use crate::{
     ICON_MUTEX, install,
     installation::{self, Installation},
     popup::Page,
-    processes::{self, SingleInstance},
+    processes::{self, SingleInstance, allow_foreground},
     tray_settings::TraySettings,
 };
 
@@ -81,6 +81,7 @@ const ADD_INTERVAL: Duration = Duration::from_secs(5);
 const MENU_OPEN: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_EXIT: usize = 3;
+const MENU_EXIT_FEATHER: usize = 4;
 
 const POPUP_CLOSE_LIMIT: Duration = Duration::from_millis(400);
 const POPUP_CLOSED_BY_CLICK: Duration = Duration::from_millis(500);
@@ -174,15 +175,6 @@ fn show_popup_of_first_instance() -> Result<()> {
             "the running tray application has no window"
         );
         thread::sleep(FIRST_INSTANCE_INTERVAL);
-    }
-}
-
-/// Lets another process bring its window to the front. Windows only allows it to the process
-/// that the user worked with last, which is this one after a click on the icon.
-fn allow_foreground(process_id: u32) {
-    // SAFETY: takes no pointers.
-    if let Err(error) = unsafe { AllowSetForegroundWindow(process_id) } {
-        log::info!("the popup may open behind other windows: {error}");
     }
 }
 
@@ -391,14 +383,27 @@ impl TrayIcon {
     }
 
     fn show_menu(&self) -> Result<()> {
+        let ide_is_running = match Installation::of_this_program()
+            .and_then(|installation| installation.ide_process_ids())
+        {
+            Ok(process_ids) => !process_ids.is_empty(),
+            Err(error) => {
+                log::warn!("failed to find out whether Feather is open: {error:#}");
+                false
+            }
+        };
         // SAFETY: takes nothing. The menu gets an owner that destroys it.
         let menu = Menu(unsafe { CreatePopupMenu() }?);
-        // SAFETY: the menu is open, and the texts are static strings that it copies.
-        unsafe {
-            AppendMenuW(menu.0, MF_STRING, MENU_OPEN, w!("Open Feather"))?;
-            AppendMenuW(menu.0, MF_STRING, MENU_SETTINGS, w!("Settings"))?;
-            AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null())?;
-            AppendMenuW(menu.0, MF_STRING, MENU_EXIT, w!("Exit"))?;
+        for entry in menu_entries(ide_is_running) {
+            // SAFETY: the menu is open, and it copies the text, which outlives the call.
+            unsafe {
+                match entry {
+                    Some((command, title)) => {
+                        AppendMenuW(menu.0, MF_STRING, command, &HSTRING::from(title))?
+                    }
+                    None => AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null())?,
+                }
+            }
         }
         let position = self.menu_position()?;
 
@@ -429,6 +434,9 @@ impl TrayIcon {
                 allow_foreground(process_id);
             }
             MENU_SETTINGS => self.open_popup(Page::Settings),
+            MENU_EXIT_FEATHER => {
+                Installation::of_this_program()?.send_to_ide(BackgroundRequest::Exit)?;
+            }
             MENU_EXIT => {
                 // SAFETY: the window belongs to this thread.
                 unsafe { DestroyWindow(self.window) }?;
@@ -527,6 +535,20 @@ impl Drop for TrayIcon {
         // SAFETY: the icon was loaded by `load_icon` without sharing.
         unsafe { DestroyIcon(self.icon.get()) }.log_err();
     }
+}
+
+/// The entries of the icon's menu from the top, with `None` for a separator.
+fn menu_entries(ide_is_running: bool) -> Vec<Option<(usize, &'static str)>> {
+    let mut entries = vec![
+        Some((MENU_OPEN, "Open Feather")),
+        Some((MENU_SETTINGS, "Settings")),
+        None,
+    ];
+    if ide_is_running {
+        entries.push(Some((MENU_EXIT_FEATHER, "Exit Feather")));
+    }
+    entries.push(Some((MENU_EXIT, "Exit Tray Icon")));
+    entries
 }
 
 struct Menu(HMENU);
@@ -667,6 +689,25 @@ fn parse_check_output(output: &str) -> Result<Option<Version>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_exits_feather_only_while_it_runs() {
+        let titles = |ide_is_running| {
+            menu_entries(ide_is_running)
+                .into_iter()
+                .flatten()
+                .map(|(_, title)| title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            titles(false),
+            ["Open Feather", "Settings", "Exit Tray Icon"]
+        );
+        assert_eq!(
+            titles(true),
+            ["Open Feather", "Settings", "Exit Feather", "Exit Tray Icon"]
+        );
+    }
 
     #[test]
     fn long_texts_are_cut_to_the_room_they_have() {

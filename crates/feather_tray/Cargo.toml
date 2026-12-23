@@ -21,6 +21,7 @@ test = false
 anyhow.workspace = true
 assets.workspace = true
 db.workspace = true
+feather_background.workspace = true
 feather_material.workspace = true
 feather_update.workspace = true
 futures.workspace = true

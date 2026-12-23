@@ -1,20 +1,25 @@
-//! The installed IDE: where its files are, which version it has, and the programs it consists of.
+//! The installed IDE: where its files are, which version it has, the programs it consists of,
+//! and what can be seen and asked of it while it runs.
 
 use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
-    ptr, slice, thread,
+    ptr, slice,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use feather_background::{BackgroundAgent, BackgroundRequest};
 use feather_update::DatabaseBackups;
 use semver::Version;
 use util::command::new_std_command;
 use windows::{
-    Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+    Win32::{
+        Foundation::HWND,
+        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+    },
     core::{HSTRING, w},
 };
 
@@ -25,7 +30,6 @@ pub const TRAY_PROGRAM: &str = "feathercode-tray.exe";
 /// The link that `crates/zed/src/zed/open_listener.rs` opens the settings for.
 const SETTINGS_LINK: &str = "feathercode://settings";
 
-const CLOSE_INTERVAL: Duration = Duration::from_millis(250);
 /// How long the IDE may take when a dialog waits for an answer or it is busy ending.
 const CLOSE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How long its windows may stay open without a dialog, which is how a cancelled one looks.
@@ -85,37 +89,64 @@ impl Installation {
             .with_context(|| format!("{} has no version", program.display()))
     }
 
+    /// The processes of the open IDE. The update helper is not one of them.
+    pub fn ide_process_ids(&self) -> Result<Vec<u32>> {
+        processes::running(&self.ide_program())
+    }
+
     /// Whether the IDE is open, or the helper that it starts when it ends is still at work.
     pub fn ide_is_running(&self) -> Result<bool> {
-        Ok(!processes::running(&self.ide_program())?.is_empty()
+        Ok(!self.ide_process_ids()?.is_empty()
             || !processes::running(&self.update_helper())?.is_empty())
     }
 
-    /// Closes the windows of the IDE the way a click on their close button does, and waits until
-    /// it has ended. Returns `false` when it stays open, for example because the user cancelled
-    /// the question about unsaved files.
-    pub fn close_ide(&self) -> Result<bool> {
-        let ide_windows = || -> Result<Vec<_>> {
-            let process_ids = processes::running(&self.ide_program())?;
-            let mut windows = processes::windows_of(&process_ids, processes::GPUI_WINDOW_CLASS)?;
-            windows.retain(|window| processes::is_visible(*window));
-            Ok(windows)
-        };
-
-        for window in ide_windows()? {
+    /// Does what a click on their close button does to the open windows of the IDE. It may ask
+    /// about unsaved files, and it hides a window whose agent still works.
+    pub fn close_ide_windows(&self) -> Result<()> {
+        for window in visible_windows(&self.ide_process_ids()?)? {
             processes::request_close(window);
         }
-        let mut wait = CloseWait::new(Instant::now());
-        while self.ide_is_running()? {
-            let windows = ide_windows()?;
-            let is_making_progress =
-                windows.is_empty() || windows.iter().any(|window| !processes::is_enabled(*window));
-            if wait.is_over(Instant::now(), is_making_progress) {
-                return Ok(false);
+        Ok(())
+    }
+
+    /// One look at the IDE, for a `CloseWait`.
+    pub fn ide_state(&self) -> Result<IdeState> {
+        let process_ids = self.ide_process_ids()?;
+        let windows = visible_windows(&process_ids)?;
+        let agents = agents_in_status_file(&feather_background::status_path(), || {
+            Ok(process_ids.clone())
+        });
+        let hidden_agents = match agents {
+            Ok(agents) => agents.len(),
+            // The popup's own look at these agents reports this once, not at every step.
+            Err(error) => {
+                log::debug!("{error:#}");
+                0
             }
-            thread::sleep(CLOSE_INTERVAL);
+        };
+        Ok(IdeState {
+            is_running: !process_ids.is_empty()
+                || !processes::running(&self.update_helper())?.is_empty(),
+            has_window: !windows.is_empty(),
+            is_asking: windows.iter().any(|window| !processes::is_enabled(*window)),
+            hidden_agents,
+        })
+    }
+
+    /// The agents that work in closed windows of the running IDE.
+    pub fn background_agents(&self) -> Result<Vec<BackgroundAgent>> {
+        agents_in_status_file(&feather_background::status_path(), || {
+            self.ide_process_ids()
+        })
+    }
+
+    pub fn send_to_ide(&self, request: BackgroundRequest) -> Result<()> {
+        // A window or a question of the IDE only comes to the front when the process that the
+        // user worked with last allows it.
+        for process_id in self.ide_process_ids()? {
+            processes::allow_foreground(process_id);
         }
-        Ok(true)
+        request.send()
     }
 
     /// Deletes an update that the IDE has downloaded and not yet applied. It would replace the
@@ -230,26 +261,103 @@ fn is_uninstaller_name(name: &OsStr) -> bool {
         .is_some_and(|number| number.len() == 3 && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// Decides when a program that was asked to close is taken to stay open.
-struct CloseWait {
+fn visible_windows(process_ids: &[u32]) -> Result<Vec<HWND>> {
+    let mut windows = processes::windows_of(process_ids, processes::GPUI_WINDOW_CLASS)?;
+    windows.retain(|window| processes::is_visible(*window));
+    Ok(windows)
+}
+
+/// The agents that the status file names, when the IDE that wrote it is still running. The
+/// processes are only listed when the file names an agent.
+fn agents_in_status_file(
+    path: &Path,
+    ide_process_ids: impl FnOnce() -> Result<Vec<u32>>,
+) -> Result<Vec<BackgroundAgent>> {
+    let Some(status) = feather_background::read_status(path)? else {
+        return Ok(Vec::new());
+    };
+    if status.agents.is_empty() {
+        return Ok(Vec::new());
+    }
+    ensure!(
+        ide_process_ids()?.contains(&status.process_id),
+        "{} is left from an IDE that has ended (process {})",
+        path.display(),
+        status.process_id
+    );
+    Ok(status.agents)
+}
+
+/// What can be seen of the IDE from outside.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdeState {
+    pub is_running: bool,
+    /// A window is visible.
+    pub has_window: bool,
+    /// A visible window is disabled, which is how an open dialog looks.
+    pub is_asking: bool,
+    /// The number of agents that work in closed windows.
+    pub hidden_agents: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseStep {
+    Closing,
+    /// The IDE stays without a window on purpose, for as long as these agents work.
+    WaitingForAgents(usize),
+    Closed,
+    /// For example because the user cancelled the question about unsaved files.
+    StayedOpen,
+}
+
+/// Decides, from one look at the IDE after the other, how its closing goes.
+pub struct CloseWait {
     started: Instant,
     quiet_since: Instant,
+    /// The user did not want to wait, so agents that are still listed no longer extend the wait.
+    ends_agents: bool,
 }
 
 impl CloseWait {
-    fn new(now: Instant) -> Self {
+    pub fn new(now: Instant) -> Self {
         Self {
             started: now,
             quiet_since: now,
+            ends_agents: false,
         }
     }
 
-    fn is_over(&mut self, now: Instant, is_making_progress: bool) -> bool {
+    /// The IDE was asked to end its agents. From now on the usual limits apply, so that an IDE
+    /// that does not know the request is not waited for without end.
+    pub fn end_agents(&mut self, now: Instant) {
+        self.restart_limits(now);
+        self.ends_agents = true;
+    }
+
+    pub fn step(&mut self, now: Instant, ide: &IdeState) -> CloseStep {
+        if !ide.is_running {
+            return CloseStep::Closed;
+        }
+        if !self.ends_agents && !ide.has_window && ide.hidden_agents > 0 {
+            self.restart_limits(now);
+            return CloseStep::WaitingForAgents(ide.hidden_agents);
+        }
+        let is_making_progress = ide.is_asking || (!ide.has_window && ide.hidden_agents == 0);
         if is_making_progress {
             self.quiet_since = now;
         }
-        now.duration_since(self.started) >= CLOSE_LIMIT
+        if now.duration_since(self.started) >= CLOSE_LIMIT
             || now.duration_since(self.quiet_since) >= CLOSE_QUIET_LIMIT
+        {
+            CloseStep::StayedOpen
+        } else {
+            CloseStep::Closing
+        }
+    }
+
+    fn restart_limits(&mut self, now: Instant) {
+        self.started = now;
+        self.quiet_since = now;
     }
 }
 
@@ -293,6 +401,8 @@ fn file_version(program: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use feather_background::{BackgroundAgentState, BackgroundStatus};
+
     use super::*;
 
     const FOLDER: &str = r"C:\Program Files\Feather (test)";
@@ -386,19 +496,158 @@ mod tests {
         Ok(())
     }
 
+    /// A look at an IDE that runs.
+    fn open_ide(has_window: bool, is_asking: bool, hidden_agents: usize) -> IdeState {
+        IdeState {
+            is_running: true,
+            has_window,
+            is_asking,
+            hidden_agents,
+        }
+    }
+
+    /// A `CloseWait` with its start, and the times after that.
+    fn close_wait() -> (CloseWait, impl Fn(u64) -> Instant) {
+        let start = Instant::now();
+        (CloseWait::new(start), move |seconds| {
+            start + Duration::from_secs(seconds)
+        })
+    }
+
     #[test]
     fn waiting_ends_after_a_cancelled_dialog_and_not_during_one() {
-        let start = Instant::now();
-        let after = |seconds| start + Duration::from_secs(seconds);
+        let asking = open_ide(true, true, 0);
+        let ignoring = open_ide(true, false, 0);
 
-        let mut cancelled = CloseWait::new(start);
-        assert!(!cancelled.is_over(after(60), true));
-        assert!(!cancelled.is_over(after(89), false));
-        assert!(cancelled.is_over(after(90), false));
+        let (mut cancelled, after) = close_wait();
+        assert_eq!(cancelled.step(after(60), &asking), CloseStep::Closing);
+        assert_eq!(cancelled.step(after(89), &ignoring), CloseStep::Closing);
+        assert_eq!(cancelled.step(after(90), &ignoring), CloseStep::StayedOpen);
 
-        let mut forgotten = CloseWait::new(start);
-        assert!(!forgotten.is_over(after(299), true));
-        assert!(forgotten.is_over(after(300), true));
+        let (mut forgotten, after) = close_wait();
+        assert_eq!(forgotten.step(after(299), &asking), CloseStep::Closing);
+        assert_eq!(forgotten.step(after(300), &asking), CloseStep::StayedOpen);
+    }
+
+    #[test]
+    fn hidden_agents_are_waited_for_until_they_finish() {
+        let (mut wait, after) = close_wait();
+        assert_eq!(
+            wait.step(after(1), &open_ide(false, false, 2)),
+            CloseStep::WaitingForAgents(2)
+        );
+        // Far longer than a closing may take.
+        assert_eq!(
+            wait.step(after(7200), &open_ide(false, false, 1)),
+            CloseStep::WaitingForAgents(1)
+        );
+        // The IDE now has the usual time to end.
+        assert_eq!(
+            wait.step(after(7201), &open_ide(false, false, 0)),
+            CloseStep::Closing
+        );
+        assert_eq!(
+            wait.step(after(7202), &IdeState::default()),
+            CloseStep::Closed
+        );
+    }
+
+    #[test]
+    fn an_ide_that_ends_by_itself_is_closed() {
+        let (mut wait, after) = close_wait();
+        assert_eq!(
+            wait.step(after(1), &open_ide(false, false, 2)),
+            CloseStep::WaitingForAgents(2)
+        );
+        assert_eq!(wait.step(after(2), &IdeState::default()), CloseStep::Closed);
+    }
+
+    #[test]
+    fn a_question_in_another_window_comes_before_the_hidden_agents() {
+        let (mut wait, after) = close_wait();
+        assert_eq!(
+            wait.step(after(10), &open_ide(true, true, 1)),
+            CloseStep::Closing
+        );
+        // The user cancels it, and that window stays.
+        assert_eq!(
+            wait.step(after(40), &open_ide(true, false, 1)),
+            CloseStep::StayedOpen
+        );
+    }
+
+    #[test]
+    fn an_ide_that_ends_its_agents_is_waited_for_as_usual() {
+        let (mut wait, after) = close_wait();
+        assert_eq!(
+            wait.step(after(600), &open_ide(false, false, 2)),
+            CloseStep::WaitingForAgents(2)
+        );
+        wait.end_agents(after(600));
+        assert_eq!(
+            wait.step(after(601), &open_ide(false, false, 2)),
+            CloseStep::Closing
+        );
+        assert_eq!(
+            wait.step(after(602), &IdeState::default()),
+            CloseStep::Closed
+        );
+    }
+
+    #[test]
+    fn an_ide_that_does_not_know_the_request_is_not_waited_for_without_end() {
+        let (mut wait, after) = close_wait();
+        wait.end_agents(after(600));
+        let unchanged = open_ide(false, false, 2);
+        assert_eq!(wait.step(after(629), &unchanged), CloseStep::Closing);
+        assert_eq!(wait.step(after(630), &unchanged), CloseStep::StayedOpen);
+    }
+
+    fn status(process_id: u32) -> BackgroundStatus {
+        BackgroundStatus {
+            process_id,
+            agents: vec![BackgroundAgent {
+                id: 1,
+                agent: "Claude Code".into(),
+                session: "Fix the build".into(),
+                project: "shop".into(),
+                state: BackgroundAgentState::Working,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_agents_of_a_running_ide_are_shown() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("background_agents.json");
+        assert!(agents_in_status_file(&path, || bail!("nothing to check"))?.is_empty());
+
+        feather_background::write_status(&path, &status(42))?;
+        assert_eq!(
+            agents_in_status_file(&path, || Ok(vec![7, 42]))?,
+            status(42).agents
+        );
+
+        let empty = BackgroundStatus {
+            process_id: 42,
+            agents: Vec::new(),
+        };
+        feather_background::write_status(&path, &empty)?;
+        assert!(agents_in_status_file(&path, || bail!("nothing to check"))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stale_or_broken_status_shows_no_agents() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("background_agents.json");
+        feather_background::write_status(&path, &status(42))?;
+        assert!(agents_in_status_file(&path, || Ok(vec![7])).is_err());
+        assert!(agents_in_status_file(&path, || Ok(Vec::new())).is_err());
+
+        fs::write(&path, "{ \"process_id\": 42, ")?;
+        assert!(agents_in_status_file(&path, || Ok(vec![42])).is_err());
+        Ok(())
     }
 
     #[test]
