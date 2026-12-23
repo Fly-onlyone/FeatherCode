@@ -745,7 +745,6 @@ pub async fn handle_cli_request(
     }
 }
 
-/// Resolves the CLI open behavior when no explicit open behavior flag was given.
 /// Feather: opens folders the way "File > Open" does when a window has a project already, with
 /// the question "This Window" or "New Window". `None` leaves them to the upstream handling: when
 /// they are not all folders, when no window has a project, when `cli_default_open_behavior` is
@@ -804,6 +803,7 @@ async fn open_folders_from_ui(
     })
 }
 
+/// Resolves the CLI open behavior when no explicit open behavior flag was given.
 /// May prompt the user interactively on first run.
 ///
 /// Returns `Some(behavior)` to override the default, or `None` if no override

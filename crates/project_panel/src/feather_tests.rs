@@ -645,6 +645,12 @@ async fn test_a_git_package_is_found_in_its_checkout(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_consoles_are_listed_under_the_scratches(cx: &mut TestAppContext) {
     init(cx);
+    set_setting(cx, |settings| {
+        settings
+            .project_panel
+            .get_or_insert_default()
+            .scratches_and_consoles = Some(true);
+    });
     cx.update(|cx| {
         cx.set_global(ConsoleFolderProvider(|_, _| {
             vec![ConsoleFolder {

@@ -232,7 +232,8 @@ impl NavigationBar {
             .tab_index(0isize);
         let project = self.project.clone();
         let workspace = self.workspace.clone();
-        let editor = self.active_editor(cx);
+        // A popup handle keeps this closure, so a closed editor must not be kept alive by it.
+        let editor = self.active_editor(cx).map(|editor| editor.downgrade());
         let bar = cx.weak_entity();
         let menu = PopoverMenu::new(("navigation-bar-popup", index))
             .when_some(self.popups.get(index).cloned(), |this, handle| {
@@ -245,7 +246,7 @@ impl NavigationBar {
                 let source = PopupSource {
                     project: project.clone(),
                     workspace: workspace.clone(),
-                    editor: editor.clone(),
+                    editor: editor.as_ref().and_then(WeakEntity::upgrade),
                     bar: bar.clone(),
                     worktree_id,
                     segment: index,
@@ -709,9 +710,7 @@ impl Render for NavigationBar {
             .rposition(|segment| matches!(segment.kind, SegmentKind::Entry { is_file: false, .. }))
             .unwrap_or(0);
         self.segment_count = segments.len();
-        if self.popups.len() < segments.len() {
-            self.popups.resize_with(segments.len(), Default::default);
-        }
+        self.popups.resize_with(segments.len(), Default::default);
         if !self.focus_handle.contains_focused(window, cx)
             && !self.popups.iter().any(|popup| popup.is_deployed())
         {

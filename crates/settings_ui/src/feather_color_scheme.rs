@@ -3,7 +3,10 @@
 //! theme in the user's settings and a duplicate is a theme file of the user, so a theme that is
 //! shipped or installed is never written. The preview of Editor > Font is here too.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result};
 use fs::Fs;
@@ -606,19 +609,42 @@ async fn own_scheme_file(name: &str, fs: &Arc<dyn Fs>) -> Option<PathBuf> {
         let Some(text) = fs.load(&path).await.log_err() else {
             continue;
         };
-        let Ok(family) = settings::parse_json_with_comments::<Value>(&text) else {
-            continue;
-        };
-        if let Some([theme]) = family
-            .get("themes")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            && theme.get("name").and_then(Value::as_str) == Some(name)
-        {
+        if holds_only(&text, name) {
             return Some(path);
         }
     }
     None
+}
+
+/// Whether the file holds this theme and no other. A file with several themes was written by
+/// hand, so it is never renamed or deleted as a whole.
+fn holds_only(text: &str, name: &str) -> bool {
+    let Ok(family) = settings::parse_json_with_comments::<Value>(text) else {
+        return false;
+    };
+    matches!(
+        family.get("themes").and_then(Value::as_array).map(Vec::as_slice),
+        Some([theme]) if theme.get("name").and_then(Value::as_str) == Some(name)
+    )
+}
+
+/// The text of the file of a scheme, read again before it is renamed or deleted: it may have
+/// changed since the page found it.
+async fn read_own_scheme(path: &Path, name: &str, fs: &Arc<dyn Fs>) -> Result<String> {
+    let text = fs.load(path).await?;
+    anyhow::ensure!(
+        holds_only(&text, name),
+        "{} no longer holds only this scheme, so it was left as it is",
+        path.display()
+    );
+    Ok(text)
+}
+
+/// Removes the file of a scheme and returns what it held.
+async fn remove_own_scheme(path: &Path, name: &str, fs: &Arc<dyn Fs>) -> Result<String> {
+    let text = read_own_scheme(path, name, fs).await?;
+    fs.remove_file(path, Default::default()).await?;
+    Ok(text)
 }
 
 /// The name and Delete of a scheme that is the user's own.
@@ -742,11 +768,11 @@ fn rename_scheme(
         return;
     }
     let written = after_user_writes(cx, {
-        let to = to.clone();
+        let (from, to) = (from.clone(), to.clone());
         move |cx| {
             Box::pin(async move {
                 let fs = cx.update(|cx| <dyn Fs>::global(cx));
-                let text = fs.load(&path).await?;
+                let text = read_own_scheme(&path, &from, &fs).await?;
                 let mut family: Value = settings::parse_json_with_comments(&text)?;
                 family
                     .as_object_mut()
@@ -827,12 +853,12 @@ fn delete_scheme(
         if answer.await? != 0 {
             return anyhow::Ok(());
         }
+        let name_in_file = name.clone();
         let written = this.update(cx, |_, cx| {
             after_user_writes(cx, move |cx| {
                 Box::pin(async move {
                     let fs = cx.update(|cx| <dyn Fs>::global(cx));
-                    let text = fs.load(&path).await?;
-                    fs.remove_file(&path, Default::default()).await?;
+                    let text = remove_own_scheme(&path, &name_in_file, &fs).await?;
                     writes.record_file(&path, Some(&text), None);
                     anyhow::Ok(())
                 })
@@ -983,6 +1009,30 @@ fn duplicate_scheme(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn a_file_that_holds_several_schemes_is_not_removed(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/themes"),
+            serde_json::json!({
+                "one.json": r#"{ "themes": [{ "name": "Mine" }] }"#,
+                "two.json": r#"{ "themes": [{ "name": "Mine" }, { "name": "Other" }] }"#,
+            }),
+        )
+        .await;
+        let fs: Arc<dyn Fs> = fs;
+        let one = Path::new(util::path!("/themes/one.json"));
+        let two = Path::new(util::path!("/themes/two.json"));
+
+        assert!(remove_own_scheme(two, "Mine", &fs).await.is_err());
+        assert!(remove_own_scheme(one, "Other", &fs).await.is_err());
+        assert!(fs.is_file(two).await);
+        assert!(fs.is_file(one).await);
+
+        assert!(remove_own_scheme(one, "Mine", &fs).await.is_ok());
+        assert!(!fs.is_file(one).await);
+    }
 
     #[test]
     fn a_color_is_set_and_taken_back_without_leftovers() {

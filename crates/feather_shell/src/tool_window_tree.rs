@@ -258,7 +258,7 @@ pub fn file_row(
                     div()
                         .debug_selector(|| "file-row-name".into())
                         .min_w_0()
-                        .child(Label::new(name.clone()).truncate_middle()),
+                        .child(Label::new(name).truncate_middle()),
                 )
                 .child(
                     Label::new(directory)
