@@ -138,6 +138,7 @@ impl DapLocator for CargoLocator {
             .current_dir(cwd)
             .stdout(SmolStdio::piped())
             .spawn()?;
+        util::process::end_with_this_process(child.id());
 
         let mut output = String::new();
         if let Some(mut stdout) = child.stdout.take() {

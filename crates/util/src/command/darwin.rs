@@ -208,6 +208,10 @@ impl Command {
         )
     }
 
+    pub fn spawn_independent(&mut self) -> io::Result<Child> {
+        self.spawn()
+    }
+
     pub async fn output(&mut self) -> io::Result<Output> {
         self.stdin_cfg.get_or_insert(Stdio::null());
         self.stdout_cfg.get_or_insert(Stdio::piped());

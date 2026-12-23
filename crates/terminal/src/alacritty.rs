@@ -193,6 +193,7 @@ pub(super) fn open_pty(
     {
         if let Some(process_id) = pty.child_watcher().pid() {
             util::process::reset_to_normal_priority(u32::from(process_id));
+            util::process::end_with_this_process(u32::from(process_id));
         }
     }
     Ok(pty)

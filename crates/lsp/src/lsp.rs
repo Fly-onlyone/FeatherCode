@@ -19,7 +19,12 @@ use postage::{barrier, prelude::Stream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
-use util::command::{Child, Stdio};
+#[cfg(not(windows))]
+use util::command::Child;
+use util::command::Stdio;
+// Feather: its `kill` reaches what the server started, such as node workers.
+#[cfg(windows)]
+use util::process::Child;
 
 use gpui_util::{ResultExt, TryFutureExt};
 use std::path::Path;
@@ -546,9 +551,12 @@ impl LanguageServer {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let mut server = command
+        let server = command
             .spawn()
             .with_context(|| format!("failed to spawn command {command:?}",))?;
+        #[cfg(windows)]
+        let server = Child::from(server);
+        let mut server = server;
 
         let stdin = server.stdin.take().unwrap();
         let stdout = server.stdout.take().unwrap();

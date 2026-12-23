@@ -6248,6 +6248,92 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn test_closing_a_terminal_ends_only_what_runs_in_its_console(cx: &mut TestAppContext) {
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+
+        /// Ends the process when the test is over, also when it failed.
+        struct Ping(Pid);
+
+        impl Ping {
+            fn with_process<R>(&self, read: impl FnOnce(&sysinfo::Process) -> R) -> Option<R> {
+                let mut system = System::new();
+                system.refresh_processes(ProcessesToUpdate::Some(&[self.0]), true);
+                system
+                    .process(self.0)
+                    .filter(|process| process.name().eq_ignore_ascii_case("ping.exe"))
+                    .map(read)
+            }
+
+            fn is_running(&self) -> bool {
+                self.with_process(|_| ()).is_some()
+            }
+        }
+
+        impl Drop for Ping {
+            fn drop(&mut self) {
+                self.with_process(|process| process.kill());
+            }
+        }
+
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let ids_file = folder.path().join("ids");
+        // Without a double quote, so that the command line needs no escaping. The second program gets
+        // a hidden console of its own. It stands for an app with a window, which is not in the
+        // console of the terminal either.
+        let script = format!(
+            "$inside = Start-Process ping.exe -ArgumentList '-n','120','127.0.0.1' -NoNewWindow -PassThru; \
+             $outside = Start-Process ping.exe -ArgumentList '-n','120','127.0.0.1' -WindowStyle Hidden -PassThru; \
+             Set-Content -LiteralPath '{}' -Value ('' + $inside.Id + ' ' + $outside.Id + ' end'); \
+             Wait-Process -Id $inside.Id",
+            ids_file.display()
+        );
+        let terminal = build_test_terminal_with_arguments(
+            cx,
+            "powershell.exe".to_string(),
+            vec!["-NoProfile".to_string(), "-Command".to_string(), script],
+        )
+        .await;
+
+        // Real processes do not follow the clock of the test, so these loops really wait.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (inside, outside) = loop {
+            let ids = std::fs::read_to_string(&ids_file).unwrap_or_default();
+            if let [inside, outside, "end"] = ids.split_whitespace().collect::<Vec<_>>()[..] {
+                break (
+                    Ping(inside.parse().unwrap()),
+                    Ping(outside.parse().unwrap()),
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the programs did not start: {}",
+                terminal.update(cx, |terminal, _| terminal.get_content())
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(inside.is_running());
+        assert!(outside.is_running());
+
+        cx.update(|_| drop(terminal));
+
+        // Windows gives a console program five seconds to react to the closed console.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while inside.is_running() {
+            assert!(
+                Instant::now() < deadline,
+                "a program in the console of the closed terminal should end"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            outside.is_running(),
+            "a program outside the console should stay until Feather ends"
+        );
+    }
+
     /// The parse buffer `write_output` needs is only built for injected bytes and
     /// must not outlive the command, even though the terminal does.
     #[gpui::test]

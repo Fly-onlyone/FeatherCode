@@ -44,6 +44,9 @@ impl SshTunnel {
                 )
                 .with_detail(error)
             })?;
+        if let Some(process_id) = process.id() {
+            util::process::end_with_this_process(process_id);
+        }
         let messages = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let reader = process.stderr.take().map(|mut stderr| {
             let messages = messages.clone();

@@ -396,6 +396,10 @@ fn main() {
         return;
     }
 
+    // Feather: before anything is started that has to end with this process.
+    #[cfg(windows)]
+    util::process::end_started_processes_with_this_one();
+
     let session_id = Uuid::new_v4().to_string();
     let session = app.background_executor().spawn(Session::new(
         session_id.clone(),
@@ -496,6 +500,15 @@ fn main() {
     });
 
     app.run(move |cx| {
+        // Feather: here and not after `run`, because an installer that closes Feather ends it inside
+        // the window procedure, and because the tasks that own a running git are dropped after this.
+        #[cfg(windows)]
+        cx.on_app_quit(|_| {
+            util::process::prepare_started_processes_for_exit();
+            async {}
+        })
+        .detach();
+
         cx.set_global(app_db);
         let db_trusted_paths = match workspace::WorkspaceDb::global(cx).fetch_trusted_worktrees() {
             Ok(trusted_paths) => trusted_paths,

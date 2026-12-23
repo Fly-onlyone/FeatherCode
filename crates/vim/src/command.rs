@@ -2558,6 +2558,7 @@ impl ShellExec {
                 .log_err();
                 return;
             };
+            util::process::end_with_this_process(running.id());
 
             if let Some(mut stdin) = running.stdin.take()
                 && let Some(snapshot) = input_snapshot

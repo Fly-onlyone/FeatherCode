@@ -42,8 +42,24 @@ pub type Child = smol::process::Child;
 pub use std::process::Stdio;
 
 #[cfg(not(target_os = "macos"))]
-#[derive(Debug)]
-pub struct Command(smol::process::Command);
+pub struct Command(smol::process::Command, ConfiguredStdio);
+
+// Feather: `output` starts the process through `spawn`, so it has to know which streams still need
+// the default that `smol::process::Command::output` would give them.
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+struct ConfiguredStdio {
+    stdin: bool,
+    stdout: bool,
+    stderr: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl std::fmt::Debug for Command {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("Command").field(&self.0).finish()
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 impl Command {
@@ -54,10 +70,13 @@ impl Command {
             use smol::process::windows::CommandExt;
             let mut cmd = smol::process::Command::new(program);
             cmd.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS);
-            Self(cmd)
+            Self(cmd, ConfiguredStdio::default())
         }
         #[cfg(not(target_os = "windows"))]
-        Self(smol::process::Command::new(program))
+        Self(
+            smol::process::Command::new(program),
+            ConfiguredStdio::default(),
+        )
     }
 
     pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
@@ -110,16 +129,19 @@ impl Command {
 
     pub fn stdin(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
         self.0.stdin(cfg.into());
+        self.1.stdin = true;
         self
     }
 
     pub fn stdout(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
         self.0.stdout(cfg.into());
+        self.1.stdout = true;
         self
     }
 
     pub fn stderr(&mut self, cfg: impl Into<Stdio>) -> &mut Self {
         self.0.stderr(cfg.into());
+        self.1.stderr = true;
         self
     }
 
@@ -129,18 +151,58 @@ impl Command {
     }
 
     pub fn spawn(&mut self) -> std::io::Result<Child> {
+        let child = self.0.spawn()?;
+        crate::process::end_with_this_process(child.id());
+        Ok(child)
+    }
+
+    /// Feather: like [`Command::spawn`], for a program that has to go on when Feather ends, such as
+    /// the installer of an update.
+    pub fn spawn_independent(&mut self) -> std::io::Result<Child> {
         self.0.spawn()
     }
 
     pub async fn output(&mut self) -> std::io::Result<std::process::Output> {
-        self.0.output().await
+        if !self.1.stdin {
+            self.0.stdin(Stdio::null());
+        }
+        if !self.1.stdout {
+            self.0.stdout(Stdio::piped());
+        }
+        if !self.1.stderr {
+            self.0.stderr(Stdio::piped());
+        }
+        self.spawn()?.output().await
     }
 
     pub async fn status(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.0.status().await
+        let mut child = self.spawn()?;
+        child.status().await
     }
 
     pub fn get_program(&self) -> &OsStr {
         self.0.get_program()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn test_output_captures_only_streams_the_caller_left_open() {
+        let mut command = new_command("cmd.exe");
+        command.args(["/C", "echo printed& echo failed>&2"]);
+        let output = smol::block_on(command.output()).expect("failed to run cmd");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "printed");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "failed");
+
+        let mut command = new_command("cmd.exe");
+        command
+            .args(["/C", "echo printed& echo failed>&2"])
+            .stdout(Stdio::null());
+        let output = smol::block_on(command.output()).expect("failed to run cmd");
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "failed");
     }
 }

@@ -27,7 +27,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use util::command::new_command;
+use util::command::{Stdio, new_command};
 use workspace::Workspace;
 pub use zed_actions::auto_update::Check;
 
@@ -1272,7 +1272,14 @@ async fn install_release_windows(downloaded_installer: &Path) -> Result<Option<P
     cmd.arg("/verysilent")
         .arg("/update=true")
         .arg("/MERGETASKS=!desktopicon");
-    let output = cmd.output().await?;
+    // Feather: the installer must finish when Feather ends before it.
+    let output = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_independent()?
+        .output()
+        .await?;
     anyhow::ensure!(
         output.status.success(),
         "failed to start installer: {:?}",
@@ -1307,7 +1314,8 @@ pub async fn finalize_auto_update_on_quit() {
         let mut command = util::command::new_command(helper);
         command.arg("--launch");
         command.arg("false");
-        if let Ok(mut cmd) = command.spawn() {
+        // Feather: it replaces the files of Feather, so it must survive Feather.
+        if let Ok(mut cmd) = command.spawn_independent() {
             _ = cmd.status().await;
         }
     }
