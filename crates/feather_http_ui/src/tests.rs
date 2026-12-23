@@ -4,8 +4,9 @@
 mod server;
 
 use crate::{
-    ConvertCurl, HttpClientPanel, OpenPrivateEnvironmentFile, PasteCurl, RunAllRequests,
-    RunRequest,
+    AddPublicVariable, ConvertCurl, ConvertCurlToRequest, CreateRequest, CreateRequestFromOpenApi,
+    HttpClientPanel, OpenPrivateEnvironmentFile, PasteCurl, RunAllRequests, RunRequest,
+    curl_dialog::CurlDialog,
     document::{HttpDocument, document_of},
     response_view::{ResponseTab, ResponseView},
     store::{EntryState, HttpStore, RequestEntry},
@@ -161,6 +162,46 @@ impl Fixture {
             document.read_with(cx, |document, _| document.has_requests() == expected)
         });
         (editor, document)
+    }
+
+    async fn open_other(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+        let path = self.path(name);
+        let item = self
+            .workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        let editor = item.downcast::<Editor>().unwrap();
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        editor
+    }
+
+    /// The file and the text of the editor in front.
+    fn active_text(&self, cx: &mut VisualTestContext) -> (String, String) {
+        self.workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace
+                .active_item(cx)
+                .and_then(|item| item.act_as::<Editor>(cx));
+            let Some(editor) = editor else {
+                return Default::default();
+            };
+            let editor = editor.read(cx);
+            let name = editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|buffer| {
+                    let file = buffer.read(cx).file()?;
+                    Some(file.file_name(cx).to_string())
+                })
+                .unwrap_or_default();
+            (name, editor.text(cx))
+        })
     }
 
     fn put_cursor(&self, editor: &Entity<Editor>, before: &str, cx: &mut VisualTestContext) {
@@ -695,4 +736,145 @@ async fn test_the_outline_has_one_entry_for_each_request(cx: &mut TestAppContext
             ("http://localhost/bare", 0),
         ]
     );
+}
+
+#[gpui::test]
+async fn test_alt_enter_on_an_address_generates_a_request(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture
+        .write(
+            "client.txt",
+            "url = \"https://example.test/items/{{$env.PATH}}\"\n",
+        )
+        .await;
+    let editor = fixture.open_other("client.txt", cx).await;
+    fixture.put_cursor(&editor, "example.test", cx);
+    wait_until(cx, "the action is offered", |cx| {
+        editor.read_with(cx, |editor, _| {
+            editor.has_available_code_actions_for_selection()
+        })
+    });
+    editor.update_in(cx, |editor, window, cx| {
+        editor.toggle_code_actions(&Default::default(), window, cx)
+    });
+    wait_until(cx, "the menu is open", |cx| {
+        editor.read_with(cx, |editor, _| editor.context_menu_visible())
+    });
+    let applied = editor.update_in(cx, |editor, window, cx| {
+        editor.confirm_code_action(&Default::default(), window, cx)
+    });
+    applied.unwrap().detach();
+    wait_until(cx, "the request is written", |cx| {
+        fixture.active_text(cx).0 == "generated-requests.http"
+            && fixture.active_text(cx).1 == "GET https://example.test/items/%7B%7B$env.PATH%7D%7D\n"
+    });
+}
+
+#[gpui::test]
+async fn test_an_endpoint_of_an_api_description_becomes_a_request(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture
+        .write(
+            "api.yaml",
+            "openapi: 3.0.0\nservers:\n  - url: https://example.test\npaths:\n  /items:\n    get: {}\n",
+        )
+        .await;
+    fixture.open_other("api.yaml", cx).await;
+    cx.dispatch_action(CreateRequestFromOpenApi);
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    wait_until(cx, "the request is written", |cx| {
+        let (name, text) = fixture.active_text(cx);
+        name == "generated-requests.http" && text.contains("GET https://example.test/items\n")
+    });
+}
+
+#[gpui::test]
+async fn test_a_typed_curl_command_becomes_a_request(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let (editor, _) = fixture.open_file("GET http://localhost/\n", cx).await;
+    cx.write_to_clipboard(ClipboardItem::new_string("not a command".to_string()));
+    cx.dispatch_action(ConvertCurlToRequest);
+    cx.run_until_parked();
+    let dialog = fixture
+        .workspace
+        .read_with(cx, |workspace, cx| workspace.active_modal::<CurlDialog>(cx))
+        .expect("the dialog is open");
+    assert_eq!(dialog.read_with(cx, |dialog, cx| dialog.command(cx)), "");
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.set_command("wget example.test", window, cx)
+    });
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert!(dialog.read_with(cx, |dialog, _| dialog.error().is_some()));
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.text(cx)),
+        "GET http://localhost/\n"
+    );
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.set_command("curl https://example.test/a", window, cx)
+    });
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+    assert!(
+        text.starts_with("GET http://localhost/\n\n###\n# curl https://example.test/a\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nGET https://example.test/a"), "{text}");
+}
+
+#[gpui::test]
+async fn test_a_request_and_a_variable_are_added_without_saving(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let environments = "{\n  \"dev\": {\n    \"host\": \"a\" // kept\n  }\n}\n";
+    fixture.write("http-client.env.json", environments).await;
+    let (editor, _) = fixture.open_file("GET http://localhost/\n", cx).await;
+    cx.dispatch_action(CreateRequest);
+    cx.run_until_parked();
+    let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+    assert!(
+        text.starts_with("GET http://localhost/\n\n###\nGET https://example.com/items"),
+        "{text}"
+    );
+
+    cx.dispatch_action(AddPublicVariable);
+    wait_until(cx, "the variable is typed", |cx| {
+        let (name, text) = fixture.active_text(cx);
+        name == "http-client.env.json" && text.contains("\"a\", // kept\n    \"variable\": \"\"")
+    });
+    let on_disk = fixture
+        .app_state
+        .fs
+        .load(&fixture.path("http-client.env.json"))
+        .await
+        .unwrap();
+    assert_eq!(on_disk, environments);
+}
+
+#[gpui::test]
+async fn test_a_response_has_a_status_line_and_folds(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let server = Server::start(|_| {
+        Reply::Bytes(reply(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            r#"{"outer": {"inner": [1, 2, 3]}}"#,
+        ))
+    });
+    fixture
+        .open_file(&format!("# @no-log\nGET http://{}/\n", server.host()), cx)
+        .await;
+    cx.dispatch_action(RunRequest);
+    fixture.wait_for_end(1, cx);
+    let view = fixture.wait_for_body(cx);
+    let line = view.read_with(cx, |view, cx| view.status_line(cx)).unwrap();
+    assert!(
+        line.starts_with("Response code: 200 (OK); Time: "),
+        "{line}"
+    );
+    assert!(line.ends_with("Content length: 31 bytes (31 B)"), "{line}");
+    let folded = view.update_in(cx, |view, window, cx| view.folded_text(window, cx));
+    assert!(!folded.contains("inner"), "{folded}");
 }

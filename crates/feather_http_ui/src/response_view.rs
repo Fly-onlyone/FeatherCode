@@ -3,7 +3,8 @@
 
 use crate::{
     CopyResponse, NextResponseTab, OpenResponse, PreviousResponseTab, SaveResponse, SendMessage,
-    format::{BodyKind, break_long_lines, describe_size},
+    ToggleResponseWrap,
+    format::{BodyKind, break_long_lines, describe_size, status_line},
     history::{EarlierResponse, earlier_responses},
     http_settings::HttpClientSettings,
     run::{file_name, open_file},
@@ -132,6 +133,7 @@ impl ResponseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let wraps = store.read(cx).wraps_responses;
         let editor = cx.new(|cx| {
             let mut editor = Editor::multi_line(window, cx);
             editor.set_show_git_diff_gutter(false, cx);
@@ -139,7 +141,7 @@ impl ResponseView {
             editor.set_show_bookmarks(false, cx);
             editor.set_show_runnables(false, cx);
             editor.set_show_code_actions(false, cx);
-            editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+            editor.set_soft_wrap_mode(wrap_mode(wraps), cx);
             editor.set_read_only(true);
             editor
         });
@@ -189,6 +191,17 @@ impl ResponseView {
         };
         this.follow_entry(window, cx);
         this
+    }
+
+    fn toggle_wrap(&mut self, _: &ToggleResponseWrap, _: &mut Window, cx: &mut Context<Self>) {
+        let wraps = self.store.update(cx, |store, _| {
+            store.wraps_responses = !store.wraps_responses;
+            store.wraps_responses
+        });
+        self.editor.update(cx, |editor, cx| {
+            editor.set_soft_wrap_mode(wrap_mode(wraps), cx)
+        });
+        cx.notify();
     }
 
     fn with_entry<R>(&self, cx: &App, read: impl FnOnce(&RequestEntry) -> R) -> Option<R> {
@@ -816,12 +829,14 @@ impl ResponseView {
                             .truncate(),
                     ),
             )
-            .child(
-                Label::new(format!("{}, {}", describe_time(elapsed), describe_size(size)))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .flex_none(),
-            )
+            .when(is_running, |this| {
+                this.child(
+                    Label::new(format!("{}, {}", describe_time(elapsed), describe_size(size)))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .flex_none(),
+                )
+            })
             .child(if is_running {
                 button("cancel-request", IconName::Stop, "Cancel")
                     .icon_color(Color::Error)
@@ -1081,6 +1096,19 @@ impl ResponseView {
                     })),
             );
         }
+        let wraps = self.store.read(cx).wraps_responses;
+        if !matches!(self.tab, ResponseTab::Tests) {
+            bar = bar.end_child(
+                ToolWindowHeader::button("wrap-response", IconName::TextWrap)
+                    .aria_label("Wrap Lines")
+                    .tab_index(0isize)
+                    .toggle_state(wraps)
+                    .tooltip(|_, cx| Tooltip::for_action("Wrap Lines", &ToggleResponseWrap, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_wrap(&ToggleResponseWrap, window, cx)
+                    })),
+            );
+        }
         bar.when(can_format && self.tab == ResponseTab::Response, |this| {
             this.end_child(
                 Button::new("raw-response", "Raw")
@@ -1100,6 +1128,19 @@ impl ResponseView {
                     this.deploy_search(&Deploy::find(), window, cx)
                 })),
         )
+    }
+
+    /// The line under a response that JetBrains IDEs write.
+    pub fn status_line(&self, cx: &App) -> Option<String> {
+        self.with_entry(cx, |entry| {
+            (entry.state == EntryState::Finished).then(|| {
+                entry
+                    .status
+                    .map(|status| status_line(status, entry.elapsed(), entry.received()))
+            })
+        })
+        .flatten()
+        .flatten()
     }
 
     fn render_editor(&self, cx: &App) -> AnyElement {
@@ -1425,6 +1466,15 @@ impl ResponseView {
         }
     }
 
+    /// The text as it is shown after everything that can be folded was folded.
+    #[cfg(test)]
+    pub fn folded_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
+        self.editor.update(cx, |editor, cx| {
+            editor.fold_all(&editor::actions::FoldAll, window, cx);
+            editor.display_text(cx)
+        })
+    }
+
     #[cfg(test)]
     pub fn body_note(&self) -> Option<&str> {
         self.body.as_ref()?.note.as_deref()
@@ -1459,6 +1509,7 @@ impl Render for ResponseView {
             .size_full()
             .min_w_0()
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::toggle_wrap))
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::send_message))
@@ -1481,6 +1532,24 @@ impl Render for ResponseView {
             .children(self.render_banners(cx))
             .child(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().w_full().child(content))
+            .children(self.status_line(cx).map(|line| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(Metrics::get(cx).header_inset.rems())
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(Label::new(line).size(LabelSize::Small).color(Color::Muted))
+            }))
+    }
+}
+
+fn wrap_mode(wraps: bool) -> SoftWrap {
+    if wraps {
+        SoftWrap::EditorWidth
+    } else {
+        SoftWrap::None
     }
 }
 

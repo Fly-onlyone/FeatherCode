@@ -1,10 +1,12 @@
 //! The bar above a request file: its environment, the buttons that run it, and new requests.
 
 use crate::{
-    CancelRequests, ConvertCurl, CopyAsCurl, LoadGrpcServices, OpenEnvironmentFile,
-    OpenPrivateEnvironmentFile, PasteCurl, RunAllRequests, RunRequest, ShowHistory,
+    AddAuthConfiguration, AddPrivateVariable, AddPublicVariable, CancelRequests, ConvertCurl,
+    ConvertCurlToRequest, CopyAsCurl, CreateRequestFromOpenApi, LoadGrpcServices,
+    OpenEnvironmentFile, OpenPrivateEnvironmentFile, RunAllRequests, RunRequest, ShowCookies,
+    ShowHistory,
     document::{HttpDocument, attach, document_of},
-    new_request::{EXAMPLES, insert_request},
+    new_request::{EXAMPLES, REQUESTS, insert_request},
 };
 use editor::Editor;
 use gpui::{
@@ -12,6 +14,7 @@ use gpui::{
     WeakEntity, Window,
 };
 use ui::{ContextMenu, Divider, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
+use util::ResultExt as _;
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
 
 const NO_ENVIRONMENT: &str = "No Environment";
@@ -81,6 +84,7 @@ impl HttpToolbar {
         }))
     }
 
+    /// "Add Request", in the order of JetBrains IDEs.
     fn requests_menu(
         document: &WeakEntity<HttpDocument>,
         editor: &WeakEntity<Editor>,
@@ -92,7 +96,7 @@ impl HttpToolbar {
         let focus_handle = editor.focus_handle(cx);
         Some(ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.context(focus_handle);
-            for (label, request) in EXAMPLES {
+            for (label, request) in REQUESTS {
                 let document = document.downgrade();
                 let editor = editor.downgrade();
                 menu = menu.entry(*label, None, move |window, cx| {
@@ -102,7 +106,37 @@ impl HttpToolbar {
                 });
             }
             menu.separator()
-                .action("Request from cURL", Box::new(PasteCurl))
+                .action("Variable in Public File", Box::new(AddPublicVariable))
+                .action("Variable in Private File", Box::new(AddPrivateVariable))
+                .action("Auth Configuration", Box::new(AddAuthConfiguration))
+        }))
+    }
+
+    fn examples_menu(
+        document: &WeakEntity<HttpDocument>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<ContextMenu>> {
+        let store = document.upgrade()?.read(cx).store()?;
+        let workspace = store.read(cx).workspace().clone();
+        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (label, content) in EXAMPLES {
+                let workspace = workspace.clone();
+                menu = menu.entry(*label, None, move |window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            feather_templates::open_new_scratch(
+                                workspace,
+                                "http",
+                                content.to_string(),
+                                window,
+                                cx,
+                            )
+                        })
+                        .log_err();
+                });
+            }
+            menu
         }))
     }
 
@@ -116,8 +150,15 @@ impl HttpToolbar {
         let focus_handle = editor.upgrade()?.focus_handle(cx);
         Some(ContextMenu::build(window, cx, move |menu, _, _| {
             menu.context(focus_handle)
-                .action("Show History", Box::new(ShowHistory))
+                .action("Run Request at Cursor", Box::new(RunRequest))
+                .action("Stop", Box::new(CancelRequests))
+                .separator()
                 .action("Copy as cURL", Box::new(CopyAsCurl))
+                .action(
+                    "Create Request from OpenAPI…",
+                    Box::new(CreateRequestFromOpenApi),
+                )
+                .action("Show Cookies", Box::new(ShowCookies))
                 .when(has_grpc, |menu| {
                     menu.action(
                         "Ask the gRPC Server for Its Services",
@@ -218,20 +259,68 @@ impl Render for HttpToolbar {
                     Self::dispatch(&editor, action.boxed_clone(), window, cx)
                 })
         };
-        let environments = (weak_document, editor.clone());
+        let environments = (weak_document.clone(), editor.clone());
         let requests = environments.clone();
         let more = environments.clone();
+        let examples = weak_document;
+        let text_button = |id: &'static str,
+                           label: &'static str,
+                           tooltip: &'static str,
+                           action: Box<dyn Action>| {
+            let editor = editor.clone();
+            Button::new(id, label)
+                .label_size(LabelSize::Small)
+                .tab_index(0isize)
+                .tooltip(Tooltip::text(tooltip))
+                .on_click(move |_, window, cx| {
+                    Self::dispatch(&editor, action.boxed_clone(), window, cx)
+                })
+        };
         h_flex()
             .w_full()
             .gap_1()
             .flex_wrap()
+            .child(
+                PopoverMenu::new("http-add-request")
+                    .trigger_with_tooltip(
+                        ToolWindowHeader::button("add-request", IconName::Plus)
+                            .aria_label("Add Request")
+                            .tab_index(0isize),
+                        Tooltip::text("Add Request"),
+                    )
+                    .anchor(Anchor::TopLeft)
+                    .menu(move |window, cx| {
+                        Self::requests_menu(&requests.0, &requests.1, window, cx)
+                    }),
+            )
             .child(button(
-                "run-request",
-                IconName::PlayFilled,
-                Color::Success,
-                "Send the Request at the Cursor",
-                RunRequest.boxed_clone(),
-                !has_requests,
+                "request-history",
+                IconName::HistoryRerun,
+                Color::Default,
+                "Show HTTP Requests History",
+                ShowHistory.boxed_clone(),
+                false,
+            ))
+            .child(
+                PopoverMenu::new("http-examples")
+                    .trigger_with_tooltip(
+                        Button::new("http-examples-button", "Examples")
+                            .label_size(LabelSize::Small)
+                            .tab_index(0isize),
+                        Tooltip::text("Open Examples in a Scratch File"),
+                    )
+                    .anchor(Anchor::TopLeft)
+                    .menu(move |window, cx| Self::examples_menu(&examples, window, cx)),
+            )
+            .child(text_button(
+                "convert-curl",
+                "Convert cURL",
+                "Convert cURL to HTTP Request",
+                if has_curl {
+                    ConvertCurl.boxed_clone()
+                } else {
+                    ConvertCurlToRequest.boxed_clone()
+                },
             ))
             .child(button(
                 "run-all-requests",
@@ -241,15 +330,22 @@ impl Render for HttpToolbar {
                 RunAllRequests.boxed_clone(),
                 !has_requests,
             ))
-            .child(button(
-                "cancel-requests",
-                IconName::Stop,
-                Color::Error,
-                "Cancel",
-                CancelRequests.boxed_clone(),
-                !is_running,
-            ))
+            .when(is_running, |this| {
+                this.child(button(
+                    "cancel-requests",
+                    IconName::Stop,
+                    Color::Error,
+                    "Cancel",
+                    CancelRequests.boxed_clone(),
+                    false,
+                ))
+            })
             .child(Divider::vertical())
+            .child(
+                Label::new("Run with:")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
             .child(
                 PopoverMenu::new("http-environments")
                     .trigger_with_tooltip(
@@ -285,19 +381,6 @@ impl Render for HttpToolbar {
                     }),
             )
             .child(
-                PopoverMenu::new("http-add-request")
-                    .trigger_with_tooltip(
-                        ToolWindowHeader::button("add-request", IconName::Plus)
-                            .aria_label("Add Request")
-                            .tab_index(0isize),
-                        Tooltip::text("Add Request"),
-                    )
-                    .anchor(Anchor::TopLeft)
-                    .menu(move |window, cx| {
-                        Self::requests_menu(&requests.0, &requests.1, window, cx)
-                    }),
-            )
-            .child(
                 PopoverMenu::new("http-more")
                     .trigger_with_tooltip(
                         ToolWindowHeader::button("more-http-actions", IconName::Ellipsis)
@@ -308,20 +391,5 @@ impl Render for HttpToolbar {
                     .anchor(Anchor::TopLeft)
                     .menu(move |window, cx| Self::more_menu(&more.0, &more.1, window, cx)),
             )
-            .when(has_curl, |this| {
-                let editor = editor.clone();
-                this.child(
-                    Button::new("convert-curl", "Convert cURL")
-                        .style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize)
-                        .tooltip(Tooltip::text(
-                            "Makes a request of the cURL command in this file",
-                        ))
-                        .on_click(move |_, window, cx| {
-                            Self::dispatch(&editor, ConvertCurl.boxed_clone(), window, cx)
-                        }),
-                )
-            })
     }
 }

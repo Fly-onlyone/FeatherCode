@@ -2,6 +2,8 @@
 //! document changes. Numbers, texts and the order of the keys stay as the server sent them.
 
 use gpui::ImageFormat;
+use http::StatusCode;
+use std::time::Duration;
 
 /// An editor becomes slow with a longer line.
 const MAXIMUM_LINE: usize = 10_000;
@@ -413,6 +415,41 @@ pub fn describe_size(bytes: u64) -> String {
     }
 }
 
+/// "Response code: 200 (OK); Time: 1052ms (1 s 52 ms); Content length: 1240 bytes (1.24 kB)",
+/// as JetBrains IDEs write it under a response.
+pub fn status_line(status: StatusCode, time: Duration, length: u64) -> String {
+    let reason = status
+        .canonical_reason()
+        .map(|reason| format!(" ({reason})"))
+        .unwrap_or_default();
+    let milliseconds = time.as_millis();
+    let spelled = match (
+        milliseconds / 60_000,
+        milliseconds / 1000 % 60,
+        milliseconds % 1000,
+    ) {
+        (0, 0, milliseconds) => format!("{milliseconds} ms"),
+        (0, seconds, milliseconds) => format!("{seconds} s {milliseconds} ms"),
+        (minutes, seconds, _) => format!("{minutes} m {seconds} s"),
+    };
+    let bytes = if length == 1 { "byte" } else { "bytes" };
+    let short = [("GB", 1_000_000_000), ("MB", 1_000_000), ("kB", 1000)]
+        .into_iter()
+        .find(|(_, size)| length >= *size)
+        .map_or_else(
+            || format!("{length} B"),
+            |(unit, size)| {
+                let amount = format!("{:.2}", length as f64 / size as f64);
+                let amount = amount.trim_end_matches('0').trim_end_matches('.');
+                format!("{amount} {unit}")
+            },
+        );
+    format!(
+        "Response code: {}{reason}; Time: {milliseconds}ms ({spelled}); Content length: {length} {bytes} ({short})",
+        status.as_u16()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +505,22 @@ mod tests {
         assert_eq!(
             BodyKind::of(None, "ü".as_bytes().split_at(1).0),
             BodyKind::Text(None)
+        );
+    }
+
+    #[test]
+    fn the_status_line_reads_like_that_of_jetbrains() {
+        assert_eq!(
+            status_line(StatusCode::OK, Duration::from_millis(1052), 1240),
+            "Response code: 200 (OK); Time: 1052ms (1 s 52 ms); Content length: 1240 bytes (1.24 kB)"
+        );
+        assert_eq!(
+            status_line(StatusCode::NOT_FOUND, Duration::from_millis(7), 1),
+            "Response code: 404 (Not Found); Time: 7ms (7 ms); Content length: 1 byte (1 B)"
+        );
+        assert_eq!(
+            status_line(StatusCode::OK, Duration::from_secs(62), 2000),
+            "Response code: 200 (OK); Time: 62000ms (1 m 2 s); Content length: 2000 bytes (2 kB)"
         );
     }
 

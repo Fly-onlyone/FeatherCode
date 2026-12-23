@@ -2,6 +2,8 @@ use std::{cmp, path::PathBuf, process::ExitStatus, sync::Arc, time::Duration};
 
 use crate::{
     TerminalView, default_working_directory,
+    feather_shells::PredefinedShell,
+    feather_terminal,
     persistence::{
         SerializedItems, SerializedTerminalPanel, deserialize_terminal_panel, serialize_pane_group,
     },
@@ -79,7 +81,8 @@ pub struct TerminalPanel {
     pub(crate) center: PaneGroup,
     focus_handle: FocusHandle,
     fs: Arc<dyn Fs>,
-    workspace: WeakEntity<Workspace>,
+    // Feather: read by `feather_terminal`.
+    pub(crate) workspace: WeakEntity<Workspace>,
     pending_serialization: Task<Option<()>>,
     pending_terminals_to_add: usize,
     restoring: bool,
@@ -125,6 +128,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         let assistant_enabled = self.assistant_enabled;
+        let terminal_panel = cx.weak_entity();
         terminal_pane.update(cx, |pane, cx| {
             pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
                 let split_context = pane
@@ -142,36 +146,37 @@ impl TerminalPanel {
                     return (None, None);
                 }
                 let focus_handle = pane.focus_handle(cx);
+                // Feather: "+" opens a tab at once, and the arrow beside it lists the shells.
+                let new_terminal_focus = focus_handle.clone();
                 let right_children = h_flex()
                     .gap(DynamicSpacing::Base02.rems(cx))
                     .child(
-                        PopoverMenu::new("terminal-tab-bar-popover-menu")
-                            .trigger_with_tooltip(
-                                IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
-                                Tooltip::text("New…"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.new_item_context_menu_handle.clone())
-                            .menu(move |window, cx| {
-                                let focus_handle = focus_handle.clone();
-                                let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone())
-                                        .action(
-                                            "New Terminal",
-                                            workspace::NewTerminal::default().boxed_clone(),
-                                        )
-                                        // We want the focus to go back to terminal panel once task modal is dismissed,
-                                        // hence we focus that first. Otherwise, we'd end up without a focused element, as
-                                        // context menu will be gone the moment we spawn the modal.
-                                        .action(
-                                            "Spawn Task",
-                                            zed_actions::Spawn::modal().boxed_clone(),
-                                        )
-                                });
-
-                                Some(menu)
+                        IconButton::new("plus", IconName::Plus)
+                            .icon_size(IconSize::Small)
+                            .aria_label("New Terminal")
+                            .tooltip(|_, cx| {
+                                Tooltip::for_action(
+                                    "New Terminal",
+                                    &workspace::NewTerminal::default(),
+                                    cx,
+                                )
+                            })
+                            .on_click(move |_, window, cx| {
+                                new_terminal_focus.dispatch_action(
+                                    &workspace::NewTerminal::default(),
+                                    window,
+                                    cx,
+                                )
                             }),
                     )
+                    .child(feather_terminal::new_session_menu(
+                        terminal_panel.clone(),
+                        pane.new_item_context_menu_handle.clone(),
+                        focus_handle,
+                    ))
+                    .when_some(split_context.as_ref(), |this, focus_handle| {
+                        this.child(feather_terminal::tab_bar_buttons(focus_handle))
+                    })
                     .when(assistant_enabled, |this| {
                         this.when_some(split_context.clone(), |this, focus_handle| {
                             this.child(InlineAssistTabBarButton { focus_handle })
@@ -435,6 +440,8 @@ impl TerminalPanel {
         match event {
             pane::Event::ActivateItem { .. } => self.serialize(cx),
             pane::Event::RemovedItem { item } => {
+                // Feather: a tab that lost its last neighbour can't be split away any more.
+                feather_terminal::mark_tool_window_tabs(pane, cx);
                 // The workspace only emits item events for its center panes, so
                 // forward them for the terminal panel's panes too, letting
                 // listeners like the tab switcher see terminals being closed.
@@ -488,6 +495,8 @@ impl TerminalPanel {
                         });
                     })
                 }
+                // Feather: after `added_to_pane`, which takes a terminal for one of the editor.
+                feather_terminal::mark_tool_window_tabs(pane, cx);
                 self.serialize(cx);
             }
             &pane::Event::Split { direction, mode } => {
@@ -523,6 +532,8 @@ impl TerminalPanel {
                         };
                         let new_pane =
                             new_terminal_pane(self.workspace.clone(), project, false, window, cx);
+                        // Feather: the new group has the buttons of the others.
+                        self.apply_tab_bar_buttons(&new_pane, cx);
                         new_pane.update(cx, |pane, cx| {
                             pane.add_item(item, true, true, None, window, cx);
                         });
@@ -952,13 +963,60 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<WeakEntity<Terminal>>> {
+        self.add_terminal_shell_with(force_local, cwd, None, reveal_strategy, window, cx)
+    }
+
+    /// Feather: a new tab with one of the listed shells, in the folder of the project.
+    pub(crate) fn add_predefined_session(
+        &mut self,
+        shell: PredefinedShell,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let working_directory = self
+            .workspace
+            .update(cx, |workspace, cx| default_working_directory(workspace, cx))
+            .ok()
+            .flatten();
+        self.add_terminal_shell_with(
+            false,
+            working_directory,
+            Some(shell),
+            RevealStrategy::Always,
+            window,
+            cx,
+        )
+        .detach_and_log_err(cx);
+    }
+
+    fn add_terminal_shell_with(
+        &mut self,
+        force_local: bool,
+        cwd: Option<PathBuf>,
+        // Feather: another shell than the one of the settings.
+        chosen_shell: Option<PredefinedShell>,
+        reveal_strategy: RevealStrategy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WeakEntity<Terminal>>> {
         let workspace = self.workspace.clone();
         self.spawn_pending_terminal(window, cx, async move |terminal_panel, cx| {
             if workspace.update(cx, |workspace, cx| !is_enabled_in_workspace(workspace, cx))? {
                 anyhow::bail!("terminal not yet supported for collaborative projects");
             }
             let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
-            let terminal = if force_local {
+            let terminal = if let Some(chosen) = chosen_shell {
+                project
+                    .update(cx, |project, cx| {
+                        project.create_terminal_with_shell(
+                            cwd,
+                            chosen.shell(),
+                            chosen.environment(),
+                            cx,
+                        )
+                    })
+                    .await
+            } else if force_local {
                 project
                     .update(cx, |project, cx| project.create_local_terminal(cx))
                     .await

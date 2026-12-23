@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use chrono::Local;
-use http::header::{AUTHORIZATION, PROXY_AUTHORIZATION};
+use http::header::{AUTHORIZATION, COOKIE, PROXY_AUTHORIZATION, SET_COOKIE};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::client::Response;
@@ -18,6 +18,9 @@ pub const COOKIES_FILE: &str = "http-client.cookies";
 const MAXIMUM_ENTRIES: usize = 50;
 const MASK: &str = "***";
 const MINIMUM_SECRET: usize = 4;
+/// Shorter cookie values are settings more often than sessions, and masking them would blank the
+/// same word everywhere in a stored response.
+const MINIMUM_COOKIE_SECRET: usize = 8;
 const CHUNK_LENGTH: usize = 64 * 1024;
 
 /// Where the requests, the responses and the cookies of a project are kept, as in JetBrains IDEs.
@@ -130,9 +133,36 @@ pub(crate) async fn record(
         .filter(|(name, _)| *name == AUTHORIZATION || *name == PROXY_AUTHORIZATION)
         .filter_map(|(_, value)| value.to_str().ok())
         .map(|value| value.split_once(' ').map_or(value, |(_, value)| value));
-    let mask = Mask::new(secrets.iter().map(String::as_str).chain(sent_credentials));
+    let cookies = response
+        .iter()
+        .flat_map(|response| &response.exchanges)
+        .flat_map(|exchange| {
+            let sent = exchange
+                .request_headers
+                .iter()
+                .filter(|(name, _)| *name == COOKIE)
+                .filter_map(|(_, value)| value.to_str().ok())
+                .flat_map(|value| value.split(';'));
+            let received = exchange
+                .headers
+                .get_all(SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .filter_map(|value| value.split(';').next());
+            sent.chain(received)
+        })
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(_, value)| value.trim().trim_matches('"'))
+        .filter(|value| value.len() >= MINIMUM_COOKIE_SECRET);
+    let mask = Mask::new(
+        secrets
+            .iter()
+            .map(String::as_str)
+            .chain(sent_credentials)
+            .chain(cookies),
+    );
 
-    tokio::fs::create_dir_all(folder).await?;
+    create_folder(folder).await?;
     let mut saved = None;
     let mut entry = mask.text(request.trim_end());
     entry.push('\n');
@@ -146,6 +176,30 @@ pub(crate) async fn record(
     }
     add_entry(folder, &entry).await?;
     Ok(saved)
+}
+
+/// Makes the folder of the history. A new `.idea` folder gets the `.gitignore` that a JetBrains
+/// IDE writes, which keeps the history and the cookies out of the repository. A file that is there
+/// stays as it is.
+pub(crate) async fn create_folder(folder: &Path) -> io::Result<()> {
+    tokio::fs::create_dir_all(folder).await?;
+    let Some(idea_folder) = folder.parent().filter(|parent| parent.ends_with(".idea")) else {
+        return Ok(());
+    };
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(idea_folder.join(".gitignore"))
+        .await;
+    match file {
+        Ok(mut file) => {
+            file.write_all(feather_idea::NEW_FOLDER_GITIGNORE.as_bytes())
+                .await?;
+            file.flush().await
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 async fn save_response(folder: &Path, response: &Response, mask: &Mask) -> io::Result<PathBuf> {
@@ -332,6 +386,23 @@ mod tests {
         rest.extend_from_slice(b"ret 5");
         mask.apply(&rest, true, &mut output);
         assert_eq!(output, b"1234 *** 5");
+    }
+
+    #[tokio::test]
+    async fn a_new_idea_folder_keeps_the_history_out_of_git() {
+        let project = tempfile::tempdir().unwrap();
+        let folder = history_folder(project.path());
+        create_folder(&folder).await.unwrap();
+        let ignore = project.path().join(".idea").join(".gitignore");
+        assert!(
+            std::fs::read_to_string(&ignore)
+                .unwrap()
+                .contains("/httpRequests/")
+        );
+
+        std::fs::write(&ignore, "mine\n").unwrap();
+        create_folder(&folder).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "mine\n");
     }
 
     #[tokio::test]

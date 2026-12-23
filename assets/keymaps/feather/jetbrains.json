@@ -224,4 +224,12 @@
       "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",
     },
   },
+  {
+    // IntelliJ's chord for a terminal tab that moves into the editor area.
+    "context": "Terminal",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-shift-enter": "terminal::MoveTerminalToEditor",
+    },
+  },
 ]

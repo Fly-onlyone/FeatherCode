@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST};
 use http::{HeaderName, HeaderValue, Method};
 
 use crate::auth::{Credentials, basic, parse_authorization};
@@ -169,6 +169,8 @@ pub(crate) fn build_request(
             header_name == AUTHORIZATION || header_name == http::header::PROXY_AUTHORIZATION;
         let logged_value = if is_authorization {
             hide_credentials(&value.logged)
+        } else if header_name == COOKIE {
+            hide_cookies(&value.logged)
         } else {
             value.logged.clone()
         };
@@ -324,17 +326,36 @@ fn hide_credentials(logged: &str) -> String {
         .trim()
         .split_once(char::is_whitespace)
         .unwrap_or(("", logged.trim()));
-    let has_only_variables = has_expression(rest)
-        && template_parts(rest).iter().all(|part| match part {
-            TemplatePart::Text(range) => rest[range.clone()].trim().is_empty(),
-            TemplatePart::Expression { .. } => true,
-        });
-    let rest = if has_only_variables || rest.is_empty() {
+    let rest = if is_only_variables(rest) || rest.is_empty() {
         rest
     } else {
         "***"
     };
     format!("{scheme} {rest}").trim().to_string()
+}
+
+/// Keeps the names of the cookies and the values that are variables, and hides the others.
+fn hide_cookies(logged: &str) -> String {
+    logged
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| match pair.split_once('=') {
+            Some((name, value)) if !value.trim().is_empty() && !is_only_variables(value) => {
+                format!("{}=***", name.trim())
+            }
+            _ => pair.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn is_only_variables(text: &str) -> bool {
+    has_expression(text)
+        && template_parts(text).iter().all(|part| match part {
+            TemplatePart::Text(range) => text[range.clone()].trim().is_empty(),
+            TemplatePart::Expression { .. } => true,
+        })
 }
 
 /// Hides the password in `http://user:password@host/`.

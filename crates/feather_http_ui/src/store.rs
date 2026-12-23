@@ -143,6 +143,8 @@ pub struct HttpStore {
     documents: HashMap<EntityId, Entity<HttpDocument>>,
     runs: Vec<Run>,
     entries: Vec<RequestEntry>,
+    /// Whether the long lines of responses are wrapped, until the window closes.
+    pub wraps_responses: bool,
     next_id: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -212,6 +214,7 @@ impl HttpStore {
             documents: HashMap::default(),
             runs: Vec::new(),
             entries: Vec::new(),
+            wraps_responses: true,
             next_id: 0,
             _subscriptions: subscriptions,
         }

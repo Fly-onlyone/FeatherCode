@@ -1,6 +1,7 @@
 //! Feather: what an agent session needs from the terminal it runs in.
 
 use alacritty_terminal::term::TermMode;
+use util::shell::Shell;
 
 use super::{Modes, Terminal};
 
@@ -25,6 +26,11 @@ impl UserInput {
 }
 
 impl Terminal {
+    /// The shell or program the terminal was started with, which a split of its tab gets too.
+    pub fn shell(&self) -> &Shell {
+        &self.template.shell
+    }
+
     pub fn user_input(&self) -> UserInput {
         self.user_input
     }

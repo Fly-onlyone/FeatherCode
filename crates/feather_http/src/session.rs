@@ -1109,7 +1109,7 @@ impl HttpSession {
         }
         let path = self.cookie_path();
         if let Some(folder) = path.parent() {
-            tokio::fs::create_dir_all(folder).await?;
+            history::create_folder(folder).await?;
         }
         tokio::fs::write(&path, &text).await?;
         *self.cookie_text.lock() = Some(text);

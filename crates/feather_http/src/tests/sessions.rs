@@ -439,6 +439,54 @@ async fn the_history_has_no_secrets() {
 }
 
 #[tokio::test]
+async fn cookies_are_masked_in_the_history() {
+    let server = Server::start(|received| {
+        reply(
+            "200 OK",
+            "Content-Type: text/plain\r\nSet-Cookie: session=abcdef123456; Path=/\r\n",
+            &format!("{}new: abcdef123456", received.head),
+        )
+    })
+    .await;
+    let mut project = Project::new();
+    project.private_environment(r#"{"dev": {"theme": "solarized-dark"}}"#);
+    project
+        .send(&format!(
+            "GET {}\nCookie: own=written-by-hand; theme={{{{theme}}}}\n",
+            server.url("/")
+        ))
+        .await;
+
+    let history = project.history();
+    for (name, content) in history
+        .iter()
+        .filter(|(name, _)| name != crate::COOKIES_FILE)
+    {
+        let content = String::from_utf8_lossy(content);
+        for cookie in ["written-by-hand", "abcdef123456"] {
+            assert!(!content.contains(cookie), "{name} has {cookie}:\n{content}");
+        }
+    }
+    assert!(
+        project.log().contains("Cookie: own=***; theme={{theme}}\n"),
+        "{}",
+        project.log()
+    );
+    // It was really sent, and the cookie is kept for the next request.
+    assert!(
+        server.received()[0]
+            .header("cookie")
+            .is_some_and(|cookie| cookie.contains("own=written-by-hand"))
+    );
+    assert!(
+        history
+            .iter()
+            .any(|(name, content)| name == crate::COOKIES_FILE
+                && String::from_utf8_lossy(content).contains("abcdef123456"))
+    );
+}
+
+#[tokio::test]
 async fn a_request_can_stay_out_of_the_history() {
     let server = start_echo().await;
     let project = Project::new();
