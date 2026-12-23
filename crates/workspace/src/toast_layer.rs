@@ -150,6 +150,10 @@ impl ToastLayer {
 
         if auto_dismiss {
             self.start_dismiss_timer(DEFAULT_TOAST_DURATION, cx);
+        } else {
+            // Feather: the timer of the toast before would close this one, which stays.
+            self.duration_remaining = None;
+            self.clear_dismiss_timer(cx);
         }
 
         cx.notify();
