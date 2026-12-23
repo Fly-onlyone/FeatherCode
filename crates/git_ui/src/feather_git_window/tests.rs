@@ -769,6 +769,29 @@ async fn test_several_commits_are_picked_from_the_oldest_on(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn test_the_branch_popup_shrinks_to_the_rows_of_a_search(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    test.workspace.update_in(cx, |workspace, window, cx| {
+        crate::feather_branches::open(workspace, window, cx);
+    });
+    settle(cx);
+    let height = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("branches-popup-rows")
+            .expect("the rows of the popup")
+            .size
+            .height
+    };
+    let with_all_rows = height(cx);
+
+    cx.simulate_input("feature/one");
+    settle(cx);
+    let found = height(cx);
+    assert!(found < with_all_rows, "{found:?} of {with_all_rows:?}");
+    assert!(found > gpui::px(0.), "{found:?}");
+}
+
+#[gpui::test]
 async fn test_the_branch_popup_lists_the_branches_and_runs_their_actions(cx: &mut TestAppContext) {
     let (test, cx) = open_window(cx).await;
     test.focus(cx);

@@ -948,16 +948,23 @@ impl AgentSessionsPanel {
                         h_flex()
                             .min_w_0()
                             .gap_2()
-                            .child(label(match branch {
-                                Some(branch) => format!("{name} [{branch}]").into(),
-                                None => name.into(),
-                            }))
+                            // The note gives way first: the name is what the row is for.
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .child(label(match branch {
+                                        Some(branch) => format!("{name} [{branch}]").into(),
+                                        None => name.into(),
+                                    })),
+                            )
                             .when_some(note, |this, (note, color)| {
                                 this.child(
                                     Label::new(note)
                                         .size(LabelSize::Small)
                                         .color(color)
-                                        .single_line(),
+                                        .single_line()
+                                        .truncate(),
                                 )
                             }),
                     )

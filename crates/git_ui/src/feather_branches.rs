@@ -21,8 +21,8 @@ use git::{
 };
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    Pixels, Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, anchored, deferred, point, uniform_list,
+    ListSizingBehavior, Pixels, Point, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, uniform_list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -1353,8 +1353,10 @@ impl Render for BranchesPopup {
                 )
             }))
             .child(
-                div()
-                    .h(rems(26.))
+                // As high as its rows, up to a limit, so that a search leaves no empty room.
+                v_flex()
+                    .debug_selector(|| "branches-popup-rows".into())
+                    .min_h_0()
                     .max_h(gpui::relative(0.7))
                     .child(
                         uniform_list(
@@ -1362,7 +1364,10 @@ impl Render for BranchesPopup {
                             row_count,
                             cx.processor(Self::render_rows),
                         )
-                        .size_full()
+                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                        .w_full()
+                        .min_h_0()
+                        .max_h(rems(26.))
                         .py_1()
                         .track_scroll(&self.scroll_handle),
                     )
