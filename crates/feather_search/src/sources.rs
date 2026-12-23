@@ -1,7 +1,7 @@
 //! The data the popups search: files, actions, symbols and text.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ops::Range,
     path::Path,
     sync::{Arc, atomic::AtomicBool},
@@ -10,13 +10,20 @@ use std::{
 use anyhow::Result;
 use command_palette_hooks::CommandPaletteFilter;
 use file_icons::FileIcons;
+use futures::StreamExt as _;
 use fuzzy_nucleo::{MaxResults, StringMatch, StringMatchCandidate, StringMatchOptions};
+use git::repository::{LogSource, SearchCommitArgs};
 use gpui::{Action, App, AppContext as _, AsyncApp, Entity, Task, Window};
-use language::{Anchor, Bias, Buffer, Point, SymbolKind, ToOffset as _, ToPoint as _};
+use language::{
+    Anchor, Bias, Buffer, Point, SymbolKind, ToOffset as _, ToPoint as _,
+    language_settings::AllLanguageSettings,
+};
 use project::{Project, ProjectPath, Symbol, WorktreeId, lsp_store::SymbolLocation};
+use settings::{Settings as _, SettingsContent};
 use ui::{Icon, IconName, SharedString};
 use util::{paths::PathStyle, rel_path::RelPath};
-use workspace::Workspace;
+use workspace::{StatusBarSettings, TabBarSettings, Workspace};
+use zed_actions::OpenSettingsPage;
 
 const MAX_RECENT_FILES: usize = 50;
 const MAX_RANKED_RESULTS: usize = 200;
@@ -24,6 +31,37 @@ const MAX_RANKED_RESULTS: usize = 200;
 /// a whole megabyte line into a row.
 const TEXT_BYTES_BEFORE_MATCH: usize = 40;
 const TEXT_BYTES_AFTER_MATCH: usize = 160;
+const MAX_FILE_TYPES: usize = 40;
+const MAX_GIT_BRANCHES: usize = 50;
+const MAX_GIT_COMMITS: usize = 30;
+/// A shorter query would match nearly every commit.
+const MIN_COMMIT_QUERY_CHARS: usize = 3;
+
+/// The titles of the pages of the settings editor. A test compares them with the pages.
+pub(crate) const SETTINGS_PAGES: &[&str] = &[
+    "Appearance",
+    "Tool Windows",
+    "System Settings",
+    "Keymap",
+    "General",
+    "Editor Appearance",
+    "Editor Tabs",
+    "Font",
+    "Color Scheme",
+    "Code Style",
+    "Inspections",
+    "File and Code Templates",
+    "Live Templates",
+    "File Types",
+    "Inlay Hints",
+    "Version Control",
+    "Debugger",
+    "Languages & Tools",
+    "Terminal",
+    "AI",
+    "Developer",
+    "Backup and Sync",
+];
 
 #[derive(Clone, Debug)]
 pub(crate) struct FileResult {
@@ -102,10 +140,48 @@ pub(crate) fn recent_files(workspace: &Workspace, cx: &App) -> Vec<FileResult> {
     files
 }
 
+/// The extension by which the file type filter tells files apart, empty for a file without one.
+pub(crate) fn file_type(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => extension.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// The types of the files in the project, the most frequent ones, sorted by name.
+pub(crate) fn project_file_types(project: &Entity<Project>, cx: &App) -> Task<Vec<String>> {
+    let snapshots = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).snapshot())
+        .collect::<Vec<_>>();
+    cx.background_spawn(async move {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for snapshot in &snapshots {
+            for entry in snapshot.files(false, 0) {
+                if let Some(name) = entry.path.file_name() {
+                    *counts.entry(file_type(name)).or_default() += 1;
+                }
+            }
+        }
+        let mut counts = counts.into_iter().collect::<Vec<_>>();
+        counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let mut types = counts
+            .into_iter()
+            .take(MAX_FILE_TYPES)
+            .map(|(file_type, _)| file_type)
+            .collect::<Vec<_>>();
+        types.sort();
+        types
+    })
+}
+
+/// With `include_non_project` the ignored and excluded files are searched too.
 pub(crate) fn search_files(
     project: &Entity<Project>,
     query: String,
     relative_to: Option<Arc<RelPath>>,
+    include_non_project: bool,
     cancel_flag: Arc<AtomicBool>,
     cx: &App,
 ) -> Task<Vec<FileResult>> {
@@ -124,10 +200,13 @@ pub(crate) fn search_files(
             }
             project::PathMatchCandidateSet {
                 snapshot: worktree.snapshot(),
-                include_ignored: worktree.root_entry().is_some_and(|entry| entry.is_ignored),
+                include_ignored: include_non_project
+                    || worktree.root_entry().is_some_and(|entry| entry.is_ignored),
                 include_root_name,
                 candidates: project::Candidates::Files,
-                idea_model: project::idea::IdeaModels::model(worktree.id(), cx),
+                idea_model: (!include_non_project)
+                    .then(|| project::idea::IdeaModels::model(worktree.id(), cx))
+                    .flatten(),
             }
         })
         .collect::<Vec<_>>();
@@ -163,12 +242,74 @@ pub(crate) fn search_files(
     })
 }
 
-pub(crate) struct Command {
-    pub name: SharedString,
-    pub action: Box<dyn Action>,
+/// A boolean setting that Search Everywhere lists with its switch.
+pub(crate) struct SettingSwitch {
+    pub name: &'static str,
+    pub read: fn(&App) -> bool,
+    pub write: fn(&mut SettingsContent, bool),
 }
 
-/// The actions that apply to what is focused. Call this before a popup takes the focus.
+const SWITCHES: &[SettingSwitch] = &[
+    SettingSwitch {
+        name: "Show Line Numbers",
+        read: |cx| editor::EditorSettings::get_global(cx).gutter.line_numbers,
+        write: |content, value| {
+            content.editor.gutter.get_or_insert_default().line_numbers = Some(value);
+        },
+    },
+    SettingSwitch {
+        name: "Show Sticky Lines",
+        read: |cx| editor::EditorSettings::get_global(cx).sticky_scroll.enabled,
+        write: |content, value| {
+            content.editor.sticky_scroll.get_or_insert_default().enabled = Some(value);
+        },
+    },
+    SettingSwitch {
+        name: "Show Inlay Hints",
+        read: |cx| {
+            AllLanguageSettings::get_global(cx)
+                .defaults
+                .inlay_hints
+                .enabled
+        },
+        write: |content, value| {
+            content
+                .project
+                .all_languages
+                .defaults
+                .inlay_hints
+                .get_or_insert_default()
+                .enabled = Some(value);
+        },
+    },
+    SettingSwitch {
+        name: "Show Editor Tabs",
+        read: |cx| TabBarSettings::get_global(cx).show,
+        write: |content, value| {
+            content.tab_bar.get_or_insert_default().show = Some(value);
+        },
+    },
+    SettingSwitch {
+        name: "Show Status Bar",
+        read: |cx| StatusBarSettings::get_global(cx).show,
+        write: |content, value| {
+            content.status_bar.get_or_insert_default().show = Some(value);
+        },
+    },
+];
+
+pub(crate) enum CommandKind {
+    Action(Box<dyn Action>),
+    Switch(&'static SettingSwitch),
+}
+
+pub(crate) struct Command {
+    pub name: SharedString,
+    pub kind: CommandKind,
+}
+
+/// The actions that apply to what is focused, the settings pages and the switches. Call this
+/// before a popup takes the focus.
 pub(crate) fn available_commands(window: &mut Window, cx: &mut App) -> Vec<Command> {
     let filter = CommandPaletteFilter::try_global(cx);
     let mut commands = window
@@ -177,9 +318,20 @@ pub(crate) fn available_commands(window: &mut Window, cx: &mut App) -> Vec<Comma
         .filter(|action| !filter.is_some_and(|filter| filter.is_hidden(&**action)))
         .map(|action| Command {
             name: command_palette::humanize_action_name(action.name()).into(),
-            action,
+            kind: CommandKind::Action(action),
         })
         .collect::<Vec<_>>();
+    commands.extend(SETTINGS_PAGES.iter().map(|page| Command {
+        name: format!("Settings: {page}").into(),
+        kind: CommandKind::Action(Box::new(OpenSettingsPage {
+            page: (*page).to_string(),
+            target: None,
+        })),
+    }));
+    commands.extend(SWITCHES.iter().map(|switch| Command {
+        name: switch.name.into(),
+        kind: CommandKind::Switch(switch),
+    }));
     commands.sort_by(|left, right| left.name.cmp(&right.name));
     commands
 }
@@ -340,4 +492,102 @@ pub(crate) fn text_matches(
             }
         })
         .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GitHit {
+    Branch {
+        name: SharedString,
+        is_head: bool,
+    },
+    Commit {
+        sha: SharedString,
+        subject: SharedString,
+    },
+}
+
+/// The branches whose names match, then the commits whose message or hash does.
+pub(crate) fn search_git(
+    project: &Entity<Project>,
+    query: String,
+    cancel_flag: Arc<AtomicBool>,
+    cx: &mut App,
+) -> Task<Vec<GitHit>> {
+    let Some(repository) = project.read(cx).active_repository(cx) else {
+        return Task::ready(Vec::new());
+    };
+    let branches = repository
+        .read(cx)
+        .branch_list
+        .iter()
+        .map(|branch| {
+            (
+                SharedString::from(branch.name().to_string()),
+                branch.is_head,
+            )
+        })
+        .collect::<Vec<_>>();
+    cx.spawn(async move |cx| {
+        let branch_query = query.clone();
+        let mut hits = cx
+            .background_spawn(async move {
+                let candidates = branches
+                    .iter()
+                    .enumerate()
+                    .map(|(id, (name, _))| StringMatchCandidate::new(id, name.clone()))
+                    .collect::<Vec<_>>();
+                let ids = if branch_query.is_empty() {
+                    (0..branches.len()).collect::<Vec<_>>()
+                } else {
+                    fuzzy_nucleo::match_strings(
+                        &candidates,
+                        &branch_query,
+                        StringMatchOptions {
+                            cancel_flag: Some(&cancel_flag),
+                            ..Default::default()
+                        },
+                    )
+                    .into_iter()
+                    .map(|string_match| string_match.candidate_id)
+                    .collect()
+                };
+                ids.into_iter()
+                    .take(MAX_GIT_BRANCHES)
+                    .filter_map(|id| branches.get(id))
+                    .map(|(name, is_head)| GitHit::Branch {
+                        name: name.clone(),
+                        is_head: *is_head,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        if query.chars().count() < MIN_COMMIT_QUERY_CHARS {
+            return hits;
+        }
+
+        let (sender, receiver) = async_channel::unbounded();
+        repository.update(cx, |repository, cx| {
+            repository.search_commits(
+                LogSource::All,
+                SearchCommitArgs {
+                    query: query.into(),
+                    case_sensitive: false,
+                },
+                sender,
+                cx,
+            );
+        });
+        let mut commits = std::pin::pin!(receiver.take(MAX_GIT_COMMITS));
+        while let Some(oid) = commits.next().await {
+            let details = repository.update(cx, |repository, _| repository.show(oid.to_string()));
+            if let Ok(Ok(details)) = details.await {
+                let subject = details.message.lines().next().unwrap_or_default();
+                hits.push(GitHit::Commit {
+                    sha: details.sha.clone(),
+                    subject: subject.to_string().into(),
+                });
+            }
+        }
+        hits
+    })
 }

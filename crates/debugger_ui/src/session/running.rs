@@ -1,5 +1,7 @@
 pub(crate) mod breakpoint_list;
 pub(crate) mod console;
+// Feather: the two tabs of the Debug window.
+pub(crate) mod feather_view;
 pub(crate) mod loaded_source_list;
 pub(crate) mod memory_view;
 pub(crate) mod module_list;
@@ -91,6 +93,8 @@ pub struct RunningState {
     pub(crate) scenario: Option<DebugScenario>,
     pub(crate) scenario_context: Option<DebugScenarioContext>,
     memory_view: Entity<MemoryView>,
+    // Feather
+    pub(crate) feather: feather_view::FeatherView,
 }
 
 impl RunningState {
@@ -105,6 +109,9 @@ impl RunningState {
 
 impl Render for RunningState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Feather: the tabs of JetBrains IDEs, unless the panes are asked for.
+        let feather_body =
+            feather_view::uses_tabs(cx).then(|| self.render_feather_body(window, cx));
         let zoomed_pane = self
             .panes
             .panes()
@@ -112,7 +119,9 @@ impl Render for RunningState {
             .find(|pane| pane.read(cx).is_zoomed());
 
         let active = self.panes.panes().into_iter().next();
-        let pane = if let Some(zoomed_pane) = zoomed_pane {
+        let pane = if let Some(feather_body) = feather_body {
+            feather_body
+        } else if let Some(zoomed_pane) = zoomed_pane {
             zoomed_pane.update(cx, |pane, cx| pane.render(window, cx).into_any_element())
         } else if let Some(active) = active {
             self.panes
@@ -924,6 +933,8 @@ impl RunningState {
 
                         if let Some(thread_id) = thread_id {
                             this.select_thread(*thread_id, window, cx);
+                            // Feather: at a stop the frames and variables are what is wanted.
+                            this.show_feather_tab(feather_view::DebugTab::ThreadsAndVariables, cx);
                         }
                         if let Some(panel) = panel {
                             let id = this.session_id;
@@ -1015,8 +1026,11 @@ impl RunningState {
             workspace::PaneGroup::with_root(root)
         };
         let active_pane = panes.first_pane();
+        // Feather
+        let feather = feather_view::FeatherView::new(&session, window, cx);
 
         Self {
+            feather,
             memory_view,
             session,
             workspace,
@@ -1711,6 +1725,14 @@ impl RunningState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: the tabs show the views; the list of breakpoints is a dialog there.
+        if feather_view::uses_tabs(cx) {
+            if item == DebuggerPaneItem::BreakpointList {
+                window.dispatch_action(feather_debug::ViewBreakpoints.boxed_clone(), cx);
+                return;
+            }
+            self.show_feather_tab_of(item, cx);
+        }
         self.ensure_pane_item(item, window, cx);
 
         let (variable_list_position, pane) = self
@@ -1856,6 +1878,26 @@ impl RunningState {
     }
 
     pub fn rerun_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a run configuration runs its steps before the launch again.
+        let configuration = self
+            .session
+            .read(cx)
+            .label()
+            .filter(|label| feather_run::was_debugged(label, cx));
+        if let Some(label) = configuration {
+            if !self.session.read(cx).is_terminated() {
+                self.shutdown(cx);
+            }
+            let workspace = self.workspace.clone();
+            window.defer(cx, move |window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        feather_run::debug_again(workspace, &label, window, cx);
+                    })
+                    .log_err();
+            });
+            return;
+        }
         if let Some((scenario, context)) = self.scenario.take().zip(self.scenario_context.take())
             && scenario.build.is_some()
         {
@@ -1958,6 +2000,10 @@ impl RunningState {
     }
 
     pub fn toggle_ignore_breakpoints(&mut self, cx: &mut Context<Self>) {
+        // Feather: a session that is still starting cannot mute, and upstream panics there.
+        if self.session.read(cx).as_running().is_none() {
+            return;
+        }
         self.session.update(cx, |session, cx| {
             session.toggle_ignore_breakpoints(cx).detach();
         });

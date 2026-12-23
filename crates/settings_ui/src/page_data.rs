@@ -7337,6 +7337,96 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn hierarchy_panel_section() -> [SettingsPageItem; 5] {
+        [
+            SettingsPageItem::SectionHeader("Hierarchy"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Button",
+                description: "Show the Hierarchy button once a hierarchy was built.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.button"),
+                    pick: |settings_content| {
+                        settings_content.hierarchy_panel.as_ref()?.button.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Dock",
+                description: "Where to dock the Hierarchy tool window: right or bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.dock"),
+                    pick: |settings_content| {
+                        settings_content.hierarchy_panel.as_ref()?.dock.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Default Width",
+                description: "Default width of the Hierarchy tool window in pixels when docked to the right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.default_width"),
+                    pick: |settings_content| {
+                        settings_content
+                            .hierarchy_panel
+                            .as_ref()?
+                            .default_width
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Default Height",
+                description: "Default height of the Hierarchy tool window in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.default_height"),
+                    pick: |settings_content| {
+                        settings_content
+                            .hierarchy_panel
+                            .as_ref()?
+                            .default_height
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .default_height = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn git_panel_section() -> [SettingsPageItem; 21] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
@@ -7730,9 +7820,52 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn debugger_panel_section() -> [SettingsPageItem; 4] {
+    fn debugger_panel_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Debugger Panel"),
+            // Feather: the layout of the Debug window and running to a line.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Debug Window as Panes",
+                description: "Show panes that can be rearranged instead of the \"Threads & Variables\" and \"Console\" tabs.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("debugger.pane_layout"),
+                    pick: |settings_content| {
+                        settings_content.debugger.as_ref()?.pane_layout.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .debugger
+                            .get_or_insert_default()
+                            .pane_layout = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Run to Cursor on Line Number Click",
+                description: "While the program is paused, a click on a line number runs up to that line.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("debugger.run_to_cursor_on_line_number_click"),
+                    pick: |settings_content| {
+                        settings_content
+                            .debugger
+                            .as_ref()?
+                            .run_to_cursor_on_line_number_click
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .debugger
+                            .get_or_insert_default()
+                            .run_to_cursor_on_line_number_click = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Debugger Panel Dock",
                 description: "The dock position of the debug panel.",
@@ -8104,6 +8237,7 @@ fn panels_page() -> SettingsPage {
             outline_panel_section(),
             todo_section(),
             bookmarks_panel_section(),
+            hierarchy_panel_section(),
             database_section(),
             http_client_section(),
             git_panel_section(),

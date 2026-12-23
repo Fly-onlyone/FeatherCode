@@ -169,4 +169,53 @@
       "escape": "menu::Cancel",
     },
   },
+  {
+    // Trees of values: Evaluate Expression, Quick Evaluate and the result below the Debug window's
+    // expression field.
+    "context": "FeatherValueTree",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "menu::SelectParent",
+      "right": "menu::SelectChild",
+      "ctrl-c": "feather_debug::CopyValue",
+    },
+  },
+  {
+    // The expression field of the Debug window.
+    "context": "FeatherDebugExpression > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-enter": "feather_debug::AddExpressionToWatches",
+    },
+  },
+  {
+    "context": "FeatherEvaluate > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-up": "feather_debug::PreviousExpression",
+      "alt-down": "feather_debug::NextExpression",
+    },
+  },
+  {
+    // The list of the Breakpoints dialog, beside the keys of the breakpoint list of upstream.
+    "context": "FeatherBreakpointList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "feather_debug::FocusProperties",
+      "right": "feather_debug::FocusProperties",
+      "delete": "debugger::UnsetBreakpoint",
+      "space": "debugger::ToggleEnableBreakpoint",
+      "backspace": "debugger::UnsetBreakpoint",
+    },
+  },
+  // Feather: the File Structure popup.
+  {
+    "context": "FeatherStructure > Picker > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-a": "feather_structure::SortAlphabetically",
+      "alt-v": "feather_structure::SortByVisibility",
+      "alt-f": "feather_structure::ShowFields",
+    },
+  },
 ]

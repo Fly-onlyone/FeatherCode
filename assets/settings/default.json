@@ -1154,6 +1154,17 @@
     // Whether to offer ".if", ".for", ".let" and their like after an expression.
     "postfix_completion": true,
   },
+  // Feather: the Hierarchy tool window.
+  "hierarchy_panel": {
+    // Whether to show the button of the Hierarchy tool window, once a hierarchy was built.
+    "button": true,
+    // Where to dock it. Can be 'right' or 'bottom'.
+    "dock": "right",
+    // Default width when docked to the right.
+    "default_width": 360,
+    // Default height when docked to the bottom.
+    "default_height": 300,
+  },
   // Feather: the Bookmarks tool window.
   "bookmarks_panel": {
     // Whether to show the button of the Bookmarks tool window.
@@ -3319,6 +3330,11 @@
     "dock": "bottom",
     "default_width": 300,
     "default_height": 300,
+    // Feather: true keeps the Debug window as panes that can be rearranged, instead of the
+    // "Threads & Variables" and "Console" tabs.
+    "pane_layout": false,
+    // Feather: true lets a click on a line number run the paused program up to that line.
+    "run_to_cursor_on_line_number_click": false,
     "log_dap_communications": true,
     "format_dap_log_messages": true,
     "button": true,
