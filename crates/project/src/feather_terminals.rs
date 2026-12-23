@@ -17,7 +17,19 @@ impl Project {
         variables: HashMap<String, String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
-        self.create_terminal_shell_internal(folder, false, variables, cx)
+        self.create_terminal_shell_internal(folder, false, variables, None, cx)
+    }
+
+    /// A terminal with another shell than the one of the settings. Only for projects on this
+    /// computer.
+    pub fn create_terminal_with_shell(
+        &mut self,
+        folder: Option<PathBuf>,
+        shell: Shell,
+        variables: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        self.create_terminal_shell_internal(folder, false, variables, Some(shell), cx)
     }
 
     /// The variables that a terminal in this folder gets on top of those of Feather. Only for

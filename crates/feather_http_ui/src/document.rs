@@ -2,7 +2,7 @@
 
 use crate::{
     completion::HttpCompletions,
-    curl, run,
+    curl, generate, run,
     semantics::HttpSemantics,
     store::{HttpStore, SendRequest, StoreEvent},
 };
@@ -131,8 +131,26 @@ impl Addon for HttpAddon {
 }
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|editor: &mut Editor, _, cx| attach(editor, cx))
-        .detach();
+    cx.observe_new(|editor: &mut Editor, _, cx| {
+        attach(editor, cx);
+        offer_requests(editor, cx);
+    })
+    .detach();
+}
+
+/// Alt+Enter in any file of the project can make a request out of an address.
+fn offer_requests(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !editor.mode().is_full() {
+        return;
+    }
+    let workspace = editor
+        .project()
+        .and_then(|project| HttpStore::existing(project, cx))
+        .filter(|store| store.read(cx).is_supported(cx))
+        .map(|store| store.read(cx).workspace().clone());
+    if let Some(workspace) = workspace {
+        generate::offer_in(editor, workspace);
+    }
 }
 
 /// Makes an editor of a `.http` or `.rest` file one of a document.

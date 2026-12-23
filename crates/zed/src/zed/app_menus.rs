@@ -316,6 +316,12 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Clear All Breakpoints", debugger_ui::ClearAllBreakpoints),
             ],
         },
+        // Feather: JetBrains IDEs keep the HTTP client's commands under Tools.
+        Menu {
+            name: "Tools".into(),
+            disabled: false,
+            items: vec![feather_http_ui::tools_menu()],
+        },
         Menu {
             name: "Window".into(),
             disabled: false,

@@ -1,3 +1,5 @@
+mod feather_shells;
+mod feather_terminal;
 mod persistence;
 pub mod terminal_element;
 pub mod terminal_panel;
@@ -162,6 +164,8 @@ pub struct TerminalView {
     scroll_handle: TerminalScrollHandle,
     ime_state: Option<ImeState>,
     self_handle: WeakEntity<Self>,
+    // Feather: which entries the tab's menu has.
+    tab_place: feather_terminal::TabPlace,
     rename_editor: Option<Entity<Editor>>,
     rename_editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -302,6 +306,7 @@ impl TerminalView {
             custom_title: None,
             ime_state: None,
             self_handle: cx.entity().downgrade(),
+            tab_place: Default::default(),
             rename_editor: None,
             rename_editor_subscription: None,
             _subscriptions: subscriptions,
@@ -604,13 +609,19 @@ impl TerminalView {
                     },
                 )
                 .action("Select All", Box::new(SelectAll))
+                // Feather: the two entries that JetBrains IDEs have for the buffer.
+                .action(
+                    "Find…",
+                    Box::new(zed_actions::buffer_search::Deploy::find()),
+                )
+                .action("Scroll to End", Box::new(ScrollToBottom))
                 .action("Open Output in Editor", Box::new(OpenOutputInEditor))
                 .when(has_selection, |menu| {
                     menu.action("Open Selection in Editor", Box::new(OpenSelectionInEditor))
                 })
                 .when(
                     !self.read_only && !matches!(self.mode, TerminalMode::Embedded { .. }),
-                    |menu| menu.action("Clear", Box::new(Clear)),
+                    |menu| menu.action("Clear Buffer", Box::new(Clear)),
                 )
                 .when(
                     assistant_enabled && !matches!(self.mode, TerminalMode::Embedded { .. }),
@@ -1529,7 +1540,8 @@ impl Render for TerminalView {
         let content_mode = self.content_mode(window, cx);
         let content_corner_radii = self.content_background_corner_radii(&content_mode, cx);
 
-        div()
+        // Feather: the entries of the tab's menu.
+        feather_terminal::register(div(), &self.self_handle)
             .id("terminal-view")
             .size_full()
             .relative()
@@ -1705,7 +1717,8 @@ impl Item for TerminalView {
         };
 
         let self_handle = self.self_handle.clone();
-        h_flex()
+        // Feather: the menu of a tab that is not in front reaches the tab itself.
+        feather_terminal::register(h_flex(), &self.self_handle)
             .gap_1()
             .group("term-tab-icon")
             .when(!params.selected, |this| {
@@ -1942,11 +1955,14 @@ impl Item for TerminalView {
         cx: &mut Context<Self>,
     ) -> Vec<(SharedString, Box<dyn gpui::Action>)> {
         let terminal = self.terminal.read(cx);
-        if terminal.task().is_none() {
+        let mut actions: Vec<(SharedString, Box<dyn gpui::Action>)> = if terminal.task().is_none() {
             vec![("Rename".into(), Box::new(RenameTerminal))]
         } else {
             Vec::new()
-        }
+        };
+        // Feather: moving the tab, as in JetBrains IDEs.
+        actions.extend(feather_terminal::tab_actions(self.tab_place));
+        actions
     }
 
     fn buffer_kind(&self, _: &App) -> workspace::item::ItemBufferKind {
@@ -2050,6 +2066,12 @@ impl Item for TerminalView {
             }
             self.workspace_id = workspace.database_id();
         }
+        // Feather: a pane of the Terminal window says so again after this.
+        self.tab_place = feather_terminal::TabPlace::Editor;
+        if let Some(workspace_id) = self.workspace_id {
+            let item_id = cx.entity_id().as_u64();
+            feather_terminal::remember_shell(&self.terminal, item_id, workspace_id, cx);
+        }
     }
 
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
@@ -2118,6 +2140,11 @@ impl SerializableItem for TerminalView {
         cx: &mut App,
     ) -> Task<anyhow::Result<Entity<Self>>> {
         window.spawn(cx, async move |cx| {
+            // Feather: a tab that ran a shell of its own gets it again.
+            let chosen_shell = cx
+                .update(|_window, cx| feather_terminal::remembered_shell(item_id, workspace_id, cx))
+                .ok()
+                .flatten();
             let (cwd, custom_title) = cx
                 .update(|_window, cx| {
                     let db = TerminalDb::global(cx);
@@ -2146,7 +2173,15 @@ impl SerializableItem for TerminalView {
                 .unwrap_or((None, None));
 
             let terminal = project
-                .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
+                .update(cx, |project, cx| match chosen_shell {
+                    Some(chosen) => project.create_terminal_with_shell(
+                        cwd,
+                        chosen.shell(),
+                        chosen.environment(),
+                        cx,
+                    ),
+                    None => project.create_terminal_shell(cwd, cx),
+                })
                 .await?;
             cx.update(|window, cx| {
                 cx.new(|cx| {

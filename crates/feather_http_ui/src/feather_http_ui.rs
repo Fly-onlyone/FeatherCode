@@ -5,12 +5,16 @@
 
 mod completion;
 mod curl;
+mod curl_dialog;
 mod document;
+mod env_edit;
 mod format;
+mod generate;
 mod history;
 mod http_settings;
 mod interaction;
 mod new_request;
+mod openapi;
 mod prompts;
 mod response_panel;
 mod response_view;
@@ -21,15 +25,18 @@ mod store;
 mod tests;
 mod toolbar;
 
+use curl_dialog::CurlDialog;
 use document::{HttpDocument, document_of};
 use editor::Editor;
 use feather_http::{NoInteraction, Selection, curl_to_request};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, SharedString,
-    TaskExt as _, WeakEntity, Window, actions,
+    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, Menu, MenuItem,
+    SharedString, TaskExt as _, WeakEntity, Window, actions,
 };
 use gpui_tokio::Tokio;
 use language::ToOffset as _;
+use new_request::EnvironmentAddition;
+use std::path::PathBuf;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 pub use response_panel::HttpClientPanel;
@@ -80,8 +87,34 @@ actions!(
         SendMessage,
         /// Removes the requests that ended from the list.
         ClearRequests,
+        /// Adds a request to the request file, or opens a new scratch file with one.
+        CreateRequest,
+        /// Asks for a cURL command and makes a request of it.
+        ConvertCurlToRequest,
+        /// Creates a request for an endpoint of the OpenAPI description in the editor.
+        CreateRequestFromOpenApi,
+        /// Opens the file with the cookies that servers have set.
+        ShowCookies,
+        /// Adds a variable to the environment file.
+        AddPublicVariable,
+        /// Adds a variable to the environment file for secrets.
+        AddPrivateVariable,
+        /// Adds a sign-in configuration to the environment file.
+        AddAuthConfiguration,
+        /// Wraps the long lines of responses, or stops doing so.
+        ToggleResponseWrap,
     ]
 );
+
+/// The entries under Tools in the main menu, in the order of JetBrains IDEs.
+pub fn tools_menu() -> MenuItem {
+    MenuItem::submenu(Menu::new("HTTP Client").items([
+        MenuItem::action("Create Request in HTTP Client", CreateRequest),
+        MenuItem::action("Convert cURL to HTTP Request", ConvertCurlToRequest),
+        MenuItem::action("Show HTTP Requests History", ShowHistory),
+        MenuItem::action("Show Cookies", ShowCookies),
+    ]))
+}
 
 pub fn init(cx: &mut App) {
     document::init(cx);
@@ -96,6 +129,7 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &NewRequest, window, cx| {
             new_request::new_request(workspace, window, cx);
         });
+        register_project_actions(workspace, &store);
         workspace.register_action({
             let store = store.clone();
             move |_, _: &CancelRequests, _, cx| {
@@ -124,6 +158,58 @@ fn selection_at_cursor(
     let offset = new_request::cursor_offset(editor, cx);
     let text = document.read(cx).current_text(cx)?;
     HttpDocument::selection_at(&text, offset)
+}
+
+/// The folder whose history and cookies count: that of the file in the editor, or the first one
+/// of the window. A window without a folder has the history of its scratch files.
+fn history_root(workspace: &Workspace, store: &Entity<HttpStore>, cx: &App) -> PathBuf {
+    let path = active_document(workspace, cx)
+        .map(|(document, _)| document.read(cx).path().to_path_buf())
+        .unwrap_or_else(|| paths::scratches_dir().join("generated-requests.http"));
+    store.read(cx).root_of(&path, cx)
+}
+
+/// The actions that work whatever the active tab shows.
+fn register_project_actions(workspace: &mut Workspace, store: &Entity<HttpStore>) {
+    workspace.register_action({
+        let store = store.clone();
+        move |workspace, _: &ShowHistory, window, cx| {
+            let root = history_root(workspace, &store, cx);
+            new_request::show_history(workspace, root, window, cx);
+        }
+    });
+    workspace.register_action({
+        let store = store.clone();
+        move |workspace, _: &ShowCookies, window, cx| {
+            let root = history_root(workspace, &store, cx);
+            new_request::show_cookies(workspace, root, window, cx);
+        }
+    });
+    workspace.register_action(|workspace, _: &ConvertCurlToRequest, window, cx| {
+        CurlDialog::open(workspace, window, cx);
+    });
+    workspace.register_action(|workspace, _: &CreateRequest, window, cx| {
+        let target =
+            active_document(workspace, cx).filter(|(_, editor)| !editor.read(cx).read_only(cx));
+        match (target, new_request::REQUESTS.first()) {
+            (Some((document, editor)), Some((_, request))) => {
+                new_request::insert_request(&document, &editor, request, window, cx);
+            }
+            _ => new_request::new_request(workspace, window, cx),
+        }
+    });
+    workspace.register_action(|workspace, _: &CreateRequestFromOpenApi, window, cx| {
+        let editor = workspace
+            .active_item(cx)
+            .and_then(|item| item.act_as::<Editor>(cx));
+        let Some(editor) = editor else {
+            show_notice(workspace, "Open an OpenAPI description first.", cx);
+            return;
+        };
+        let row = new_request::cursor_row(&editor, cx);
+        let text = editor.read(cx).text(cx);
+        openapi::choose_endpoint(workspace, &text, row, window, cx);
+    });
 }
 
 /// The actions that need a request file. Another tab leaves them to somebody else.
@@ -173,11 +259,33 @@ fn register_document_actions(workspace: &mut Workspace, store: &Entity<HttpStore
             on_document::<OpenEnvironmentFile>(workspace, open);
         }
     }
-    let history_store = store.clone();
-    on_document::<ShowHistory>(workspace, move |workspace, document, _, window, cx| {
-        let root = history_store.read(cx).root_of(document.read(cx).path(), cx);
-        new_request::show_history(workspace, root, window, cx);
-    });
+    let adding = |addition: EnvironmentAddition| {
+        let store = store.clone();
+        move |workspace: &mut Workspace,
+              document: Entity<HttpDocument>,
+              _: Entity<Editor>,
+              window: &mut Window,
+              cx: &mut Context<Workspace>| {
+            let path = document.read(cx).path().to_path_buf();
+            let root = store.read(cx).root_of(&path, cx);
+            let chosen = store.update(cx, |store, cx| store.environment(&path, cx));
+            let environment = chosen
+                .or_else(|| document.read(cx).environments().first().cloned())
+                .unwrap_or_else(|| "dev".to_string());
+            new_request::add_to_environment(
+                workspace,
+                path,
+                root,
+                environment,
+                addition,
+                window,
+                cx,
+            );
+        }
+    };
+    on_document::<AddPublicVariable>(workspace, adding(EnvironmentAddition::PublicVariable));
+    on_document::<AddPrivateVariable>(workspace, adding(EnvironmentAddition::PrivateVariable));
+    on_document::<AddAuthConfiguration>(workspace, adding(EnvironmentAddition::Authorization));
     on_document::<CopyAsCurl>(workspace, copy_as_curl);
     on_document::<PasteCurl>(workspace, paste_curl);
     on_document::<ConvertCurl>(workspace, convert_curl);
