@@ -389,6 +389,9 @@ impl RenderOnce for ListItem {
                     .w_full()
                     // Feather: the whole height of the row takes the click and the fill.
                     .self_stretch()
+                    // Feather: a long name must not keep an indented row from getting narrower, or
+                    // the row and what is at its right end by the indent beyond the list.
+                    .when(!self.overflow_x, |this| this.min_w_0())
                     .relative()
                     .gap(metrics.row_icon_gap.rems())
                     .px(if self.inset {
