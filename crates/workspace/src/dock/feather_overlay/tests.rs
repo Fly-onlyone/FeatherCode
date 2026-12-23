@@ -212,6 +212,14 @@ fn drag(from: Point<Pixels>, distance: Point<Pixels>, cx: &mut VisualTestContext
     cx.run_until_parked();
 }
 
+/// A menu takes the focus two frames after it opened.
+fn draw_frames(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
 fn card(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
     cx.debug_bounds(selector).expect("a card is drawn")
 }
@@ -634,15 +642,16 @@ async fn test_a_mode_from_the_menu_keeps_the_window_open(cx: &mut TestAppContext
             .debug_bounds("ICON-Ellipsis")
             .expect("the button Options");
         cx.simulate_click(options.center(), Modifiers::none());
-        cx.run_until_parked();
+        draw_frames(cx);
         assert_eq!(shown(&workspace, [project], cx), [true], "{mode:?}");
         cx.dispatch_action(menu::SelectFirst);
         cx.dispatch_action(menu::SelectChild);
+        draw_frames(cx);
         for _ in 0..steps {
             cx.dispatch_action(menu::SelectNext);
         }
         cx.dispatch_action(menu::Confirm);
-        cx.run_until_parked();
+        draw_frames(cx);
 
         cx.update(|_, cx| {
             assert_eq!(ToolWindowLayout::preferences("Project", cx).mode, mode);
