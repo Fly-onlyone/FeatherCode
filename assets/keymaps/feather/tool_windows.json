@@ -211,4 +211,13 @@
       "backspace": "debugger::UnsetBreakpoint",
     },
   },
+  {
+    // “Modify options” of the dialog with the run configurations. Not in `default.json`, which has to
+    // load as a whole in crates that do not know the dialog.
+    "context": "FeatherRunConfigurationsDialog || (FeatherRunConfigurationsDialog > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-m": "feather_run::ModifyOptions",
+    },
+  },
 ]

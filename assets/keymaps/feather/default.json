@@ -80,7 +80,6 @@
       "tab": "menu::SelectNext",
       "shift-tab": "menu::SelectPrevious",
       "ctrl-enter": "menu::SecondaryConfirm",
-      "alt-m": "feather_run::ModifyOptions",
     },
   },
   {
