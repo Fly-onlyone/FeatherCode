@@ -318,6 +318,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Reformat Code", editor::actions::Format),
                 MenuItem::action("Optimize Imports", editor::actions::OrganizeImports),
                 MenuItem::separator(),
+                MenuItem::action("Move Statement Down", feather_editor::MoveStatementDown),
+                MenuItem::action("Move Statement Up", feather_editor::MoveStatementUp),
                 MenuItem::action("Move Line Down", editor::actions::MoveLineDown),
                 MenuItem::action("Move Line Up", editor::actions::MoveLineUp),
             ],
@@ -326,11 +328,16 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             name: "Refactor".into(),
             disabled: false,
             items: vec![
-                MenuItem::action(
-                    "Refactor This…",
-                    editor::actions::ToggleCodeActions::default(),
-                ),
+                MenuItem::action("Refactor This…", feather_editor::RefactorThis),
                 MenuItem::action("Rename…", editor::actions::Rename),
+                MenuItem::separator(),
+                MenuItem::submenu(Menu::new("Extract").items([
+                    MenuItem::action("Variable…", feather_editor::ExtractVariable),
+                    MenuItem::action("Constant…", feather_editor::ExtractConstant),
+                    MenuItem::action("Parameter…", feather_editor::ExtractParameter),
+                    MenuItem::action("Method…", feather_editor::ExtractMethod),
+                ])),
+                MenuItem::action("Inline…", feather_editor::Inline),
             ],
         },
         Menu {

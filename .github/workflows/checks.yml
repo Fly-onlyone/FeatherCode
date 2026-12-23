@@ -133,6 +133,10 @@ jobs:
       - name: Test what Feather adds to upstream crates
         run: cargo test --no-fail-fast --lib -p git -p project -p ui -p workspace -p util -p terminal -p agent_ui -p search -p terminal_view -p editor -p keymap_editor -p snippet_provider -- feather_session feather_commit workspace_file test_text_for_keystroke feather_empty_pane windows_tests test_closing_a_terminal feather_scope feather_shells feather_terminal feather_live_templates feather_keymap_page feather_bundled
 
+      # The web link of the documentation popup and the colors of the symbol icons.
+      - name: Test what Feather adds to the editor
+        run: cargo test --no-fail-fast --lib -p editor -- feather_hooks feather_symbol_icons
+
   more-tests:
     name: More tests (${{ matrix.crates }})
     if: inputs.crates != ''

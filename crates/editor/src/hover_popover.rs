@@ -630,6 +630,17 @@ fn show_hover(
                     editor.hover_state.diagnostic_popover = None;
                 }
                 editor.hover_state.stable_debugger_hover_origin = None;
+                // Feather: kept for "Back".
+                if let Some(shown) = info_popovers
+                    .first()
+                    .and_then(|popover| popover.parsed_content.clone())
+                {
+                    crate::feather_hooks::remember_documentation(
+                        &mut editor.hover_state.feather_history,
+                        shown,
+                        cx,
+                    );
+                }
                 editor.hover_state.info_popovers = info_popovers;
                 cx.notify();
                 window.refresh();
@@ -1223,6 +1234,8 @@ pub struct HoverState {
     pub hiding_delay_task: Option<Task<()>>,
     pub stable_debugger_hover_origin: Option<gpui::Point<Pixels>>,
     pub(crate) hint_hover_task: Option<Task<()>>,
+    /// Feather: the documentation shown before, for "Back" in the popup.
+    pub(crate) feather_history: Vec<Entity<Markdown>>,
 }
 
 impl HoverState {
@@ -1387,7 +1400,7 @@ impl HoverState {
             elements.push(diagnostic_popover.render(max_size, window, cx));
         }
         for info_popover in &mut self.info_popovers {
-            elements.push(info_popover.render(max_size, window, cx));
+            elements.push(info_popover.render(max_size, &self.feather_history, window, cx));
         }
 
         Some((point, elements))
@@ -1544,6 +1557,7 @@ impl InfoPopover {
     pub(crate) fn render(
         &mut self,
         max_size: Size<Pixels>,
+        history: &[Entity<Markdown>],
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
@@ -1557,6 +1571,21 @@ impl InfoPopover {
         let debugger_content_width = debugger_hover
             .as_ref()
             .and_then(|view| view.read(cx).content_width(window, cx));
+        // Feather: the toolbar under the documentation, and the font size set there.
+        let documentation_toolbar = parsed_content
+            .clone()
+            .filter(|_| !debugger_hover_only)
+            .and_then(|markdown| {
+                crate::feather_hooks::documentation_toolbar(
+                    markdown,
+                    history,
+                    self.anchor,
+                    cx.entity().downgrade(),
+                    cx,
+                )
+            });
+        let mut markdown_style = hover_markdown_style(window, cx);
+        crate::feather_hooks::apply_documentation_font_size(&mut markdown_style, cx);
         let scrollbars = if let Some(view_id) = debugger_hover.as_ref().map(Entity::entity_id) {
             Scrollbars::always_visible(ui::ScrollAxes::Both)
                 .id(("debugger-hover-scrollbar", view_id))
@@ -1638,10 +1667,7 @@ impl InfoPopover {
                                     .when_some(parsed_content, |this, markdown| {
                                         this.child(
                                             div().child(
-                                                MarkdownElement::new(
-                                                    markdown,
-                                                    hover_markdown_style(window, cx),
-                                                )
+                                                MarkdownElement::new(markdown, markdown_style)
                                                 .scroll_handle(self.scroll_handle.clone())
                                                 .code_block_renderer(
                                                     markdown::CodeBlockRenderer::Default {
@@ -1678,6 +1704,7 @@ impl InfoPopover {
                     )
                 },
             )
+            .children(documentation_toolbar)
             .into_any_element()
     }
 

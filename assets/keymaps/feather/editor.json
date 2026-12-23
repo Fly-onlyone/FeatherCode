@@ -1,0 +1,23 @@
+// Feather: the keys of what `feather_editor` shows, loaded for every base keymap. They have a file of
+// their own because a test that loads `default.json` whole does not know these actions.
+[
+  {
+    // A name being renamed in the code. A list of completions takes Enter and Escape first.
+    "context": "Editor && feather_renaming && !showing_completions && !showing_code_actions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "feather_editor::ConfirmInPlaceRename",
+      "escape": "feather_editor::CancelInPlaceRename",
+    },
+  },
+  {
+    // Quick Definition: F4 opens the source, as Enter does.
+    "context": "FeatherQuickDefinition",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f4": "menu::Confirm",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+    },
+  },
+]

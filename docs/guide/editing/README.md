@@ -13,6 +13,45 @@ Feather saves your files by itself when you switch to another program. It also s
 
 A file that changed on disk is not saved this way. Feather asks what to keep.
 
+## Problems of the file
+
+The right end of the tab bar counts the errors, warnings and weak warnings of the file. It says when a language server is still analyzing. A click opens the problems of the file. The arrows go to the previous and the next problem. The menu **Highlight** shows nothing, errors only (**Syntax**), errors and warnings (**Essential**) or everything, for this file until Feather closes.
+
+Point at a mark on the scrollbar to read its problem. Click the mark to go there.
+
+## Code Vision and documentation
+
+A line above each declaration shows its usages and the author of its last change. Click the usages to list them, and the author to annotate the file. Switch each off in **Settings → Editor → Code Vision**.
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl`+`Shift`+`I` | Quick Definition: the source of the declaration in a popup |
+| `Ctrl`+`Q` | Documentation. Its toolbar goes back, jumps to the source, opens a web link, changes the font size and keeps the text in a tab |
+
+## Refactor and generate
+
+Refactorings come from the language server. When it offers none, Feather says so.
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl`+`Alt`+`Shift`+`T` | Refactor This |
+| `Ctrl`+`Alt`+`V` / `M` / `C` / `P` | Extract Variable, Method, Constant, Parameter |
+| `Ctrl`+`Alt`+`N` | Inline |
+| `Alt`+`Insert` | Generate |
+| `Shift`+`F6` | Rename in place: type the new name in the code, press `Enter`. `Escape` gives the old name back |
+
+## Moving and selecting
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl`+`Shift`+`Up` / `Down` | Move the statement or method |
+| `Alt`+`Shift`+`Up` / `Down` | Move the line |
+| `Alt`+`Shift`+`Insert` | Column selection mode |
+| `Alt`+drag | Select a rectangle |
+| `Alt`+click, `Alt`+`Shift`+click | Add a caret |
+
+A file larger than 2.5 MB opens as plain text, without highlighting and language server.
+
 ## Pages
 
 * [Languages](languages.md)

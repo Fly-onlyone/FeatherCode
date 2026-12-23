@@ -3511,6 +3511,41 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    // Feather: the line above declarations.
+    fn code_vision_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Code Vision"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Usages",
+                description: "Count the usages above each declaration. The language server is asked only for the declarations on the screen.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("code_vision.usages"),
+                    pick: |content| content.code_vision.as_ref()?.usages.as_ref(),
+                    write: |content, value, _| {
+                        content.code_vision.get_or_insert_default().usages = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Author",
+                description: "Name the author of the last change above each declaration, from Git.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("code_vision.author"),
+                    pick: |content| content.code_vision.as_ref()?.author.as_ref(),
+                    write: |content, value, _| {
+                        content.code_vision.get_or_insert_default().author = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     let items = concat_sections!(
         auto_save_section(),
         which_key_section(),
@@ -3518,6 +3553,7 @@ fn editor_page() -> SettingsPage {
         scrolling_section(),
         signature_help_section(),
         hover_popover_section(),
+        code_vision_section(),
         drag_and_drop_selection_section(),
         gutter_section(),
         scrollbar_section(),

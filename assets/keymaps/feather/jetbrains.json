@@ -30,8 +30,9 @@
       "shift-f9": "feather_run::DebugSelected",
       "alt-left": "pane::ActivatePreviousItem",
       "alt-right": "pane::ActivateNextItem",
-      "ctrl-shift-up": "editor::MoveLineUp",
-      "ctrl-shift-down": "editor::MoveLineDown",
+      // The whole statement or method. Alt+Shift with these arrows moves a line.
+      "ctrl-shift-up": "feather_editor::MoveStatementUp",
+      "ctrl-shift-down": "feather_editor::MoveStatementDown",
     },
   },
   {
@@ -215,6 +216,32 @@
     "use_key_equivalents": true,
     "bindings": {
       "alt-6": "workspace::CloseActiveDock",
+    },
+  },
+  {
+    // Refactorings, Generate, Quick Definition and column selection. The default keymap has
+    // Ctrl+Shift+I for edit predictions, and Ctrl+Alt+N opens a file elsewhere.
+    "context": "Editor && mode == full",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-alt-shift-t": "feather_editor::RefactorThis",
+      "ctrl-alt-v": "feather_editor::ExtractVariable",
+      "ctrl-alt-m": "feather_editor::ExtractMethod",
+      "ctrl-alt-c": "feather_editor::ExtractConstant",
+      "ctrl-alt-p": "feather_editor::ExtractParameter",
+      "ctrl-alt-n": "feather_editor::Inline",
+      "alt-insert": "feather_editor::Generate",
+      "ctrl-shift-i": "feather_editor::QuickDefinition",
+      "alt-shift-insert": "feather_editor::ToggleColumnMode",
+    },
+  },
+  {
+    // Moving a line, which had the chords of moving a statement before.
+    "context": "Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-shift-up": "editor::MoveLineUp",
+      "alt-shift-down": "editor::MoveLineDown",
     },
   },
   {

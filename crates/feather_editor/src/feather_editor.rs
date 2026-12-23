@@ -1,17 +1,36 @@
-//! The IntelliJ editor actions that the editor Feather is built from lacks.
+//! The IntelliJ editor actions and editor screens that the editor Feather is built from lacks.
 
+mod code_vision;
+mod context_menu;
+mod documentation;
 mod history;
+mod inspections;
+mod large_file;
 mod popup;
+mod quick_definition;
+mod refactor;
+mod rename;
 mod statements;
 mod super_method;
 mod templates;
 
-use editor::Editor;
+use editor::{
+    Editor, FeatherContextMenu, FeatherDocumentation,
+    actions::{AddSelectionAbove, AddSelectionBelow, Rename, SelectDown, SelectUp},
+};
 use gpui::{Action, App, Context, Window, actions};
 use statements::BlockEdge;
 use util::ResultExt as _;
-use workspace::Workspace;
+use workspace::{Workspace, feather_tab_bar::TabBarEnd};
 use zed_actions::feather_clipboard::ClipboardObserver;
+
+use crate::refactor::Refactoring;
+
+pub use code_vision::CodeVisionSettings;
+pub use context_menu::{
+    EditorMenuEntry, EditorMenuProvider, EditorMenuSection, add_editor_menu_entries,
+};
+pub use large_file::LargeFileNotice;
 
 actions!(
     feather_editor,
@@ -38,13 +57,49 @@ actions!(
         SelectToCodeBlockStart,
         /// Selects up to the end of the code block around the cursor.
         SelectToCodeBlockEnd,
+        /// Lists Rename and the refactorings that the language server offers for the selection.
+        RefactorThis,
+        /// Puts the selected expression into a variable.
+        ExtractVariable,
+        /// Puts the selected code into a method or a function.
+        ExtractMethod,
+        /// Puts the selected expression into a constant.
+        ExtractConstant,
+        /// Makes the selected expression a parameter.
+        ExtractParameter,
+        /// Puts the value or the body in place of the name at the cursor.
+        Inline,
+        /// Writes code that the language server can generate, such as constructors.
+        Generate,
+        /// Shows the source of the declaration of the symbol at the cursor in a popup.
+        QuickDefinition,
+        /// Moves the statement or method at the cursor up.
+        MoveStatementUp,
+        /// Moves the statement or method at the cursor down.
+        MoveStatementDown,
+        /// Turns selecting rectangles with the mouse and with Shift on or off.
+        ToggleColumnMode,
+        /// Renames in the project to the name typed in the code.
+        ConfirmInPlaceRename,
+        /// Gives the name that is being renamed its old text back.
+        CancelInPlaceRename,
     ]
 );
 
 pub fn init(cx: &mut App) {
     cx.set_global(history::ClipboardHistory::default());
     cx.set_global(ClipboardObserver(history::record_copy));
-    cx.observe_new(|editor: &mut Editor, _window, cx| {
+    cx.set_global(FeatherContextMenu(context_menu::build));
+    cx.set_global(FeatherDocumentation {
+        keep: documentation::keep,
+    });
+    cx.set_global(TabBarEnd(inspections::tab_bar_end));
+    add_editor_menu_entries(context_menu::run_entries, cx);
+    cx.observe_new(|editor: &mut Editor, window, cx| {
+        if let Some(window) = window {
+            inspections::attach(editor, window, cx);
+            code_vision::attach(editor, window, cx);
+        }
         register::<SplitLine>(editor, statements::split_line, cx);
         register::<CompleteStatement>(editor, statements::complete_statement, cx);
         register::<SurroundWith>(editor, templates::surround_with, cx);
@@ -79,6 +134,95 @@ pub fn init(cx: &mut App) {
             },
             cx,
         );
+        register::<RefactorThis>(editor, refactor::refactor_this, cx);
+        register::<ExtractVariable>(
+            editor,
+            |editor, window, cx| refactor::refactor(editor, Refactoring::Variable, window, cx),
+            cx,
+        );
+        register::<ExtractMethod>(
+            editor,
+            |editor, window, cx| refactor::refactor(editor, Refactoring::Method, window, cx),
+            cx,
+        );
+        register::<ExtractConstant>(
+            editor,
+            |editor, window, cx| refactor::refactor(editor, Refactoring::Constant, window, cx),
+            cx,
+        );
+        register::<ExtractParameter>(
+            editor,
+            |editor, window, cx| refactor::refactor(editor, Refactoring::Parameter, window, cx),
+            cx,
+        );
+        register::<Inline>(
+            editor,
+            |editor, window, cx| refactor::refactor(editor, Refactoring::Inline, window, cx),
+            cx,
+        );
+        register::<Generate>(
+            editor,
+            |editor, window, cx| refactor::refactor(editor, Refactoring::Generate, window, cx),
+            cx,
+        );
+        register::<QuickDefinition>(editor, quick_definition::quick_definition, cx);
+        register::<MoveStatementUp>(
+            editor,
+            |editor, window, cx| statements::move_statement(editor, true, window, cx),
+            cx,
+        );
+        register::<MoveStatementDown>(
+            editor,
+            |editor, window, cx| statements::move_statement(editor, false, window, cx),
+            cx,
+        );
+        register::<ToggleColumnMode>(
+            editor,
+            |editor, _, cx| editor.set_feather_column_mode(!editor.feather_column_mode(), cx),
+            cx,
+        );
+        register::<ConfirmInPlaceRename>(editor, rename::confirm, cx);
+        register::<CancelInPlaceRename>(editor, rename::cancel, cx);
+        // These take over an action of the editor, and hand it back where they do not apply.
+        register_instead::<Rename>(
+            editor,
+            |editor, window, cx| {
+                let here = rename::can_rename_in_place(editor, cx);
+                if here {
+                    rename::start(editor, window, cx);
+                }
+                here
+            },
+            cx,
+        );
+        register_instead::<SelectUp>(
+            editor,
+            |editor, window, cx| {
+                let columns = editor.feather_column_mode();
+                if columns {
+                    let action = AddSelectionAbove {
+                        skip_soft_wrap: true,
+                    };
+                    editor.add_selection_above(&action, window, cx);
+                }
+                columns
+            },
+            cx,
+        );
+        register_instead::<SelectDown>(
+            editor,
+            |editor, window, cx| {
+                let columns = editor.feather_column_mode();
+                if columns {
+                    let action = AddSelectionBelow {
+                        skip_soft_wrap: true,
+                    };
+                    editor.add_selection_below(&action, window, cx);
+                }
+                columns
+            },
+            cx,
+        );
     })
     .detach();
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
@@ -87,6 +231,37 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// A toast over the window of the editor.
+pub(crate) fn notice(
+    editor: &Editor,
+    message: impl Into<std::borrow::Cow<'static, str>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workspace = editor.workspace().map(|workspace| workspace.downgrade());
+    super_method::show_notice(workspace, message, window, cx);
+}
+
+/// Like [`register`], for an action that the editor also handles: `handler` says whether it did.
+fn register_instead<A: Action>(
+    editor: &mut Editor,
+    handler: fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool,
+    cx: &mut Context<Editor>,
+) {
+    let this = cx.entity().downgrade();
+    editor
+        .register_action(move |_: &A, window, cx| {
+            let handled = this
+                .update(cx, |editor, cx| handler(editor, window, cx))
+                .log_err()
+                .unwrap_or(false);
+            if !handled {
+                cx.propagate();
+            }
+        })
+        .detach();
 }
 
 fn register<A: Action>(
@@ -105,7 +280,14 @@ fn register<A: Action>(
 
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, sync::Arc};
+    use std::{
+        path::PathBuf,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use editor::{
         Editor,
@@ -115,11 +297,14 @@ mod tests {
         },
     };
     use gpui::{
-        AppContext as _, ClipboardItem, Entity, KeyContext, Keystroke, TestAppContext,
-        VisualTestContext,
+        AppContext as _, BorrowAppContext as _, ClipboardItem, Entity, KeyContext, Keystroke,
+        TestAppContext, VisualTestContext,
     };
     use language::{Language, LanguageConfig, LanguageMatcher, Point};
-    use project::{Project, ProjectPath};
+    use markdown::Markdown;
+    use project::{
+        Project, ProjectPath, project_settings::DiagnosticSeverity, search::SearchQuery,
+    };
     use serde_json::json;
     use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore};
     use terminal::{
@@ -127,7 +312,10 @@ mod tests {
         terminal_settings::{AlternateScroll, CursorShape},
     };
     use util::{path, paths::PathStyle, rel_path::rel_path};
-    use workspace::{AppState, MultiWorkspace, Workspace, notifications::NotificationId};
+    use workspace::{
+        AppState, MultiWorkspace, SaveIntent, ToolbarItemLocation, ToolbarItemView as _, Workspace,
+        notifications::NotificationId,
+    };
 
     use super::*;
     use crate::{history::ClipboardHistory, popup::ChoicePopup, super_method::SuperMethodNotice};
@@ -595,6 +783,508 @@ mod tests {
                 Some("editor::ConfirmCompletionReplace".to_string())
             );
         });
+    }
+
+    fn name_range(line: u32, column: u32) -> lsp::Range {
+        lsp::Range::new(
+            lsp::Position::new(line, column),
+            lsp::Position::new(line, column + 5),
+        )
+    }
+
+    fn uses_of_value() -> [(u32, u32); 3] {
+        [(1, 8), (2, 4), (2, 12)]
+    }
+
+    /// An editor with a rename of `value` under way.
+    async fn renaming(cx: &mut TestAppContext) -> EditorLspTestContext {
+        cx.update(init);
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Right(lsp::RenameOptions {
+                    prepare_provider: Some(true),
+                    work_done_progress_options: Default::default(),
+                })),
+                document_highlight_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state("fn main() {\n    let vaˇlue = 1;\n    value + value;\n}\n");
+        cx.set_request_handler::<lsp::request::PrepareRenameRequest, _, _>(|_, _, _| async move {
+            Ok(Some(lsp::PrepareRenameResponse::Range(name_range(1, 8))))
+        });
+        cx.set_request_handler::<lsp::request::DocumentHighlightRequest, _, _>(
+            |_, _, _| async move {
+                Ok(Some(
+                    uses_of_value()
+                        .map(|(line, column)| lsp::DocumentHighlight {
+                            range: name_range(line, column),
+                            kind: None,
+                        })
+                        .to_vec(),
+                ))
+            },
+        );
+        cx.dispatch_action(Rename);
+        cx.run_until_parked();
+        cx.assert_editor_state("fn main() {\n    let «valueˇ» = 1;\n    value + value;\n}\n");
+        cx.simulate_input("total");
+        cx.run_until_parked();
+        cx.assert_editor_state("fn main() {\n    let totalˇ = 1;\n    total + total;\n}\n");
+        cx
+    }
+
+    #[gpui::test]
+    async fn test_a_cancelled_rename_leaves_no_trace(cx: &mut TestAppContext) {
+        let mut cx = renaming(cx).await;
+
+        cx.dispatch_action(CancelInPlaceRename);
+        cx.run_until_parked();
+        cx.assert_editor_state("fn main() {\n    let valueˇ = 1;\n    value + value;\n}\n");
+
+        // Undo goes to what was before the rename, not through the letters typed in it.
+        cx.dispatch_action(editor::actions::Undo);
+        cx.run_until_parked();
+        assert_eq!(cx.buffer_text(), "");
+    }
+
+    #[gpui::test]
+    async fn test_a_confirmed_rename_asks_the_server_for_the_old_name(cx: &mut TestAppContext) {
+        let mut cx = renaming(cx).await;
+        cx.set_request_handler::<lsp::request::Rename, _, _>(|url, params, _| async move {
+            assert_eq!(params.new_name, "total");
+            assert_eq!(
+                params.text_document_position.position,
+                lsp::Position::new(1, 8)
+            );
+            let edits = uses_of_value()
+                .map(|(line, column)| {
+                    lsp::TextEdit::new(name_range(line, column), "total".to_string())
+                })
+                .to_vec();
+            Ok(Some(lsp::WorkspaceEdit::new(
+                [(url, edits)].into_iter().collect(),
+            )))
+        });
+
+        cx.dispatch_action(ConfirmInPlaceRename);
+        cx.run_until_parked();
+        // Only the server's answer changes the text once the old name is back.
+        assert_eq!(
+            cx.buffer_text(),
+            "fn main() {\n    let total = 1;\n    total + total;\n}\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_extract_applies_the_offer_of_the_server(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                code_action_provider: Some(lsp::CodeActionProviderCapability::Simple(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_request_handler::<lsp::request::CodeActionRequest, _, _>(|url, _, _| async move {
+            let range = lsp::Range::new(lsp::Position::new(1, 12), lsp::Position::new(1, 17));
+            let edit = lsp::TextEdit::new(range, "value".to_string());
+            Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+                lsp::CodeAction {
+                    title: "Extract into variable".into(),
+                    kind: Some(lsp::CodeActionKind::REFACTOR_EXTRACT),
+                    edit: Some(lsp::WorkspaceEdit::new(
+                        [(url, vec![edit])].into_iter().collect(),
+                    )),
+                    ..Default::default()
+                },
+            )]))
+        });
+        cx.set_state("fn main() {\n    let a = «1 + 2ˇ»;\n}\n");
+        cx.run_until_parked();
+
+        // There is nothing to extract into a method, which is said.
+        cx.dispatch_action(ExtractMethod);
+        cx.run_until_parked();
+        let workspace = cx.workspace.clone();
+        workspace.read_with(&cx.cx.cx, |workspace, _| {
+            assert_eq!(
+                workspace.notification_ids(),
+                [NotificationId::unique::<SuperMethodNotice>()]
+            );
+        });
+        assert_eq!(cx.buffer_text(), "fn main() {\n    let a = 1 + 2;\n}\n");
+
+        cx.dispatch_action(ExtractVariable);
+        cx.run_until_parked();
+        assert_eq!(cx.buffer_text(), "fn main() {\n    let a = value;\n}\n");
+    }
+
+    #[gpui::test]
+    async fn test_quick_definition_shows_the_declaration(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                definition_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state("fn target() {\n    let a = 1;\n}\nfn main() {\n    tarˇget();\n}\n");
+        cx.set_request_handler::<lsp::request::GotoDefinition, _, _>(|url, _, _| async move {
+            Ok(Some(lsp::GotoDefinitionResponse::Scalar(lsp::Location {
+                uri: url,
+                range: lsp::Range::new(lsp::Position::new(0, 3), lsp::Position::new(0, 9)),
+            })))
+        });
+
+        cx.dispatch_action(QuickDefinition);
+        cx.run_until_parked();
+        let workspace = cx.workspace.clone();
+        let source = workspace.read_with(&cx.cx.cx, |workspace, cx| {
+            workspace
+                .active_modal::<quick_definition::QuickDefinition>(cx)
+                .map(|popup| popup.read(cx).source.to_string())
+        });
+        assert_eq!(source.as_deref(), Some("fn target() {\n    let a = 1;\n}"));
+
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        let row = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor.selections.newest::<Point>(&snapshot).head().row
+        });
+        assert_eq!(row, 0);
+    }
+
+    #[gpui::test]
+    async fn test_inspections_count_the_problems_of_the_file(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut cx = EditorLspTestContext::new_rust(Default::default(), cx).await;
+        cx.set_state("fn main() {\n    let aˇ = b;\n}\n");
+        cx.run_until_parked();
+        let problem = |column: u32, severity: lsp::DiagnosticSeverity| lsp::Diagnostic {
+            range: lsp::Range::new(
+                lsp::Position::new(1, column),
+                lsp::Position::new(1, column + 1),
+            ),
+            severity: Some(severity),
+            message: lsp::DiagnosticMessage::String("a problem".to_string()),
+            ..Default::default()
+        };
+        cx.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
+            uri: cx.buffer_lsp_url.clone(),
+            version: None,
+            diagnostics: vec![
+                problem(8, lsp::DiagnosticSeverity::WARNING),
+                problem(12, lsp::DiagnosticSeverity::ERROR),
+            ],
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+
+        let counts = cx.update_editor(|editor, _, cx| inspections::counts_in(editor, cx));
+        assert_eq!(
+            counts,
+            Some(inspections::Counts {
+                errors: 1,
+                warnings: 1,
+                weak_warnings: 0
+            })
+        );
+        assert!(cx.cx.cx.debug_bounds("inspections").is_some());
+
+        cx.update_editor(|editor, _, cx| {
+            inspections::choose_level(editor, inspections::HighlightLevel::None, cx)
+        });
+        cx.run_until_parked();
+        cx.update_editor(|editor, _, _| {
+            assert_eq!(editor.diagnostics_max_severity, DiagnosticSeverity::Off)
+        });
+        cx.update_editor(|editor, _, cx| {
+            inspections::choose_level(editor, inspections::HighlightLevel::All, cx)
+        });
+        cx.run_until_parked();
+        cx.update_editor(|editor, _, _| {
+            assert_ne!(editor.diagnostics_max_severity, DiagnosticSeverity::Off)
+        });
+    }
+
+    #[gpui::test]
+    async fn test_code_vision_counts_the_usages_on_screen(cx: &mut TestAppContext) {
+        cx.update(init);
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                document_symbol_provider: Some(lsp::OneOf::Left(true)),
+                references_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_request_handler::<lsp::request::DocumentSymbolRequest, _, _>(|_, _, _| async move {
+            #[allow(deprecated)]
+            let symbol = lsp::DocumentSymbol {
+                name: "used".to_string(),
+                detail: None,
+                kind: lsp::SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                range: lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 12)),
+                selection_range: lsp::Range::new(
+                    lsp::Position::new(0, 3),
+                    lsp::Position::new(0, 7),
+                ),
+                children: None,
+            };
+            Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![symbol])))
+        });
+        let requests = Arc::new(AtomicUsize::new(0));
+        cx.set_request_handler::<lsp::request::References, _, _>({
+            let requests = requests.clone();
+            move |url, _, _| {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let location = |line, column| lsp::Location {
+                        uri: url.clone(),
+                        range: lsp::Range::new(
+                            lsp::Position::new(line, column),
+                            lsp::Position::new(line, column + 4),
+                        ),
+                    };
+                    Ok(Some(vec![location(0, 3), location(2, 4)]))
+                }
+            }
+        });
+        cx.set_state("fn used() {}\nfn other() {\n    used();ˇ\n}\n");
+        let scroll_position = |cx: &mut EditorLspTestContext| {
+            cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position())
+        };
+        let before = scroll_position(&mut cx);
+        wait_for_code_vision(&mut cx);
+
+        let usages = cx.update_editor(|editor, _, cx| code_vision::usages_in(editor, cx));
+        // The declaration itself is not a usage.
+        assert_eq!(usages, [Some(1)]);
+        // The line above the declaration leaves the caret and the view where they were.
+        cx.assert_editor_state("fn used() {}\nfn other() {\n    used();ˇ\n}\n");
+        assert_eq!(scroll_position(&mut cx), before);
+
+        let counted = requests.load(Ordering::SeqCst);
+        for row in [1., 0., 1., 0.] {
+            cx.update_editor(|editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., row), window, cx)
+            });
+            wait_for_code_vision(&mut cx);
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), counted);
+
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.code_vision.get_or_insert_default().usages = Some(false);
+                });
+            });
+        });
+        wait_for_code_vision(&mut cx);
+        cx.set_state("fn used() {}\nfn another() {\n    used();ˇ\n}\n");
+        wait_for_code_vision(&mut cx);
+        assert_eq!(requests.load(Ordering::SeqCst), counted);
+        let usages = cx.update_editor(|editor, _, cx| code_vision::usages_in(editor, cx));
+        assert!(usages.iter().all(Option::is_none), "{usages:?}");
+    }
+
+    /// Lets the declarations be found and then those on screen be counted.
+    fn wait_for_code_vision(cx: &mut EditorLspTestContext) {
+        for delay in [800, 300] {
+            cx.run_until_parked();
+            cx.background_executor
+                .advance_clock(Duration::from_millis(delay));
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_move_statement_keeps_the_code_whole(cx: &mut TestAppContext) {
+        let (_, mut cx) = open_editor("main.rs", cx).await;
+
+        let start = "fn main() {\n    let a = 1;\n    // about b\n    let b = ˇ2;\n}\n";
+        cx.set_state(start);
+        cx.run_until_parked();
+        cx.dispatch_action(MoveStatementUp);
+        cx.assert_editor_state("fn main() {\n    // about b\n    let b = ˇ2;\n    let a = 1;\n}\n");
+        cx.run_until_parked();
+        cx.dispatch_action(MoveStatementDown);
+        cx.assert_editor_state(start);
+        cx.run_until_parked();
+        // Nothing stands below the last statement of a block.
+        cx.dispatch_action(MoveStatementDown);
+        cx.assert_editor_state(start);
+
+        cx.set_state(
+            "struct S;\nimpl S {\n    fn a(&self) {}\n\n    fn bˇ(&self) {\n        1;\n    }\n}\n",
+        );
+        cx.run_until_parked();
+        cx.dispatch_action(MoveStatementUp);
+        cx.assert_editor_state(
+            "struct S;\nimpl S {\n    fn bˇ(&self) {\n        1;\n    }\n\n    fn a(&self) {}\n}\n",
+        );
+
+        // The comma stays between the arguments.
+        cx.set_state("fn main() {\n    call(\n        one,\n        twoˇ\n    );\n}\n");
+        cx.run_until_parked();
+        cx.dispatch_action(MoveStatementUp);
+        cx.assert_editor_state("fn main() {\n    call(\n        twoˇ,\n        one\n    );\n}\n");
+    }
+
+    #[gpui::test]
+    async fn test_move_statement_moves_the_line_of_plain_text(cx: &mut TestAppContext) {
+        let (_, mut cx) = open_editor("notes.txt", cx).await;
+
+        cx.set_state("one\ntwoˇ\n");
+        cx.run_until_parked();
+        cx.dispatch_action(MoveStatementUp);
+        cx.assert_editor_state("twoˇ\none\n");
+    }
+
+    #[gpui::test]
+    async fn test_column_mode_selects_columns_with_shift(cx: &mut TestAppContext) {
+        let (_, mut cx) = open_editor("notes.txt", cx).await;
+
+        cx.set_state("aˇbc\ndef\n");
+        cx.dispatch_action(ToggleColumnMode);
+        cx.dispatch_action(SelectDown);
+        cx.assert_editor_state("aˇbc\ndˇef\n");
+
+        cx.dispatch_action(ToggleColumnMode);
+        cx.set_state("aˇbc\ndef\n");
+        cx.dispatch_action(SelectDown);
+        cx.assert_editor_state("a«bc\ndˇ»ef\n");
+    }
+
+    #[gpui::test]
+    async fn test_the_menu_of_a_file_is_in_order(cx: &mut TestAppContext) {
+        let (_, mut cx) = open_editor("main.rs", cx).await;
+
+        cx.set_state("fn maˇin() {}\n");
+        cx.dispatch_action(editor::actions::OpenContextMenu);
+        cx.run_until_parked();
+        let tops = [
+            "MENU_ITEM-Show Context Actions",
+            "MENU_ITEM-Cut",
+            "MENU_ITEM-Column Selection Mode",
+            "MENU_ITEM-Find Usages",
+            "MENU_ITEM-Rename\u{2026}",
+            "MENU_ITEM-Compare with Clipboard",
+        ]
+        .map(|selector| cx.cx.debug_bounds(selector).expect(selector).origin.y);
+        assert!(tops.is_sorted(), "{tops:?}");
+        assert!(cx.cx.debug_bounds("MENU_ITEM-Go to Definition").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_a_very_large_file_is_left_as_text(cx: &mut TestAppContext) {
+        let large = "// a line of a large file\n".repeat(110_000);
+        let (workspace, cx) = open_project(
+            json!({ "large.rs": large, "small.rs": "fn main() {}\n" }),
+            cx,
+        )
+        .await;
+        let language =
+            |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+                editor.read_with(cx, |editor, cx| {
+                    editor.buffer().read(cx).as_singleton().and_then(|buffer| {
+                        buffer.read(cx).language().map(|language| language.name())
+                    })
+                })
+            };
+
+        open_file("small.rs", &workspace, cx).await;
+        let small = active_editor(&workspace, cx);
+        assert!(language(&small, cx).is_some());
+
+        open_file("large.rs", &workspace, cx).await;
+        let large = active_editor(&workspace, cx);
+        assert!(language(&large, cx).is_none());
+
+        // Saving and searching do not need a language.
+        large.update_in(cx, |editor, window, cx| {
+            editor.insert("needle\n", window, cx)
+        });
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.save_active_item(SaveIntent::Save, window, cx)
+            })
+            .await
+            .expect("the large file is saved");
+        let fs = workspace.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        });
+        let saved = fs
+            .load(path!("/root/large.rs").as_ref())
+            .await
+            .expect("the large file is read");
+        assert!(saved.starts_with("needle\n// a line of a large file\n"));
+        let snapshot = large.read_with(cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .map(|buffer| buffer.read(cx).snapshot())
+        });
+        let query = SearchQuery::text(
+            "needle",
+            false,
+            true,
+            false,
+            Default::default(),
+            Default::default(),
+            false,
+            None,
+        )
+        .expect("the query is valid");
+        let found = query
+            .search(&snapshot.expect("the file has one buffer"), None)
+            .await;
+        assert_eq!(found, std::slice::from_ref(&(0..6)));
+
+        let notice = cx.new(|_| LargeFileNotice::default());
+        let location = notice.update_in(cx, |notice, window, cx| {
+            notice.set_active_pane_item(Some(&large), window, cx)
+        });
+        assert_eq!(location, ToolbarItemLocation::Secondary);
+        let location = notice.update_in(cx, |notice, window, cx| {
+            notice.set_active_pane_item(Some(&small), window, cx)
+        });
+        assert_eq!(location, ToolbarItemLocation::Hidden);
+    }
+
+    #[gpui::test]
+    async fn test_kept_documentation_opens_beside_the_code(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = open_editor("notes.txt", cx).await;
+
+        for text in ["first", "second"] {
+            cx.update_editor(|editor, window, cx| {
+                let markdown = cx.new(|cx| Markdown::new(text.into(), None, None, cx));
+                documentation::keep(markdown, editor, window, cx);
+            });
+            cx.run_until_parked();
+        }
+
+        let kept = workspace.read_with(&cx.cx, |workspace, cx| {
+            workspace
+                .items_of_type::<documentation::DocumentationTab>(cx)
+                .map(|tab| tab.read(cx).markdown.read(cx).source().to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(kept, ["second"]);
+        cx.update_editor(|editor, window, _| assert!(editor.is_focused(window)));
     }
 
     fn bind_jetbrains_keymaps(cx: &mut App) {

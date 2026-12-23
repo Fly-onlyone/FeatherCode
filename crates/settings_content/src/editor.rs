@@ -354,6 +354,8 @@ pub enum CompletionMenuItemKind {
     #[default]
     Off,
     Symbol,
+    /// Feather: an icon in the colour of the kind.
+    Icon,
 }
 
 impl RelativeLineNumbers {
