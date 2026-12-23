@@ -359,6 +359,7 @@ impl DbThread {
             initial_project_snapshot: thread.initial_project_snapshot,
             cumulative_token_usage: thread.cumulative_token_usage,
             request_token_usage,
+            provider_cost_picos: None,
             model: thread.model,
             profile: thread.profile,
             subagent_context: None,

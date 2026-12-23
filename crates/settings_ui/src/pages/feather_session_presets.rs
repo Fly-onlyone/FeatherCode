@@ -2,7 +2,7 @@
 
 use editor::Editor;
 use feather_terminal_agents::TerminalAgent;
-use gpui::{AnyElement, Entity, Focusable as _, ScrollHandle, SharedString};
+use gpui::{AnyElement, Entity, Focusable as _, ReadGlobal as _, ScrollHandle, SharedString};
 use settings::{AgentSessionPresetContent, SettingsFile, SettingsStore};
 use ui::{ContextMenu, Divider, DropdownMenu, IconPosition, Tooltip, field_shape, prelude::*};
 use ui_input::InputField;

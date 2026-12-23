@@ -8,9 +8,8 @@ use agent_ui::{
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::ThreadMetadataStore,
 };
-use collections::HashMap;
 use git_ui_core::feather_session_records::SessionRepository;
-use gpui::{Anchor, AnyView, Entity, EntityId, Global, Subscription, Task, WeakEntity};
+use gpui::{Anchor, AnyView, Entity, EntityId, Subscription, Task, WeakEntity};
 use project::git_store::{GitStoreEvent, RepositoryEvent};
 use ui::{
     ButtonLike, ContextMenu, ContextMenuEntry, DiffStat, Metrics, PopoverMenu, SplitButton,
@@ -29,27 +28,10 @@ use crate::{
 const COUNT_PAUSE: Duration = Duration::from_secs(2);
 const COMMIT_LENGTH: usize = 8;
 
-/// The headers that are there, each as long as its tab.
-#[derive(Default)]
-struct Headers(HashMap<EntityId, Entity<SessionHeader>>);
-
-impl Global for Headers {}
-
-/// The header of a tab. The tab itself may be updating, so nothing of it is read here.
+/// The header of a tab. A tab asks for it once and holds it. The tab itself may be updating, so
+/// nothing of it is read here.
 pub fn session_header(tab: Entity<AgentSessionTab>, _: &mut Window, cx: &mut App) -> AnyView {
-    let tab_id = tab.entity_id();
-    if let Some(header) = cx.default_global::<Headers>().0.get(&tab_id) {
-        return header.clone().into();
-    }
-    let header = cx.new(|cx| SessionHeader::new(&tab, cx));
-    cx.observe_release(&tab, move |_, cx| {
-        cx.default_global::<Headers>().0.remove(&tab_id);
-    })
-    .detach();
-    cx.default_global::<Headers>()
-        .0
-        .insert(tab_id, header.clone());
-    header.into()
+    cx.new(|cx| SessionHeader::new(&tab, cx)).into()
 }
 
 pub(crate) struct SessionHeader {
