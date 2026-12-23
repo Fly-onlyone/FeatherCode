@@ -1,0 +1,47 @@
+---
+description: Agents finish their work after you close the window.
+---
+
+# Closing the window while agents work
+
+You can close the window while an agent works. This is true for agents in the chat view, and for Claude Code and Codex in a terminal when they [show their state](connect.md#agents-in-a-terminal). The window goes away, and the agent goes on. A notification says how many agents still work.
+
+When the agents and the commands that they started are done, and all is quiet for a minute, Feather ends them. If it was the last window, Feather exits.
+
+{% hint style="warning" %}
+The agents keep changing files while you do not see them.
+{% endhint %}
+
+![A Windows notification of Feather: 1 agent is still working. Feather closes when it finishes.](../.gitbook/assets/agents-still-working-notification.png)
+
+## What ends with the window
+
+Your terminals, runs, debug sessions and language servers end with the window. Feather asks first (**Close Anyway** or **Cancel**) if a command, run or debug session still runs. Files that are not saved are asked about as usual. Minimizing the window changes nothing.
+
+An agent in a terminal that shows its state is the exception. It goes on, waits and ends like a chat thread. Any other program in a terminal counts as a running command: Feather asks, and then it ends.
+
+A program from the Microsoft Store that you started from a terminal, such as Notepad, stays open. Windows starts it apart from Feather.
+
+## Get the window back
+
+Open the project again. The window returns with the running session. You can also use the [tray application](../tray.md), which lists the agents that work and can stop them.
+
+## When an agent needs an answer
+
+A notification opens the project at that session. After 30 minutes without an answer, Feather saves the session and ends the agent. A second notification tells you. Set `agent.background_answer_minutes` to change the time. `0` waits without a limit.
+
+## Commands that keep running
+
+If the agent is done but left a command running, such as a development server, a notification names it and has a **Stop** button. There is no time limit: Feather stays until the command ends or you stop it.
+
+## Exit
+
+If you choose Exit while agents work, Feather asks:
+
+* **Finish in Background** closes the windows and lets the agents finish.
+* **Stop Agents and Exit** ends their turns and the commands that they started.
+* **Cancel** changes nothing.
+
+An update from the tray waits for the agents, unless you choose **Update Now**, which ends them.
+
+Signing out of Windows or shutting down ends the agents without a question.
