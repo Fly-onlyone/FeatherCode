@@ -23,7 +23,7 @@ impl AcpThread {
             })
             .collect::<Vec<_>>();
         let below_agent = self.connection.running_commands(cx);
-        cx.background_spawn(async move {
+        cx.background_executor().spawn(async move {
             for command in below_agent.await {
                 if commands
                     .iter()
