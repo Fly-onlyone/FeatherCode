@@ -3776,7 +3776,7 @@ impl GitGraph {
                                             IndentGuideColors::panel(cx),
                                         )
                                         .with_left_offset(
-                                            ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET - px(2.),
+                                            ui::list_item_indent_guide_left_offset(cx) - px(2.),
                                         )
                                         .with_compute_indents_fn(
                                             cx.entity(),
