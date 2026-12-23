@@ -3319,6 +3319,11 @@
     "dock": "bottom",
     "default_width": 300,
     "default_height": 300,
+    // Feather: true keeps the Debug window as panes that can be rearranged, instead of the
+    // "Threads & Variables" and "Console" tabs.
+    "pane_layout": false,
+    // Feather: true lets a click on a line number run the paused program up to that line.
+    "run_to_cursor_on_line_number_click": false,
     "log_dap_communications": true,
     "format_dap_log_messages": true,
     "button": true,

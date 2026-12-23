@@ -67,6 +67,9 @@ use util::command::new_command;
 use util::{ResultExt, debug_panic, maybe};
 use worktree::Worktree;
 
+// Feather: what the Debug window needs on top of upstream.
+mod feather_session;
+
 const MAX_TRACKED_OUTPUT_EVENTS: usize = 5000;
 const DEBUG_HISTORY_LIMIT: usize = 10;
 
@@ -447,6 +450,10 @@ impl RunningMode {
         let supports_exception_filters = capabilities
             .supports_exception_filter_options
             .unwrap_or_default();
+        // Feather
+        let supports_function_breakpoints = capabilities
+            .supports_function_breakpoints
+            .unwrap_or_default();
         let this = self.clone();
         let worktree = self.worktree().clone();
         let mut filters = capabilities
@@ -494,6 +501,13 @@ impl RunningMode {
                         cx.emit(super::dap_store::DapStoreEvent::Notification(message));
                     }
                 })?;
+
+                // Feather: function breakpoints go out before the program starts.
+                if supports_function_breakpoints {
+                    cx.update(|cx| this.send_function_breakpoints(&breakpoint_store, false, cx))
+                        .await
+                        .log_err();
+                }
 
                 if should_send_exception_breakpoints {
                     _ = session.update(cx, |this, _| {
@@ -707,6 +721,10 @@ pub struct Session {
     requests: TypeIdHashMap<HashMap<RequestSlot, Shared<Task<Option<()>>>>>,
     pub(crate) breakpoint_store: Entity<BreakpointStore>,
     ignore_breakpoints: bool,
+    // Feather: the thread whose top frame may be at a temporary breakpoint.
+    stopped_at_breakpoint: Option<ThreadId>,
+    // Feather: set while "Force Run to Cursor" runs.
+    skips_breakpoints_until_stop: bool,
     exception_breakpoints: BTreeMap<String, (ExceptionBreakpointsFilter, IsEnabled)>,
     data_breakpoints: BTreeMap<String, DataBreakpointState>,
     background_tasks: Vec<Task<()>>,
@@ -867,6 +885,10 @@ impl Session {
                     }
                 }
                 BreakpointStoreEvent::SetDebugLine | BreakpointStoreEvent::ClearDebugLines => {}
+                // Feather
+                BreakpointStoreEvent::FunctionBreakpointsChanged => {
+                    this.update_function_breakpoints(cx);
+                }
             })
             .detach();
 
@@ -887,6 +909,9 @@ impl Session {
                 restart_task: None,
                 is_session_terminated: false,
                 ignore_breakpoints: false,
+                // Feather
+                stopped_at_breakpoint: None,
+                skips_breakpoints_until_stop: false,
                 breakpoint_store,
                 data_breakpoints: Default::default(),
                 exception_breakpoints: Default::default(),
@@ -1348,6 +1373,10 @@ impl Session {
         active_thread_id: ThreadId,
         cx: &mut Context<Self>,
     ) {
+        // Feather: muted breakpoints stay muted on the way.
+        if self.ignore_breakpoints {
+            return self.force_run_to_position(breakpoint, active_thread_id, cx);
+        }
         match &mut self.state {
             SessionState::Running(local_mode) => {
                 if !matches!(
@@ -1477,22 +1506,28 @@ impl Session {
         self.push_to_history();
 
         self.state.stopped();
-        // todo(debugger): Find a clean way to get around the clone
-        let breakpoint_store = self.breakpoint_store.clone();
-        if let Some((local, path)) = self.as_running_mut().and_then(|local| {
-            let breakpoint = local.tmp_breakpoint.take()?;
-            let path = breakpoint.path;
-            Some((local, path))
-        }) {
-            local
-                .send_breakpoints_from_path(
-                    path,
-                    BreakpointUpdatedReason::Toggled,
-                    &breakpoint_store,
-                    cx,
-                )
-                .detach();
-        };
+        // Feather: a run to the cursor ends here, and a temporary breakpoint that was hit goes.
+        let run_to_path = self
+            .as_running_mut()
+            .and_then(|local| local.tmp_breakpoint.take())
+            .map(|breakpoint| breakpoint.path);
+        if let Some(path) = run_to_path {
+            self.restore_breakpoints_after_run(path, cx);
+        }
+        self.stopped_at_breakpoint = None;
+        match event.hit_breakpoint_ids.as_deref() {
+            Some(ids) if !ids.is_empty() => {
+                let session_id = self.id;
+                self.breakpoint_store.update(cx, |store, cx| {
+                    store.remove_hit_temporary_breakpoints(session_id, ids, cx)
+                });
+            }
+            _ => {
+                if event.reason == dap::StoppedEventReason::Breakpoint {
+                    self.stopped_at_breakpoint = event.thread_id.map(ThreadId);
+                }
+            }
+        }
 
         if event.all_threads_stopped.unwrap_or_default() || event.thread_id.is_none() {
             self.active_snapshot.thread_states.stop_all_threads();
@@ -2018,6 +2053,11 @@ impl Session {
         }
 
         self.ignore_breakpoints = ignore;
+        // Feather: the gutter shows muted breakpoints as such, and function breakpoints mute too.
+        let session_id = self.id;
+        self.breakpoint_store
+            .update(cx, |store, cx| store.set_muted(session_id, ignore, cx));
+        self.update_function_breakpoints(cx);
 
         if let Some(local) = self.as_running() {
             local.send_source_breakpoints(ignore, &self.breakpoint_store, cx)
@@ -2067,7 +2107,8 @@ impl Session {
     pub fn toggle_data_breakpoint(&mut self, id: &str, cx: &mut Context<'_, Session>) {
         if let Some(state) = self.data_breakpoints.get_mut(id) {
             state.is_enabled = !state.is_enabled;
-            self.send_exception_breakpoints(cx);
+            // Feather: upstream sends the exception breakpoints here.
+            self.send_data_breakpoints(cx);
         }
     }
 
@@ -2228,6 +2269,16 @@ impl Session {
             return;
         }
 
+        // Feather: a run to a line does not outlive a restart, which may keep the adapter and with
+        // it the breakpoints that were taken from it.
+        if let Some(path) = self
+            .as_running_mut()
+            .and_then(|local| local.tmp_breakpoint.take())
+            .map(|breakpoint| breakpoint.path)
+        {
+            self.restore_breakpoints_after_run(path, cx);
+        }
+
         let supports_dap_restart =
             self.capabilities.supports_restart_request.unwrap_or(false) && !self.is_terminated();
 
@@ -2270,6 +2321,10 @@ impl Session {
         }
 
         self.is_session_terminated = true;
+        // Feather
+        let session_id = self.id;
+        self.breakpoint_store
+            .update(cx, |store, cx| store.set_muted(session_id, false, cx));
         self.active_snapshot.thread_states.exit_all_threads();
         cx.notify();
 
@@ -2558,6 +2613,8 @@ impl Session {
                         "Sent request for thread_id that doesn't exist"
                     );
                     if let Ok(stack_frames) = stack_frames {
+                        // Feather
+                        this.remove_hit_temporary_breakpoint(thread_id, &stack_frames, cx);
                         this.active_snapshot.stack_frames.extend(
                             stack_frames
                                 .into_iter()
@@ -2680,7 +2737,24 @@ impl Session {
         });
 
         cx.spawn(async move |this, cx| {
-            let response = request.await?;
+            // Feather: a watch that cannot be evaluated here stays in the list and says why.
+            let response = match request.await {
+                Ok(response) => response,
+                Err(error) => {
+                    return this.update(cx, |session, cx| {
+                        session.watchers.insert(
+                            expression.clone(),
+                            Watcher {
+                                expression,
+                                value: error.to_string().into(),
+                                variables_reference: 0,
+                                presentation_hint: None,
+                            },
+                        );
+                        cx.emit(SessionEvent::Watchers);
+                    });
+                }
+            };
 
             this.update(cx, |session, cx| {
                 session.watchers.insert(

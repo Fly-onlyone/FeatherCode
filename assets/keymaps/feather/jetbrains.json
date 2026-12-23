@@ -292,4 +292,41 @@
       "alt-right": "project_panel::SelectNextView",
     },
   },
+  {
+    // The debugger. Ctrl+Shift+F8 opens the dialog with all breakpoints, as in JetBrains IDEs; a
+    // log breakpoint is set with Shift and a click in the gutter.
+    "context": "Workspace",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-f8": "feather_debug::ViewBreakpoints",
+      "alt-f8": "feather_debug::EvaluateExpression",
+      "ctrl-alt-f8": "feather_debug::QuickEvaluate",
+      "alt-f10": "feather_debug::ShowExecutionPoint",
+      "shift-f7": "feather_debug::SmartStepInto",
+      "ctrl-alt-f9": "feather_debug::ForceRunToCursor",
+    },
+  },
+  {
+    // The base keymaps bind some of these chords in an editor, which wins over `Workspace`.
+    "context": "Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-f8": "feather_debug::ViewBreakpoints",
+      "ctrl-alt-shift-f8": "editor::ToggleTemporaryBreakpoint",
+      "alt-f8": "feather_debug::EvaluateExpression",
+      "ctrl-alt-f8": "feather_debug::QuickEvaluate",
+      "alt-f10": "feather_debug::ShowExecutionPoint",
+      "shift-f7": "feather_debug::SmartStepInto",
+      "ctrl-alt-f9": "feather_debug::ForceRunToCursor",
+    },
+  },
+  {
+    "context": "VariableList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f2": "variable_list::EditVariable",
+      "f4": "variable_list::JumpToSource",
+      "shift-f4": "variable_list::JumpToTypeSource",
+    },
+  },
 ]
