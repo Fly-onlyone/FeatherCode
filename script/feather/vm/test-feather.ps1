@@ -23,7 +23,7 @@
 #   T5   about 1 min, limit 2: bracket and indentation colours, a light and
 #        a contrast theme. Uses T8's app when it runs.
 #   T9   about 4 min, limit 5.5: Commit window with two changelists, shelve and
-#        unshelve, the Git log, Local History.
+#        Unshelve Silently, the Git log, Local History.
 #   T10  under 1 min, limit 1.5: the New Session dialog. Uses T9's app.
 #   T7   about 2.5 min, limit 3.5: Backup and Sync, the archive without secrets,
 #        the JetBrains import.
@@ -36,7 +36,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T30, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #
@@ -112,7 +112,13 @@ function New-AppSettings {
         ErrorPattern   = '^\S+ ERROR |panicked at|\bPANIC\b|Unhandled exception'
         # An INFO line of the start that the pattern's "PANIC" would take, and the terminal of a program
         # that has ended.
-        ExpectedErrors = @('panic handler registered', 'failed to resize alacritty pty: sending on a closed channel')
+        # The guest has no cargo, so rust-analyzer finds no workspace, and package-version-server
+        # does not start on a clean Windows, which lacks its runtime library.
+        ExpectedErrors = @('panic handler registered', 'failed to resize alacritty pty: sending on a closed channel',
+            'Language server rust-analyzer \(id \d+\) status update: Failed to (load workspaces|discover workspace)',
+            'server package-version-server', 'language server "package-version-server"', 'cannot read LSP message headers',
+            'Server reset connection for a request "initialize"',
+            'The pipe is being closed\. \(os error 232\)')
     }
 }
 $guestHome = "C:\Users\$guestUser"
@@ -368,20 +374,16 @@ foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.F
     (Invoke-GuestScript -TimeoutSec 60 -Script $code).Output -match 'pressed=yes'
 }
 
-# "More info", then "Run anyway", as a user does. Where UI Automation gets
-# nowhere, click where the window has them; the offsets from the screen's
-# middle were read off a 1024x768 screenshot. Returns the screenshot that shows
-# the expanded window.
+# "More info", then "Run anyway", as a user does, both found by name. Where that
+# gets nowhere, C1 ends SmartScreen instead. Returns the screenshot that shows the
+# expanded window.
 function Skip-SmartScreen {
-    $size = Get-GuestScreenSize
-    $x = [int]($size.Width / 2)
-    $y = [int]($size.Height / 2)
     $before = Get-ScreenFrame
-    if (-not (Invoke-GuestControl "More info")) { Send-Click -X ($x - 214) -Y ($y - 160) }
+    if (-not (Invoke-GuestControl "More info")) { Write-Host "SmartScreen has no 'More info' for UI Automation" }
     Wait-ScreenChange -TimeoutSec 5 -Since $before -What "SmartScreen shows more"
     Wait-ScreenSettled -TimeoutSec 3 -What "SmartScreen's details are drawn"
     Shot "smartscreen-more-info"
-    if (-not (Invoke-GuestControl "Run anyway")) { Send-Click -X ($x + 82) -Y ($y + 167) }
+    if (-not (Invoke-GuestControl "Run anyway")) { Write-Host "SmartScreen has no 'Run anyway' for UI Automation" }
 }
 
 # Give the wizard the focus, press the keys, and see that -Advance, the last
@@ -815,9 +817,11 @@ $global:LASTEXITCODE = 0
             -Observed "$($script:startText); processes: $(@($facts.processes).Count), with a window: $($windows.Count), title '$($windows.title -join ',')', console windows: $(@($facts.consoles) -join ', ')"
     }
 
-    Test-Case "PG1" "Onboarding page" "Feather icon, no 'Sign In', no telemetry switches" {
-        Add-Result -Id "PG1" -Title "Onboarding page" -Expect "Feather icon, no 'Sign In', no telemetry switches" -Status note -Shots @(Shot "onboarding") `
-            -Observed "read the screenshot: the icon, the headline, no sign-in button or account entry anywhere in the window, no telemetry switches, no 'Zed' text"
+    # A picture only: started from the Start menu, the app gives UI Automation no names.
+    $expectWelcome = "the welcome screen at 'Customize' with 'Done'; Feather icon, no 'Sign In', no telemetry switches"
+    Test-Case "PG1" "Welcome screen on the first start" $expectWelcome {
+        Add-Result -Id "PG1" -Title "Welcome screen on the first start" -Expect $expectWelcome -Status note -Shots @(Shot "welcome-first-start") `
+            -Observed "read the screenshot: Projects, Customize and Learn at the left, on Customize with 'Done', the icon, no sign-in button or account entry anywhere in the window, no telemetry switches, no 'Zed' text"
     }
 
     $expectNetwork = "only api.github.com and cdn.agentclientprotocol.com, never a zed.dev host"
