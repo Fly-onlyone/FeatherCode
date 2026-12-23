@@ -417,6 +417,8 @@ mod tests {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |content| {
                     content.theme.ui_density = Some(density);
+                    // The settings of the tests have a smaller font, and all sizes follow it.
+                    content.theme.ui_font_size = Some(16.0.into());
                 });
             });
             cx.update(|_, cx| cx.refresh_windows());

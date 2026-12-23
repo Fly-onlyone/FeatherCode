@@ -4483,7 +4483,8 @@ async fn test_collapse_selected_entry_does_not_scroll_visible_parent(cx: &mut Te
                 "f.rs": "",
             }
         }),
-        size(px(800.), px(160.)),
+        // Feather: the rows are lower, and the tree has to scroll.
+        size(px(800.), px(140.)),
         cx,
     )
     .await;
