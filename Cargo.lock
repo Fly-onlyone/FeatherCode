@@ -6660,6 +6660,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_find"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "db",
+ "editor",
+ "feather_shell",
+ "file_icons",
+ "fs",
+ "gpui",
+ "indoc",
+ "language",
+ "lsp",
+ "menu",
+ "picker",
+ "picker_preview",
+ "project",
+ "search",
+ "serde_json",
+ "settings",
+ "smol",
+ "theme",
+ "theme_settings",
+ "title_bar",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "feather_http"
 version = "0.1.0"
 dependencies = [
@@ -6855,6 +6885,32 @@ dependencies = [
  "settings",
  "theme",
  "theme_settings",
+]
+
+[[package]]
+name = "feather_problems"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editor",
+ "feather_shell",
+ "fs",
+ "gpui",
+ "language",
+ "log",
+ "lsp",
+ "menu",
+ "picker",
+ "picker_preview",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "title_bar",
+ "ui",
+ "util",
+ "workspace",
 ]
 
 [[package]]
@@ -24607,9 +24663,11 @@ dependencies = [
  "feather_database_ui",
  "feather_editor",
  "feather_efficiency",
+ "feather_find",
  "feather_http_ui",
  "feather_local_history",
  "feather_material",
+ "feather_problems",
  "feather_run",
  "feather_search",
  "feather_sessions",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::feather_usages::{Usages, UsagesKind, UsagesPresenter};
 
 impl Editor {
     pub fn move_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -1053,7 +1054,9 @@ impl Editor {
                 GoToDefinitionFallback::None => Ok(Navigated::No),
                 GoToDefinitionFallback::FindAllReferences => {
                     match editor.update_in(cx, |editor, window, cx| {
-                        editor.find_all_references(&FindAllReferences::default(), window, cx)
+                        // Feather: on a declaration the usages are wanted at the caret.
+                        let action = crate::feather_usages::fallback_action(cx);
+                        editor.find_all_references(&action, window, cx)
                     })? {
                         Some(references) => references.await,
                         None => Ok(Navigated::No),
@@ -1414,6 +1417,8 @@ impl Editor {
             });
 
             let Some(locations) = references.await? else {
+                // Feather: the presenter says that nothing was found.
+                present_no_usages(&workspace, cx)?;
                 return anyhow::Ok(Navigated::No);
             };
             let mut locations = cx.update(|_, cx| {
@@ -1435,6 +1440,7 @@ impl Editor {
                     .into_group_map()
             })?;
             if locations.is_empty() {
+                present_no_usages(&workspace, cx)?;
                 return anyhow::Ok(Navigated::No);
             }
             for ranges in locations.values_mut() {
@@ -1512,6 +1518,18 @@ impl Editor {
                     .unique()
                     .take(3)
                     .join(", ");
+                // Feather: the Find tool window, or the popup at the caret, in place of a tab.
+                if let Some(presenter) = cx.try_global::<UsagesPresenter>().copied() {
+                    let usages = Usages {
+                        kind: UsagesKind::Usages,
+                        target,
+                        locations: crate::feather_usages::to_locations(locations, cx),
+                        symbol: Some((buffer.clone(), head)),
+                        at_caret: !always_open_multibuffer,
+                    };
+                    (presenter.0)(usages, workspace, window, cx);
+                    return Navigated::Yes;
+                }
                 let title = if target.is_empty() {
                     "References".to_owned()
                 } else {
@@ -1808,6 +1826,34 @@ impl Editor {
                 let Some(workspace) = workspace else {
                     return Ok(Navigated::No);
                 };
+
+                // Feather: a popup to choose from, as JetBrains shows one.
+                let presented = workspace.update_in(cx, |workspace, window, cx| {
+                    let presenter = cx
+                        .try_global::<UsagesPresenter>()
+                        .copied()
+                        .filter(|_| !split)?;
+                    let usages = Usages {
+                        kind: match kind {
+                            Some(GotoDefinitionKind::Implementation) => UsagesKind::Implementations,
+                            Some(GotoDefinitionKind::Symbol) | None => UsagesKind::Definitions,
+                            Some(GotoDefinitionKind::Declaration) => UsagesKind::Declarations,
+                            Some(GotoDefinitionKind::Type) => UsagesKind::TypeDefinitions,
+                        },
+                        target: crate::feather_usages::target_text(&locations, cx),
+                        locations: crate::feather_usages::to_locations(
+                            std::mem::take(&mut locations),
+                            cx,
+                        ),
+                        symbol: None,
+                        at_caret: true,
+                    };
+                    (presenter.0)(usages, workspace, window, cx);
+                    Some(())
+                })?;
+                if presented.is_some() {
+                    return anyhow::Ok(Navigated::Yes);
+                }
 
                 let opened = workspace
                     .update_in(cx, |workspace, window, cx| {
@@ -2574,4 +2620,20 @@ impl Editor {
             });
         }
     }
+}
+
+/// Feather: tells the presenter that a search for usages found nothing.
+fn present_no_usages(workspace: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Result<()> {
+    workspace.update_in(cx, |workspace, window, cx| {
+        if let Some(presenter) = cx.try_global::<UsagesPresenter>().copied() {
+            let usages = Usages {
+                kind: UsagesKind::Usages,
+                target: String::new(),
+                locations: Vec::new(),
+                symbol: None,
+                at_caret: true,
+            };
+            (presenter.0)(usages, workspace, window, cx);
+        }
+    })
 }

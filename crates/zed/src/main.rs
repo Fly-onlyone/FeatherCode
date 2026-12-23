@@ -776,6 +776,9 @@ fn main() {
         feather_local_history::init(app_state.fs.clone(), cx);
         feather_todo::init(cx);
         feather_bookmarks::init(cx);
+        // Feather: the Find and Problems tool windows.
+        feather_find::init(cx);
+        feather_problems::init(cx);
         feather_database_ui::init(cx);
         feather_http_ui::init(cx);
         feather_templates::init(app_state.fs.clone(), cx);

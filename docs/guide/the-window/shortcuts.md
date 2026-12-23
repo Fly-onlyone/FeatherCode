@@ -30,6 +30,7 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Previous or next method | `Alt+Up`, `Alt+Down` |
 | Start or end of the code block (with `Shift` to select) | `Ctrl+[`, `Ctrl+]` |
 | Find usages | `Alt+F7` |
+| Show usages at the caret | `Ctrl+Alt+F7` |
 | Call hierarchy | `Ctrl+Alt+H` |
 | Next or previous problem | `F2`, `Shift+F2` |
 | Set or remove a bookmark | `F11` |
@@ -44,6 +45,7 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Replace in this file | `Ctrl+R` |
 | Find in files | `Ctrl+Shift+F` |
 | Replace in files | `Ctrl+Shift+R` |
+| Next or previous result of the Find window | `Ctrl+Alt+Down`, `Ctrl+Alt+Up` |
 
 ## Edit
 
@@ -130,7 +132,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Main menu | `F10` |
 | Project | `Alt+1` |
 | Bookmarks | `Alt+2` |
-| Search in project | `Alt+3` |
+| Find | `Alt+3` |
 | Debugger | `Alt+5` |
 | Problems | `Alt+6` |
 | Structure | `Alt+7` |

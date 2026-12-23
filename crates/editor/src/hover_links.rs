@@ -1,7 +1,7 @@
 use crate::{
-    Anchor, DisplayPoint, Editor, EditorSettings, EditorSnapshot, FindAllReferences,
-    GotoDefinitionKind, HighlightKey, Navigated, PointForPosition, SelectPhase,
-    editor_settings::GoToDefinitionFallback, scroll::ScrollAmount,
+    Anchor, DisplayPoint, Editor, EditorSettings, EditorSnapshot, GotoDefinitionKind, HighlightKey,
+    Navigated, PointForPosition, SelectPhase, editor_settings::GoToDefinitionFallback,
+    scroll::ScrollAmount,
 };
 use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, Focusable, HighlightStyle, Modifiers, Pixels,
@@ -464,7 +464,9 @@ impl Editor {
                     if EditorSettings::get_global(cx).go_to_definition_fallback
                         == GoToDefinitionFallback::FindAllReferences
                     {
-                        focus_handle.dispatch_action(&FindAllReferences::default(), window, cx);
+                        // Feather: on a declaration the usages are wanted at the caret.
+                        let action = crate::feather_usages::fallback_action(cx);
+                        focus_handle.dispatch_action(&action, window, cx);
                     }
                 })
                 .ok();

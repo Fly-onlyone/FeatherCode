@@ -21,6 +21,10 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-shift-/": "editor::ToggleBlockComments",
+      // Feather: the usages at the caret, and the results of the Find tool window.
+      "ctrl-alt-f7": ["editor::FindAllReferences", { "always_open_multibuffer": false }],
+      "ctrl-alt-up": "feather_find::PreviousOccurrence",
+      "ctrl-alt-down": "feather_find::NextOccurrence",
       // The default keymap gives these two to other actions in an editor.
       "shift-f10": "feather_run::RunSelected",
       "shift-f9": "feather_run::DebugSelected",
@@ -125,7 +129,12 @@
       "ctrl-t": "git::Pull",
       "alt-`": "git::Branch",
       "alt-2": "feather_bookmarks::ToggleFocus",
-      "alt-3": "pane::DeploySearch",
+      // Feather: the Find and Problems tool windows, their results, and Replace in Files.
+      "alt-3": "feather_find::ToggleFocus",
+      "alt-6": "feather_problems::ToggleFocus",
+      "ctrl-alt-up": "feather_find::PreviousOccurrence",
+      "ctrl-alt-down": "feather_find::NextOccurrence",
+      "ctrl-shift-r": "text_finder::ReplaceInFiles",
       "alt-4": "task::Spawn",
       "alt-9": "git_graph::ToggleFocus",
       "shift shift": "feather_search::ToggleSearchEverywhere",
@@ -152,7 +161,10 @@
     "use_key_equivalents": true,
     "bindings": {
       "alt-2": "feather_bookmarks::ToggleFocus",
-      "alt-3": "pane::DeploySearch",
+      // Feather: as in `Workspace` above.
+      "alt-3": "feather_find::ToggleFocus",
+      "alt-6": "feather_problems::ToggleFocus",
+      "ctrl-shift-r": "text_finder::ReplaceInFiles",
       "alt-4": "task::Spawn",
       "alt-9": "git_graph::ToggleFocus",
       // The default keymap opens the project search tab from a pane.
@@ -173,6 +185,21 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-shift-f": "text_finder::Toggle",
+    },
+  },
+  {
+    // Feather: the chord that opens a tool window also closes it.
+    "context": "FindPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-3": "workspace::CloseActiveDock",
+    },
+  },
+  {
+    "context": "ProblemsPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-6": "workspace::CloseActiveDock",
     },
   },
   {

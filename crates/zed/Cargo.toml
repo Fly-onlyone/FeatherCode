@@ -127,6 +127,9 @@ feather_shell.workspace = true
 feather_sync.workspace = true
 feather_todo.workspace = true
 feather_templates.workspace = true
+# Feather: the Find and Problems tool windows.
+feather_find.workspace = true
+feather_problems.workspace = true
 feather_terminal_agents.workspace = true
 feather_vcs.workspace = true
 feature_flags.workspace = true

@@ -44,6 +44,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::action("Structure", outline_panel::ToggleFocus),
         MenuItem::action("Bookmarks", feather_bookmarks::ToggleFocus),
         MenuItem::action("TODO", feather_todo::ToggleFocus),
+        // Feather: the Find and Problems tool windows.
+        MenuItem::action("Find", feather_find::ToggleFocus),
+        MenuItem::action("Problems", feather_problems::ToggleFocus),
         MenuItem::action("Database", feather_database_ui::ToggleFocus),
         MenuItem::action("HTTP Client", feather_http_ui::ToggleFocus),
         // Feather: no Collab Panel entry, collaboration is not initialised.
@@ -188,6 +191,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Find", search::buffer_search::Deploy::find()),
                 MenuItem::action("Find in Project", workspace::DeploySearch::default()),
+                // Feather: Replace in Files, in the popup of Find in Files.
+                MenuItem::action("Replace in Files…", search::text_finder::ReplaceInFiles),
                 MenuItem::separator(),
                 MenuItem::action(
                     "Toggle Line Comment",

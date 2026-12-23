@@ -7,8 +7,12 @@ impl Render for TextFinder {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
         key_context.add("TextFinder");
+        // Feather: Tab moves to the replacement while there is one.
+        if self.picker.read(cx).delegate.feather.replace {
+            key_context.add("replacing");
+        }
 
-        v_flex()
+        Self::feather_actions(v_flex(), cx)
             .key_context(key_context)
             .on_action(cx.listener(Self::to_project_search))
             .on_action(cx.listener(Self::split_left))

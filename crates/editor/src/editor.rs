@@ -33,6 +33,7 @@ mod feather_gutter_checks;
 mod feather_indent_backgrounds;
 mod feather_review;
 mod feather_run_marks;
+mod feather_usages;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -123,6 +124,7 @@ pub use feather_component::{ComponentEdit, open_feather_component, show_feather_
 pub use feather_gutter_checks::GutterChecks;
 pub use feather_review::{ReviewComment, ReviewLocation};
 pub use feather_run_marks::{RunMark, RunMarkState};
+pub use feather_usages::{Usages, UsagesKind, UsagesPresenter};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
