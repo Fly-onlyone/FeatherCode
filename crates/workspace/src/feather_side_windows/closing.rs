@@ -11,9 +11,8 @@
 
 use super::{SideWindow, SideWindows};
 use crate::{
-    Event, MultiWorkspace, Pane, SaveIntent, SaveOptions, Toast, Workspace,
-    feather_close_questions,
-    item::{ItemBufferKind, ItemHandle},
+    Event, MultiWorkspace, Pane, SaveIntent, Toast, Workspace, feather_close_questions,
+    item::{ItemBufferKind, ItemHandle, SaveOptions},
     notifications::NotificationId,
     pane::{CONFLICT_MESSAGE, DELETED_MESSAGE, dirty_message_for},
 };
