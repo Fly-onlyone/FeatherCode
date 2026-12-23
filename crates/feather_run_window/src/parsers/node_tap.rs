@@ -201,7 +201,7 @@ impl LineParser for Tap {
 
         let content = line.trim_start();
         let spaces = line.len() - content.len();
-        if spaces % INDENT != 0 {
+        if !spaces.is_multiple_of(INDENT) {
             return Shown::Unchanged;
         }
         let nesting = spaces / INDENT;

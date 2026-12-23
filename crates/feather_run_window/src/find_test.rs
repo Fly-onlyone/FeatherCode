@@ -144,11 +144,26 @@ fn candidate_files(framework: Framework, path: &TestPath, files: &[&str]) -> Vec
                 }
                 // Modules have the names of their files, mostly.
                 let parts = file.trim_end_matches(".rs").split('/').collect::<Vec<_>>();
+                // Only what is under `src` names modules. Without one, the folder `tests` holds
+                // programs of their own and is not the module of that name.
+                let module_parts = match parts.iter().position(|part| *part == "src") {
+                    Some(source_folder) => parts
+                        .iter()
+                        .skip(source_folder + 1)
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    None => parts
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, part)| index + 1 == parts.len() || **part != "tests")
+                        .map(|(_, part)| *part)
+                        .collect(),
+                };
                 let modules = path
                     .get(1..)
                     .unwrap_or_default()
                     .iter()
-                    .filter(|module| parts.contains(&module.as_str()))
+                    .filter(|module| module_parts.contains(&module.as_str()))
                     .count();
                 let program = path.first().map(String::as_str).unwrap_or_default();
                 let source = program

@@ -558,7 +558,7 @@ impl Render for TestResults {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     fn finished(path: &[&str], state: TestState) -> TestEvent {
         TestEvent::Finished {
