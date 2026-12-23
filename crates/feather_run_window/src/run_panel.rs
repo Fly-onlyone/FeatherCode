@@ -666,14 +666,7 @@ impl Render for RunPanel {
                 .top_0()
                 .right_1()
                 .h(ToolWindowHeader::height(cx))
-                .child(
-                    ToolWindowHeader::button("hide-run-window", IconName::Dash)
-                        .aria_label("Hide")
-                        .tooltip(|_, cx| {
-                            Tooltip::for_action("Hide", &workspace::CloseActiveDock, cx)
-                        })
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                ),
+                .child(workspace::tool_window_actions(cx.entity_id(), cx)),
         );
         let search_actions = cx
             .try_global::<workspace::PaneSearchBarCallbacks>()

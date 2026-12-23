@@ -75,11 +75,12 @@ fn update_panel_settings(
 fn options_menu(
     fs: Arc<dyn Fs>,
     focus_handle: gpui::FocusHandle,
+    panel_id: gpui::EntityId,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     let settings = *ProjectPanelSettings::get_global(cx);
-    ContextMenu::build(window, cx, move |menu, _, cx| {
+    ContextMenu::build(window, cx, move |menu, window, cx| {
         let toggle = |menu: ContextMenu,
                       label: &'static str,
                       is_on: bool,
@@ -182,7 +183,7 @@ fn options_menu(
             }
             menu
         });
-        toggle(
+        let menu = toggle(
             menu,
             "Folders Always on Top",
             settings.sort_mode == ProjectPanelSortMode::DirectoriesFirst,
@@ -194,7 +195,9 @@ fn options_menu(
                     ProjectPanelSortMode::Mixed
                 })
             },
-        )
+        );
+        // View Mode, Move to, Resize and Hide, as every tool window has them.
+        workspace::add_tool_window_entries(menu.separator(), panel_id, window, cx)
     })
 }
 
@@ -372,8 +375,15 @@ impl ProjectPanel {
                     .menu({
                         let fs = self.fs.clone();
                         let focus_handle = self.focus_handle.clone();
+                        let panel_id = cx.entity_id();
                         move |window, cx| {
-                            Some(options_menu(fs.clone(), focus_handle.clone(), window, cx))
+                            Some(options_menu(
+                                fs.clone(),
+                                focus_handle.clone(),
+                                panel_id,
+                                window,
+                                cx,
+                            ))
                         }
                     }),
             )

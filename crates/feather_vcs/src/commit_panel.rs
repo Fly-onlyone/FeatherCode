@@ -1949,6 +1949,8 @@ impl CommitPanel {
                 PanelTab::Commit,
             ))
             .tab(tab("shelf-tab", "Shelf", shelved, PanelTab::Shelf))
+            // Options and Hide, as every tool window has them.
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn render_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {

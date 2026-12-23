@@ -1643,6 +1643,12 @@ impl Render for DebugPanel {
         v_flex()
             .size_full()
             .key_context("DebugPanel")
+            // Feather: the header that every tool window has.
+            .child(
+                ToolWindowHeader::new("debug-header")
+                    .title("Debug")
+                    .action(workspace::tool_window_actions(cx.entity_id(), cx)),
+            )
             .child(h_flex().children(self.top_controls_strip(window, cx)))
             .track_focus(&self.focus_handle(cx))
             .on_action({

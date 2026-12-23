@@ -92,6 +92,9 @@ members = [
     "crates/feather_local_history",
     "crates/feather_material",
     "crates/feather_merge",
+    # Feather: the Notifications window, the welcome screen and New Project.
+    "crates/feather_notifications",
+    "crates/feather_welcome",
     "crates/feather_run",
     "crates/feather_run_window",
     "crates/feather_search",
@@ -385,6 +388,9 @@ feather_import = { path = "crates/feather_import" }
 feather_local_history = { path = "crates/feather_local_history" }
 feather_material = { path = "crates/feather_material" }
 feather_merge = { path = "crates/feather_merge" }
+# Feather: the Notifications window, the welcome screen and New Project.
+feather_notifications = { path = "crates/feather_notifications" }
+feather_welcome = { path = "crates/feather_welcome" }
 feather_run = { path = "crates/feather_run" }
 feather_run_window = { path = "crates/feather_run_window" }
 feather_search = { path = "crates/feather_search" }
