@@ -2116,6 +2116,7 @@ mod tests {
                  focusToolWindowBeforeRun=\"true\">",
             )],
             |document| {
+                let original = document.text().to_string();
                 let base = found(document, "serve");
                 let mut edited = base.clone();
                 edited.shows_tool_window = false;
@@ -2126,7 +2127,7 @@ mod tests {
                 again.shows_tool_window = true;
                 again.focuses_tool_window = false;
                 update_configuration(document, &edited, &again)?;
-                assert_eq!(document.text(), WORKSPACE);
+                assert_eq!(document.text(), original);
                 update_configuration(document, &again, &edited)
             },
         );

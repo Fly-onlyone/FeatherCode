@@ -639,7 +639,6 @@ impl TestResults {
                                 .log_err();
                         });
                     }
-                    let results = results.clone();
                     menu.separator()
                         .entry("Import Tests from File…", None, move |_, cx| {
                             results

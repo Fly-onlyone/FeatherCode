@@ -912,7 +912,7 @@ pub(crate) fn prepare(
     // run comes from a pseudoterminal, so the shell has to write it, before the command.
     if command.is_none()
         && let Some(first_line) = &first_line
-        && let Some(print) = print_line(first_line, &task.shell, kind)
+        && let Some(print) = print_line(first_line, &shell, kind)
         && let Some(command_text) = &prepared.command
     {
         prepared.command = Some(format!("{print}{command_text}"));
