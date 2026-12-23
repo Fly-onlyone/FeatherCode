@@ -47,6 +47,8 @@ pub struct DataSource {
     pub support: Support,
     /// A password that somebody wrote into the URL. The credential store comes first.
     pub url_password: Option<Password>,
+    /// The URL as the file has it. Its `Debug` form hides what is secret.
+    pub url: Option<JdbcUrl>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +113,7 @@ impl DataSourceDocuments {
             .find(|(prefix, _)| driver.starts_with(prefix));
         let id = source.attribute("uuid").unwrap_or("");
         let mut url_password = None;
+        let stored_url = url.as_ref().and_then(|url| url.clone().ok());
         let support = match (url, other) {
             (_, Some((_, name))) => {
                 Support::Unsupported(format!("Feather does not support {name} databases yet."))
@@ -130,6 +133,7 @@ impl DataSourceDocuments {
             name: source.attribute("name").unwrap_or("").to_string(),
             support,
             url_password,
+            url: stored_url,
         }
     }
 
@@ -274,6 +278,18 @@ impl DataSourceDocuments {
         self.save_shared(&id, name, &previous, previous_settings, settings)?;
         self.save_local(&id, name, &previous, previous_settings, settings)?;
         Ok(id)
+    }
+
+    /// Writes a URL that the user edited, with the parameters that the settings do not hold.
+    /// A password in it is left out.
+    pub fn set_url(&mut self, id: &str, url: &JdbcUrl) -> Result<()> {
+        let mut url = url.without_password();
+        let location = self.stored_location(url.location());
+        url.set_location(location);
+        let shared = document(&mut self.shared)?;
+        let source = source_path(shared, SHARED_COMPONENT, id)?
+            .context("This data source is no longer in the project.")?;
+        set_child_text(shared, &source, "jdbc-url", Some(&url.to_text()))
     }
 
     /// Adds the elements that every data source of a JetBrains IDE has.
@@ -648,6 +664,11 @@ impl DataSourceStore {
 
     pub fn remove(&self, id: &str) -> Result<()> {
         self.change(|documents| documents.remove(id))
+    }
+
+    /// See [`DataSourceDocuments::set_url`].
+    pub fn set_url(&self, id: &str, url: &JdbcUrl) -> Result<()> {
+        self.change(|documents| documents.set_url(id, url))
     }
 
     pub fn dialect_mappings(&self) -> Result<Vec<DialectMapping>> {

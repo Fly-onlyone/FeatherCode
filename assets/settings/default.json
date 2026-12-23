@@ -1094,7 +1094,7 @@
     "default_width": 320,
     // Default height of both when docked to the bottom.
     "default_height": 320,
-    // How many rows of a result are read at first. "Load More" reads the others.
+    // How many rows a page of a result holds.
     "row_limit": 500,
   },
   // Feather: the HTTP client. The tags of a request, such as `@timeout`, come before the times here.

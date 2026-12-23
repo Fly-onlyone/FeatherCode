@@ -39,8 +39,8 @@ impl ColumnLayout {
                 .filter_map(|row| Some(value_length(row.get(index)?)))
                 .max()
                 .unwrap_or(0);
-            // Room for the arrow of the sorting.
-            let length = longest.max(column.name.chars().take(SHOWN_CHARACTERS).count() + 2);
+            // Room for the arrow of the sorting and the button of the filter.
+            let length = longest.max(column.name.chars().take(SHOWN_CHARACTERS).count() + 5);
             px((length as f32 * CHARACTER_WIDTH + CELL_PADDING).min(MAXIMUM_FIRST_WIDTH))
         });
         Self::of_widths(widths)

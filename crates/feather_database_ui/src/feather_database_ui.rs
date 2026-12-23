@@ -5,16 +5,21 @@
 
 mod close_questions;
 mod console;
+mod console_dialogs;
 mod console_toolbar;
+mod data_editor;
 mod data_source_dialog;
 mod database_panel;
 mod database_settings;
 mod export_dialog;
+mod import_dialog;
 mod password_prompt;
 mod pending_changes;
 mod result_grid;
 mod result_view;
 mod results_panel;
+mod schema_changes;
+mod schema_dialog;
 mod session;
 mod store;
 #[cfg(test)]
@@ -26,6 +31,7 @@ use gpui::{App, AsyncWindowContext, Context, Entity, SharedString, WeakEntity, W
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 pub use console_toolbar::ConsoleToolbar;
+pub use data_editor::DataEditor;
 pub use database_panel::DatabasePanel;
 pub use results_panel::ResultsPanel;
 
@@ -102,8 +108,62 @@ actions!(
         RevertChanges,
         /// Drops the changes of the selected rows.
         RevertSelectedRows,
-        /// Reads more rows than the limit.
-        LoadMore,
+        /// Shows the first page of the rows.
+        FirstPage,
+        /// Shows the page of rows before this one.
+        PreviousPage,
+        /// Shows the page of rows after this one.
+        NextPage,
+        /// Shows the last page of the rows.
+        LastPage,
+        /// Looks for a text on the shown page.
+        FindInResult,
+        /// Goes to the next cell that holds the searched text.
+        FindNext,
+        /// Goes to the cell before that holds the searched text.
+        FindPrevious,
+        /// Opens the statement that makes the selected object.
+        GoToDdl,
+        /// Puts the columns of the result one below the other, or back side by side.
+        ToggleTranspose,
+        /// Shows or hides the columns of the selected row on their own.
+        ToggleRecordView,
+        /// Takes the last step of the changes back.
+        UndoChange,
+        /// Puts the values of the clipboard into the cells from the selected one on.
+        PasteCells,
+        /// Adds a copy of the selected rows.
+        CloneRow,
+        /// Shows the rows that a foreign key leads to from the selected row, either way.
+        GoToRelatedRows,
+        /// Shows the rows that the selected row points at.
+        GoToReferencedRows,
+        /// Shows the rows that point at the selected row.
+        GoToReferencingRows,
+        /// Puts the content of a file into the selected cell.
+        LoadFile,
+        /// Writes the value of the selected cell into a file.
+        SaveValue,
+        /// Offers to make a data source, a console or an object of the database.
+        NewObject,
+        /// Gives the selected object another name.
+        RenameObject,
+        /// Changes the columns of the selected table.
+        ModifyTable,
+        /// Removes the selected object from the database, after a question.
+        DropObject,
+        /// Deletes every row of the selected table, after a question.
+        TruncateTable,
+        /// Puts the rows of a CSV file into the selected table.
+        ImportCsv,
+        /// Writes the statements that make the selected object or schema.
+        GenerateSql,
+        /// Takes the last typed character out of the search of the tree.
+        SpeedSearchDelete,
+        /// Shows the statements of the data source that ran before.
+        QueryHistory,
+        /// Shows how the server would run the statement at the cursor.
+        ExplainPlan,
         /// Shows the whole value of the selected cell.
         ShowValue,
         /// Moves the focus to the filter of the result.

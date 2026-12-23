@@ -55,13 +55,18 @@ impl Session {
         label: SharedString,
         cx: &mut gpui::App,
     ) -> Entity<Self> {
+        let mode = if store.read(cx).options(&source).manual_commit {
+            TransactionMode::Manual
+        } else {
+            TransactionMode::Automatic
+        };
         let session = cx.new(|_| Self {
             store: store.downgrade(),
             source,
             schema,
             label,
             connection: None,
-            mode: TransactionMode::Automatic,
+            mode,
             transaction: TransactionState::None,
             activity: None,
         });

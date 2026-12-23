@@ -1,21 +1,24 @@
-//! The Database Results window: the output of the statements, and one tab for each result.
+//! The Database Results window: the output of the statements, the plan of a statement, and one tab
+//! for each result.
 
 use crate::{
-    CancelStatement, CloseResult, Export, NextResult, PreviousResult, ShowOutput, ToggleResults,
+    CancelStatement, CloseResult, NextResult, PreviousResult, ShowOutput, ToggleResults,
+    data_editor,
     database_settings::{DatabaseSettings, content_position},
     describe_error,
     export_dialog::ExportDialog,
     one_line,
     result_view::{ResultOrigin, ResultView},
     session::{self, RunEnd, Session},
-    store::{DatabaseStore, SourceId, StoreEvent},
+    store::{DatabaseStore, StoreEvent},
     update_in,
 };
 use anyhow::Result;
-use editor::Editor;
+use collections::HashSet;
+use editor::{Editor, RunMarkState};
 use feather_database::{
-    DatabaseError, ErrorKind, ExecutionEvent, ExportFormat, Limit, RunOptions, TransactionState,
-    export_to_file,
+    Bound, DatabaseError, Engine, ErrorKind, ExecutionEvent, ExportFormat, Limit, PlanNode,
+    RunOptions, TransactionState, export_to_file, read_plan,
 };
 use gpui::{
     Action, AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, EventEmitter,
@@ -33,10 +36,13 @@ use std::{
     },
     time::Duration,
 };
-use ui::{Banner, Metrics, Severity, Tab, TabBar, Tooltip, WithScrollbar as _, prelude::*};
+use ui::{
+    Banner, ListItem, ListItemSpacing, Metrics, Severity, Tab, TabBar, Tooltip, WithScrollbar as _,
+    prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{
-    Workspace,
+    Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
 };
 
@@ -44,18 +50,30 @@ const PANEL_KEY: &str = "DatabaseResultsPanel";
 const KEPT_OUTPUT: usize = 200;
 const SHOWN_STATEMENT_LENGTH: usize = 200;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+/// More steps than any plan has.
+const MOST_PLAN_ROWS: usize = 10_000;
 
 /// One statement of a console, and where it starts.
 #[derive(Clone)]
 pub struct ConsoleStatement {
+    /// What goes to the server.
     pub text: String,
+    /// As it stands in the console, with its parameters.
+    pub original: String,
     pub start: language::Anchor,
+    pub end: language::Anchor,
+    /// Where the values of the parameters went.
+    pub bound: Option<Bound>,
 }
 
 pub struct RunRequest {
     pub session: Entity<Session>,
     pub buffer: Entity<Buffer>,
     pub statements: Vec<ConsoleStatement>,
+    /// Below the console instead of in this window.
+    pub is_in_editor: bool,
+    /// The pane of the console, which the results go below.
+    pub console_pane: Option<WeakEntity<Pane>>,
 }
 
 /// Where in a console an error is.
@@ -90,6 +108,15 @@ struct RunProgress {
     /// The one that gets the next rows.
     current: Option<Entity<ResultView>>,
     has_failed: bool,
+    /// The statement that runs now.
+    statement: usize,
+}
+
+struct Plan {
+    title: SharedString,
+    nodes: Vec<PlanNode>,
+    /// The steps that are closed, by their place among all steps.
+    closed: HashSet<usize>,
 }
 
 struct RunningExport {
@@ -105,8 +132,10 @@ pub struct ResultsPanel {
     workspace: WeakEntity<Workspace>,
     store: Entity<DatabaseStore>,
     results: Vec<Entity<ResultView>>,
-    /// The output is shown when this is `None`.
+    /// The output, or the plan, is shown when this is `None`.
     active: Option<usize>,
+    plan: Option<Plan>,
+    shows_plan: bool,
     output: Vec<OutputEntry>,
     output_scroll_handle: ScrollHandle,
     exports: Vec<RunningExport>,
@@ -144,6 +173,8 @@ impl ResultsPanel {
                 store,
                 results: Vec::new(),
                 active: None,
+                plan: None,
+                shows_plan: false,
                 output: Vec::new(),
                 output_scroll_handle: ScrollHandle::new(),
                 exports: Vec::new(),
@@ -161,6 +192,7 @@ impl ResultsPanel {
     fn activate(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus_handle.contains_focused(window, cx);
         self.active = index.filter(|index| *index < self.results.len());
+        self.shows_plan = false;
         if had_focus {
             window.focus(&self.activation_focus_handle(cx), cx);
         }
@@ -240,6 +272,14 @@ impl ResultsPanel {
         }
         match event {
             ExecutionEvent::StatementStarted { statement } => {
+                if let Some(statement) = request.statements.get(statement) {
+                    let source = request.session.read(cx).source.clone();
+                    self.store.update(cx, |store, cx| {
+                        store.add_history(&source, &statement.original, cx)
+                    });
+                }
+                self.mark(request, statement, RunMarkState::Running, cx);
+                progress.statement = statement;
                 let text = request
                     .statements
                     .get(statement)
@@ -276,10 +316,17 @@ impl ResultsPanel {
                     cx,
                 );
                 view.update(cx, |view, cx| view.start(columns, cx));
-                self.results.push(view.clone());
-                if progress.first_result.is_none() {
+                let is_first = progress.first_result.is_none();
+                if is_first {
                     progress.first_result = Some(view.clone());
-                    self.activate_view(&view, window, cx);
+                }
+                if request.is_in_editor {
+                    self.show_in_editor(request, view.clone(), is_first, window, cx);
+                } else {
+                    self.results.push(view.clone());
+                    if is_first {
+                        self.activate_view(&view, window, cx);
+                    }
                 }
                 progress.results.push(view.clone());
                 progress.current = Some(view);
@@ -326,6 +373,7 @@ impl ResultsPanel {
                 }
             }
             ExecutionEvent::StatementFinished { elapsed, .. } => {
+                self.mark(request, progress.statement, RunMarkState::Passed, cx);
                 if let Some(entry) = self.output.last_mut() {
                     entry.elapsed = Some(elapsed);
                     entry.is_running = false;
@@ -337,6 +385,7 @@ impl ResultsPanel {
                 elapsed,
             } => {
                 progress.has_failed = true;
+                self.mark(request, statement, RunMarkState::Failed, cx);
                 self.add_line(LineKind::Error, describe_error(&error));
                 let place = request
                     .statements
@@ -374,6 +423,15 @@ impl ResultsPanel {
         if let Some(entry) = self.output.last_mut() {
             entry.is_running = false;
         }
+        // Below the console, this window opens only for what the results do not say.
+        if request.is_in_editor
+            && (result != Ok(RunEnd::Finished)
+                || progress.has_failed
+                || progress.first_result.is_none())
+            && result != Ok(RunEnd::Declined)
+        {
+            self.open_window(window, cx);
+        }
         match result {
             Err(error) => {
                 if !progress.has_started {
@@ -391,6 +449,7 @@ impl ResultsPanel {
                         place: None,
                     });
                 }
+                self.mark(request, progress.statement, RunMarkState::Failed, cx);
                 self.add_line(LineKind::Error, describe_error(&error));
                 self.activate(None, window, cx);
             }
@@ -424,58 +483,6 @@ impl ResultsPanel {
         self.output_scroll_handle.scroll_to_bottom();
     }
 
-    /// Shows the rows of a table, in the tab that it has or in a new one.
-    pub fn open_table(
-        &mut self,
-        source: SourceId,
-        schema: String,
-        name: String,
-        has_row_ids: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let open = self
-            .results
-            .iter()
-            .find(|view| {
-                let view = view.read(cx);
-                view.session().read(cx).source == source
-                    && matches!(
-                        view.origin(),
-                        ResultOrigin::Table { schema: other_schema, name: other_name, .. }
-                            if other_schema.as_deref() == Some(schema.as_str())
-                                && *other_name == name
-                    )
-            })
-            .cloned();
-        if let Some(view) = open {
-            self.activate_view(&view, window, cx);
-            window.focus(&view.focus_handle(cx), cx);
-            return;
-        }
-        let title: SharedString = name.clone().into();
-        let session = Session::new(&self.store, source, None, title.clone(), cx);
-        let row_limit = DatabaseSettings::get_global(cx).row_limit;
-        let view = ResultView::new(
-            ResultOrigin::Table {
-                schema: Some(schema),
-                name,
-                has_row_ids,
-                with_row_id: false,
-            },
-            title,
-            session,
-            self.store.clone(),
-            row_limit,
-            window,
-            cx,
-        );
-        view.update(cx, |view, cx| view.reload(window, cx));
-        self.results.push(view.clone());
-        self.activate_view(&view, window, cx);
-        window.focus(&view.focus_handle(cx), cx);
-    }
-
     /// Something that a console did without a statement, such as a commit, did not work.
     pub fn show_error(
         &mut self,
@@ -504,22 +511,11 @@ impl ResultsPanel {
     }
 
     pub fn close(&mut self, view: Entity<ResultView>, window: &mut Window, cx: &mut Context<Self>) {
+        // The session is that of the console, which goes on without this tab.
         let has_changes = view.read(cx).has_changes();
-        let session = view.read(cx).session().clone();
-        // The session of a console goes on without this tab.
-        let is_only_user = matches!(view.read(cx).origin(), ResultOrigin::Table { .. });
-        let open_transaction = (is_only_user
-            && session.read(cx).transaction() != TransactionState::None)
-            .then(|| session.clone());
         cx.spawn_in(window, async move |this, cx| {
             if has_changes && !may_drop_changes(cx).await {
                 return;
-            }
-            if !session::settle_transactions(open_transaction.into_iter().collect(), cx).await {
-                return;
-            }
-            if is_only_user {
-                session.update(cx, |session, _| session.cancel());
             }
             update_in(&this, cx, |this, window, cx| {
                 let active = this.active_result().cloned();
@@ -565,24 +561,6 @@ impl ResultsPanel {
     }
 
     // Exporting
-
-    fn export(&mut self, _: &Export, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.active_result().cloned() else {
-            return;
-        };
-        let shown = view.read(cx);
-        if !shown.can_run_again(cx) {
-            return;
-        }
-        self.ask_for_export(
-            shown.title(),
-            shown.query(cx),
-            shown.insert_format(cx),
-            shown.session().clone(),
-            window,
-            cx,
-        );
-    }
 
     pub fn ask_for_export(
         &mut self,
@@ -696,6 +674,230 @@ impl ResultsPanel {
         cx.notify();
     }
 
+    // Below the console, and the gutter of the console
+
+    fn show_in_editor(
+        &self,
+        request: &RunRequest,
+        view: Entity<ResultView>,
+        replaces: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let store = self.store.clone();
+        let console_pane = request.console_pane.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    data_editor::show_in_editor(
+                        workspace,
+                        &store,
+                        view,
+                        console_pane.and_then(|pane| pane.upgrade()),
+                        replaces,
+                        window,
+                        cx,
+                    )
+                })
+                .log_err();
+        });
+    }
+
+    fn open_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.open_panel::<ResultsPanel>(window, cx)
+                })
+                .log_err();
+        });
+    }
+
+    fn mark(
+        &self,
+        request: &RunRequest,
+        statement: usize,
+        state: RunMarkState,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(statement) = request.statements.get(statement) else {
+            return;
+        };
+        let console = self
+            .store
+            .read(cx)
+            .console(request.buffer.entity_id())
+            .cloned();
+        if let Some(console) = console {
+            console.update(cx, |console, cx| {
+                console.set_mark(statement.start..statement.end, state, cx)
+            });
+        }
+    }
+
+    // The plan
+
+    /// Asks for the plan of a statement and shows it as a tree.
+    pub fn explain(
+        &mut self,
+        session: Entity<Session>,
+        engine: Engine,
+        explain: String,
+        statement: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = session.read(cx).label.clone();
+        let title: SharedString = one_line(&statement, SHOWN_STATEMENT_LENGTH).into();
+        cx.spawn_in(window, async move |this, cx| {
+            let options = RunOptions {
+                max_rows: MOST_PLAN_ROWS,
+                max_cell_bytes: usize::MAX,
+                ..RunOptions::default()
+            };
+            let mut rows = Vec::new();
+            let mut failure = None;
+            let result = session::run(
+                &session,
+                vec![explain],
+                options,
+                |event, _| match event {
+                    ExecutionEvent::Rows { rows: new, .. } => rows.extend(new),
+                    ExecutionEvent::StatementFailed { error, .. } => failure = Some(error),
+                    _ => {}
+                },
+                cx,
+            )
+            .await;
+            update_in(&this, cx, |this, window, cx| {
+                if let Some(error) = failure.or(result.err()) {
+                    this.show_error(label, &error, window, cx);
+                    return;
+                }
+                match read_plan(engine, &rows) {
+                    Ok(nodes) => {
+                        this.plan = Some(Plan {
+                            title,
+                            nodes,
+                            closed: HashSet::default(),
+                        });
+                        this.activate(None, window, cx);
+                        this.shows_plan = true;
+                        cx.notify();
+                    }
+                    Err(message) => this.show_error(
+                        label,
+                        &DatabaseError::new(ErrorKind::Statement, message),
+                        window,
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The steps of the plan that are on the screen, with their depth and their place among all.
+    fn plan_lines(plan: &Plan) -> Vec<(usize, usize, &PlanNode)> {
+        fn add<'a>(
+            node: &'a PlanNode,
+            depth: usize,
+            place: &mut usize,
+            shown: bool,
+            closed: &HashSet<usize>,
+            lines: &mut Vec<(usize, usize, &'a PlanNode)>,
+        ) {
+            let own = *place;
+            *place += 1;
+            if shown {
+                lines.push((own, depth, node));
+            }
+            let shown = shown && !closed.contains(&own);
+            for child in &node.children {
+                add(child, depth + 1, place, shown, closed, lines);
+            }
+        }
+        let mut lines = Vec::new();
+        let mut place = 0;
+        for node in &plan.nodes {
+            add(node, 0, &mut place, true, &plan.closed, &mut lines);
+        }
+        lines
+    }
+
+    fn render_plan(&self, plan: &Plan, cx: &mut Context<Self>) -> AnyElement {
+        let lines: Vec<AnyElement> = Self::plan_lines(plan)
+            .into_iter()
+            .map(|(place, depth, node)| {
+                let details = node
+                    .details
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let tooltip: SharedString = if details.is_empty() {
+                    node.name.clone().into()
+                } else {
+                    format!("{}\n{details}", node.name).into()
+                };
+                let is_open = (!node.children.is_empty()).then(|| !plan.closed.contains(&place));
+                ListItem::new(("database-plan-step", place))
+                    .spacing(ListItemSpacing::Dense)
+                    .indent_level(depth)
+                    .indent_step_size(Metrics::get(cx).tree_indent.pixels())
+                    .toggle(is_open)
+                    .always_show_disclosure_icon(true)
+                    .on_toggle(cx.listener(move |this, _, _, cx| {
+                        if let Some(plan) = &mut this.plan
+                            && !plan.closed.remove(&place)
+                        {
+                            plan.closed.insert(place);
+                        }
+                        cx.notify();
+                    }))
+                    .tooltip(Tooltip::text(tooltip))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_2()
+                            .child(Label::new(node.name.clone()).single_line())
+                            .child(
+                                Label::new(details)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .single_line()
+                                    .truncate(),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div().px_2().py_1().child(
+                    Label::new(plan.title.clone())
+                        .size(LabelSize::Small)
+                        .buffer_font(cx)
+                        .single_line()
+                        .truncate(),
+                ),
+            )
+            .child(
+                v_flex()
+                    .id("database-plan")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(lines),
+            )
+            .into_any_element()
+    }
+
     // Drawing
 
     fn go_to_error(&self, place: ErrorPlace, window: &mut Window, cx: &mut Context<Self>) {
@@ -724,10 +926,21 @@ impl ResultsPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut bar = TabBar::new("database-result-tabs").child(
             Tab::new("database-output")
-                .toggle_state(self.active.is_none())
+                .toggle_state(self.active.is_none() && !self.shows_plan)
                 .child(Label::new("Output"))
                 .on_click(cx.listener(|this, _, window, cx| this.activate(None, window, cx))),
         );
+        if self.plan.is_some() {
+            bar = bar.child(
+                Tab::new("database-plan-tab")
+                    .toggle_state(self.active.is_none() && self.shows_plan)
+                    .child(Label::new("Plan"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.activate(None, window, cx);
+                        this.shows_plan = true;
+                    })),
+            );
+        }
         for (index, view) in self.results.iter().enumerate() {
             let shown = view.read(cx);
             let title = shown.title();
@@ -894,6 +1107,18 @@ impl ResultsPanel {
     }
 
     #[cfg(test)]
+    pub fn plan_text(&self) -> Option<String> {
+        let plan = self.plan.as_ref().filter(|_| self.shows_plan)?;
+        Some(
+            Self::plan_lines(plan)
+                .into_iter()
+                .map(|(_, depth, node)| format!("{}{}", "  ".repeat(depth), node.name))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
+    #[cfg(test)]
     pub fn results(&self) -> &[Entity<ResultView>] {
         &self.results
     }
@@ -933,7 +1158,13 @@ fn error_place(
 ) -> ErrorPlace {
     let buffer = request.buffer.read(cx);
     let start = statement.start.to_offset(buffer);
-    let offset = start.saturating_add(error.position.unwrap_or(0));
+    let position = error.position.unwrap_or(0);
+    // The server counts in the text that it got, with the values of the parameters in it.
+    let position = statement
+        .bound
+        .as_ref()
+        .map_or(position, |bound| bound.original_offset(position));
+    let offset = start.saturating_add(position);
     let offset = buffer.clip_offset(offset.min(buffer.len()), Bias::Left);
     ErrorPlace {
         buffer: request.buffer.downgrade(),
@@ -985,7 +1216,10 @@ impl Render for ResultsPanel {
                 .w_full()
                 .child(view)
                 .into_any_element(),
-            None => self.render_output(window, cx),
+            None => match &self.plan {
+                Some(plan) if self.shows_plan => self.render_plan(plan, cx),
+                _ => self.render_output(window, cx),
+            },
         };
         v_flex()
             .id("database-results")
@@ -997,7 +1231,6 @@ impl Render for ResultsPanel {
             .on_action(cx.listener(Self::show_output))
             .on_action(cx.listener(Self::next_result))
             .on_action(cx.listener(Self::previous_result))
-            .on_action(cx.listener(Self::export))
             .on_action(cx.listener(|this, _: &CancelStatement, _, cx| {
                 // A result cancels its own statement. From the output, everything that runs stops.
                 for session in this.store.read(cx).sessions() {

@@ -1,9 +1,12 @@
-//! The dialog of one data source: how to reach the server, and who the user is there. Only what the
-//! user changed is written, and the password goes into the credential store.
+//! The data sources of a project, listed at the left, and the chosen one at the right: how to
+//! reach the server, and who the user is there. Only what the user changed is written, and the
+//! password goes into the credential store.
 
 use crate::{
-    describe_error, show_notice,
-    store::{DatabaseStore, PasswordChange, SaveRequest, SourceId},
+    NewDataSource, describe_error, session, show_notice,
+    store::{
+        DatabaseStore, Level, PasswordChange, SaveRequest, ShownSchemas, SourceId, SourceOptions,
+    },
     update_in,
 };
 use feather_database::{
@@ -11,16 +14,17 @@ use feather_database::{
     TlsMode, credentials::is_same_server, test_connection,
 };
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions,
-    Render, ScrollHandle, Subscription, Task, Window,
+    Anchor, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    PathPromptOptions, PromptLevel, Render, ScrollHandle, Subscription, Task, Window,
 };
 use gpui_tokio::Tokio;
 use menu::{Cancel, SecondaryConfirm};
 use project::WorktreeId;
 use std::path::PathBuf;
 use ui::{
-    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, Metrics, Severity, SwitchField,
-    ToggleState, Tooltip, WithScrollbar as _, prelude::*,
+    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, ListItem, ListItemSpacing,
+    Metrics, PopoverMenu, Severity, SwitchField, ToggleState, Tooltip, WithScrollbar as _,
+    prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -36,6 +40,7 @@ pub enum TextField {
     File,
     User,
     Password,
+    Url,
     AuthorityFile,
     CertificateFile,
     KeyFile,
@@ -44,10 +49,13 @@ pub enum TextField {
     SshUser,
     SshKeyFile,
     TimeZone,
+    KeepAlive,
+    ConnectTimeout,
+    StartupScript,
 }
 
 impl TextField {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 19] = [
         Self::Name,
         Self::Host,
         Self::Port,
@@ -55,6 +63,7 @@ impl TextField {
         Self::File,
         Self::User,
         Self::Password,
+        Self::Url,
         Self::AuthorityFile,
         Self::CertificateFile,
         Self::KeyFile,
@@ -63,6 +72,9 @@ impl TextField {
         Self::SshUser,
         Self::SshKeyFile,
         Self::TimeZone,
+        Self::KeepAlive,
+        Self::ConnectTimeout,
+        Self::StartupScript,
     ];
 
     fn label(self) -> &'static str {
@@ -74,6 +86,7 @@ impl TextField {
             Self::File => "Database file",
             Self::User => "User",
             Self::Password => "Password",
+            Self::Url => "URL",
             Self::AuthorityFile => "Certificate of the authority",
             Self::CertificateFile => "Certificate of the user",
             Self::KeyFile => "Key of the user",
@@ -82,6 +95,9 @@ impl TextField {
             Self::SshUser => "SSH user",
             Self::SshKeyFile => "SSH key file",
             Self::TimeZone => "Time zone",
+            Self::KeepAlive => "Run keep-alive query each (seconds)",
+            Self::ConnectTimeout => "Connection timeout (seconds)",
+            Self::StartupScript => "Startup script",
         }
     }
 
@@ -94,6 +110,7 @@ impl TextField {
             Self::File => "A file of SQLite",
             Self::User => "The user on the server",
             Self::Password => "Stored for this server, or asked for",
+            Self::Url => "jdbc:…",
             Self::AuthorityFile => "The authorities of the system",
             Self::CertificateFile | Self::KeyFile => "None",
             Self::SshHost => "A host name, or a host of ~/.ssh/config",
@@ -101,6 +118,9 @@ impl TextField {
             Self::SshUser => "The one of ~/.ssh/config",
             Self::SshKeyFile => "The keys that ssh finds itself",
             Self::TimeZone => "The one of the server, such as Europe/Berlin",
+            Self::KeepAlive => "240, or 0 for none",
+            Self::ConnectTimeout => "15",
+            Self::StartupScript => "Statements that run on each new connection",
         }
     }
 
@@ -124,6 +144,35 @@ enum TestState {
     },
     Succeeded(SharedString),
     Failed(SharedString),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogTab {
+    General,
+    Options,
+    SshSsl,
+    Schemas,
+    Advanced,
+}
+
+impl DialogTab {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Options,
+        Self::SshSsl,
+        Self::Schemas,
+        Self::Advanced,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Options => "Options",
+            Self::SshSsl => "SSH/SSL",
+            Self::Schemas => "Schemas",
+            Self::Advanced => "Advanced",
+        }
+    }
 }
 
 /// Whether the stored password goes along to another server.
@@ -160,6 +209,21 @@ pub struct DataSourceDialog {
     initial: String,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
+    tab: DialogTab,
+    /// The URL with its parameters, which the fields do not hold.
+    base_url: Option<JdbcUrl>,
+    /// What the field of the URL was last set to.
+    url_shown: String,
+    url_error: Option<SharedString>,
+    /// Instead of the field, when the URL of the file holds a password.
+    hidden_url: Option<SharedString>,
+    /// The user typed the URL, or copied a data source, so the URL is written as it is.
+    writes_url: bool,
+    /// The fields that the URL shows, as they were when it was last made.
+    synced: String,
+    is_manual_commit: bool,
+    schemas: ShownSchemas,
+    closes_after_save: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -193,27 +257,11 @@ impl DataSourceDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let known = source.as_ref().and_then(|id| {
-            let store = store.read(cx);
-            let source = store.source(id)?;
-            Some((source.data.name.clone(), source.data.support.clone()))
-        });
-        let (name, original, unsupported) = match known {
-            Some((name, Support::Supported(settings))) => (name, Some(settings), None),
-            Some((name, Support::Unsupported(reason))) => (name, None, Some(reason.into())),
-            None => (String::new(), None, None),
-        };
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![cx.observe(&store, |_, _, cx| cx.notify())];
         let dialog = cx.weak_entity();
         let fields: Vec<_> = TextField::ALL
             .into_iter()
             .map(|field| {
-                let text = match (&original, field) {
-                    (_, TextField::Name) => name.clone(),
-                    (Some(settings), field) => initial_text(settings, field),
-                    (None, TextField::Host) => "localhost".to_string(),
-                    (None, _) => String::new(),
-                };
                 let input = cx.new(|cx| {
                     let mut input = InputField::new(window, cx, field.placeholder())
                         .label(field.label())
@@ -221,16 +269,17 @@ impl DataSourceDialog {
                     if field == TextField::Password {
                         input = input.masked(true);
                     }
-                    input.set_text(&text, window, cx);
                     input
                 });
                 let editor = input.read(cx).editor().clone();
                 let dialog = dialog.clone();
                 subscriptions.push(editor.subscribe(
-                    Box::new(move |event, _, cx| {
+                    Box::new(move |event, window, cx| {
                         if event == ErasedEditorEvent::BufferEdited {
                             // The dialog was closed when this fails.
-                            dialog.update(cx, |this, cx| this.edited(cx)).ok();
+                            dialog
+                                .update(cx, |this, cx| this.edited_field(field, window, cx))
+                                .ok();
                         }
                     }),
                     window,
@@ -239,34 +288,17 @@ impl DataSourceDialog {
                 (field, input)
             })
             .collect();
-        if let Some(id) = &source {
-            let stored = store.update(cx, |store, cx| store.has_stored_password(id, cx));
-            cx.spawn(async move |this, cx| {
-                let has_stored_password = stored.await;
-                // The dialog was closed when this fails.
-                this.update(cx, |this, cx| {
-                    this.has_stored_password = has_stored_password;
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        }
         let mut this = Self {
             store,
-            source,
-            engine: original
-                .as_ref()
-                .map_or(Engine::PostgreSql, |settings| settings.engine),
-            is_read_only: original.as_ref().is_some_and(|settings| settings.read_only),
-            tls_mode: original.as_ref().map(|settings| settings.tls.mode),
-            uses_ssh: original
-                .as_ref()
-                .is_some_and(|settings| settings.ssh.is_some()),
-            original,
-            unsupported,
-            message,
+            source: None,
+            original: None,
+            unsupported: None,
+            message: None,
+            engine: Engine::PostgreSql,
             fields,
+            is_read_only: false,
+            tls_mode: None,
+            uses_ssh: false,
             has_stored_password: false,
             forgets_password: false,
             password_move: PasswordMove::NotAsked,
@@ -277,23 +309,151 @@ impl DataSourceDialog {
             initial: String::new(),
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
+            tab: DialogTab::General,
+            base_url: None,
+            url_shown: String::new(),
+            url_error: None,
+            hidden_url: None,
+            writes_url: false,
+            synced: String::new(),
+            is_manual_commit: false,
+            schemas: ShownSchemas::Default,
+            closes_after_save: true,
             _subscriptions: subscriptions,
         };
-        this.initial = this.state(cx);
+        this.load(source, window, cx);
+        this.message = message;
         this
+    }
+
+    /// Fills the form with a data source of the project, or with what a new one starts with.
+    fn load(&mut self, source: Option<SourceId>, window: &mut Window, cx: &mut Context<Self>) {
+        let known = source.as_ref().and_then(|id| {
+            let store = self.store.read(cx);
+            let source = store.source(id)?;
+            Some((
+                source.data.name.clone(),
+                source.data.support.clone(),
+                source.data.url.clone(),
+                store.options(id),
+            ))
+        });
+        let (name, original, unsupported, url, options) = match known {
+            Some((name, Support::Supported(settings), url, options)) => {
+                (name, Some(settings), None, url, options)
+            }
+            Some((name, Support::Unsupported(reason), _, options)) => (
+                name,
+                None,
+                Some::<SharedString>(reason.into()),
+                None,
+                options,
+            ),
+            None => (String::new(), None, None, None, SourceOptions::default()),
+        };
+        self.source = source;
+        self.engine = original
+            .as_ref()
+            .map_or(self.engine, |settings| settings.engine);
+        self.is_read_only = original.as_ref().is_some_and(|settings| settings.read_only);
+        self.tls_mode = original.as_ref().map(|settings| settings.tls.mode);
+        self.uses_ssh = original
+            .as_ref()
+            .is_some_and(|settings| settings.ssh.is_some());
+        self.original = original;
+        self.unsupported = unsupported;
+        self.message = None;
+        self.has_stored_password = false;
+        self.forgets_password = false;
+        self.password_move = PasswordMove::NotAsked;
+        self.test = TestState::None;
+        self.error = None;
+        self.was_warned = false;
+        self.url_error = None;
+        self.writes_url = false;
+        self.is_manual_commit = options.manual_commit;
+        self.schemas = options.schemas;
+        for field in TextField::ALL {
+            let text = match (&self.original, field) {
+                (_, TextField::Name) => name.clone(),
+                (_, TextField::Url) => continue,
+                (_, TextField::KeepAlive) => seconds_text(options.keep_alive_seconds),
+                (_, TextField::ConnectTimeout) => seconds_text(options.connect_timeout_seconds),
+                (_, TextField::StartupScript) => options.startup_script.clone(),
+                (Some(settings), field) => initial_text(settings, field),
+                (None, TextField::Host) => "localhost".to_string(),
+                (None, _) => String::new(),
+            };
+            self.set_field(field, &text, window, cx);
+        }
+        let has_password = url.as_ref().is_some_and(|url| url.password().is_some());
+        self.hidden_url = url
+            .as_ref()
+            .filter(|_| has_password)
+            .map(|url| format!("{url:?}").into());
+        self.base_url = url;
+        let text = match &self.base_url {
+            Some(url) if !has_password => url.to_text(),
+            Some(_) => String::new(),
+            None => self
+                .url_from_fields(cx)
+                .map(|url| url.to_text())
+                .unwrap_or_default(),
+        };
+        self.url_shown = text.clone();
+        self.set_field(TextField::Url, &text, window, cx);
+        self.synced = self.location_state(cx);
+        self.initial = self.state(cx);
+        if let Some(id) = self.source.clone() {
+            let stored = self
+                .store
+                .update(cx, |store, cx| store.has_stored_password(&id, cx));
+            cx.spawn(async move |this, cx| {
+                let has_stored_password = stored.await;
+                // The dialog was closed when this fails.
+                this.update(cx, |this, cx| {
+                    if this.source.as_ref() == Some(&id) {
+                        this.has_stored_password = has_stored_password;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn set_field(&self, field: TextField, text: &str, window: &mut Window, cx: &mut App) {
+        if let Some(input) = self.input(field)
+            && input.read(cx).text(cx) != text
+        {
+            let editor = input.read(cx).editor().clone();
+            editor.set_text(text, window, cx);
+        }
     }
 
     /// Everything the user can change, to find out whether something is.
     fn state(&self, cx: &App) -> String {
         let mut state = format!(
-            "{:?} {} {:?} {} {}",
-            self.engine, self.is_read_only, self.tls_mode, self.uses_ssh, self.forgets_password
+            "{:?} {} {:?} {} {} {} {:?}",
+            self.engine,
+            self.is_read_only,
+            self.tls_mode,
+            self.uses_ssh,
+            self.forgets_password,
+            self.is_manual_commit,
+            self.schemas
         );
         for (_, input) in &self.fields {
             state.push('\n');
             state.push_str(&input.read(cx).text(cx));
         }
         state
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.state(cx) != self.initial
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
@@ -304,6 +464,261 @@ impl DataSourceDialog {
             self.password_move = PasswordMove::NotAsked;
         }
         cx.notify();
+    }
+
+    fn edited_field(&mut self, field: TextField, window: &mut Window, cx: &mut Context<Self>) {
+        if field == TextField::Url {
+            let text = self.text(TextField::Url, cx);
+            // Made from the fields, not typed.
+            if text == self.url_shown {
+                return;
+            }
+            self.url_shown = text.clone();
+            self.follow_url(&text, window, cx);
+        }
+        self.edited(cx);
+    }
+
+    /// Fills the fields from a URL that the user typed.
+    fn follow_url(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.writes_url = true;
+        let url = match JdbcUrl::parse(text) {
+            Ok(url) if self.source.is_some() && url.engine() != self.engine => {
+                self.url_error = Some(
+                    "The URL is of another database system. Make a new data source for it.".into(),
+                );
+                return;
+            }
+            Ok(url) => url,
+            Err(error) => {
+                self.url_error = Some(error.to_string().into());
+                return;
+            }
+        };
+        self.url_error = None;
+        self.engine = url.engine();
+        match url.location() {
+            Location::Server { hosts, database } => {
+                let (host, port) = match hosts.as_slice() {
+                    [host] => (
+                        host.host.clone(),
+                        host.port.map(|port| port.to_string()).unwrap_or_default(),
+                    ),
+                    hosts => (
+                        hosts
+                            .iter()
+                            .map(|host| match host.port {
+                                Some(port) => format!("{}:{port}", host.host),
+                                None => host.host.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        String::new(),
+                    ),
+                };
+                self.set_field(TextField::Host, &host, window, cx);
+                self.set_field(TextField::Port, &port, window, cx);
+                self.set_field(
+                    TextField::Database,
+                    database.as_deref().unwrap_or(""),
+                    window,
+                    cx,
+                );
+            }
+            Location::File(path) => {
+                self.set_field(TextField::File, &path.to_string_lossy(), window, cx)
+            }
+            Location::Memory => self.set_field(TextField::File, ":memory:", window, cx),
+        }
+        if let Some(user) = url.user() {
+            self.set_field(TextField::User, &user, window, cx);
+        }
+        if let Some(mode) = url.tls_mode() {
+            self.tls_mode = Some(mode);
+        }
+        self.base_url = Some(url);
+        self.synced = self.location_state(cx);
+    }
+
+    /// The fields that the URL shows.
+    fn location_state(&self, cx: &App) -> String {
+        format!(
+            "{:?}|{}|{}|{}|{}|{:?}",
+            self.engine,
+            self.text(TextField::Host, cx),
+            self.text(TextField::Port, cx),
+            self.text(TextField::Database, cx),
+            self.text(TextField::File, cx),
+            self.tls_mode
+        )
+    }
+
+    /// The URL as the fields say, with the parameters that it had.
+    fn url_from_fields(&self, cx: &App) -> Result<JdbcUrl, String> {
+        let location = if self.engine == Engine::Sqlite {
+            // The text of the field, and not the whole path that it stands for.
+            let file = self.text(TextField::File, cx);
+            let is_untouched = self
+                .original
+                .as_ref()
+                .is_some_and(|original| file == initial_text(original, TextField::File).trim());
+            match (&self.base_url, is_untouched) {
+                (Some(url), true) => return Ok(url.clone()),
+                _ => match file.as_str() {
+                    "" => return Err("Choose the file of the database.".to_string()),
+                    ":memory:" => Location::Memory,
+                    file => Location::File(PathBuf::from(file)),
+                },
+            }
+        } else {
+            self.location(cx)?
+        };
+        let mut url = match &self.base_url {
+            Some(url) if url.engine() == self.engine => url.clone(),
+            _ => JdbcUrl::new(self.engine, location.clone()),
+        };
+        url.set_location(location);
+        if let Some(mode) = self.tls_mode
+            && url.tls_mode().is_some()
+        {
+            url.set_tls_mode(mode);
+        }
+        Ok(url)
+    }
+
+    /// Makes the URL again after one of the fields that it shows changed.
+    fn follow_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.location_state(cx);
+        if state == self.synced || self.hidden_url.is_some() {
+            return;
+        }
+        // Fields that make no URL, such as an empty host, leave the last one.
+        let Ok(url) = self.url_from_fields(cx) else {
+            return;
+        };
+        self.synced = state;
+        self.url_error = None;
+        let text = url.to_text();
+        self.base_url = Some(url);
+        self.url_shown = text.clone();
+        self.set_field(TextField::Url, &text, window, cx);
+    }
+
+    /// What this computer remembers about the data source, as the form says.
+    fn options(&self, cx: &App) -> Result<SourceOptions, String> {
+        let seconds = |field: TextField| {
+            self.optional(field, cx)
+                .map(|text| {
+                    text.parse::<u64>()
+                        .map_err(|_| format!("{}: \"{text}\" is not a number.", field.label()))
+                })
+                .transpose()
+        };
+        Ok(SourceOptions {
+            startup_script: self.text(TextField::StartupScript, cx),
+            keep_alive_seconds: seconds(TextField::KeepAlive)?,
+            connect_timeout_seconds: seconds(TextField::ConnectTimeout)?,
+            manual_commit: self.is_manual_commit,
+            schemas: self.schemas.clone(),
+        })
+    }
+
+    // The list
+
+    /// Whether the form can be filled with something else. Says so when it has changes.
+    fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_dirty(cx) {
+            return true;
+        }
+        self.error = Some(
+            "Press Apply to keep the changes of this data source, or Reset to drop them.".into(),
+        );
+        cx.notify();
+        false
+    }
+
+    pub fn choose(&mut self, id: SourceId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.as_ref() != Some(&id) && self.may_leave(cx) {
+            self.load(Some(id), window, cx);
+        }
+    }
+
+    pub fn add(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_leave(cx) {
+            return;
+        }
+        self.engine = engine;
+        self.load(None, window, cx);
+        self.tab = DialogTab::General;
+        if let Some(input) = self.input(TextField::Name) {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+    }
+
+    /// A new data source with the fields of the shown one, apart from the password.
+    pub fn duplicate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.is_none() || self.unsupported.is_some() || !self.may_leave(cx) {
+            return;
+        }
+        let name = format!("{} copy", self.text(TextField::Name, cx));
+        self.source = None;
+        self.original = None;
+        self.has_stored_password = false;
+        // The copy gets the parameters of the URL, without a password in it.
+        self.hidden_url = None;
+        self.writes_url = self.base_url.is_some();
+        self.base_url = self.base_url.take().map(|url| url.without_password());
+        self.set_field(TextField::Name, &name, window, cx);
+        self.set_field(TextField::Password, "", window, cx);
+        // Different from what is shown, so that the URL is made again.
+        self.synced = String::new();
+        self.initial = String::new();
+        self.message = (self.engine != Engine::Sqlite)
+            .then(|| "The password is not copied. Enter it for the new data source.".into());
+        cx.notify();
+    }
+
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.source.clone() else {
+            // A new one that was never saved.
+            self.load_first(window, cx);
+            return;
+        };
+        let name = self.text(TextField::Name, cx);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Remove the data source “{name}” from the project?"),
+            Some("The database itself is not touched. The password that Feather stored for it is deleted."),
+            &["Remove", "Cancel"],
+            cx,
+        );
+        let store = self.store.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let sessions = store.read_with(cx, |store, cx| store.open_transactions(Some(&id), cx));
+            if !session::settle_transactions(sessions, cx).await {
+                return;
+            }
+            let removal = store.update(cx, |store, cx| store.remove(&id, cx));
+            let result = removal.await;
+            update_in(&this, cx, |this, window, cx| match result {
+                Ok(()) => this.load_first(window, cx),
+                Err(error) => this.fail(format!("The data source was not removed: {error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn load_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self
+            .store
+            .read(cx)
+            .sources()
+            .next()
+            .map(|source| source.id.clone());
+        self.load(first, window, cx);
     }
 
     fn input(&self, field: TextField) -> Option<&Entity<InputField>> {
@@ -388,6 +803,19 @@ impl DataSourceDialog {
         let mut settings = self.original.clone().unwrap_or(fresh);
         settings.location = location;
         settings.read_only = self.is_read_only;
+        if self.writes_url
+            && self.engine == Engine::PostgreSql
+            && let Some(schemas) = self
+                .base_url
+                .as_ref()
+                .and_then(|url| url.parameter("currentSchema"))
+        {
+            settings.search_path = schemas
+                .split(',')
+                .map(|schema| schema.trim().trim_matches('"').to_string())
+                .filter(|schema| !schema.is_empty())
+                .collect();
+        }
         if self.engine == Engine::Sqlite {
             return Ok(settings);
         }
@@ -423,16 +851,24 @@ impl DataSourceDialog {
     }
 
     /// The URL that the file of the project gets. It never holds a password.
+    #[cfg(test)]
     pub fn url(&self, cx: &App) -> Option<String> {
-        let location = self.location(cx).ok()?;
-        Some(JdbcUrl::new(self.engine, location).to_text())
+        Some(self.url_from_fields(cx).ok()?.without_password().to_text())
     }
 
     fn typed_password(&self, cx: &App) -> Option<Password> {
         if self.engine == Engine::Sqlite {
             return None;
         }
-        self.optional(TextField::Password, cx).map(Password::new)
+        // A password that was typed into the URL goes where the others go.
+        self.optional(TextField::Password, cx)
+            .map(Password::new)
+            .or_else(|| {
+                self.base_url
+                    .as_ref()
+                    .filter(|_| self.writes_url)
+                    .and_then(JdbcUrl::password)
+            })
     }
 
     fn folder(&self, cx: &App) -> Option<WorktreeId> {
@@ -505,13 +941,57 @@ impl DataSourceDialog {
         cx.notify();
     }
 
+    /// OK: saves and closes.
     pub fn save(&mut self, _: &SecondaryConfirm, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_saving || self.unsupported.is_some() {
+        self.closes_after_save = true;
+        self.submit(window, cx);
+    }
+
+    /// Apply: saves and stays.
+    pub fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closes_after_save = false;
+        self.submit(window, cx);
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_saving {
             return;
+        }
+        // Nothing of a data source that Feather cannot use is written.
+        if self.unsupported.is_some() {
+            if self.closes_after_save {
+                cx.emit(DismissEvent);
+            }
+            return;
+        }
+        if let Some(error) = &self.url_error {
+            let error = error.clone();
+            return self.fail(error, cx);
         }
         let settings = match self.settings(cx) {
             Ok(settings) => settings,
             Err(error) => return self.fail(error, cx),
+        };
+        let options = match self.options(cx) {
+            Ok(options) => options,
+            Err(error) => return self.fail(error, cx),
+        };
+        let url = if self.writes_url {
+            match self.url_from_fields(cx) {
+                Ok(mut url) => {
+                    // The modes that the local file cannot say stand in the URL.
+                    if self.tls_mode == Some(TlsMode::Disable) {
+                        url.set_tls_mode(TlsMode::Disable);
+                    }
+                    if !self.is_read_only && url.parameter("mode").as_deref() == Some("ro") {
+                        url.set_parameter("mode", None);
+                    }
+                    Some(url)
+                }
+                Err(error) => return self.fail(error, cx),
+            }
+        } else {
+            None
         };
         let name = match self.optional(TextField::Name, cx) {
             Some(name) => name,
@@ -548,16 +1028,23 @@ impl DataSourceDialog {
             settings,
             previous: self.original.clone(),
             password,
+            url,
         };
         let save = self.store.update(cx, |store, cx| store.save(request, cx));
         cx.spawn_in(window, async move |this, cx| {
             let result = save.await;
-            update_in(&this, cx, |this, _, cx| {
+            update_in(&this, cx, |this, window, cx| {
                 this.is_saving = false;
                 match result {
-                    Ok(_) => {
-                        this.was_warned = true;
-                        cx.emit(DismissEvent);
+                    Ok(id) => {
+                        this.store
+                            .update(cx, |store, cx| store.set_options(&id, options, cx));
+                        if this.closes_after_save {
+                            this.was_warned = true;
+                            cx.emit(DismissEvent);
+                        } else {
+                            this.load(Some(id), window, cx);
+                        }
                     }
                     Err(error) => this.fail(format!("{error:#}"), cx),
                 }
@@ -573,7 +1060,7 @@ impl DataSourceDialog {
         } else {
             PasswordMove::Refused
         };
-        self.save(&SecondaryConfirm, window, cx);
+        self.submit(window, cx);
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -769,13 +1256,19 @@ impl DataSourceDialog {
             .into_any_element()
     }
 
-    fn render_server(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_3()
-            .child(
+    fn render_general(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let metrics = Metrics::get(cx);
+        let mut rows = vec![
+            self.render_field(TextField::Name, cx),
+            self.render_engine(window, cx),
+        ];
+        if self.engine == Engine::Sqlite {
+            rows.push(self.render_field(TextField::File, cx));
+        } else {
+            rows.push(
                 h_flex()
                     .items_start()
-                    .gap(Metrics::get(cx).dialog_column_gap.rems())
+                    .gap(metrics.dialog_column_gap.rems())
                     .child(
                         div()
                             .flex_1()
@@ -787,34 +1280,354 @@ impl DataSourceDialog {
                             .w(rems(12.))
                             .flex_none()
                             .child(self.render_field(TextField::Port, cx)),
-                    ),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(self.render_field(TextField::User, cx));
+            rows.push(self.render_password(cx));
+            rows.push(self.render_field(TextField::Database, cx));
+        }
+        rows.push(match &self.hidden_url {
+            Some(url) => v_flex()
+                .gap(metrics.dialog_label_gap.rems())
+                .child(Label::new("URL").size(LabelSize::Small))
+                .child(
+                    Label::new(url.clone())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .buffer_font(cx),
+                )
+                .child(
+                    Label::new(
+                        "The URL in the file holds a password, so it is only changed by the fields above.",
+                    )
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+                .into_any_element(),
+            None => v_flex()
+                .gap(metrics.dialog_label_gap.rems())
+                .child(self.render_field(TextField::Url, cx))
+                .children(self.url_error.clone().map(|error| {
+                    Label::new(error)
+                        .size(LabelSize::Small)
+                        .color(Color::Error)
+                }))
+                .into_any_element(),
+        });
+        rows
+    }
+
+    fn render_options(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let is_manual = self.is_manual_commit;
+        let dialog = cx.weak_entity();
+        let modes = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (manual, name) in [(false, "Auto"), (true, "Manual")] {
+                let dialog = dialog.clone();
+                menu = menu.toggleable_entry(
+                    name,
+                    manual == is_manual,
+                    IconPosition::Start,
+                    None,
+                    move |_, cx| {
+                        dialog
+                            .update(cx, |this, cx| {
+                                this.is_manual_commit = manual;
+                                this.edited(cx);
+                            })
+                            .log_err();
+                    },
+                );
+            }
+            menu
+        });
+        let mut rows = vec![
+            SwitchField::new(
+                "database-read-only",
+                Some("Read-only"),
+                Some("Feather refuses every statement that writes.".into()),
+                self.is_read_only,
+                cx.listener(|this, state: &ToggleState, _, cx| {
+                    this.is_read_only = *state == ToggleState::Selected;
+                    this.edited(cx);
+                }),
             )
-            .child(self.render_field(TextField::Database, cx))
-            .child(self.render_field(TextField::User, cx))
-            .child(self.render_password(cx))
-            .child(self.render_tls(window, cx))
-            .child(
+            .tab_index(0)
+            .into_any_element(),
+            v_flex()
+                .gap(Metrics::get(cx).dialog_label_gap.rems())
+                .child(Label::new("Transaction control").size(LabelSize::Small))
+                .child(
+                    DropdownMenu::new(
+                        "database-transaction-mode",
+                        if is_manual { "Manual" } else { "Auto" },
+                        modes,
+                    )
+                    .style(DropdownStyle::Outlined)
+                    .aria_label("Transaction control")
+                    .tab_index(0),
+                )
+                .into_any_element(),
+        ];
+        if self.engine != Engine::Sqlite {
+            rows.push(self.render_field(TextField::TimeZone, cx));
+            rows.push(self.render_field(TextField::KeepAlive, cx));
+        }
+        rows.push(self.render_field(TextField::StartupScript, cx));
+        rows
+    }
+
+    fn render_ssh_and_tls(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.engine == Engine::Sqlite {
+            return vec![
+                Label::new("A database in a file needs no tunnel and no encryption.")
+                    .color(Color::Muted)
+                    .into_any_element(),
+            ];
+        }
+        let mut rows = vec![
+            SwitchField::new(
+                "database-ssh",
+                Some("Use SSH tunnel"),
+                Some("It uses the ssh program of the system, with its keys and settings.".into()),
+                self.uses_ssh,
+                cx.listener(|this, state: &ToggleState, _, cx| {
+                    this.uses_ssh = *state == ToggleState::Selected;
+                    this.edited(cx);
+                }),
+            )
+            .tab_index(0)
+            .into_any_element(),
+        ];
+        if self.uses_ssh {
+            for field in [
+                TextField::SshHost,
+                TextField::SshPort,
+                TextField::SshUser,
+                TextField::SshKeyFile,
+            ] {
+                rows.push(self.render_field(field, cx));
+            }
+        }
+        rows.push(self.render_tls(window, cx));
+        rows
+    }
+
+    /// Which schemas the tree shows, out of those that were read.
+    fn render_schemas(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let note =
+            |text: &'static str| vec![Label::new(text).color(Color::Muted).into_any_element()];
+        let Some(id) = self.source.clone() else {
+            return note("Press Apply first, then the schemas can be read.");
+        };
+        let store = self.store.read(cx);
+        let Some(source) = store.source(&id) else {
+            return note("This data source is no longer in the project.");
+        };
+        let snapshot = source.cache.snapshot();
+        let Some(schemas) = &snapshot.schemas else {
+            let is_loading = source.is_loading(&Level::Schemas);
+            let error = source
+                .error(&Level::Schemas)
+                .map(|error| SharedString::from(describe_error(error)));
+            return vec![
+                h_flex()
+                    .child(
+                        Button::new("read-schemas", "Read Schemas")
+                            .for_dialog()
+                            .style(ButtonStyle::Outlined)
+                            .tab_index(0isize)
+                            .loading(is_loading)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let id = id.clone();
+                                this.store.update(cx, |store, cx| {
+                                    store.load(&id, Level::Schemas, window, cx)
+                                });
+                            })),
+                    )
+                    .into_any_element(),
+                Label::new(error.unwrap_or_default())
+                    .size(LabelSize::Small)
+                    .color(Color::Error)
+                    .into_any_element(),
+            ];
+        };
+        let names: Vec<String> = schemas.iter().map(|schema| schema.name.clone()).collect();
+        let default = snapshot.default_schema.clone();
+        let shown: Vec<String> = match &self.schemas {
+            ShownSchemas::All => names.clone(),
+            ShownSchemas::Default => default.into_iter().collect(),
+            ShownSchemas::Chosen(chosen) => chosen.clone(),
+        };
+        let mut rows = vec![
+            SwitchField::new(
+                "all-schemas",
+                Some("All schemas"),
+                None,
+                self.schemas == ShownSchemas::All,
+                cx.listener(|this, state: &ToggleState, _, cx| {
+                    this.schemas = if *state == ToggleState::Selected {
+                        ShownSchemas::All
+                    } else {
+                        ShownSchemas::Default
+                    };
+                    this.edited(cx);
+                }),
+            )
+            .tab_index(0)
+            .into_any_element(),
+        ];
+        for (index, name) in names.into_iter().enumerate() {
+            let is_shown = shown.contains(&name);
+            let shown = shown.clone();
+            rows.push(
                 SwitchField::new(
-                    "database-ssh",
-                    Some("Connect through an SSH tunnel"),
-                    Some(
-                        "It uses the ssh program of the system, with its keys and settings.".into(),
-                    ),
-                    self.uses_ssh,
-                    cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.uses_ssh = *state == ToggleState::Selected;
+                    ("shown-schema", index),
+                    Some(name.clone()),
+                    None,
+                    is_shown,
+                    cx.listener(move |this, state: &ToggleState, _, cx| {
+                        let mut chosen = shown.clone();
+                        chosen.retain(|other| *other != name);
+                        if *state == ToggleState::Selected {
+                            chosen.push(name.clone());
+                        }
+                        this.schemas = ShownSchemas::Chosen(chosen);
                         this.edited(cx);
                     }),
                 )
-                .tab_index(0),
+                .tab_index(0)
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    fn render_advanced(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            self.render_field(TextField::ConnectTimeout, cx),
+            Label::new(
+                "Driver parameters go at the end of the URL, after a question mark. Feather uses user, password, sslmode, currentSchema and mode, and keeps the others as they are.",
             )
-            .when(self.uses_ssh, |this| {
-                this.child(self.render_field(TextField::SshHost, cx))
-                    .child(self.render_field(TextField::SshPort, cx))
-                    .child(self.render_field(TextField::SshUser, cx))
-                    .child(self.render_field(TextField::SshKeyFile, cx))
+            .size(LabelSize::Small)
+            .color(Color::Muted)
+            .into_any_element(),
+        ]
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let metrics = Metrics::get(cx);
+        let store = self.store.read(cx);
+        let mut items: Vec<(Option<SourceId>, SharedString, SharedString)> = store
+            .sources()
+            .map(|source| {
+                (
+                    Some(source.id.clone()),
+                    source.name(),
+                    source.engine().map_or("", |engine| engine.name()).into(),
+                )
             })
-            .child(self.render_field(TextField::TimeZone, cx))
+            .collect();
+        if self.source.is_none() {
+            let name = self.text(TextField::Name, cx);
+            let name = if name.is_empty() {
+                "New Data Source".to_string()
+            } else {
+                name
+            };
+            items.push((None, name.into(), self.engine.name().into()));
+        }
+        let dialog = cx.weak_entity();
+        let selected = self.source.clone();
+        v_flex()
+            .flex_none()
+            .w(rems(15.))
+            .h_full()
+            .border_r_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                h_flex()
+                    .px(metrics.panel_toolbar_inset_x.rems())
+                    .py(metrics.panel_toolbar_inset_y.rems())
+                    .gap_1()
+                    .child(
+                        PopoverMenu::new("add-data-source")
+                            .trigger_with_tooltip(
+                                IconButton::new("add-data-source-button", IconName::Plus)
+                                    .aria_label("Add")
+                                    .tab_index(0isize),
+                                Tooltip::text("Add"),
+                            )
+                            .anchor(Anchor::TopLeft)
+                            .menu(move |window, cx| {
+                                let dialog = dialog.clone();
+                                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                                    for engine in Engine::ALL {
+                                        let dialog = dialog.clone();
+                                        menu =
+                                            menu.entry(engine.name(), None, move |window, cx| {
+                                                dialog
+                                                    .update(cx, |this, cx| {
+                                                        this.add(engine, window, cx)
+                                                    })
+                                                    .log_err();
+                                            });
+                                    }
+                                    menu
+                                }))
+                            }),
+                    )
+                    .child(
+                        IconButton::new("remove-data-source-button", IconName::Dash)
+                            .aria_label("Remove")
+                            .tooltip(Tooltip::text("Remove"))
+                            .tab_index(0isize)
+                            .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))),
+                    )
+                    .child(
+                        IconButton::new("duplicate-data-source-button", IconName::Copy)
+                            .aria_label("Duplicate")
+                            .tooltip(Tooltip::text("Duplicate"))
+                            .tab_index(0isize)
+                            .disabled(self.source.is_none() || self.unsupported.is_some())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.duplicate(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("data-source-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(
+                        items
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (id, name, engine))| {
+                                ListItem::new(("data-source-item", index))
+                                    .spacing(ListItemSpacing::Dense)
+                                    .toggle_state(id == selected)
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .gap_2()
+                                            .child(Label::new(name).single_line().truncate())
+                                            .child(
+                                                Label::new(engine)
+                                                    .size(LabelSize::XSmall)
+                                                    .color(Color::Muted),
+                                            ),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(id) = id.clone() {
+                                            this.choose(id, window, cx);
+                                        }
+                                    }))
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -920,6 +1733,16 @@ impl DataSourceDialog {
     }
 
     #[cfg(test)]
+    pub fn text_of(&self, field: TextField, cx: &App) -> String {
+        self.text(field, cx)
+    }
+
+    #[cfg(test)]
+    pub fn source_id(&self) -> Option<&SourceId> {
+        self.source.as_ref()
+    }
+
+    #[cfg(test)]
     pub fn set_engine(&mut self, engine: Engine, cx: &mut Context<Self>) {
         self.choose_engine(engine, cx);
     }
@@ -956,7 +1779,12 @@ fn initial_text(settings: &ConnectionSettings, field: TextField) -> String {
     };
     let ssh = settings.ssh.as_ref();
     match field {
-        TextField::Name | TextField::Password => String::new(),
+        TextField::Name
+        | TextField::Password
+        | TextField::Url
+        | TextField::KeepAlive
+        | TextField::ConnectTimeout
+        | TextField::StartupScript => String::new(),
         TextField::Host => match &settings.location {
             Location::Server { hosts, .. } => match hosts.as_slice() {
                 [host] => host.host.clone(),
@@ -1004,6 +1832,12 @@ fn initial_text(settings: &ConnectionSettings, field: TextField) -> String {
         TextField::SshKeyFile => ssh.map(|ssh| path(&ssh.key_file)).unwrap_or_default(),
         TextField::TimeZone => settings.time_zone.clone().unwrap_or_default(),
     }
+}
+
+fn seconds_text(seconds: Option<u64>) -> String {
+    seconds
+        .map(|seconds| seconds.to_string())
+        .unwrap_or_default()
 }
 
 /// One host with the port of the port field, or several hosts with their own ports.
@@ -1094,11 +1928,7 @@ impl Focusable for DataSourceDialog {
 
 impl Render for DataSourceDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = if self.source.is_some() {
-            "Data Source"
-        } else {
-            "New Data Source"
-        };
+        self.follow_fields(window, cx);
         let metrics = Metrics::get(cx);
         let mut form = v_flex()
             .id("data-source-form")
@@ -1122,61 +1952,51 @@ impl Render for DataSourceDialog {
                 )),
             )),
             None => {
-                let url = self.url(cx);
-                form.child(self.render_field(TextField::Name, cx))
-                    .child(self.render_engine(window, cx))
-                    .child(if self.engine == Engine::Sqlite {
-                        self.render_field(TextField::File, cx)
-                    } else {
-                        self.render_server(window, cx)
+                let rows = match self.tab {
+                    DialogTab::General => self.render_general(window, cx),
+                    DialogTab::Options => self.render_options(window, cx),
+                    DialogTab::SshSsl => self.render_ssh_and_tls(window, cx),
+                    DialogTab::Schemas => self.render_schemas(cx),
+                    DialogTab::Advanced => self.render_advanced(cx),
+                };
+                form.children(rows)
+                    .when(self.tab == DialogTab::General, |this| {
+                        this.child(self.render_test(cx))
                     })
-                    .child(
-                        SwitchField::new(
-                            "database-read-only",
-                            Some("Read-only"),
-                            Some("Feather refuses every statement that writes.".into()),
-                            self.is_read_only,
-                            cx.listener(|this, state: &ToggleState, _, cx| {
-                                this.is_read_only = *state == ToggleState::Selected;
-                                this.edited(cx);
-                            }),
-                        )
-                        .tab_index(0),
-                    )
-                    .children(url.map(|url| {
-                        v_flex()
-                            .gap(metrics.dialog_label_gap.rems())
-                            .child(Label::new("URL").size(LabelSize::Small))
-                            .child(
-                                Label::new(url)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .buffer_font(cx),
-                            )
-                    }))
-                    .child(self.render_test(cx))
             }
         };
-        let can_save = self.unsupported.is_none();
-        v_flex()
-            .id("data-source-dialog")
-            .key_context("DatabaseSourceDialog")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::save))
-            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
-            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
-            .elevation_3(cx)
-            .w(rems(40.))
-            .h(rems(44.))
-            .max_h(modal_max_height(window))
-            .overflow_hidden()
+        let tabs = h_flex()
+            .px(metrics.dialog_inset_x.rems())
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
+            .children(DialogTab::ALL.into_iter().enumerate().map(|(index, tab)| {
+                Button::new(("data-source-tab", index), tab.name())
+                    .label_size(LabelSize::Small)
+                    .toggle_state(tab == self.tab)
+                    .tab_index(0isize)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = tab;
+                        cx.notify();
+                    }))
+            }));
+        let title = if self.source.is_some() {
+            "Data Source"
+        } else {
+            "New Data Source"
+        };
+        let is_dirty = self.is_dirty(cx);
+        let details = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .child(
                 div()
                     .px(metrics.dialog_inset_x.rems())
                     .py(metrics.dialog_inset_y.rems())
                     .child(Headline::new(title).size(HeadlineSize::XSmall)),
             )
+            .child(tabs)
             .child(
                 div()
                     .flex_1()
@@ -1198,26 +2018,62 @@ impl Render for DataSourceDialog {
                     .gap(metrics.dialog_button_gap.rems())
                     .justify_end()
                     .child(
+                        Button::new("reset-data-source", "Reset")
+                            .for_dialog()
+                            .tab_index(0isize)
+                            .disabled(!is_dirty)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let source = this.source.clone();
+                                this.load(source, window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("cancel-data-source", "Cancel")
                             .for_dialog()
                             .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
-                    .when(can_save, |this| {
-                        this.child(
-                            Button::new("save-data-source", "OK")
-                                .for_dialog()
-                                .style(ButtonStyle::Filled)
-                                .tab_index(0isize)
-                                .loading(self.is_saving)
-                                .disabled(self.is_saving)
-                                .key_binding(KeyBinding::for_action(&SecondaryConfirm, cx))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save(&SecondaryConfirm, window, cx)
-                                })),
-                        )
-                    }),
+                    .child(
+                        Button::new("apply-data-source", "Apply")
+                            .for_dialog()
+                            .tab_index(0isize)
+                            .disabled(!is_dirty || self.is_saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
+                    )
+                    .child(
+                        Button::new("save-data-source", "OK")
+                            .for_dialog()
+                            .style(ButtonStyle::Filled)
+                            .tab_index(0isize)
+                            .loading(self.is_saving)
+                            .disabled(self.is_saving)
+                            .key_binding(KeyBinding::for_action(&SecondaryConfirm, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save(&SecondaryConfirm, window, cx)
+                            })),
+                    ),
+            );
+        h_flex()
+            .id("data-source-dialog")
+            .key_context("DatabaseSourceDialog")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::save))
+            .on_action(
+                cx.listener(|this, _: &NewDataSource, window, cx| {
+                    this.add(this.engine, window, cx)
+                }),
             )
+            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
+            .elevation_3(cx)
+            .w(rems(60.))
+            .h(rems(44.))
+            .max_h(modal_max_height(window))
+            .overflow_hidden()
+            .items_start()
+            .child(self.render_list(cx))
+            .child(details)
     }
 }
 

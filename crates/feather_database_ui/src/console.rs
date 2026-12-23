@@ -2,7 +2,8 @@
 //! It has a connection of its own, which ends with its last editor.
 
 use crate::{
-    CancelStatement, Commit, Execute, RollBack,
+    CancelStatement, Commit, Execute, ExplainPlan, QueryHistory, RollBack,
+    console_dialogs::{HistoryDialog, ParameterDialog},
     results_panel::{ConsoleStatement, ResultsPanel, RunRequest},
     session::{self, Session},
     show_notice,
@@ -10,16 +11,20 @@ use crate::{
     update_in,
 };
 use anyhow::{Context as _, Result};
-use editor::{Addon, CompletionContext, CompletionProvider, Editor, MultiBufferOffset};
+use editor::{
+    Addon, CompletionContext, CompletionProvider, Editor, MultiBuffer, MultiBufferOffset, RunMark,
+    RunMarkState,
+};
 use feather_database::{
-    Completions, Engine, SchemaSnapshot, TransactionMode, complete, split_statements, statement_at,
+    Completions, Engine, SchemaSnapshot, TransactionMode, bind, complete, explain_statement,
+    placeholders, split_statements, statement_at, value_literal,
 };
 use fs::{CreateOptions, Fs};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, KeyContext, SharedString, Subscription, Task,
     WeakEntity, Window,
 };
-use language::{Buffer, BufferSnapshot, CharScopeContext, CodeLabel, ToOffset as _};
+use language::{Buffer, BufferSnapshot, CharScopeContext, CodeLabel, ToOffset as _, ToPoint as _};
 use project::{Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource};
 use std::{
     cell::RefCell,
@@ -29,7 +34,7 @@ use std::{
     sync::Arc,
 };
 use util::ResultExt as _;
-use workspace::{OpenOptions, OpenVisible, Workspace};
+use workspace::{OpenOptions, OpenVisible, Pane, Workspace};
 
 const PROJECT_CONSOLES: &str = ".idea/queries";
 const CONSOLES_FOLDER: &str = "database_consoles";
@@ -37,6 +42,8 @@ const CONSOLE_NAME: &str = "console";
 const MOST_CONSOLES: usize = 1_000;
 /// The tables whose columns one completion asks for.
 const MOST_ASKED_TABLES: usize = 5;
+/// The statements of one file that keep their mark in the gutter.
+const MOST_MARKS: usize = 500;
 
 pub struct Console {
     store: WeakEntity<DatabaseStore>,
@@ -46,17 +53,75 @@ pub struct Console {
     /// `None` until the file is bound to a data source.
     session: Option<Entity<Session>>,
     editors: Vec<WeakEntity<Editor>>,
+    marks: Vec<StatementMark>,
     _subscription: Subscription,
+}
+
+/// How a statement that ran ended.
+struct StatementMark {
+    range: Range<language::Anchor>,
+    /// The statement as it was, so that the mark goes when the text changes.
+    text: String,
+    state: RunMarkState,
 }
 
 /// Marks the editors of `.sql` files, for the keys and the toolbar.
 pub struct ConsoleAddon {
     console: WeakEntity<Console>,
+    editor: WeakEntity<Editor>,
+    multi_buffer: WeakEntity<MultiBuffer>,
 }
 
 impl Addon for ConsoleAddon {
     fn extend_key_context(&self, context: &mut KeyContext, _: &App) {
         context.add("DatabaseConsole");
+    }
+
+    fn run_marks(&self, cx: &App) -> Vec<RunMark> {
+        let (Some(console), Some(multi_buffer)) =
+            (self.console.upgrade(), self.multi_buffer.upgrade())
+        else {
+            return Vec::new();
+        };
+        let console = console.read(cx);
+        if console.marks.is_empty() {
+            return Vec::new();
+        }
+        let Some(buffer) = console.buffer.upgrade() else {
+            return Vec::new();
+        };
+        let buffer = buffer.read(cx);
+        let snapshot = multi_buffer.read(cx).snapshot(cx);
+        console
+            .marks
+            .iter()
+            .filter(|mark| {
+                buffer
+                    .text_for_range(mark.range.clone())
+                    .collect::<String>()
+                    == mark.text
+            })
+            .filter_map(|mark| {
+                let label = match mark.state {
+                    RunMarkState::Running => "The statement runs",
+                    RunMarkState::Failed => "The statement failed. Press to run it again.",
+                    RunMarkState::Passed | RunMarkState::Ready => {
+                        "The statement ran. Press to run it again."
+                    }
+                };
+                let editor = self.editor.clone();
+                let start = mark.range.start;
+                Some(RunMark {
+                    position: snapshot.anchor_in_excerpt(start)?,
+                    state: mark.state,
+                    label: label.into(),
+                    on_click: Rc::new(move |window, cx| {
+                        let editor = editor.clone();
+                        window.defer(cx, move |window, cx| run_again(&editor, start, window, cx));
+                    }),
+                })
+            })
+            .collect()
     }
 
     fn to_any(&self) -> &dyn std::any::Any {
@@ -93,6 +158,8 @@ pub fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
     let console = console.downgrade();
     editor.register_addon(ConsoleAddon {
         console: console.clone(),
+        editor: cx.weak_entity(),
+        multi_buffer: editor.buffer().downgrade(),
     });
     let other = editor.completion_provider();
     editor.set_completion_provider(Some(Rc::new(SqlCompletions {
@@ -106,6 +173,28 @@ pub fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
             .ok();
     })
     .detach();
+}
+
+/// Puts the cursor on a statement and runs it, for a press on its mark.
+fn run_again(
+    editor: &WeakEntity<Editor>,
+    start: language::Anchor,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(editor) = editor.upgrade() else {
+        return;
+    };
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        if let Some(anchor) = snapshot.anchor_in_excerpt(start) {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([anchor..anchor])
+            });
+        }
+        window.focus(&gpui::Focusable::focus_handle(editor, cx), cx);
+    });
+    window.dispatch_action(Box::new(Execute), cx);
 }
 
 fn sql_path(buffer: &Buffer, cx: &App) -> Option<PathBuf> {
@@ -133,6 +222,7 @@ impl Console {
             path,
             session: None,
             editors: Vec::new(),
+            marks: Vec::new(),
             // The data sources can be read after the file was opened.
             _subscription: cx.observe(store, |this: &mut Self, _, cx| this.follow_binding(cx)),
         });
@@ -171,6 +261,58 @@ impl Console {
 
     pub fn session(&self) -> Option<&Entity<Session>> {
         self.session.as_ref()
+    }
+
+    /// Whether results go below the console.
+    pub fn shows_results_in_editor(&self, cx: &App) -> bool {
+        self.store
+            .upgrade()
+            .is_some_and(|store| store.read(cx).shows_results_in_editor(&self.path))
+    }
+
+    pub fn toggle_results_in_editor(&mut self, cx: &mut Context<Self>) {
+        let shows = !self.shows_results_in_editor(cx);
+        let path = self.path.clone();
+        // The project window is gone when this fails.
+        self.store
+            .update(cx, |store, cx| {
+                store.set_results_in_editor(&path, shows, cx)
+            })
+            .ok();
+        cx.notify();
+    }
+
+    /// Shows in the gutter how the statement in this range ended.
+    pub fn set_mark(
+        &mut self,
+        range: Range<language::Anchor>,
+        state: RunMarkState,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(buffer) = self.buffer.upgrade() else {
+            return;
+        };
+        let buffer = buffer.read(cx);
+        let row = range.start.to_point(buffer).row;
+        let text = buffer.text_for_range(range.clone()).collect::<String>();
+        // One mark fits on a line.
+        self.marks
+            .retain(|mark| mark.range.start.to_point(buffer).row != row);
+        self.marks.push(StatementMark { range, text, state });
+        let surplus = self.marks.len().saturating_sub(MOST_MARKS);
+        self.marks.drain(..surplus);
+        for editor in self.editors.iter().filter_map(WeakEntity::upgrade) {
+            editor.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn marks(&self) -> Vec<(String, RunMarkState)> {
+        self.marks
+            .iter()
+            .map(|mark| (mark.text.clone(), mark.state))
+            .collect()
     }
 
     pub fn store(&self) -> Option<Entity<DatabaseStore>> {
@@ -308,8 +450,20 @@ fn active_console(workspace: &Workspace, cx: &App) -> Option<(Entity<Console>, E
 
 pub fn register(workspace: &mut Workspace, store: &Entity<DatabaseStore>) {
     let store = store.clone();
-    workspace.register_action(move |workspace, _: &Execute, window, cx| {
-        execute(workspace, &store, window, cx)
+    workspace.register_action({
+        let store = store.clone();
+        move |workspace, _: &Execute, window, cx| {
+            execute(workspace, &store, Purpose::Run, window, cx)
+        }
+    });
+    workspace.register_action({
+        let store = store.clone();
+        move |workspace, _: &ExplainPlan, window, cx| {
+            execute(workspace, &store, Purpose::Explain, window, cx)
+        }
+    });
+    workspace.register_action(move |workspace, _: &QueryHistory, window, cx| {
+        show_history(workspace, &store, window, cx)
     });
     workspace.register_action(|workspace, _: &CancelStatement, _, cx| {
         if let Some((console, _)) = active_console(workspace, cx)
@@ -330,19 +484,41 @@ pub fn register(workspace: &mut Workspace, store: &Entity<DatabaseStore>) {
     });
 }
 
-/// Runs the selected statements, or the one at the cursor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Run,
+    Explain,
+}
+
+/// The statements of a console that are about to run.
+struct Run {
+    purpose: Purpose,
+    engine: Engine,
+    session: Entity<Session>,
+    buffer: Entity<Buffer>,
+    statements: Vec<ConsoleStatement>,
+    is_in_editor: bool,
+    console_pane: WeakEntity<Pane>,
+}
+
+/// Runs the selected statements, or the one at the cursor, or asks for their plan.
 fn execute(
     workspace: &mut Workspace,
     store: &Entity<DatabaseStore>,
+    purpose: Purpose,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let Some((console, editor)) = active_console(workspace, cx) else {
         return;
     };
-    let (session, buffer) = {
+    let (session, buffer, is_in_editor) = {
         let console = console.read(cx);
-        (console.session.clone(), console.buffer.upgrade())
+        (
+            console.session.clone(),
+            console.buffer.upgrade(),
+            console.shows_results_in_editor(cx),
+        )
     };
     let Some(buffer) = buffer else {
         return;
@@ -376,8 +552,11 @@ fn execute(
         statements_to_run(&buffer.text(), engine, selection)
             .into_iter()
             .map(|(start, text)| ConsoleStatement {
-                text,
+                original: text.clone(),
                 start: buffer.anchor_before(start),
+                end: buffer.anchor_after(start + text.len()),
+                text,
+                bound: None,
             })
             .collect::<Vec<_>>()
     };
@@ -385,20 +564,183 @@ fn execute(
         show_notice(workspace, "There is no statement at the cursor.", cx);
         return;
     }
-    workspace.open_panel::<ResultsPanel>(window, cx);
-    if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
-        panel.update(cx, |panel, cx| {
-            panel.run(
-                RunRequest {
-                    session,
-                    buffer,
-                    statements,
-                },
-                window,
-                cx,
-            )
-        });
+    if purpose == Purpose::Explain && statements.len() != 1 {
+        show_notice(workspace, "Select one statement to see its plan.", cx);
+        return;
     }
+    let run = Run {
+        purpose,
+        engine,
+        session,
+        buffer,
+        statements,
+        is_in_editor,
+        console_pane: workspace.active_pane().downgrade(),
+    };
+    ask_for_parameters(workspace, store, run, window, cx);
+}
+
+/// Asks for the values of the parameters, when there are some, and goes on.
+fn ask_for_parameters(
+    workspace: &mut Workspace,
+    store: &Entity<DatabaseStore>,
+    run: Run,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let mut found = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    // Each `?` is a value of its own, also across several statements.
+    let mut questions = 0;
+    for statement in &run.statements {
+        let mut parameters = placeholders(&statement.text, run.engine);
+        for parameter in &mut parameters {
+            if parameter.name.starts_with('?') {
+                questions += 1;
+                parameter.name = format!("?{questions}");
+            }
+            if !names.contains(&parameter.name) {
+                names.push(parameter.name.clone());
+            }
+        }
+        found.push(parameters);
+    }
+    if names.is_empty() {
+        start(workspace, run, window, cx);
+        return;
+    }
+    let worktree = run.session.read(cx).source.worktree_id;
+    let parameters = names
+        .into_iter()
+        .map(|name| {
+            let value = store
+                .read(cx)
+                .parameter_value(worktree, &name)
+                .unwrap_or_default();
+            (name, value)
+        })
+        .collect();
+    let store = store.clone();
+    let handle = workspace.weak_handle();
+    ParameterDialog::open(
+        workspace,
+        parameters,
+        move |values, window, cx| {
+            store.update(cx, |store, cx| {
+                store.set_parameter_values(worktree, &values, cx)
+            });
+            let mut run = run;
+            let engine = run.engine;
+            for (statement, parameters) in run.statements.iter_mut().zip(found) {
+                if parameters.is_empty() {
+                    continue;
+                }
+                let bound = bind(&statement.text, &parameters, |name| {
+                    let value = values
+                        .iter()
+                        .find(|(other, _)| other == name)
+                        .map_or("", |(_, value)| value.as_str());
+                    value_literal(engine, value)
+                });
+                statement.text = bound.statement.clone();
+                statement.bound = Some(bound);
+            }
+            handle
+                .update(cx, |workspace, cx| start(workspace, run, window, cx))
+                .log_err();
+        },
+        window,
+        cx,
+    );
+}
+
+fn start(workspace: &mut Workspace, run: Run, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Run {
+        purpose,
+        engine,
+        session,
+        buffer,
+        statements,
+        is_in_editor,
+        console_pane,
+    } = run;
+    match purpose {
+        Purpose::Run => {
+            if !is_in_editor {
+                workspace.open_panel::<ResultsPanel>(window, cx);
+            }
+            if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                panel.update(cx, |panel, cx| {
+                    panel.run(
+                        RunRequest {
+                            session,
+                            buffer,
+                            statements,
+                            is_in_editor,
+                            console_pane: Some(console_pane),
+                        },
+                        window,
+                        cx,
+                    )
+                });
+            }
+        }
+        Purpose::Explain => {
+            let Some(statement) = statements.into_iter().next() else {
+                return;
+            };
+            let Some(explain) = explain_statement(engine, &statement.text) else {
+                show_notice(
+                    workspace,
+                    "Only a statement that reads or changes rows has a plan.",
+                    cx,
+                );
+                return;
+            };
+            workspace.open_panel::<ResultsPanel>(window, cx);
+            if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                panel.update(cx, |panel, cx| {
+                    panel.explain(session, engine, explain, statement.original, window, cx)
+                });
+            }
+        }
+    }
+}
+
+/// The statements of the data source that ran before, to take one into the text.
+fn show_history(
+    workspace: &mut Workspace,
+    store: &Entity<DatabaseStore>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((console, editor)) = active_console(workspace, cx) else {
+        return;
+    };
+    let Some(session) = console.read(cx).session.clone() else {
+        show_notice(
+            workspace,
+            "This file belongs to no data source yet. Choose one in the bar above the text.",
+            cx,
+        );
+        return;
+    };
+    let statements = store.read(cx).history(&session.read(cx).source);
+    let editor = editor.downgrade();
+    HistoryDialog::open(
+        workspace,
+        statements,
+        move |statement, window, cx| {
+            if let Some(editor) = editor.upgrade() {
+                editor.update(cx, |editor, cx| {
+                    editor.insert(&statement, window, cx);
+                    window.focus(&gpui::Focusable::focus_handle(editor, cx), cx);
+                });
+            }
+        },
+        window,
+        cx,
+    );
 }
 
 /// The statements with their offsets in the text.
