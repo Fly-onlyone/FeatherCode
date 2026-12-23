@@ -3,14 +3,16 @@ use super::{
     AcpDebugLog, AcpDebugMessage, AcpSession, ClientContext, ConfigOptions,
     ContextServerConfiguration, ForegroundWork, PendingSessionUpdates, ReadOnlyConfigOptions,
     UnsupportedVersion, apply_v2_session_notification, close_undelivered_session,
-    drain_foreground_queue, enqueue_notification, first_class_terminal_auth_task,
-    is_disconnect_error, is_resource_not_found, map_acp_error, mcp_configurations_for_project,
-    runtime, transport, with_v2_client_ingress, work_dirs_from_session_info,
+    drain_foreground_queue, enqueue_notification,
+    feather_commands::{AgentRoot, CommandWatch},
+    first_class_terminal_auth_task, is_disconnect_error, is_resource_not_found, map_acp_error,
+    mcp_configurations_for_project, runtime, transport, with_v2_client_ingress,
+    work_dirs_from_session_info,
 };
 use acp_thread::{
     AcpThread, AgentConnection, AgentSessionConfigOptions, AgentSessionInfo, AgentSessionList,
     AgentSessionListRequest, AgentSessionListResponse, ElicitationStore, ProtocolErrorInfo,
-    ReceiptSessionSubmissions, ReceiptSubmission, SubmissionDisconnected,
+    ReceiptSessionSubmissions, ReceiptSubmission, RunningCommand, SubmissionDisconnected,
 };
 use action_log::ActionLog;
 use agent_client_protocol::{
@@ -208,6 +210,17 @@ pub struct AcpV2Connection {
     pending_session_updates: Rc<RefCell<PendingSessionUpdates>>,
     session_owners: Rc<RefCell<HashMap<acp::SessionId, SessionOwner>>>,
     runtime: Rc<RefCell<Option<ConnectionRuntime>>>,
+    // Feather: which programs below the agent are commands it ran.
+    commands: CommandWatch,
+}
+
+fn agent_root(runtime: &RefCell<Option<ConnectionRuntime>>) -> Option<AgentRoot> {
+    let runtime = runtime.borrow();
+    let child = runtime.as_ref()?._child.as_ref()?;
+    Some(AgentRoot {
+        id: child.0.id(),
+        members: child.0.process_ids(),
+    })
 }
 
 struct ConnectionRuntime {
@@ -465,6 +478,7 @@ impl AcpV2Connection {
             pending_session_updates,
             session_owners: Rc::new(RefCell::new(HashMap::default())),
             runtime,
+            commands: CommandWatch::default(),
         };
         cx.update(|cx| result.refresh_auth_status(cx));
         Ok(result)
@@ -1353,6 +1367,10 @@ impl AgentConnection for AcpV2Connection {
         drop(runtime);
     }
 
+    fn running_commands(&self, cx: &App) -> Task<Vec<RunningCommand>> {
+        self.commands.running(agent_root(&self.runtime), cx)
+    }
+
     fn agent_id(&self) -> AgentId {
         self.id.clone()
     }
@@ -1705,6 +1723,8 @@ impl AgentConnection for AcpV2Connection {
             capabilities: session.prompt.clone().unwrap_or_default(),
             connection: self.connection.clone(),
             dispatch_tx: self.dispatch_tx.clone(),
+            runtime: self.runtime.clone(),
+            commands: self.commands.clone(),
         }))
     }
 
@@ -2098,6 +2118,8 @@ struct V2SessionSubmissions {
     capabilities: acp::PromptCapabilities,
     connection: V2ConnectionTo<Agent>,
     dispatch_tx: mpsc::UnboundedSender<ForegroundWork>,
+    runtime: Rc<RefCell<Option<ConnectionRuntime>>>,
+    commands: CommandWatch,
 }
 
 impl V2SessionSubmissions {
@@ -2149,6 +2171,7 @@ impl ReceiptSessionSubmissions for V2SessionSubmissions {
         content: Vec<acp::ContentBlock>,
         cx: &mut Context<AcpThread>,
     ) -> ReceiptSubmission {
+        self.commands.turn_starts(agent_root(&self.runtime), cx);
         self.request(cx.entity().downgrade(), content)
     }
 }

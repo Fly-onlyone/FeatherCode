@@ -258,6 +258,13 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 5
     pub max_idle_retained_threads: Option<usize>,
+    /// After how many minutes without work the process of an external agent ends, to free its
+    /// memory. The thread stays open, and the next message starts the agent again with the same
+    /// conversation. An agent stays while a command it started still runs, and when it cannot
+    /// resume or load sessions. Set to 0 to keep the process.
+    ///
+    /// Default: 10
+    pub idle_process_minutes: Option<u64>,
     /// Ignored files that a new agent session gets a copy of in its worktree, such as `.env`.
     /// A pattern without a slash is compared with the name of a file in any folder, a pattern
     /// with a slash with its path. Folders are not copied, and links are not followed.

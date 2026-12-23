@@ -1,5 +1,7 @@
 mod auth_status;
 mod debug_log;
+mod feather_commands;
+mod feather_process;
 mod runtime;
 mod session_updates;
 mod terminal_updates;
@@ -9,11 +11,12 @@ mod v2;
 
 use debug_log::AcpDebugLog;
 pub use debug_log::{AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection};
+pub use feather_process::agent_did_not_start_again;
 use session_updates::{InboundSessionNotification, InboundSessionUpdate, PendingSessionUpdates};
 pub use terminal_updates::{DecodedTerminalNotification, DecodedTerminalUpdate};
-#[cfg(any(test, feature = "test-support"))]
-pub use v1::test_support;
 pub use v1::{AcpConnection, AcpSessionList, GEMINI_TERMINAL_AUTH_METHOD_ID};
+#[cfg(any(test, feature = "test-support"))]
+pub use v1::{FakeIdleAgent, test_support};
 pub use v2::AcpV2Connection;
 
 use acp_thread::{

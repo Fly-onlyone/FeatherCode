@@ -19,13 +19,15 @@ use settings::{AgentConfigOptionValue, SettingsStore};
 use std::{any::Any, rc::Rc, sync::Arc};
 
 #[cfg(any(test, feature = "test-support"))]
+pub use acp::FakeIdleAgent;
+#[cfg(any(test, feature = "test-support"))]
 pub use acp::test_support::{
     FakeAcpAgentServer, FakeAcpConnectionHarness, connect_fake_acp_connection,
 };
 pub use acp::{
     AcpConnection, AcpDebugMessage, AcpDebugMessageContent, AcpDebugMessageDirection,
     AcpV2Connection, DecodedTerminalNotification, DecodedTerminalUpdate,
-    GEMINI_TERMINAL_AUTH_METHOD_ID, v2_terminal_client_builder,
+    GEMINI_TERMINAL_AUTH_METHOD_ID, agent_did_not_start_again, v2_terminal_client_builder,
 };
 
 pub struct AgentServerDelegate {

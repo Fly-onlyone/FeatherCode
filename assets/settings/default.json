@@ -1308,6 +1308,11 @@
     // agent panel. Set to 0 to unload every eligible idle thread when it is
     // no longer active.
     "max_idle_retained_threads": 5,
+    // Feather: after how many minutes without work the process of an external agent ends, to
+    // free its memory. The thread stays open, and the next message starts the agent again with
+    // the same conversation. An agent stays while a command it started still runs, and when it
+    // cannot resume or load sessions. Set to 0 to keep the process.
+    "idle_process_minutes": 10,
     // Feather: ignored files that a new agent session gets a copy of in its worktree.
     // A pattern without a slash is compared with the name of a file in any folder, a pattern
     // with a slash with its path. Folders are not copied, and links are not followed.

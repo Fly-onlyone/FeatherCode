@@ -8727,6 +8727,61 @@ pub(crate) mod tests {
         );
     }
 
+    // Feather
+    #[gpui::test]
+    async fn test_idle_agent_ends_and_a_failed_restart_keeps_the_message(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let agent = agent_servers::FakeIdleAgent::new(true, true);
+        let (conversation_view, cx) = setup_conversation_view(agent.clone(), cx).await;
+        let send = |text: &str, cx: &mut VisualTestContext| {
+            message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+                editor.set_text(text, window, cx);
+            });
+            active_thread(&conversation_view, cx)
+                .update_in(cx, |view, window, cx| view.send(window, cx));
+            cx.run_until_parked();
+        };
+        let typed = |cx: &mut VisualTestContext| {
+            message_editor(&conversation_view, cx).update(cx, |editor, cx| editor.text(cx))
+        };
+
+        send("first", cx);
+        assert_eq!(agent.prompts(), ["first"]);
+        assert_eq!(agent.ended(), 0);
+        let entries = active_thread(&conversation_view, cx)
+            .read_with(cx, |view, cx| view.thread.read(cx).entries().len());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(11 * 60));
+        cx.run_until_parked();
+        assert_eq!(agent.ended(), 1);
+        active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            assert!(view.thread_error.is_none());
+            assert_eq!(view.thread.read(cx).entries().len(), entries);
+        });
+
+        agent.fail_starts(Some("the program is missing"));
+        send("second", cx);
+        active_thread(&conversation_view, cx).read_with(cx, |view, _| {
+            assert!(matches!(
+                &view.thread_error,
+                Some(ThreadError::Other { message, .. })
+                    if message.contains("the program is missing")
+            ));
+        });
+        assert_eq!(typed(cx), "second");
+
+        agent.fail_starts(None);
+        active_thread(&conversation_view, cx)
+            .update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+        assert_eq!(agent.prompts(), ["first", "second"]);
+        assert_eq!(agent.started(), 2);
+        assert_eq!(typed(cx), "");
+        active_thread(&conversation_view, cx)
+            .read_with(cx, |view, _| assert!(view.thread_error.is_none()));
+    }
+
     #[gpui::test]
     async fn test_thread_view_seeds_existing_elicitation_form_state(cx: &mut TestAppContext) {
         init_test(cx);

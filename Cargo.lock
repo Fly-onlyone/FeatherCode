@@ -427,6 +427,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sysinfo 0.39.6",
  "task",
  "tempfile",
  "terminal",

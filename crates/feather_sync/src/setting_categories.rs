@@ -282,6 +282,7 @@ const TOOLS: &[&str] = &[
     "agent/threads_sidebar_default_width",
     "agent/threads_sidebar_auto_open",
     "agent/max_idle_retained_threads",
+    "agent/idle_process_minutes",
     "agent/session_copy_files",
     "agent/threads_sidebar",
     "agent/default_width",

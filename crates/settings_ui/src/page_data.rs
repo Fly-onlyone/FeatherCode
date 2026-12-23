@@ -10189,6 +10189,30 @@ fn ai_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            // Feather: the memory of external agents.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "End Idle Agents After",
+                description: "Minutes without work after which the process of an external agent ends to free its memory. The next message starts it again with the same conversation. 0 keeps the process.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.idle_process_minutes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .idle_process_minutes
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .idle_process_minutes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             // Feather: sessions with a worktree of their own.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Files Copied Into Sessions",

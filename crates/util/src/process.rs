@@ -108,6 +108,21 @@ impl Child {
         }
     }
 
+    /// Feather: the processes that the system counts to this one, itself included. They are the
+    /// only trace of a program whose parent has ended. Empty when the system cannot tell.
+    pub fn process_ids(&self) -> Vec<u32> {
+        #[cfg(windows)]
+        {
+            use crate::ResultExt as _;
+            self.job
+                .as_ref()
+                .and_then(|job| job.process_ids().log_err())
+                .unwrap_or_default()
+        }
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
     /// Returns job activity, or `None` when descendant cleanup is unavailable.
     ///
     /// The count includes descendants after the direct child exits. `None`
@@ -366,7 +381,7 @@ mod windows_job {
         }
 
         /// Includes the processes of the jobs that are nested in this one.
-        fn process_ids(&self) -> Result<Vec<u32>> {
+        pub(crate) fn process_ids(&self) -> Result<Vec<u32>> {
             // The structure ends in an array of any length. A buffer of usize is aligned for it.
             let mut buffer = vec![0usize; 256];
             loop {
@@ -623,6 +638,7 @@ mod windows_tests {
             Some(true),
             "job should remain active after its direct child exits"
         );
+        assert!(child.process_ids().contains(&grandchild_pid));
 
         child.kill().expect("failed to terminate job");
         let deadline = Instant::now() + Duration::from_secs(2);

@@ -2666,7 +2666,8 @@ impl ThreadView {
                     side = side
                 );
             }
-            this.update(cx, |this, cx| {
+            // Feather: the window is for `restore_submission`.
+            this.update_in(cx, |this, window, cx| {
                 // Cancellation can return control to the UI before this response settles.
                 if this.current_submission != Some(submission_id)
                     || generation
@@ -2684,7 +2685,14 @@ impl ThreadView {
                     }
                     Ok(Some(SubmissionResponse::Accepted(_))) => {}
                     Ok(None) => {}
-                    Err(error) => this.handle_thread_error(error, cx),
+                    Err(error) => {
+                        // Feather: the agent never got the message, so it goes back for another
+                        // try, which starts the agent again.
+                        if agent_servers::agent_did_not_start_again(&error) {
+                            this.restore_submission(submission_id, window, cx);
+                        }
+                        this.handle_thread_error(error, cx)
+                    }
                 }
             })?;
             anyhow::Ok(())

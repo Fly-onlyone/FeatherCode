@@ -1,6 +1,7 @@
 use super::debug_log::{AcpDebugLog, AcpDebugMessageDirection};
 use super::runtime::ProcessStatus;
 use anyhow::{Context as _, Result, anyhow};
+use collections::HashMap;
 use futures::{
     AsyncBufReadExt as _, AsyncWriteExt as _, FutureExt as _, Sink, StreamExt as _,
     future::BoxFuture, io::BufReader, stream::BoxStream,
@@ -11,7 +12,7 @@ use project::{
     agent_server_store::{AgentInstallationLease, AgentServerCommand},
 };
 use remote::command::RemoteCommand;
-use std::{io, pin::Pin, process::Stdio};
+use std::{io, path::PathBuf, pin::Pin, process::Stdio};
 use task::{Shell, ShellBuilder};
 use util::{ResultExt as _, process::Child};
 
@@ -54,122 +55,152 @@ pub(super) fn spawn_stdio(
     command: AgentServerCommand,
     cx: &AsyncApp,
 ) -> Result<StdioProcess> {
-    let root_dir = project.read_with(cx, |project, cx| {
-        project
-            .default_path_list(cx)
-            .ordered_paths()
-            .next()
-            .cloned()
-    });
-    let remote_command = project.read_with(cx, |project, cx| {
-        project
-            .remote_client()
-            .map(|client| {
-                client.read(cx).build_stdio_command(RemoteCommand {
-                    program: command.path.display().to_string(),
-                    args: command.args.clone(),
-                    env: command.env.clone().unwrap_or_default(),
-                    working_dir: root_dir.as_ref().map(|path| path.display().to_string()),
+    StdioCommand::new(project, command, cx)?.spawn(AcpDebugLog::default())
+}
+
+/// Feather: what starts the process of an agent, apart from the start itself: an agent that is
+/// idle for long ends and starts again later.
+#[derive(Clone)]
+pub(super) struct StdioCommand {
+    path: String,
+    arguments: Vec<String>,
+    environment: HashMap<String, String>,
+    input: Option<Vec<u8>>,
+    directory: Option<PathBuf>,
+}
+
+impl StdioCommand {
+    pub(super) fn new(
+        project: &Entity<Project>,
+        command: AgentServerCommand,
+        cx: &AsyncApp,
+    ) -> Result<Self> {
+        let root_dir = project.read_with(cx, |project, cx| {
+            project
+                .default_path_list(cx)
+                .ordered_paths()
+                .next()
+                .cloned()
+        });
+        let remote_command = project.read_with(cx, |project, cx| {
+            project
+                .remote_client()
+                .map(|client| {
+                    client.read(cx).build_stdio_command(RemoteCommand {
+                        program: command.path.display().to_string(),
+                        args: command.args.clone(),
+                        env: command.env.clone().unwrap_or_default(),
+                        working_dir: root_dir.as_ref().map(|path| path.display().to_string()),
+                    })
                 })
-            })
-            .transpose()
-    })?;
-    let (path, arguments, environment, command_input) = match remote_command {
-        Some((template, input)) => (template.program, template.args, template.env, Some(input)),
-        None => (
-            command.path.display().to_string(),
-            command.args,
-            command.env.unwrap_or_default(),
-            None,
-        ),
-    };
-
-    let builder = ShellBuilder::new(&Shell::System, cfg!(windows))
-        .non_interactive()
-        .literal_args();
-    let mut child = builder.build_std_command(Some(path.clone()), &arguments);
-    child.envs(environment);
-    if let Some(cwd) = project.read_with(cx, |project, _cx| {
-        if project.is_local() {
-            root_dir.as_ref()
-        } else {
-            None
-        }
-    }) {
-        child.current_dir(cwd);
-    }
-    let mut child = Child::spawn(child, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
-
-    let stdout = child.stdout.take().context("Failed to take stdout")?;
-    let stdin = child.stdin.take().context("Failed to take stdin")?;
-    let stderr = child.stderr.take().context("Failed to take stderr")?;
-    log::debug!(
-        "Spawning external agent server: {:?}, {:?}",
-        path,
-        arguments
-    );
-    log::trace!("Spawned (pid: {})", child.id());
-
-    let debug_log = AcpDebugLog::default();
-    let incoming = BufReader::new(stdout)
-        .lines()
-        .inspect({
-            let debug_log = debug_log.clone();
-            move |result| match result {
-                Ok(line) => debug_log.record_line(AcpDebugMessageDirection::Incoming, line),
-                Err(error) => {
-                    log::warn!("ACP transport read error: {error}");
-                }
-            }
+                .transpose()
+        })?;
+        let (path, arguments, environment, input) = match remote_command {
+            Some((template, input)) => (template.program, template.args, template.env, Some(input)),
+            None => (
+                command.path.display().to_string(),
+                command.args,
+                command.env.unwrap_or_default(),
+                None,
+            ),
+        };
+        let is_local = project.read_with(cx, |project, _cx| project.is_local());
+        Ok(Self {
+            path,
+            arguments,
+            environment,
+            input,
+            directory: root_dir.filter(|_| is_local),
         })
-        .boxed();
+    }
 
-    let outgoing = Box::pin(futures::sink::unfold(
-        (Box::pin(stdin), debug_log.clone(), command_input),
-        async move |(mut writer, debug_log, mut command_input), line: String| {
-            if let Some(input) = command_input.take() {
-                writer.write_all(&input).await?;
-            }
-            debug_log.record_line(AcpDebugMessageDirection::Outgoing, &line);
-            let mut bytes = line.into_bytes();
-            bytes.push(b'\n');
-            writer.write_all(&bytes).await?;
-            Ok::<_, io::Error>((writer, debug_log, command_input))
-        },
-    ));
-
-    let stderr = {
-        let debug_log = debug_log.clone();
-        async move {
-            let mut stderr = BufReader::new(stderr);
-            let mut line = String::new();
-            while let Ok(bytes_read) = stderr.read_line(&mut line).await
-                && bytes_read > 0
-            {
-                let trimmed = line.trim_end_matches(['\n', '\r']);
-                log::warn!("agent stderr: {trimmed}");
-                debug_log.record_line(AcpDebugMessageDirection::Stderr, trimmed);
-                line.clear();
-            }
-            Ok(())
+    pub(super) fn spawn(&self, debug_log: AcpDebugLog) -> Result<StdioProcess> {
+        let Self {
+            path,
+            arguments,
+            environment,
+            input,
+            directory,
+        } = self;
+        let builder = ShellBuilder::new(&Shell::System, cfg!(windows))
+            .non_interactive()
+            .literal_args();
+        let mut child = builder.build_std_command(Some(path.clone()), arguments);
+        child.envs(environment);
+        if let Some(directory) = directory {
+            child.current_dir(directory);
         }
-        .boxed()
-    };
+        let mut child = Child::spawn(child, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
 
-    Ok(StdioProcess {
-        child,
-        incoming,
-        outgoing,
-        stderr,
-        debug_log,
-    })
+        let stdout = child.stdout.take().context("Failed to take stdout")?;
+        let stdin = child.stdin.take().context("Failed to take stdin")?;
+        let stderr = child.stderr.take().context("Failed to take stderr")?;
+        log::debug!(
+            "Spawning external agent server: {:?}, {:?}",
+            path,
+            arguments
+        );
+        log::trace!("Spawned (pid: {})", child.id());
+
+        let incoming = BufReader::new(stdout)
+            .lines()
+            .inspect({
+                let debug_log = debug_log.clone();
+                move |result| match result {
+                    Ok(line) => debug_log.record_line(AcpDebugMessageDirection::Incoming, line),
+                    Err(error) => {
+                        log::warn!("ACP transport read error: {error}");
+                    }
+                }
+            })
+            .boxed();
+
+        let outgoing = Box::pin(futures::sink::unfold(
+            (Box::pin(stdin), debug_log.clone(), input.clone()),
+            async move |(mut writer, debug_log, mut command_input), line: String| {
+                if let Some(input) = command_input.take() {
+                    writer.write_all(&input).await?;
+                }
+                debug_log.record_line(AcpDebugMessageDirection::Outgoing, &line);
+                let mut bytes = line.into_bytes();
+                bytes.push(b'\n');
+                writer.write_all(&bytes).await?;
+                Ok::<_, io::Error>((writer, debug_log, command_input))
+            },
+        ));
+
+        let stderr = {
+            let debug_log = debug_log.clone();
+            async move {
+                let mut stderr = BufReader::new(stderr);
+                let mut line = String::new();
+                while let Ok(bytes_read) = stderr.read_line(&mut line).await
+                    && bytes_read > 0
+                {
+                    let trimmed = line.trim_end_matches(['\n', '\r']);
+                    log::warn!("agent stderr: {trimmed}");
+                    debug_log.record_line(AcpDebugMessageDirection::Stderr, trimmed);
+                    line.clear();
+                }
+                Ok(())
+            }
+            .boxed()
+        };
+
+        Ok(StdioProcess {
+            child,
+            incoming,
+            outgoing,
+            stderr,
+            debug_log,
+        })
+    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::acp::AcpDebugMessageContent;
-    use collections::HashMap;
     use futures::SinkExt as _;
     use gpui::TestAppContext;
 
