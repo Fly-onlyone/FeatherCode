@@ -7,6 +7,7 @@ use http_client::{
     AsyncBody, CustomHeaders, HttpClient, Method, Request as HttpRequest, RequestBuilderExt, http,
 };
 use language_model::chat_completion::{ChatCompletionEventMapper, ResponseStreamEvent};
+use language_model::feather_provider_cost::vercel_ai_gateway_cost;
 use language_model::{
     ApiKeyConfiguration, ApiKeyState, AuthenticateError, EnvVar, IconOrSvg, LanguageModel,
     LanguageModelClient, LanguageModelCompletionError, LanguageModelCompletionStream,
@@ -367,7 +368,7 @@ impl LanguageModelClient for VercelAiGatewayLanguageModelProvider {
         let completions = self.stream_open_ai(&request_limiter, request, cx);
         let executor = cx.background_executor().clone();
         async move {
-            let mapper = ChatCompletionEventMapper::new();
+            let mapper = ChatCompletionEventMapper::new().with_cost_reader(vercel_ai_gateway_cost);
             Ok(language_model::stream_in_background(
                 mapper.map_stream(completions.await?).boxed(),
                 executor,

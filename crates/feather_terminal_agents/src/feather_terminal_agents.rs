@@ -7,7 +7,7 @@ mod report;
 pub use find::{candidates, is_below, program_extensions};
 pub use report::{AgentReport, REPORT_PATH_VARIABLE, ReportedState, run_if_invoked};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use icons::IconName;
 use report::REPORT_ARGUMENT;
 use serde_json::json;
@@ -66,7 +66,7 @@ static AGENTS: [TerminalAgent; 5] = [
         name: "Gemini CLI",
         icon: IconName::AiGemini,
         command: "gemini",
-        kind: Kind::OnlyStarts,
+        kind: Kind::Gemini,
     },
     TerminalAgent {
         id: "copilot",
@@ -80,7 +80,7 @@ static AGENTS: [TerminalAgent; 5] = [
         name: "OpenCode",
         icon: IconName::AiOpenCode,
         command: "opencode",
-        kind: Kind::OnlyStarts,
+        kind: Kind::OpenCode,
     },
 ];
 
@@ -120,7 +120,8 @@ enum Kind {
     Claude,
     Codex,
     Copilot,
-    OnlyStarts,
+    Gemini,
+    OpenCode,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -235,18 +236,89 @@ impl TerminalAgent {
             Kind::Copilot => conversation
                 .map(|conversation| vec!["--session-id".to_string(), conversation])
                 .unwrap_or_default(),
-            Kind::OnlyStarts => Vec::new(),
+            Kind::Gemini | Kind::OpenCode => Vec::new(),
         })
     }
 
-    /// The arguments for what a preset chooses. They come before those of `arguments`.
+    /// The arguments for what a preset chooses. They come before those of `arguments`. The names
+    /// of models and efforts are the agent's own, and it says itself when one is wrong.
     pub fn option_arguments(&self, options: &TerminalAgentOptions) -> Result<Vec<String>> {
+        let model = self.option_value("model", options.model.as_deref())?;
+        let effort = self.option_value("effort", options.effort.as_deref())?;
+        let mode = self.option_value("mode", options.mode.as_deref())?;
+        let mut arguments = Vec::new();
+        match self.kind {
+            // https://code.claude.com/docs/en/cli-reference
+            Kind::Claude => {
+                arguments.extend(flag("--model", model));
+                arguments.extend(flag("--effort", effort));
+                arguments.extend(flag("--permission-mode", mode));
+            }
+            // https://developers.openai.com/codex/cli/reference and
+            // https://developers.openai.com/codex/config-reference
+            Kind::Codex => {
+                arguments.extend(flag("--model", model));
+                let effort = effort.map(|effort| format!("model_reasoning_effort={effort}"));
+                arguments.extend(flag("-c", effort.as_deref()));
+                // Codex has no one mode: what it may do and when it asks are two options.
+                let option = match mode {
+                    None => None,
+                    Some("read-only" | "workspace-write" | "danger-full-access") => {
+                        Some("--sandbox")
+                    }
+                    Some("on-request" | "never") => Some("--ask-for-approval"),
+                    Some(mode) => bail!(
+                        "{} has no mode {mode:?}. Use read-only, workspace-write, \
+                         danger-full-access, on-request or never.",
+                        self.name
+                    ),
+                };
+                if let Some(option) = option {
+                    arguments.extend(flag(option, mode));
+                }
+            }
+            // https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference
+            Kind::Copilot => {
+                arguments.extend(model.map(|model| format!("--model={model}")));
+                arguments.extend(effort.map(|effort| format!("--effort={effort}")));
+                arguments.extend(mode.map(|mode| format!("--mode={mode}")));
+            }
+            // https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md
+            Kind::Gemini => {
+                ensure!(effort.is_none(), self.cannot_choose("effort"));
+                arguments.extend(flag("--model", model));
+                arguments.extend(flag("--approval-mode", mode));
+            }
+            // Its interactive command takes none of them since version 2.
+            // https://github.com/anomalyco/opencode/blob/dev/packages/cli/src/commands/commands.ts
+            Kind::OpenCode => {
+                for (what, value) in [("model", model), ("effort", effort), ("mode", mode)] {
+                    ensure!(value.is_none(), self.cannot_choose(what));
+                }
+            }
+        }
+        Ok(arguments)
+    }
+
+    /// `None` for what a preset leaves out or leaves empty.
+    fn option_value<'a>(&self, what: &str, value: Option<&'a str>) -> Result<Option<&'a str>> {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+        // It goes onto a command line, where this would be read as an option of its own.
         ensure!(
-            *options == TerminalAgentOptions::default(),
-            "Feather cannot choose the model, the effort or the mode of {} in a terminal yet.",
+            !value.starts_with('-'),
+            "{value:?} cannot be the {what} of {}.",
             self.name
         );
-        Ok(Vec::new())
+        Ok(Some(value))
+    }
+
+    fn cannot_choose(&self, what: &str) -> String {
+        format!(
+            "{} cannot take the {what} when it starts in a terminal. Remove it from the preset.",
+            self.name
+        )
     }
 
     /// The variables that the hooks of the agent inherit from the terminal.
@@ -268,6 +340,13 @@ impl TerminalAgent {
             (PROGRAM_VARIABLE.to_string(), program),
         ])
     }
+}
+
+/// An option with its value, or nothing.
+fn flag(name: &str, value: Option<&str>) -> impl Iterator<Item = String> {
+    value
+        .into_iter()
+        .flat_map(move |value| [name.to_string(), value.to_string()])
 }
 
 /// Codex runs a hook only after the user trusted its exact text, so the text is the same for every
@@ -439,6 +518,75 @@ mod tests {
                 .option_arguments(&TerminalAgentOptions::default())
                 .unwrap();
             assert!(arguments.is_empty());
+        }
+    }
+
+    fn options(model: &str, effort: &str, mode: &str) -> TerminalAgentOptions {
+        let option = |value: &str| (!value.is_empty()).then(|| value.to_string());
+        TerminalAgentOptions {
+            model: option(model),
+            effort: option(effort),
+            mode: option(mode),
+        }
+    }
+
+    #[test]
+    fn test_each_agent_gets_the_options_in_its_own_words() {
+        for (id, chosen, expected) in [
+            (
+                "claude",
+                options("opus", "high", "plan"),
+                "--model opus --effort high --permission-mode plan",
+            ),
+            (
+                "codex",
+                options("gpt-5", "high", "workspace-write"),
+                "--model gpt-5 -c model_reasoning_effort=high --sandbox workspace-write",
+            ),
+            (
+                "codex",
+                options("", "", "never"),
+                "--ask-for-approval never",
+            ),
+            (
+                "copilot",
+                options("auto", "low", "autopilot"),
+                "--model=auto --effort=low --mode=autopilot",
+            ),
+            (
+                "gemini",
+                options("flash", "", "auto_edit"),
+                "--model flash --approval-mode auto_edit",
+            ),
+        ] {
+            let arguments = agent(id).option_arguments(&chosen).unwrap();
+            assert_eq!(arguments.join(" "), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn test_an_option_that_an_agent_does_not_have_is_said() {
+        for (id, chosen, part) in [
+            ("gemini", options("", "high", ""), "the effort"),
+            ("opencode", options("some/model", "", ""), "the model"),
+            ("opencode", options("", "", "plan"), "the mode"),
+            ("codex", options("", "", "plan"), "no mode \"plan\""),
+            (
+                "claude",
+                options("--dangerously-skip-permissions", "", ""),
+                "cannot be the model",
+            ),
+        ] {
+            let error = agent(id).option_arguments(&chosen).unwrap_err();
+            let error = error.to_string();
+            assert!(error.contains(part), "{id}: {error}");
+        }
+        let empty = TerminalAgentOptions {
+            model: Some(" ".to_string()),
+            ..TerminalAgentOptions::default()
+        };
+        for agent in TerminalAgent::all() {
+            assert!(agent.option_arguments(&empty).unwrap().is_empty());
         }
     }
 

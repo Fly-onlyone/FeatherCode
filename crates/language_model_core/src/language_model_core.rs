@@ -1,4 +1,5 @@
 pub mod chat_completion;
+pub mod feather_provider_cost;
 mod provider;
 mod rate_limiter;
 mod request;
@@ -65,6 +66,11 @@ pub enum LanguageModelCompletionEvent {
     },
     ReasoningDetails(serde_json::Value),
     UsageUpdate(TokenUsage),
+    /// Feather: what the provider says this request cost, in 10⁻¹² US dollars. A later one of the
+    /// same request replaces an earlier one.
+    Cost {
+        usd_picos: i64,
+    },
     Compaction(CompactionUpdate),
     /// Transformations the provider applied or flagged while processing the request.
     InputTransformations(Vec<InputTransformation>),

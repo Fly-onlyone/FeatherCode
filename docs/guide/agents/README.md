@@ -5,17 +5,17 @@ icon: robot
 
 # AI agents
 
-The agent panel runs coding agents inside Feather. You can use:
+Feather runs coding agents in tabs of the editor area. You can use:
 
 * the **Feather Agent**, with a model provider that you set up,
 * **external agents** that speak the Agent Client Protocol (ACP),
 * installed command line agents **in a terminal**, such as **Claude Code in Terminal**,
 * a plain **Terminal** for any other command line tool.
 
-To open the panel, choose **View > Agent Panel**.
+Press **New Session** in the main toolbar to start one. **View > Agent Sessions** lists the sessions of all projects.
 
 * [Connect an agent](connect.md)
-* [Agent sessions](sessions.md): a branch and a worktree for each task.
+* [Agent sessions](sessions.md): the list, the tabs, worktrees, review and cost.
 * [Closing the window while agents work](closing.md)
 
 {% hint style="danger" %}

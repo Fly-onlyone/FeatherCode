@@ -3977,6 +3977,8 @@ impl SubagentHandle for NativeSubagentHandle {
                         parent_thread.register_running_subagent(thread.downgrade())
                     })
                     .ok();
+                // Feather: what its requests cost counts for the session of the parent.
+                thread.update(cx, |thread, _| thread.set_cost_parent(parent_thread.clone()));
 
                 let ratio_before_prompt = thread
                     .read(cx)

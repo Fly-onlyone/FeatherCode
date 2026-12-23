@@ -1,18 +1,64 @@
 ---
-description: Give an agent a task on its own branch, review the changes and bring them back.
+description: Run agents in tabs, find the sessions of all projects, and review what each one changed.
 ---
 
 # Agent sessions
 
-A session gives an agent a task, a branch and a worktree of its own. A worktree is a second folder of the same Git repository. Your checkout stays as it is while the agent works.
+A session is one conversation with an agent. It opens as a tab in the editor area. The list of sessions is at the left.
 
-## Start
+## Start a session
+
+Press **New Session** in the main toolbar or at the top of the list. The session starts at once, in the project folder, with what you used last.
+
+The arrow beside the button lists the agents and your presets. It also has **In a New Worktree…** and **Manage Agents…**.
+
+## The list
+
+Choose **View > Agent Sessions**. The list shows the sessions of all projects, also of projects that are not open. It is grouped by project. A project shows five sessions, then **Show more…**.
+
+The three counters at the top count the sessions that need your input, that work, and that are done and not read. Click a counter to see only those.
+
+Click a session to open it. Press `Ctrl+F` in the list to search titles and projects.
+
+Right-click a session for more:
+
+| Entry | What it does |
+| --- | --- |
+| **Rename…** | Gives the session a name. |
+| **Pin** | Keeps it at the top of the list. |
+| **Move to Group** | Puts it in a group of your own. |
+| **Mark as Unread** | Counts it as not read again. |
+| **Archive** | Takes it out of the list. **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
+| **Delete…** | Deletes the session. Feather asks first. |
+| **Copy Session Id** | Copies the id under which the agent knows the conversation. |
+
+**View Options** also hides the cost or the changed lines, groups by state, and sets the number of rows for each project.
+
+Right-click a project to start a session in it, open it, or open its folder.
+
+## The tab
+
+The line at the top of the tab names the project and the branch. **Review Code** is at the right. The **…** menu has the rest.
+
+Closing the tab does **not** end the agent. Click the session in the list to open it again. Tabs come back after a restart. When the agent of a session has ended, press **Continue**.
+
+### A session of another project
+
+It opens as a tab in this window. Its agent works in its own project, which Feather loads in the background.
+
+* Feather asks whether you trust a project that you have not trusted yet.
+* A project that is open in another window shows the session there.
+* A project on another computer must be open first.
+
+## In a new worktree
+
+A worktree is a second folder of the same Git repository. Your checkout stays as it is while the agent works.
 
 {% stepper %}
 {% step %}
 ### Open the dialog
 
-In the agent panel, open the menu for a new thread and choose **New Session…**.
+Open the arrow menu of **New Session** and choose **In a New Worktree…**.
 {% endstep %}
 
 {% step %}
@@ -40,15 +86,37 @@ When the agent runs in a terminal, the task is put into its input. Press `Enter`
 
 ![The New Session dialog with the fields Task, Agent, Starts From and Branch and the switch Take uncommitted changes along](../.gitbook/assets/new-session-dialog.png)
 
+## Presets
+
+A preset saves an agent with its model, effort, mode and first text under a name. Press **Save as Preset…** in the dialog, or open the settings (`Ctrl+Alt+S`), go to **AI** and open **Session Presets**.
+
+The first text of a preset goes into the input. It is not sent.
+
+An agent in the chat view gets the choices when it is connected. A message names a choice that it does not offer. An agent in a terminal gets them as options of its program:
+
+| Agent in a terminal | Model | Effort | Mode |
+| --- | --- | --- | --- |
+| Claude Code | Yes | Yes | A permission mode, such as `plan` or `acceptEdits` |
+| Codex | Yes | Yes | `read-only`, `workspace-write`, `danger-full-access`, `on-request` or `never` |
+| GitHub Copilot CLI | Yes | Yes | `interactive`, `plan` or `autopilot` |
+| Gemini CLI | Yes | No | `default`, `auto_edit`, `yolo` or `plan` |
+| OpenCode | No | No | No |
+
+If a preset chooses something that the program cannot take, the agent does not start, and Feather says why.
+
 ## Review
 
-In the menu of the agent panel, choose **Review Changes**. It shows what changed since the session began.
+**Review Code** shows what changed since the session began, with the number of added and removed lines.
+
+In a session in the project folder, this is every change in the project since then. It includes changes of yours and of other sessions, and changes that were not committed before the start.
+
+The arrow beside it has **All Changes of the Session**, **Only Uncommitted Changes**, **Bring Changes Back…** and **Create Pull Request…**.
 
 To comment, select lines in the diff and press `Ctrl+Shift+X`. Then press **Send Review to Agent**.
 
 ## Bring the changes back
 
-Choose **Bring Changes Back…**. The work must be committed. The dialog can do that with **Commit Session Work**.
+This is for a session with a worktree. Choose **Bring Changes Back…**. The work must be committed. The dialog can do that with **Commit Session Work**.
 
 | Way | Result |
 | --- | --- |
@@ -56,12 +124,26 @@ Choose **Bring Changes Back…**. The work must be committed. The dialog can do 
 | **Squash** | One new commit with all changes. |
 | **Apply Without Commit** | Your files change. Nothing is committed. |
 
-Feather checks for problems first. It does not go on, for example, when both sides changed the same lines, or when you have uncommitted changes in the same files. **Create Pull Request…** is there too.
+Feather checks for problems first. It does not go on, for example, when both sides changed the same lines, or when you have uncommitted changes in the same files.
 
-## Remove the session
+## Remove the worktree
 
-The worktree and the branch **stay** after you bring the changes back. To delete them, choose **Remove Worktree…**.
+The worktree and the branch **stay** after you bring the changes back. To delete them, choose **Remove Worktree…** in the **…** menu of the tab. **Archive** offers this too.
 
-The dialog names everything that will be lost: uncommitted changes, new and ignored files, copied files and commits. Read the list. This cannot be undone. The conversation moves to the history.
+The dialog names everything that will be lost: uncommitted changes, new and ignored files, copied files and commits. Read the list. This cannot be undone.
 
 **Delete the branch as well** is already on when nothing is lost with the branch, or when its changes were brought back. Turn it off to keep the branch.
+
+## Cost
+
+Feather has no price list and calculates no cost. It shows only what was reported.
+
+| Shown | Reported by |
+| --- | --- |
+| `$1.23` | The provider of the model, with its answer. This is for the **Feather Agent** with OpenRouter, with xAI and an API key, with the Vercel AI Gateway, and with services that send the cost as xAI does. |
+| `~$1.23` | The agent about itself, in the chat view. It can be an estimate. |
+| Nothing | Nobody reported a cost. |
+
+* An OpenAI-compatible provider that points at OpenRouter shows no cost. Use the **OpenRouter** provider.
+* A request that you stop before its end is not counted.
+* Agents in a terminal show no cost. Claude Code tells it only to a status line, and Feather does not change yours.

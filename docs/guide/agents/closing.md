@@ -4,7 +4,7 @@ description: Agents finish their work after you close the window.
 
 # Closing the window while agents work
 
-You can close the window while an agent works. This is true for agents in the chat view, and for Claude Code and Codex in a terminal when they [show their state](connect.md#agents-in-a-terminal). The window goes away, and the agent goes on. A notification says how many agents still work.
+You can close the window while an agent works. This is true for agents in the chat view, and for Claude Code and Codex in a terminal when they [show their state](connect.md#agents-in-a-terminal). It is true for the sessions of other projects that you opened in the window, too. The window goes away, and the agent goes on. A notification says how many agents still work.
 
 When the agents and the commands that they started are done, and all is quiet for a minute, Feather ends them. If it was the last window, Feather exits.
 
@@ -18,7 +18,7 @@ The agents keep changing files while you do not see them.
 
 Your terminals, runs, debug sessions and language servers end with the window. Feather asks first (**Close Anyway** or **Cancel**) if a command, run or debug session still runs. Files that are not saved are asked about as usual. Minimizing the window changes nothing.
 
-An agent in a terminal that shows its state is the exception. It goes on, waits and ends like a chat thread. Any other program in a terminal counts as a running command: Feather asks, and then it ends.
+An agent in a terminal that shows its state is the exception. It goes on, waits and ends like a chat session. Any other program in a terminal counts as a running command: Feather asks, and then it ends.
 
 A program from the Microsoft Store that you started from a terminal, such as Notepad, stays open. Windows starts it apart from Feather.
 
@@ -28,7 +28,7 @@ Open the project again. The window returns with the running session. You can als
 
 ## When an agent needs an answer
 
-A notification opens the project at that session. After 30 minutes without an answer, Feather saves the session and ends the agent. A second notification tells you. Set `agent.background_answer_minutes` to change the time. `0` waits without a limit.
+A notification shows the window again with that session in a tab. After 30 minutes without an answer, Feather saves the session and ends the agent. A second notification tells you. Set `agent.background_answer_minutes` to change the time. `0` waits without a limit.
 
 ## Commands that keep running
 

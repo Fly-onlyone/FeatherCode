@@ -9,7 +9,9 @@ use language_model_core::{
     LanguageModelRequestTool, LanguageModelRequestToolInput, LanguageModelToolChoice,
     LanguageModelToolLoading, LanguageModelToolResult, LanguageModelToolResultContent,
     LanguageModelToolUse, LanguageModelToolUseId, LanguageModelToolUseInput, MessageContent,
-    ProviderErrorCategory, Role, StopReason, TokenUsage, provider_name_for_id,
+    ProviderErrorCategory, Role, StopReason, TokenUsage,
+    feather_provider_cost::usd_picos_from_ticks,
+    provider_name_for_id,
     util::{fix_streamed_json, parse_tool_arguments},
 };
 use std::sync::Arc;
@@ -1159,6 +1161,7 @@ impl OpenAiResponseEventMapper {
                     events.push(Ok(LanguageModelCompletionEvent::UsageUpdate(
                         token_usage_from_response_usage(usage),
                     )));
+                    events.extend(response_cost_event(usage));
                 }
                 events.push(Ok(LanguageModelCompletionEvent::Stop(stop_reason)));
                 events
@@ -1291,6 +1294,7 @@ impl OpenAiResponseEventMapper {
             events.push(Ok(LanguageModelCompletionEvent::UsageUpdate(
                 token_usage_from_response_usage(usage),
             )));
+            events.extend(response_cost_event(usage));
         }
 
         let stop_reason = self.pending_stop_reason.take().unwrap_or(default_reason);
@@ -1666,6 +1670,14 @@ fn response_content_is_refusal(content: &serde_json::Value) -> bool {
     content_type == Some("refusal") || !refusal.is_empty()
 }
 
+/// Feather: the Responses API carries the cost in the usage, where a service reports one.
+fn response_cost_event(
+    usage: &ResponsesUsage,
+) -> Option<Result<LanguageModelCompletionEvent, LanguageModelCompletionError>> {
+    let usd_picos = usd_picos_from_ticks(usage.cost_in_usd_ticks.as_ref()?)?;
+    Some(Ok(LanguageModelCompletionEvent::Cost { usd_picos }))
+}
+
 pub fn token_usage_from_response_usage(usage: &ResponsesUsage) -> TokenUsage {
     let cache_read_input_tokens = usage.input_tokens_details.cached_tokens;
 
@@ -1833,6 +1845,30 @@ mod tests {
             encrypted_content: encrypted_content.map(str::to_string),
             status,
         }
+    }
+
+    #[test]
+    fn responses_stream_reports_the_cost_that_the_service_sends() -> Result<()> {
+        for (usage, expected) in [
+            (json!({"cost_in_usd_ticks": 158_500}), vec![15_850_000]),
+            (json!({"input_tokens": 199, "output_tokens": 1}), Vec::new()),
+        ] {
+            let mapped = map_response_events(vec![ResponsesStreamEvent::Completed {
+                response: ResponseSummary {
+                    usage: Some(serde_json::from_value::<ResponseUsage>(usage)?),
+                    ..Default::default()
+                },
+            }]);
+            let costs = mapped
+                .iter()
+                .filter_map(|event| match event {
+                    LanguageModelCompletionEvent::Cost { usd_picos } => Some(*usd_picos),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(costs, expected);
+        }
+        Ok(())
     }
 
     #[test]

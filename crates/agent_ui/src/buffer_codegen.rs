@@ -1357,6 +1357,7 @@ impl CodegenAlternative {
                         | LanguageModelCompletionEvent::RedactedThinking { .. }
                         | LanguageModelCompletionEvent::ReasoningDetails(_)
                         | LanguageModelCompletionEvent::InputTransformations(_)
+                        | LanguageModelCompletionEvent::Cost { .. }
                         | LanguageModelCompletionEvent::Compaction(_),
                     ) => {}
                     Err(error) => {
@@ -1435,6 +1436,7 @@ impl CodegenAlternative {
                             | LanguageModelCompletionEvent::StartMessage { .. }
                             | LanguageModelCompletionEvent::ReasoningDetails(_)
                             | LanguageModelCompletionEvent::InputTransformations(_)
+                            | LanguageModelCompletionEvent::Cost { .. }
                             | LanguageModelCompletionEvent::Compaction(_),
                         ) => None,
                         Err(error) => Some(Err(error)),

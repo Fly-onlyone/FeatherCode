@@ -2748,6 +2748,7 @@ fn run_multi_workspace_sidebar_visual_tests(
                             initial_project_snapshot: None,
                             cumulative_token_usage: Default::default(),
                             request_token_usage: Default::default(),
+                            provider_cost_picos: None,
                             model: None,
                             profile: None,
                             subagent_context: None,

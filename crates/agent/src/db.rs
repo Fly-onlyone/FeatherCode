@@ -66,6 +66,9 @@ pub struct DbThread {
     pub cumulative_token_usage: language_model::TokenUsage,
     #[serde(default)]
     pub request_token_usage: HashMap<acp_thread::ClientUserMessageId, language_model::TokenUsage>,
+    /// Feather: what the providers say the requests cost, in 10⁻¹² US dollars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_cost_picos: Option<i64>,
     #[serde(default)]
     pub model: Option<DbLanguageModel>,
     #[serde(default)]
@@ -166,6 +169,7 @@ impl SharedThread {
             initial_project_snapshot: None,
             cumulative_token_usage: Default::default(),
             request_token_usage: Default::default(),
+            provider_cost_picos: None,
             model: self.model,
             profile: None,
             subagent_context: None,
@@ -981,6 +985,7 @@ mod tests {
             initial_project_snapshot: None,
             cumulative_token_usage: Default::default(),
             request_token_usage: HashMap::default(),
+            provider_cost_picos: None,
             model: None,
             profile: None,
             subagent_context: None,

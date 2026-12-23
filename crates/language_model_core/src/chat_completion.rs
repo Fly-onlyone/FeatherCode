@@ -137,6 +137,9 @@ pub struct ResponseMessageDelta {
     /// Provider-defined structured reasoning metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_details: Option<Value>,
+    /// Feather: what a gateway says about the request, with its cost among it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_metadata: Option<Value>,
 }
 
 /// Incremental content, which may change representation between chunks.
@@ -224,6 +227,13 @@ pub struct Usage {
     /// Prompt-cache usage when reported by the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens_details: Option<PromptTokensDetails>,
+    /// Feather: the cost of the request, as OpenRouter sends it. Any shape is taken, so that a
+    /// provider with another meaning of the name is still read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Value>,
+    /// Feather: the cost of the request, as xAI sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_in_usd_ticks: Option<Value>,
 }
 
 /// Reports prompt-cache token usage from compatible providers.
@@ -480,6 +490,7 @@ pub struct ChatCompletionEventMapper {
     refused: bool,
     tool_call_accumulation_failed: bool,
     reasoning_details: ReasoningDetailsAccumulator,
+    cost_reader: Option<fn(&ResponseStreamEvent) -> Option<i64>>,
 }
 
 impl ChatCompletionEventMapper {
@@ -489,7 +500,15 @@ impl ChatCompletionEventMapper {
             refused: false,
             tool_call_accumulation_failed: false,
             reasoning_details: ReasoningDetailsAccumulator::default(),
+            cost_reader: None,
         }
+    }
+
+    /// Feather: each provider has its own place for the cost of a request, so its adapter names the
+    /// reader of `feather_provider_cost`. Without one, no cost is read.
+    pub fn with_cost_reader(mut self, reader: fn(&ResponseStreamEvent) -> Option<i64>) -> Self {
+        self.cost_reader = Some(reader);
+        self
     }
 
     pub fn map_stream<E>(
@@ -514,6 +533,9 @@ impl ChatCompletionEventMapper {
         let mut events = Vec::new();
         if let Some(token_usage) = event.usage.as_ref().and_then(|usage| usage.token_usage()) {
             events.push(Ok(LanguageModelCompletionEvent::UsageUpdate(token_usage)));
+        }
+        if let Some(usd_picos) = self.cost_reader.and_then(|read| read(&event)) {
+            events.push(Ok(LanguageModelCompletionEvent::Cost { usd_picos }));
         }
 
         let Some(choice) = event.choices.first() else {
@@ -906,6 +928,7 @@ mod tests {
                 cached_tokens: Some(5),
                 cache_write_tokens: Some(3),
             }),
+            ..Default::default()
         };
         let token_usage = usage.token_usage().unwrap();
         assert_eq!(token_usage.input_tokens, 4);
@@ -1050,7 +1073,7 @@ mod tests {
                 prompt_tokens: Some(11),
                 completion_tokens: Some(7),
                 total_tokens: Some(18),
-                prompt_tokens_details: None,
+                ..Default::default()
             }),
         });
 
@@ -1093,7 +1116,7 @@ mod tests {
                 prompt_tokens: Some(13),
                 completion_tokens: Some(5),
                 total_tokens: Some(18),
-                prompt_tokens_details: None,
+                ..Default::default()
             }),
         });
 
@@ -1279,6 +1302,7 @@ mod tests {
                         reasoning_content: None,
                         reasoning_details: None,
                         refusal: None,
+                        provider_metadata: None,
                     }),
                     finish_reason: None,
                 }],
@@ -1303,6 +1327,7 @@ mod tests {
                         reasoning_content: None,
                         reasoning_details: None,
                         refusal: None,
+                        provider_metadata: None,
                     }),
                     finish_reason: None,
                 }],
@@ -1326,6 +1351,7 @@ mod tests {
                         reasoning_content: None,
                         reasoning_details: None,
                         refusal: None,
+                        provider_metadata: None,
                     }),
                     finish_reason: None,
                 }],

@@ -7,7 +7,7 @@ use super::feather_background_state::{
 };
 use acp_thread::{AcpThread, RunningCommand};
 use agent_ui::{
-    AgentPanel, PanelSession, SessionConversation, ThreadWork,
+    AgentPanel, PanelSession, SessionConversation, SessionProject, ThreadWork,
     system_notifications::{self, NotificationTag},
 };
 use anyhow::Result;
@@ -20,15 +20,16 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, Entity, Global, PromptLevel, SharedString,
     SystemNotificationAction, Task, TaskExt as _, WeakEntity, WindowHandle,
 };
-use project::Project;
 use settings::{RegisterSetting, Settings};
 use std::{path::PathBuf, rc::Rc, time::Duration};
 use terminal::TaskStatus;
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use util::ResultExt as _;
 use workspace::{
-    AppState, MultiWorkspace, OpenOptions, Workspace,
+    AppState, MultiWorkspace, MultiWorkspaceEvent, OpenOptions, PathList, Workspace,
     feather_hidden_windows::{self, HiddenWindowHooks},
+    notifications::DetachAndPromptErr as _,
+    session_tabs_enabled,
 };
 use zed_actions::Quit;
 
@@ -81,8 +82,8 @@ struct HiddenWindow {
     watch: WindowWatch,
     /// What the tray shows of this window.
     agents: Vec<BackgroundAgent>,
-    /// The projects whose language servers ended with the window, and start again with it.
-    projects_without_language_servers: Vec<WeakEntity<Project>>,
+    /// The workspaces whose language servers ended with the window, and start again with it.
+    workspaces_without_language_servers: Vec<WeakEntity<Workspace>>,
 }
 
 struct BackgroundWindows {
@@ -91,6 +92,9 @@ struct BackgroundWindows {
     status_path: Option<PathBuf>,
     written_status: Option<BackgroundStatus>,
     hidden: Vec<HiddenWindow>,
+    /// Workspaces in the background whose window is visible again. Their language servers stay
+    /// off until the user opens the project.
+    asleep: Vec<WeakEntity<Workspace>>,
     session_ids: HashMap<SessionConversation, u64>,
     watcher: Option<Task<()>>,
     asks_about_running_work: bool,
@@ -130,6 +134,7 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
         status_path,
         written_status: None,
         hidden: Vec::new(),
+        asleep: Vec::new(),
         session_ids: HashMap::default(),
         watcher: None,
         asks_about_running_work: true,
@@ -167,6 +172,12 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
                 && let Some(handle) = handle.downcast::<MultiWorkspace>()
             {
                 feather_hidden_windows::show(handle, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_self(|multi_workspace, event: &MultiWorkspaceEvent, cx| {
+            if matches!(event, MultiWorkspaceEvent::ActiveWorkspaceChanged { .. }) {
+                wake_language_servers(multi_workspace.workspace(), cx);
             }
         })
         .detach();
@@ -493,7 +504,7 @@ fn window_was_hidden(
         return;
     }
     feather_hidden_windows::mark_hidden(window, cx);
-    let projects_without_language_servers = end_work_of_user(window, sessions, cx);
+    let workspaces_without_language_servers = end_work_of_user(window, sessions, cx);
     for observed in sessions {
         AnyWindowHandle::from(window)
             .update(cx, |_, window, cx| {
@@ -510,7 +521,7 @@ fn window_was_hidden(
                 .iter()
                 .filter_map(ObservedSession::background_agent)
                 .collect(),
-            projects_without_language_servers,
+            workspaces_without_language_servers,
         });
 
     feather_efficiency::window_activation_changed(false, cx);
@@ -540,7 +551,7 @@ fn end_work_of_user(
     window: WindowHandle<MultiWorkspace>,
     sessions: &[ObservedSession],
     cx: &mut App,
-) -> Vec<WeakEntity<Project>> {
+) -> Vec<WeakEntity<Workspace>> {
     let Some(workspaces) = window
         .read(cx)
         .map(|multi_workspace| multi_workspace.workspaces().cloned().collect::<Vec<_>>())
@@ -558,7 +569,7 @@ fn end_work_of_user(
         .update(cx, |_, window, cx| {
             // A queued message is not sent while its text has the focus.
             window.blur(cx);
-            let mut projects = Vec::new();
+            let mut without_language_servers = Vec::new();
             for workspace in workspaces {
                 let (panes, agent_panel, project) = {
                     let workspace = workspace.read(cx);
@@ -601,10 +612,10 @@ fn end_work_of_user(
                     language_servers.update(cx, |servers, cx| {
                         servers.stop_all_language_servers(cx);
                     });
-                    projects.push(project.downgrade());
+                    without_language_servers.push(workspace.downgrade());
                 }
             }
-            projects
+            without_language_servers
         })
         .log_err()
         .unwrap_or_default()
@@ -617,11 +628,16 @@ fn end_work_of_user(
 fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
     let state = cx.global_mut::<BackgroundWindows>();
     let visibility = state.visibility.clone();
-    let projects = state
+    let workspaces = state
         .hidden
         .iter()
         .position(|hidden| hidden.window == window)
-        .map(|index| state.hidden.remove(index).projects_without_language_servers)
+        .map(|index| {
+            state
+                .hidden
+                .remove(index)
+                .workspaces_without_language_servers
+        })
         .unwrap_or_default();
     if state.hidden.is_empty() {
         state.watcher = None;
@@ -637,22 +653,32 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
         cx.update(|cx| {
             feather_hidden_windows::return_to_session(window, cx).log_err();
             leave_session_with_hidden_windows(cx);
-            for project in projects {
-                if let Some(project) = project.upgrade() {
-                    let language_servers = project.read(cx).lsp_store();
-                    language_servers.update(cx, |servers, cx| {
-                        servers.restart_all_language_servers(cx);
-                    });
+            for workspace in workspaces.iter().filter_map(WeakEntity::upgrade) {
+                let is_in_background = window
+                    .read(cx)
+                    .is_ok_and(|multi_workspace| multi_workspace.is_in_background(&workspace));
+                if is_in_background {
+                    let asleep = &mut cx.global_mut::<BackgroundWindows>().asleep;
+                    asleep.retain(|workspace| workspace.upgrade().is_some());
+                    asleep.push(workspace.downgrade());
+                } else {
+                    restart_language_servers(&workspace, cx);
                 }
             }
-            let agent_panel = window
+            // A tab can show a session of any of the projects.
+            let agent_panels = window
                 .read(cx)
-                .ok()
-                .and_then(|multi_workspace| multi_workspace.panel::<AgentPanel>(cx));
+                .map(|multi_workspace| {
+                    multi_workspace
+                        .workspaces()
+                        .filter_map(|workspace| workspace.read(cx).panel::<AgentPanel>(cx))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             AnyWindowHandle::from(window)
                 .update(cx, |_, window, cx| {
                     window.activate_window();
-                    if let Some(agent_panel) = agent_panel {
+                    for agent_panel in agent_panels {
                         agent_panel.update(cx, |panel, cx| panel.window_shown_again(window, cx));
                     }
                 })
@@ -660,6 +686,29 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+fn restart_language_servers(workspace: &Entity<Workspace>, cx: &mut App) {
+    let language_servers = workspace.read(cx).project().read(cx).lsp_store();
+    language_servers.update(cx, |servers, cx| {
+        servers.restart_all_language_servers(cx);
+    });
+}
+
+/// The user opened a project that was in the background while its window was hidden.
+fn wake_language_servers(workspace: &Entity<Workspace>, cx: &mut App) {
+    let Some(state) = cx.try_global::<BackgroundWindows>() else {
+        return;
+    };
+    let Some(index) = state
+        .asleep
+        .iter()
+        .position(|asleep| asleep.entity_id() == workspace.entity_id())
+    else {
+        return;
+    };
+    cx.global_mut::<BackgroundWindows>().asleep.remove(index);
+    restart_language_servers(workspace, cx);
 }
 
 /// Shows the window that was hidden last. `false` when none is hidden.
@@ -680,6 +729,27 @@ fn open_session(
 ) -> Result<()> {
     feather_hidden_windows::show(window, cx);
     cx.activate(true);
+    if session_tabs_enabled(cx) {
+        // The tab opens in the project on the screen, whatever project the session belongs to.
+        let project = SessionProject {
+            folders: PathList::new(&workspace.read(cx).root_paths(cx)),
+            remote: workspace
+                .read(cx)
+                .project()
+                .read(cx)
+                .remote_connection_options(cx)
+                .cloned(),
+        };
+        return AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+            window.activate_window();
+            agent_ui::open_session(conversation, project, true, window, cx).detach_and_prompt_err(
+                "The session did not open",
+                window,
+                cx,
+                |_, _, _| None,
+            );
+        });
+    }
     window.update(cx, |multi_workspace, window, cx| {
         window.activate_window();
         multi_workspace.activate(workspace.clone(), None, window, cx);
