@@ -2041,7 +2041,7 @@ async fn resolve_auth_required(
                 return ContextServerState::Error {
                     configuration,
                     server,
-                    error: "Authorization server supports neither CIMD nor DCR. \
+                    error: "This server does not let Feather register itself. \
                             Configure a pre-registered client_id in your settings \
                             under the \"oauth\" key."
                         .into(),

@@ -147,12 +147,6 @@ impl AgentRegistryStore {
         let store = cx.new(|cx| Self::new(fs, http_client, cx));
         cx.set_global(GlobalAgentRegistryStore(store.clone()));
 
-        store.update(cx, |store, cx| {
-            if store.agents.is_empty() {
-                store.refresh(cx);
-            }
-        });
-
         store
     }
 
@@ -288,7 +282,18 @@ impl AgentRegistryStore {
             last_refresh: None,
         };
 
-        store.load_cached_registry(fs, store.http_client.clone(), cx);
+        let loaded = store.load_cached_registry(fs, store.http_client.clone(), cx);
+        // Feather: whether there is a cached registry is known only after it was read. Asking
+        // before would fetch it at every start.
+        cx.spawn(async move |this, cx| {
+            loaded.await.log_err();
+            this.update(cx, |this, cx| {
+                if this.agents.is_empty() {
+                    this.refresh(cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
 
         store
     }
@@ -298,9 +303,9 @@ impl AgentRegistryStore {
         fs: Arc<dyn Fs>,
         http_client: Arc<dyn HttpClient>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<Result<()>> {
         if DisableAiSettings::get_global(cx).disable_ai {
-            return;
+            return Task::ready(Ok(()));
         }
 
         cx.spawn(async move |this, cx| -> Result<()> {
@@ -327,7 +332,6 @@ impl AgentRegistryStore {
 
             Ok(())
         })
-        .detach_and_log_err(cx);
     }
 }
 

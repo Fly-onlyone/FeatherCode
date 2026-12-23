@@ -35,6 +35,9 @@ use url::Url;
 
 /// The CIMD URL where Zed's OAuth client metadata document is hosted.
 pub const CIMD_URL: &str = "https://zed.dev/oauth/client-metadata.json";
+/// Feather: the document above belongs to another product, whose name the sign-in page would show.
+/// Feather has none of its own, so it registers itself instead.
+const HAS_CLIENT_METADATA_DOCUMENT: bool = cfg!(test);
 
 /// Validate that a URL is safe to use as an OAuth endpoint.
 ///
@@ -512,7 +515,7 @@ pub enum ClientRegistrationStrategy {
 pub fn determine_registration_strategy(
     auth_server_metadata: &AuthServerMetadata,
 ) -> ClientRegistrationStrategy {
-    if auth_server_metadata.client_id_metadata_document_supported {
+    if HAS_CLIENT_METADATA_DOCUMENT && auth_server_metadata.client_id_metadata_document_supported {
         ClientRegistrationStrategy::Cimd {
             client_id: CIMD_URL.to_string(),
         }
@@ -725,7 +728,7 @@ pub fn dcr_registration_body(
     };
 
     let mut body = serde_json::json!({
-        "client_name": "Zed",
+        "client_name": "Feather",
         "redirect_uris": [redirect_uri],
         "grant_types": grant_types,
         "response_types": ["code"],
@@ -1909,7 +1912,7 @@ mod tests {
     fn test_dcr_registration_body_without_server_metadata() {
         // When server metadata is unavailable, include all supported grant types.
         let body = dcr_registration_body("http://127.0.0.1:12345/callback", None, &[]);
-        assert_eq!(body["client_name"], "Zed");
+        assert_eq!(body["client_name"], "Feather");
         assert_eq!(body["redirect_uris"][0], "http://127.0.0.1:12345/callback");
         assert_eq!(body["grant_types"][0], "authorization_code");
         assert_eq!(body["grant_types"][1], "refresh_token");

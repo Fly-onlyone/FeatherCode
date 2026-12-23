@@ -1,4 +1,11 @@
-use std::{future, sync::Arc, time::Duration};
+use std::{
+    future,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use fs::FakeFs;
 use gpui::TestAppContext;
@@ -34,6 +41,48 @@ async fn registry_refresh_times_out_when_fetch_never_completes(cx: &mut TestAppC
             store.fetch_error()
         );
     });
+}
+
+// Feather: a start contacts nobody when the registry is on the disk already.
+#[gpui::test]
+async fn cached_registry_is_not_fetched_at_the_start(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    let registry = json!({
+        "version": "1",
+        "agents": [{
+            "id": "cached-agent",
+            "name": "Cached Agent",
+            "version": "1.0.0",
+            "description": "An agent from the last start.",
+            "distribution": { "npx": { "package": "cached-agent" } }
+        }]
+    });
+    fs.insert_tree(
+        paths::external_agents_dir().join("registry"),
+        json!({ "registry.json": registry.to_string() }),
+    )
+    .await;
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let http_client = FakeHttpClient::create({
+        let request_count = request_count.clone();
+        move |_| {
+            request_count.fetch_add(1, Ordering::SeqCst);
+            future::pending::<anyhow::Result<Response<AsyncBody>>>()
+        }
+    }) as Arc<dyn HttpClient>;
+
+    let registry_store =
+        cx.update(|cx| AgentRegistryStore::init_global(cx, fs.clone(), http_client));
+    cx.run_until_parked();
+
+    registry_store.read_with(cx, |store, _| {
+        assert_eq!(store.agents().len(), 1);
+        assert_eq!(store.agents()[0].id().as_ref(), "cached-agent");
+        assert!(!store.is_fetching());
+    });
+    assert_eq!(request_count.load(Ordering::SeqCst), 0);
 }
 
 #[gpui::test]
