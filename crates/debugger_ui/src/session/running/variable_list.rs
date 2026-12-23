@@ -1,11 +1,15 @@
 use crate::session::running::{RunningState, memory_view::MemoryView};
 
 use super::stack_frame_list::{StackFrameList, StackFrameListEvent};
+// Feather: changed values, watches that stay, and the entries of JetBrains IDEs in the menu.
+mod feather_variables;
 use dap::{
     ScopePresentationHint, StackFrameId, VariablePresentationHint, VariablePresentationHintKind,
     VariableReference,
 };
 use editor::Editor;
+use feather_variables::ViewFullValue;
+pub(crate) use feather_variables::remember_watch_of;
 use gpui::{
     Action, AnyElement, ClickEvent, ClipboardItem, Context, DismissEvent, Empty, Entity,
     FocusHandle, Focusable, Hsla, MouseDownEvent, Point, Subscription, TaskExt,
@@ -202,6 +206,8 @@ pub struct VariableList {
     disabled: bool,
     memory_view: Entity<MemoryView>,
     weak_running: WeakEntity<RunningState>,
+    // Feather: what marks a value as changed by a step.
+    changes: feather_variables::Changes,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -226,6 +232,8 @@ impl VariableList {
                     this.build_entries(cx);
                 }
                 SessionEvent::Stopped(_) => {
+                    // Feather
+                    this.remember_values();
                     this.selection.take();
                     this.edited_path.take();
                     this.selected_stack_frame_id.take();
@@ -258,6 +266,7 @@ impl VariableList {
             entry_states: Default::default(),
             weak_running,
             memory_view,
+            changes: feather_variables::Changes::new(window),
         }
     }
 
@@ -382,6 +391,9 @@ impl VariableList {
         }
 
         self.entries = entries;
+        // Feather
+        self.changes
+            .shows_frame(self.session.read(cx).frame_name(stack_frame_id));
 
         let text_pixels = ui::TextSize::Default.pixels(cx).to_f64() as f32;
         let indent_size = INDENT_STEP_SIZE.to_f64() as f32;
@@ -417,6 +429,8 @@ impl VariableList {
                 self.session.update(cx, |session, cx| {
                     session.refresh_watchers(*stack_frame_id, cx);
                 });
+                // Feather: the watches of earlier sessions come back.
+                self.restore_watches(*stack_frame_id, cx);
                 self.build_entries(cx);
             }
             StackFrameListEvent::BuiltEntries => {}
@@ -699,6 +713,16 @@ impl VariableList {
             });
 
         let focus_handle = self.focus_handle.clone();
+        // Feather: what the adapter knows about the sources of this variable.
+        let (has_declaration, has_value_source) = entry
+            .as_variable()
+            .map(|variable| {
+                (
+                    variable.declaration_location_reference.is_some(),
+                    variable.value_location_reference.is_some(),
+                )
+            })
+            .unwrap_or_default();
         cx.spawn_in(window, async move |this, cx| {
             let can_toggle_data_breakpoint = if let Some(task) = can_toggle_data_breakpoint {
                 task.await
@@ -708,16 +732,26 @@ impl VariableList {
             cx.update(|window, cx| {
                 let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                     menu.when_some(entry.as_variable(), |menu, _| {
-                        menu.action("Copy Name", CopyVariableName.boxed_clone())
+                        // Feather: the order of JetBrains IDEs, with the reason where the adapter
+                        // cannot.
+                        let menu = feather_variables::set_value_entry(menu, supports_set_variable)
                             .action("Copy Value", CopyVariableValue.boxed_clone())
-                            .when(supports_set_variable, |menu| {
-                                menu.action("Edit Value", EditVariable.boxed_clone())
-                            })
-                            .when(supports_go_to_memory, |menu| {
-                                menu.action("Go To Memory", GoToMemory.boxed_clone())
-                            })
-                            .action("Watch Variable", AddWatch.boxed_clone())
-                            .when_some(can_toggle_data_breakpoint, |mut menu, data_info| {
+                            .action("Copy Name", CopyVariableName.boxed_clone())
+                            .action("View Full Value", ViewFullValue.boxed_clone())
+                            .separator()
+                            .action("Add to Watches", AddWatch.boxed_clone())
+                            .separator();
+                        let menu = feather_variables::source_entries(
+                            menu,
+                            has_declaration,
+                            has_value_source,
+                        );
+                        menu.when(supports_go_to_memory, |menu| {
+                            menu.action("Go To Memory", GoToMemory.boxed_clone())
+                        })
+                        .when_some(
+                            can_toggle_data_breakpoint,
+                            |mut menu, data_info| {
                                 menu = menu.separator();
                                 if let Some(access_types) = data_info.access_types {
                                     for access in access_types {
@@ -746,14 +780,15 @@ impl VariableList {
                                             .boxed_clone(),
                                     )
                                 }
-                            })
+                            },
+                        )
                     })
                     .when(entry.as_watcher().is_some(), |menu| {
-                        menu.action("Copy Name", CopyVariableName.boxed_clone())
+                        // Feather
+                        feather_variables::set_value_entry(menu, supports_set_variable)
                             .action("Copy Value", CopyVariableValue.boxed_clone())
-                            .when(supports_set_variable, |menu| {
-                                menu.action("Edit Value", EditVariable.boxed_clone())
-                            })
+                            .action("Copy Name", CopyVariableName.boxed_clone())
+                            .action("View Full Value", ViewFullValue.boxed_clone())
                             .action("Remove Watch", RemoveWatch.boxed_clone())
                     })
                     .context(focus_handle.clone())
@@ -931,6 +966,16 @@ impl VariableList {
             DapEntry::Scope(_) => return,
         };
 
+        // Feather: F2 does nothing where the adapter cannot set a value.
+        if !self
+            .session
+            .read(cx)
+            .capabilities()
+            .supports_set_variable
+            .unwrap_or_default()
+        {
+            return;
+        }
         let editor = Self::create_variable_editor(&variable_value, window, cx);
         self.edited_path = Some((entry.path.clone(), editor));
 
@@ -954,13 +999,15 @@ impl VariableList {
             return;
         };
 
+        // Feather: the watch is kept for the next session.
+        let expression: SharedString = variable
+            .evaluate_name
+            .clone()
+            .unwrap_or_else(|| variable.name.clone())
+            .into();
+        self.remember_watch(expression.clone(), cx);
         let add_watcher_task = self.session.update(cx, |session, cx| {
-            let expression = variable
-                .evaluate_name
-                .clone()
-                .unwrap_or_else(|| variable.name.clone());
-
-            session.add_watcher(expression.into(), stack_frame_id, cx)
+            session.add_watcher(expression, stack_frame_id, cx)
         });
 
         cx.spawn(async move |this, cx| {
@@ -986,6 +1033,8 @@ impl VariableList {
             return;
         };
 
+        // Feather
+        self.forget_watch(&watcher.expression, cx);
         self.session.update(cx, |session, _| {
             session.remove_watcher(watcher.expression.clone());
         });
@@ -1295,8 +1344,13 @@ impl VariableList {
             return div().into_any_element();
         };
 
-        let variable_color =
-            self.variable_color(watcher.presentation_hint.as_ref(), &watcher.value, None, cx);
+        // Feather
+        let variable_color = self.mark_changed(
+            entry,
+            &watcher.value,
+            self.variable_color(watcher.presentation_hint.as_ref(), &watcher.value, None, cx),
+            cx,
+        );
 
         let is_selected = self
             .selection
@@ -1510,14 +1564,23 @@ impl VariableList {
             return div().into_any_element();
         };
 
-        let variable_color = self.variable_color(
-            dap.presentation_hint.as_ref(),
+        // Feather
+        let variable_color = self.mark_changed(
+            variable,
             &dap.value,
-            dap.type_.as_deref(),
+            self.variable_color(
+                dap.presentation_hint.as_ref(),
+                &dap.value,
+                dap.type_.as_deref(),
+                cx,
+            ),
             cx,
         );
 
         let var_ref = dap.variables_reference;
+        // Feather: children that have not arrived yet.
+        let is_loading =
+            state.is_expanded && var_ref > 0 && !self.session.read(cx).has_variables(var_ref);
         let colors = get_entry_color(cx);
         let is_selected = self
             .selection
@@ -1604,7 +1667,20 @@ impl VariableList {
                             &variable_color,
                             dap.value.clone(),
                             cx,
-                        )),
+                        ))
+                        // Feather
+                        .when(is_loading, |this| {
+                            this.child(
+                                Label::new("Loading…")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        }),
+                )
+                // Feather: a value that the row cuts off has a way to be seen in full.
+                .when_some(
+                    self.full_value_button(variable, &dap.value, cx),
+                    |list_item, button| list_item.end_slot(button),
                 ),
             )
             .into_any()
@@ -1640,6 +1716,10 @@ impl Render for VariableList {
             .on_action(cx.listener(Self::remove_watcher))
             .on_action(cx.listener(Self::toggle_data_breakpoint))
             .on_action(cx.listener(Self::jump_to_variable_memory))
+            // Feather
+            .on_action(cx.listener(Self::jump_to_source))
+            .on_action(cx.listener(Self::jump_to_type_source))
+            .on_action(cx.listener(Self::view_full_value))
             .child(
                 uniform_list(
                     "variable-list",

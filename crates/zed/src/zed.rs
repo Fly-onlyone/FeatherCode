@@ -6561,6 +6561,7 @@ mod tests {
                 "feather_agent_sessions",
                 "feather_bookmarks",
                 "feather_database",
+                "feather_debug",
                 "feather_editor",
                 "feather_find",
                 "feather_http",

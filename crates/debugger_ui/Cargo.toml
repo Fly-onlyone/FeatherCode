@@ -15,6 +15,7 @@ doctest = false
 [features]
 test-support = [
     "dap/test-support",
+    "feather_debug/test-support",
     "dap_adapters/test-support",
     "debugger_tools/test-support",
     "editor/test-support",
@@ -36,6 +37,8 @@ dap_adapters = { workspace = true, optional = true }
 db.workspace = true
 debugger_tools.workspace = true
 editor.workspace = true
+feather_debug.workspace = true
+feather_run.workspace = true
 feature_flags.workspace = true
 file_icons.workspace = true
 futures.workspace = true
@@ -81,6 +84,7 @@ dap = { workspace = true, features = ["test-support"] }
 dap_adapters = { workspace = true, features = ["test-support"] }
 debugger_tools = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
+feather_debug = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true

@@ -4924,6 +4924,8 @@ dependencies = [
  "db",
  "debugger_tools",
  "editor",
+ "feather_debug",
+ "feather_run",
  "feature_flags",
  "file_icons",
  "futures 0.3.34",
@@ -6603,6 +6605,26 @@ dependencies = [
  "util",
  "workspace",
  "zed_credentials_provider",
+]
+
+[[package]]
+name = "feather_debug"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dap",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "language",
+ "menu",
+ "project",
+ "serde_json",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
 ]
 
 [[package]]

@@ -452,21 +452,35 @@ impl StaticColumnCount for BreakpointStateWrapper<'_> {
     }
 }
 
+// Feather: marks a temporary breakpoint above the 32 bits that `sqlite3_column_int` returns. A
+// version that does not know the mark reads an ordinary breakpoint, where a state of its own would
+// make it fail on every breakpoint of the workspace and then drop them.
+const TEMPORARY_BREAKPOINT: i64 = 1 << 32;
+
 impl Bind for BreakpointStateWrapper<'_> {
     fn bind(&self, statement: &Statement, start_index: i32) -> anyhow::Result<i32> {
-        statement.bind(&self.0.to_int(), start_index)
+        let mut value = i64::from(self.0.to_int());
+        if self.0.is_temporary() {
+            value |= TEMPORARY_BREAKPOINT;
+        }
+        statement.bind(&value, start_index)
     }
 }
 
 impl Column for BreakpointStateWrapper<'_> {
     fn column(statement: &mut Statement, start_index: i32) -> anyhow::Result<(Self, i32)> {
-        let state = statement.column_int(start_index)?;
-
-        match state {
-            0 => Ok((BreakpointState::Enabled.into(), start_index + 1)),
-            1 => Ok((BreakpointState::Disabled.into(), start_index + 1)),
-            _ => anyhow::bail!("Invalid BreakpointState discriminant {state}"),
-        }
+        let value = statement.column_int64(start_index)?;
+        // Feather: temporary breakpoints.
+        let temporary = value & TEMPORARY_BREAKPOINT != 0;
+        let enabled = match value & !TEMPORARY_BREAKPOINT {
+            0 => true,
+            1 => false,
+            state => anyhow::bail!("Invalid BreakpointState discriminant {state}"),
+        };
+        Ok((
+            BreakpointState::new(enabled, temporary).into(),
+            start_index + 1,
+        ))
     }
 }
 
@@ -3144,6 +3158,68 @@ mod tests {
             "After removing a workspace, the serialized active_workspace_id should match \
              the remaining active workspace's database id"
         );
+    }
+
+    // Feather
+    #[gpui::test]
+    async fn test_temporary_breakpoints_are_plain_ones_to_older_versions() {
+        zlog::init_test();
+
+        let db = WorkspaceDb::open_test_db("test_temporary_breakpoints").await;
+        let id = db.next_id().await.unwrap();
+        let path: Arc<Path> = Arc::from(Path::new("/tmp/temporary.rs"));
+        let states = [
+            BreakpointState::Enabled,
+            BreakpointState::Disabled,
+            BreakpointState::Temporary,
+            BreakpointState::DisabledTemporary,
+        ];
+        let breakpoints = states
+            .iter()
+            .zip(0..)
+            .map(|(state, row)| SourceBreakpoint {
+                row,
+                path: path.clone(),
+                message: None,
+                condition: None,
+                hit_condition: None,
+                state: *state,
+            })
+            .collect::<Vec<_>>();
+
+        db.save_workspace(SerializedWorkspace {
+            id,
+            paths: PathList::new(&["/tmp"]),
+            identity_paths: None,
+            location: SerializedWorkspaceLocation::Local,
+            center_group: Default::default(),
+            window_bounds: Default::default(),
+            display: Default::default(),
+            docks: Default::default(),
+            centered_layout: false,
+            bookmarks: Default::default(),
+            breakpoints: collections::BTreeMap::from_iter([(path.clone(), breakpoints)]),
+            session_id: None,
+            window_id: None,
+            user_toolchains: Default::default(),
+            recent_navigation_history: Default::default(),
+            path_style: PathStyle::local(),
+        })
+        .await;
+
+        let loaded = db.workspace_for_roots(&["/tmp"]).unwrap();
+        let loaded_states = loaded.breakpoints[&path]
+            .iter()
+            .map(|breakpoint| breakpoint.state)
+            .collect::<Vec<_>>();
+        assert_eq!(loaded_states, states);
+
+        // A version without temporary breakpoints reads the column as a 32 bit number.
+        let as_older_versions_read_it = db
+            .select::<i32>("SELECT state FROM breakpoints ORDER BY breakpoint_location")
+            .unwrap()()
+        .unwrap();
+        assert_eq!(as_older_versions_read_it, [0, 1, 0, 1]);
     }
 
     #[gpui::test]

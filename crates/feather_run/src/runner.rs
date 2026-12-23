@@ -4,13 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use collections::HashMap;
 use feather_idea::run_configuration::{BeforeLaunchStep, RunConfiguration, RunConfigurationKind};
 use fs::Fs;
 use futures::channel::oneshot;
 #[cfg(windows)]
 use gpui::AppContext as _;
 use gpui::{
-    App, AsyncWindowContext, Context, Entity, Task as GpuiTask, TaskExt as _, WeakEntity, Window,
+    App, AsyncWindowContext, Context, Entity, Global, SharedString, Task as GpuiTask, TaskExt as _,
+    WeakEntity, Window,
 };
 use language::LanguageName;
 use project::{
@@ -426,6 +428,10 @@ async fn start(
             ..TaskContext::default()
         };
         workspace.update_in(cx, |workspace, window, cx| {
+            // The Debug window runs the configuration again, with what comes before it.
+            cx.default_global::<DebuggedConfigurations>()
+                .0
+                .insert(launch.scenario.label.clone(), step.id.clone());
             workspace.start_debug_session(
                 launch.scenario,
                 task_context.into(),
@@ -606,6 +612,38 @@ async fn add_python(
     };
     context.inherited_python_path = std::env::var("PYTHONPATH").ok();
     Ok(())
+}
+
+/// The configurations that were debugged, by the name of their session.
+#[derive(Default)]
+struct DebuggedConfigurations(HashMap<SharedString, ConfigurationId>);
+
+impl Global for DebuggedConfigurations {}
+
+fn debugged_configuration(label: &str, cx: &App) -> Option<ConfigurationId> {
+    cx.try_global::<DebuggedConfigurations>()?
+        .0
+        .get(label)
+        .cloned()
+}
+
+/// Whether a session of this name was started from a run configuration.
+pub fn was_debugged(label: &str, cx: &App) -> bool {
+    debugged_configuration(label, cx).is_some()
+}
+
+/// Debugs the configuration of a session again, with its steps before the launch.
+pub fn debug_again(
+    workspace: &mut Workspace,
+    label: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(id) = debugged_configuration(label, cx) else {
+        return;
+    };
+    let store = RunStore::of_project(workspace.project(), cx);
+    run(workspace, &store, &id, Mode::Debug, window, cx);
 }
 
 /// Remembers a task that was started from the gutter of an editor.

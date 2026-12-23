@@ -106,6 +106,7 @@ impl CommitPanel {
                 is_error: false,
                 text: "The message that was here is in the message history.".into(),
                 details: None,
+                commit_anyway: None,
             });
         }
         self.set_message(message, window, cx);

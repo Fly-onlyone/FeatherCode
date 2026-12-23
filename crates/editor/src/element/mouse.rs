@@ -45,6 +45,12 @@ impl EditorElement {
         let point_for_position = position_map.point_for_position(event.position);
         let valid_point = point_for_position.nearest_valid;
 
+        // Feather
+        let run_to_cursor_row = ((text_hovered || gutter_hovered)
+            && split_side != Some(SplitSide::Left))
+        .then(|| valid_point.row());
+        Self::update_run_to_cursor_row(editor, run_to_cursor_row, cx);
+
         // Update diff review drag state if we're dragging
         if editor.diff_review_drag_state.is_some() {
             editor.update_diff_review_drag(valid_point.row(), window, cx);
@@ -578,6 +584,11 @@ impl EditorElement {
         if window.default_prevented() {
             return;
         }
+        // Feather: running to a line and evaluating while the program stands still.
+        if Self::debugger_mouse_down(editor, event, position_map, line_numbers, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
 
         let text_hitbox = &position_map.text_hitbox;
         let gutter_hitbox = &position_map.gutter_hitbox;
@@ -810,6 +821,17 @@ impl EditorElement {
                 && editor.project.is_some()
             {
                 let point_for_position = position_map.point_for_position(event.position);
+                // Feather: a click on the mark of a breakpoint opens its small editor.
+                if event.position.x < hitbox.bounds.left() + editor.gutter_dimensions.left_padding
+                    && editor.open_breakpoint_popup(
+                        point_for_position.nearest_valid.row(),
+                        window,
+                        cx,
+                    )
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 editor.set_gutter_context_menu(
                     point_for_position.nearest_valid.row(),
                     None,
