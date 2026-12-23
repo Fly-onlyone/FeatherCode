@@ -1,0 +1,12 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+site:
+  title: Feather
+  structure:
+    - type: space
+      key: guide
+      title: Feather
+      path: feather
+      default: true
+      content:
+        directory: ./docs/guide
+        language: en
