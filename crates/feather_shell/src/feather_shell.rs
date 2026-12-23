@@ -49,6 +49,7 @@ mod tests {
     use serde_json::{Value, json};
     use settings::{KeybindSource, KeymapFile, SettingsStore};
     use util::path;
+    use workspace::MultiWorkspace;
 
     use super::*;
 
@@ -76,9 +77,11 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(path!("/project"), json!({})).await;
         let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let pane = multi_workspace.read_with(cx, |multi_workspace, cx| {
+            multi_workspace.workspace().read(cx).active_pane().clone()
+        });
         cx.run_until_parked();
 
         // F10 names the menu that it opens, which has to be the first one of the program.

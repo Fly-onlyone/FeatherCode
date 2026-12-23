@@ -939,10 +939,13 @@ async fn test_closing_a_console_with_an_open_transaction_asks(cx: &mut TestAppCo
             .workspace
             .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
     });
-    // The workspace holds a changed editor in the queue that saves it for a restart.
-    cx.executor()
-        .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME);
-    wait_until(cx, "the console is closed", |cx| !fixture.has_console(cx));
+    // The workspace holds a changed editor in the queue that saves it for a restart. The editor can
+    // get into the queue late, so the clock goes on with each try.
+    wait_until(cx, "the console is closed", |cx| {
+        cx.executor()
+            .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME);
+        !fixture.has_console(cx)
+    });
 }
 
 #[gpui::test]

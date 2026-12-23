@@ -366,7 +366,7 @@ mod tests {
         );
         assert_eq!(
             line(ShellKind::Posix, "/opt/claude", agent("claude"), None),
-            r"/opt/claude --settings 'C:\Users\Ann Lee\terminal_agents\1.settings.json'"
+            r#"/opt/claude --settings "C:\\Users\\Ann Lee\\terminal_agents\\1.settings.json""#
         );
     }
 
