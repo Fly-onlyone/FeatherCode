@@ -22,8 +22,15 @@ use workspace::{DismissDecision, ItemHandle, ModalView, Workspace, WorkspaceDb, 
 mod delegate;
 // Feather: the Find in Files header and file mask.
 mod file_mask;
+// Feather: scopes, context filters, history and the hand-over to the Find tool window.
+mod feather_scope;
 mod render;
 use delegate::{Delegate, matches_to_multibuffer};
+// Feather: what the Find tool window runs a search again with.
+pub use feather_scope::{
+    FindRequest, FindWindow, PreparedSearch, ResultFilter, Scope, ScopeContext, ScopeKind,
+    TextContext, TextKind, open_buffers, parsed_snapshot, text_kind,
+};
 use util::ResultExt as _;
 
 use crate::{
@@ -33,12 +40,41 @@ use crate::{
 
 actions!(text_finder, [ToProjectSearch, Fold, Unfold, ToggleFoldAll]);
 
+// Feather: the parts of Find in Files and Replace in Files.
+actions!(
+    text_finder,
+    [
+        /// Opens Find in Files with a field for the replacement.
+        ReplaceInFiles,
+        /// Replaces every occurrence, after asking.
+        ReplaceAllInFiles,
+        /// Shows the earlier searches.
+        ShowHistory,
+        /// Shows where in the code the matches are to be.
+        ShowFilters,
+        /// Searches the whole project.
+        ScopeProject,
+        /// Searches the module of the file in the editor.
+        ScopeModule,
+        /// Searches one directory.
+        ScopeDirectory,
+        /// Searches the files that are open in tabs.
+        ScopeOpenFiles,
+        /// Searches the files that differ from the last commit.
+        ScopeChangedFiles,
+        /// Moves to the next field of the popup.
+        FocusNextField,
+    ]
+);
+
 pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
     workspace_id: Option<WorkspaceId>,
     _subscription: Subscription,
     // Feather: restarts the search when the file mask changes.
     _file_mask_subscription: Subscription,
+    // Feather: restarts the search when the directory changes.
+    _directory_subscription: Subscription,
 }
 
 /// Persists the query and active filters of the just-closed Text Finder in the per-project
@@ -133,6 +169,17 @@ impl TextFinder {
         _: &mut Context<Workspace>,
     ) {
         pub use zed_actions::text_finder::Toggle;
+        // Feather: Replace in Files, in the same popup.
+        workspace.register_action(|workspace, _: &ReplaceInFiles, window, cx| {
+            if let Some(text_finder) = workspace.active_modal::<Self>(cx) {
+                text_finder.update(cx, |text_finder, cx| {
+                    text_finder.show_replacement(window, cx)
+                });
+                return;
+            }
+            let seed_query = Self::seed_query(workspace, window, cx);
+            Self::open_with(seed_query, true, window, cx).detach();
+        });
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
             let Some(text_picker) = workspace.active_modal::<Self>(cx) else {
                 let seed_query = Self::seed_query(workspace, window, cx);
@@ -162,6 +209,9 @@ impl TextFinder {
                 .update_in(cx, |workspace, window, cx| {
                     remove_project_search_tab(project_search_item_id, workspace, window, cx);
                     let workspace_id = workspace.database_id();
+                    // Feather: read here, where the workspace is at hand.
+                    let mut delegate = delegate;
+                    delegate.feather.scope_context = ScopeContext::capture(workspace, cx);
                     workspace.toggle_modal(window, cx, |window, cx| {
                         Self::new(delegate, None, workspace_id, window, cx)
                     });
@@ -179,6 +229,13 @@ impl TextFinder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: a project search tab knows nothing of scopes and context filters.
+        if self.picker.read(cx).delegate.is_narrowed() {
+            self.picker.update(cx, |picker, cx| {
+                picker.delegate.open_in_find_window(false, window, cx);
+            });
+            return;
+        }
         let picker = Entity::clone(&self.picker);
         let workspace = self.weak_workspace(cx);
 
@@ -405,6 +462,16 @@ impl TextFinder {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Task<()> {
+        Self::open_with(seed_query, false, window, cx)
+    }
+
+    // Feather: `replace` adds the field of Replace in Files.
+    fn open_with(
+        seed_query: Option<SearchSeed>,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Task<()> {
         cx.spawn_in(window, async move |workspace, cx| {
             let Ok(delegate_task) = workspace.update_in(cx, |workspace, window, cx| {
                 Delegate::new(workspace, window, cx)
@@ -416,6 +483,9 @@ impl TextFinder {
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     let workspace_id = workspace.database_id();
+                    let mut delegate = delegate;
+                    delegate.feather.scope_context = ScopeContext::capture(workspace, cx);
+                    delegate.feather.replace = replace;
                     workspace.toggle_modal(window, cx, |window, cx| {
                         Self::new(delegate, seed_query, workspace_id, window, cx)
                     });
@@ -446,6 +516,18 @@ impl TextFinder {
             }
         };
         let file_mask = file_mask::new_editor(initial_file_mask, window, cx);
+        // Feather: the directory of the Directory scope, and the earlier searches.
+        let directory = file_mask::new_field(
+            delegate.feather.scope_context.directory.clone(),
+            "Directory",
+            window,
+            cx,
+        );
+        let history = feather_scope::load_history(workspace_id, cx);
+        let replacement = delegate
+            .feather
+            .replace
+            .then(|| file_mask::new_field(String::new(), "Replace with", window, cx));
         let picker = cx.new(|cx| {
             Picker::list_with_preview_and_query_editor(
                 delegate,
@@ -462,6 +544,10 @@ impl TextFinder {
             picker.delegate.query_editor = Some(query_editor);
             // Feather: set before the seed query, so that the first search uses the mask.
             picker.delegate.file_mask = Some(file_mask.clone());
+            // Feather: see above.
+            picker.delegate.feather.directory = Some(directory.clone());
+            picker.delegate.feather.replacement = replacement;
+            picker.delegate.feather.history = history;
             picker.delegate.update_file_mask_error(cx);
             picker.delegate.hook_up_any_ongoing_search(picker_weak, cx);
             if let Some(seed_query) = seed_query {
@@ -510,11 +596,25 @@ impl TextFinder {
             },
         );
 
+        // Feather: see `file_mask::directory_edited`.
+        let directory_subscription = cx.subscribe_in(
+            &directory,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::Edited { .. }) {
+                    this.picker.update(cx, |picker, cx| {
+                        file_mask::directory_edited(picker, window, cx);
+                    });
+                }
+            },
+        );
+
         Self {
             picker,
             workspace_id,
             _subscription: subscription,
             _file_mask_subscription: file_mask_subscription,
+            _directory_subscription: directory_subscription,
         }
     }
 
@@ -549,6 +649,8 @@ impl ModalView for TextFinder {
         if let Some(mask) = picker.delegate.file_mask_text(cx) {
             file_mask::store(self.workspace_id, mask, cx);
         }
+        // Feather: the list of earlier searches.
+        feather_scope::remember(self.workspace_id, query.clone(), cx);
         store_last_search(self.workspace_id, query, options, cx);
         DismissDecision::Dismiss(true)
     }

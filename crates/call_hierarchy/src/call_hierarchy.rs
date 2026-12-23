@@ -5,7 +5,7 @@ use std::{
 };
 
 use editor::{
-    Editor, RowHighlightOptions, SelectionEffects,
+    Editor, RowHighlightOptions, SelectionEffects, Usages, UsagesKind, UsagesPresenter,
     scroll::{Autoscroll, ScrollOffset},
 };
 use fuzzy::{StringMatch, StringMatchCandidate};
@@ -28,6 +28,15 @@ use ui::{
 use util::{ResultExt, paths::PathExt};
 use workspace::{DismissDecision, ModalView, Workspace};
 pub use zed_actions::{ShowIncomingCalls, ShowOutgoingCalls, ToggleDirection};
+
+// Feather: the callers or callees as a tab of the Find tool window.
+gpui::actions!(
+    call_hierarchy,
+    [
+        /// Shows the listed calls in the Find tool window.
+        OpenInFindWindow
+    ]
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CallHierarchyMode {
@@ -358,6 +367,49 @@ impl CallHierarchyView {
         });
         cx.notify();
     }
+
+    // Feather: see `OpenInFindWindow`.
+    fn open_in_find_window(
+        &mut self,
+        _: &OpenInFindWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(presenter) = cx.try_global::<UsagesPresenter>().copied() else {
+            return;
+        };
+        let delegate = &self.picker.read(cx).delegate;
+        if delegate.calls.is_empty() {
+            return;
+        }
+        let Some(workspace) = delegate.workspace.upgrade() else {
+            return;
+        };
+        let usages = Usages {
+            kind: match delegate.mode {
+                CallHierarchyMode::Incoming => UsagesKind::Callers,
+                CallHierarchyMode::Outgoing => UsagesKind::Callees,
+            },
+            target: delegate
+                .root_item
+                .as_ref()
+                .map(|root| root.name.to_string())
+                .unwrap_or_default(),
+            locations: delegate
+                .calls
+                .iter()
+                .map(|call| call.target.clone())
+                .collect(),
+            symbol: None,
+            at_caret: false,
+        };
+        cx.emit(DismissEvent);
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                (presenter.0)(usages, workspace, window, cx);
+            });
+        });
+    }
 }
 
 impl Focusable for CallHierarchyView {
@@ -398,6 +450,8 @@ impl Render for CallHierarchyView {
             .on_action(cx.listener(|view, _: &ToggleDirection, window, cx| {
                 view.set_mode(view.mode.opposite(), window, cx);
             }))
+            // Feather: see `OpenInFindWindow`.
+            .on_action(cx.listener(Self::open_in_find_window))
             .child(self.picker.clone())
     }
 }
@@ -832,6 +886,9 @@ impl PickerDelegate for CallHierarchyDelegate {
             CallHierarchyMode::Incoming => "Show Callers",
             CallHierarchyMode::Outgoing => "Show Callees",
         };
+        // Feather: only where there is a Find tool window to open them in.
+        let find_window = (!self.calls.is_empty() && cx.has_global::<UsagesPresenter>())
+            .then(|| focus_handle.clone());
         Some(
             h_flex()
                 .w_full()
@@ -841,6 +898,18 @@ impl PickerDelegate for CallHierarchyDelegate {
                 .flex_wrap()
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
+                .when_some(find_window, |this, focus_handle| {
+                    this.child(
+                        Button::new("open-calls-in-find-window", "Open in Find Window")
+                            .key_binding(
+                                KeyBinding::for_action_in(&OpenInFindWindow, &focus_handle, cx)
+                                    .map(|key_binding| key_binding.size(rems_from_px(12_f32))),
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(OpenInFindWindow.boxed_clone(), cx);
+                            }),
+                    )
+                })
                 .when(!self.root_stack.is_empty(), |this| {
                     this.child(
                         Button::new("collapse-call", "Back")

@@ -639,7 +639,10 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ShowUsages",
         &["control alt F7"],
-        &[target(IN_EDITOR, "editor::FindAllReferences")],
+        &[target(
+            IN_EDITOR,
+            r#"["editor::FindAllReferences", {"always_open_multibuffer": false}]"#,
+        )],
     ),
     entry(
         "RenameElement",
@@ -752,10 +755,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ReplaceInPath",
         &["control shift R"],
-        &[target(
-            TOOL_WINDOW,
-            r#"["pane::DeploySearch", {"replace_enabled": true}]"#,
-        )],
+        &[target(TOOL_WINDOW, "text_finder::ReplaceInFiles")],
     ),
     // Tool windows
     entry(
@@ -774,7 +774,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ActivateFindToolWindow",
         &["alt 3"],
-        &[target(TOOL_WINDOW, "pane::DeploySearch")],
+        &[target(TOOL_WINDOW, "feather_find::ToggleFocus")],
     ),
     entry(
         "ActivateRunToolWindow",
@@ -792,7 +792,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ActivateProblemsViewToolWindow",
         &["alt 6"],
-        &[target(TOOL_WINDOW, "diagnostics::Deploy")],
+        &[target(TOOL_WINDOW, "feather_problems::ToggleFocus")],
     ),
     entry(
         "ActivateStructureToolWindow",
