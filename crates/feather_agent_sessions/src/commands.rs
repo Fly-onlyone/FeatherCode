@@ -14,7 +14,7 @@ use chrono::Utc;
 use editor::{Editor, EditorEvent};
 use git_ui_core::feather_session_records::session_at;
 use gpui::{
-    Action, AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, Focusable as _,
+    AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, Focusable as _,
     PathPromptOptions, Pixels, Point, PromptLevel, SharedString, WeakEntity, Window,
 };
 use menu::Confirm;
@@ -24,11 +24,8 @@ use workspace::{
     MultiWorkspace, OpenMode, OpenOptions, OpenTerminal, SaveIntent, Workspace,
     notifications::NotifyTaskExt as _,
 };
-use zed_actions::{
-    feather_agent_sessions::{
-        CopySessionId, DeleteSelected, RenameSelected, ToggleArchived, TogglePinned, ToggleUnread,
-    },
-    feather_sessions::{NewSessionInWorktree, RemoveSession},
+use zed_actions::feather_agent_sessions::{
+    CopySessionId, DeleteSelected, RenameSelected, ToggleArchived, TogglePinned, ToggleUnread,
 };
 
 use crate::{
@@ -436,10 +433,10 @@ impl AgentSessionsPanel {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await? == 0 {
                 this.update_in(cx, |this, window, cx| {
-                    this.show_and_dispatch(
+                    this.ask_about_project(
                         project,
-                        Box::new(RemoveSession),
                         Some(folder),
+                        feather_sessions::open_remove_dialog,
                         window,
                         cx,
                     );
@@ -450,21 +447,21 @@ impl AgentSessionsPanel {
         .detach_and_log_err(cx);
     }
 
-    /// Shows a project and runs an action of its workspace, once its repositories are known.
-    fn show_and_dispatch(
+    /// Opens a dialog about a project once its repositories are known. The project on the screen
+    /// stays there.
+    fn ask_about_project(
         &mut self,
         project: SessionProject,
-        action: Box<dyn Action>,
         repository: Option<PathBuf>,
+        open_dialog: fn(&Entity<Workspace>, &mut Window, &mut App),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
             let loading = load_project(project, window, cx);
-            let shown = window.spawn(cx, async move |cx| {
+            let asking = window.spawn(cx, async move |cx| {
                 let target = loading.await?;
-                cx.update(|window, cx| activate(&target, window, cx))?;
                 let project = target.read_with(cx, |workspace, _| workspace.project().clone());
                 project
                     .read_with(cx, |project, cx| project.wait_for_initial_scan(cx))
@@ -477,18 +474,14 @@ impl AgentSessionsPanel {
                             })
                         })
                     });
-                    // The action needs a window that has drawn the project, so at least one wait.
-                    cx.background_executor().timer(REPOSITORY_WAIT).await;
                     if is_known {
                         break;
                     }
+                    cx.background_executor().timer(REPOSITORY_WAIT).await;
                 }
-                cx.update(|window, cx| {
-                    window.focus(&target.focus_handle(cx), cx);
-                    window.dispatch_action(action, cx);
-                })
+                cx.update(|window, cx| open_dialog(&target, window, cx))
             });
-            shown.detach_and_notify_err(workspace, window, cx);
+            asking.detach_and_notify_err(workspace, window, cx);
         });
     }
 
@@ -1013,10 +1006,10 @@ impl AgentSessionsPanel {
                 .item(
                     entry("New Session in a New Worktree…", is_missing).handler(with_project(
                         |this, project, window, cx| {
-                            this.show_and_dispatch(
+                            this.ask_about_project(
                                 project,
-                                Box::new(NewSessionInWorktree),
                                 None,
+                                feather_sessions::open_worktree_dialog,
                                 window,
                                 cx,
                             )

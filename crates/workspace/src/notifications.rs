@@ -580,11 +580,20 @@ impl Workspace {
             let notification = build_notification(cx);
             cx.defer(move |cx| {
                 presenter.update(cx, |presenter, cx| {
-                    presenter.show_notification(id, cx, |_| notification);
+                    presenter.show_notification_here(id, cx, |_| notification);
                 });
             });
             return;
         }
+        self.show_notification_here(id, cx, build_notification);
+    }
+
+    fn show_notification_here<V: Notification>(
+        &mut self,
+        id: NotificationId,
+        cx: &mut Context<Self>,
+        build_notification: impl FnOnce(&mut Context<Self>) -> Entity<V>,
+    ) {
         self.show_notification_without_handling_dismiss_events(&id, cx, |cx| {
             let notification = build_notification(cx);
             cx.subscribe(&notification, {

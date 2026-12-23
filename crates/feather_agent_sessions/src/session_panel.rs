@@ -1044,7 +1044,7 @@ fn state_icon(index: usize, status: Status, icon: Icon, cx: &App) -> AnyElement 
     };
     h_flex()
         .flex_none()
-        .w(rems_from_px(16.))
+        .w(rems_from_px(16_f32))
         .justify_center()
         .child(content)
         .into_any_element()
@@ -1055,7 +1055,7 @@ fn working_dots(index: usize, cx: &App) -> impl IntoElement {
     let color = Color::Accent.color(cx);
     h_flex().gap_0p5().children((0..3usize).map(move |dot| {
         div()
-            .size(rems_from_px(3.))
+            .size(rems_from_px(3_f32))
             .rounded_full()
             .bg(color)
             .with_animation(

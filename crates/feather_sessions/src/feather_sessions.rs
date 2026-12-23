@@ -30,6 +30,8 @@ use settings::{AgentSessionPresetContent, RegisterSetting, Settings};
 use workspace::Workspace;
 
 pub use new_session::{new_session_button, start_session_now};
+pub use new_session_modal::open_worktree_dialog;
+pub use remove_modal::open_dialog as open_remove_dialog;
 
 #[derive(Clone, Debug, PartialEq, Eq, RegisterSetting)]
 pub struct SessionSettings {

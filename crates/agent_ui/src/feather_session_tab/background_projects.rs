@@ -267,7 +267,11 @@ pub(super) fn unload_when_unused(
         .insert(workspace_id, unloading);
 }
 
-fn check_unload(workspace: &WeakEntity<Workspace>, window: &Window, cx: &mut App) -> UnloadCheck {
+fn check_unload(
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> UnloadCheck {
     let Some((workspace, multi_workspace)) = workspace
         .upgrade()
         .zip(window.root::<MultiWorkspace>().flatten())
@@ -286,6 +290,12 @@ fn check_unload(workspace: &WeakEntity<Workspace>, window: &Window, cx: &mut App
     }
     // Without a window, other rules decide what ends.
     if feather_hidden_windows::is_hidden(window.window_handle().window_id(), cx) {
+        return UnloadCheck::Wait;
+    }
+    // A dialog on the screen can be about this project.
+    if displayed_workspace(window, cx).is_some_and(|displayed| {
+        displayed.update(cx, |displayed, cx| displayed.has_active_modal(window, cx))
+    }) {
         return UnloadCheck::Wait;
     }
     let has_unsaved_files = workspace

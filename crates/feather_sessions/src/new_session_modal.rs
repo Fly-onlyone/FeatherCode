@@ -41,6 +41,11 @@ pub fn register(workspace: &mut Workspace) {
     });
 }
 
+/// Asks here, whatever project the session is for. No workspace of the window may be updating.
+pub fn open_worktree_dialog(owner: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    owner.update(cx, |owner, cx| open_dialog(owner, window, cx));
+}
+
 /// Asks for the task of a session that gets a worktree of its own.
 pub fn open_dialog(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project_info = load_project(workspace, cx);
