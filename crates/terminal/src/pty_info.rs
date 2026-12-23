@@ -7,7 +7,7 @@ use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
 
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::{Event, Terminal};
+use crate::{Event, Terminal, feather_shell_integration::without_integration};
 
 #[derive(Clone, Copy)]
 pub struct ProcessIdGetter {
@@ -181,11 +181,14 @@ impl PtyProcessInfo {
         let info = ProcessInfo {
             name: process.name().to_str()?.to_owned(),
             cwd,
-            argv: process
-                .cmd()
-                .iter()
-                .filter_map(|s| s.to_str().map(ToOwned::to_owned))
-                .collect(),
+            // Feather: what it added itself would fill the title of the tab.
+            argv: without_integration(
+                process
+                    .cmd()
+                    .iter()
+                    .filter_map(|s| s.to_str().map(ToOwned::to_owned))
+                    .collect(),
+            ),
         };
         *self.current.write() = Some(info.clone());
         Some(info)
