@@ -4,11 +4,14 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T12 are in feature-groups.ps1. Each installs the app when it
+# The groups T5 to T13 are in feature-groups.ps1. Each installs the app when it
 # is missing and starts it by itself, so each can be chosen alone, as
 # -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
 # for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
 # steps after its limit and calls the rest inconclusive.
+#   T13  about 8 min, limit 9: Alt+F4 while a made-up agent (made-up-agent.ps1)
+#        works, asks or has left a command running, the status file and the tray,
+#        the window shown again, and every process gone after a hard end.
 #   T8   about 4.5 min, limit 5.5: Structure, TODO, Bookmarks, run configurations,
 #        a Shell Script run, a file from a template, a scratch file. Holds the
 #        silent install and the guest's git when it is the first group.

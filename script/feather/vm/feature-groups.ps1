@@ -1,4 +1,4 @@
-# The groups T5 to T12 of test-feather.ps1, which dot-sources this file. It only
+# The groups T5 to T13 of test-feather.ps1, which dot-sources this file. It only
 # defines functions, so that the parts that need no guest (the test projects,
 # the git download, the archive check) can be run by themselves.
 #
@@ -1689,13 +1689,392 @@ try {
     }
 }
 
+# ---------------------------------------------------------------- T13, closing the window while agents work
+# The guest has no real agent: made-up-agent.ps1 is a custom agent that does
+# what the words of its prompt say, and writes down what it got and sent.
+$script:agentFolder = "C:\vmtest\agent"
+$script:agentLog = "C:\vmtest\agent\agent.log"
+$script:agentLogStart = 0
+$script:guestPowershell = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+# The made-up agent, and the shortest answer time the app takes.
+function Set-AgentSettings {
+    param([hashtable]$Extra = @{})
+    $settings = @{
+        agent         = @{ background_answer_minutes = 1 }
+        agent_servers = @{
+            "made-up" = @{
+                type    = "custom"
+                command = $script:guestPowershell
+                args    = @("-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "$($script:agentFolder)\made-up-agent.ps1")
+            }
+        }
+    }
+    foreach ($key in $Extra.Keys) { $settings[$key] = $Extra[$key] }
+    Set-GuestSettings $settings
+}
+
+# The agent's log since the current project was started.
+function Get-AgentLines {
+    @((Get-GuestText $script:agentLog) -split "`r?`n" | Where-Object { $_ } | Select-Object -Skip $script:agentLogStart)
+}
+
+function Get-LineTime {
+    param([string]$Line)
+    [datetimeoffset]::Parse($Line.Split(" ")[0], [cultureinfo]::InvariantCulture)
+}
+
+function Wait-AgentLine {
+    param([string]$Pattern, [double]$Within, [string]$Awaited)
+    $script:agentLine = $null
+    [void](Wait-Step $Awaited $Within { $script:agentLine = Get-AgentLines | Where-Object { $_ -match $Pattern } | Select-Object -First 1; $script:agentLine })
+    if (-not $script:agentLine) { throw "not seen: $Awaited. The agent's log: $((Get-AgentLines | Select-Object -Last 5) -join ' / ')" }
+    $script:agentLine
+}
+
+# Every process of the app: each feathercode.exe and everything below it, but
+# for the tray program, which is meant to stay.
+function Get-AppProcesses {
+    $code = @'
+$all = @(Get-CimInstance Win32_Process)
+$seen = @{}
+$queue = New-Object System.Collections.Queue
+$all | Where-Object { $_.Name -eq 'feathercode.exe' } | ForEach-Object { $queue.Enqueue($_) }
+while ($queue.Count) {
+    $process = $queue.Dequeue()
+    $number = [int]$process.ProcessId
+    if ($seen.ContainsKey($number)) { continue }
+    $seen[$number] = $true
+    $main = $process.ExecutablePath -eq '__TARGET__\feathercode.exe' -and "$($process.CommandLine)" -notmatch '--crash-handler'
+    $line = "$($process.CommandLine)" -replace '\s+', ' '
+    'process={0}|{1}|{2}|{3}|{4}' -f $number, $process.CreationDate.ToFileTimeUtc(), $main, $process.Name, $line.Substring(0, [Math]::Min(300, $line.Length))
+    $all | Where-Object { $_.ParentProcessId -eq $number -and $_.Name -ne 'feathercode-tray.exe' -and $_.CreationDate -ge $process.CreationDate } | ForEach-Object { $queue.Enqueue($_) }
+}
+'listed'
+'@.Replace('__TARGET__', $app.Target)
+    $output = Invoke-GuestCode -Code $code -InProcess
+    if ($output -notmatch '(?m)^listed') { throw "the guest did not list the app's processes: $output" }
+    @([regex]::Matches($output, '(?m)^process=(\d+)\|(\d+)\|(True|False)\|([^|]*)\|(.*?)\s*$') | ForEach-Object {
+            [pscustomobject]@{ Id = [int]$_.Groups[1].Value; Started = $_.Groups[2].Value; Main = $_.Groups[3].Value -eq "True"; Name = $_.Groups[4].Value; Command = $_.Groups[5].Value }
+        })
+}
+
+function Format-Processes {
+    param([object[]]$Processes)
+    @($Processes | ForEach-Object { "$($_.Id) $($_.Name): $($_.Command)" }) -join "`n"
+}
+
+# Wait until none of the listed processes, and nothing that they have started
+# since, runs any more. The time is taken in the guest, from after -Kill when
+# one is given. -Ignore is a pattern of command lines that may stay.
+function Wait-ProcessesGone {
+    param([object[]]$Processes, [double]$Within, [int]$Kill = 0, [string]$Ignore = '(?!)')
+    if (-not $Processes) { throw "there is no list of processes to wait for" }
+    $limit = [math]::Max(1, [math]::Min($Within * $script:Timing.Pace, ($script:stepEnd - (Get-Date)).TotalSeconds))
+    $code = @'
+$watch = @{}
+foreach ($pair in '__PAIRS__' -split ',') { $number, $started = $pair -split ':'; $watch[[int]$number] = [long]$started }
+if (__KILL__) { Stop-Process -Id __KILL__ -Force }
+$clock = [Diagnostics.Stopwatch]::StartNew()
+do {
+    $alive = @(Get-CimInstance Win32_Process | Where-Object {
+            if (-not $_.CreationDate) { return $false }
+            $started = $_.CreationDate.ToFileTimeUtc()
+            $number = [int]$_.ProcessId
+            $parent = [int]$_.ParentProcessId
+            ($watch.ContainsKey($number) -and $watch[$number] -eq $started) -or
+            ($watch.ContainsKey($parent) -and $started -ge $watch[$parent] -and $_.Name -ne 'feathercode-tray.exe')
+        })
+    foreach ($process in $alive) { $watch[[int]$process.ProcessId] = $process.CreationDate.ToFileTimeUtc() }
+    $left = @($alive | Where-Object { "$($_.CommandLine)" -notmatch '__IGNORE__' })
+    if (-not $left.Count) { break }
+    Start-Sleep -Milliseconds 700
+} while ($clock.Elapsed.TotalSeconds -lt __LIMIT__)
+"seconds=$([int][math]::Ceiling($clock.Elapsed.TotalSeconds))"
+"at=$((Get-Date).ToString('o'))"
+$left | ForEach-Object { 'left={0} {1} {2}' -f $_.ProcessId, $_.Name, ("$($_.CommandLine)" -replace '\s+', ' ') }
+'done'
+'@.Replace('__PAIRS__', (@($Processes | ForEach-Object { "$($_.Id):$($_.Started)" }) -join ",")).Replace('__KILL__', "$Kill").Replace('__IGNORE__', $Ignore).Replace('__LIMIT__', "$([int][math]::Ceiling($limit))")
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $output = Invoke-GuestCode -Code $code -InProcess -TimeoutSec ([int]$limit + 45)
+    if ($output -notmatch '(?m)^done' -or $output -notmatch '(?m)^seconds=(\d+)') { throw "the guest did not watch the processes: $output" }
+    $seconds = [int]$Matches[1]
+    $at = [datetimeoffset]::Parse([regex]::Match($output, '(?m)^at=(\S+)').Groups[1].Value, [cultureinfo]::InvariantCulture)
+    $left = @([regex]::Matches($output, '(?m)^left=(.*?)\s*$') | ForEach-Object { $_.Groups[1].Value })
+    Write-Timing -Kind wait -What "the app's processes end" -Sec $clock.Elapsed.TotalSeconds -Deadline $limit -Met ($left.Count -eq 0)
+    [pscustomobject]@{ Left = $left; Seconds = $seconds; At = $at }
+}
+
+function Test-GuestProcess {
+    param([string]$Name)
+    (Invoke-GuestCode -Code "`"there=`$([bool](Get-Process '$Name' -ErrorAction SilentlyContinue))`"" -InProcess) -match "there=True"
+}
+
+# A fresh app on a project of its own, a new thread of the made-up agent and
+# one prompt. A project of its own has no thread of an earlier step to restore.
+function Start-AgentProject {
+    param([string]$Name, [string]$Prompt)
+    $project = "$guestHome\Documents\$Name"
+    Stop-App
+    $script:openProject = ""
+    $code = @'
+New-Item -ItemType Directory -Force '__PROJECT__\src' | Out-Null
+[IO.File]::WriteAllText('__PROJECT__\readme.txt', "agents`n")
+[IO.File]::WriteAllText('__PROJECT__\src\main.rs', "fn main() {}`n")
+Remove-Item "$env:LOCALAPPDATA\FeatherCode\background_agents.json", '__AGENT__\left.pid' -Force -ErrorAction SilentlyContinue
+'@.Replace('__PROJECT__', $project).Replace('__AGENT__', $script:agentFolder)
+    [void](Invoke-GuestCode -Code $code -InProcess)
+    $script:agentLogStart = 0
+    $script:agentLogStart = @(Get-AgentLines).Count
+    Start-Feather $project
+    # The guest's keymap binds this to a new thread of the made-up agent.
+    Send-Keys "ctrl+alt+shift+g"
+    [void](Wait-AgentLine ' out \{.*"result":\{"sessionId"' 30 "a new session of the made-up agent")
+    Wait-ScreenSettled -TimeoutSec 4 -What "the thread takes text"
+    Send-Text $Prompt
+    Send-Keys "enter"
+    $line = Wait-AgentLine ' in \{.*"method":"session/prompt"' 20 "the prompt '$Prompt' at the agent"
+    [pscustomobject]@{ Project = $project; AgentId = [int][regex]::Match($line, ' pid=(\d+) ').Groups[1].Value; PromptedAt = Get-LineTime $line }
+}
+
+# Alt+F4 on the app's window. False when a window, as a question, stays.
+function Close-AgentWindow {
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Send-Keys "alt+f4"
+    Wait-Step "no window of the app is left" 10 { -not @(Get-AppWindows).Count }
+}
+
+# A notification stays for a few seconds only.
+function Add-ToastPicture {
+    param([string]$Name)
+    Wait-ScreenSettled -TimeoutSec 4 -MinSec 1.5 -What "the notification is drawn"
+    Add-Picture $Name
+}
+
+function Get-BackgroundStatus {
+    $text = Get-GuestText "$guestHome\AppData\Local\FeatherCode\background_agents.json"
+    if ($text) { $text | ConvertFrom-Json }
+}
+
+# What the tray sends to the IDE, through the pipe of its second instance.
+function Send-BackgroundRequest {
+    param([string]$Request)
+    $code = @'
+$pipe = New-Object IO.Pipes.NamedPipeClientStream('.', 'FeatherCode-Editor-Named-Pipe', [IO.Pipes.PipeDirection]::Out)
+try {
+    $pipe.Connect(5000)
+    $bytes = [Text.Encoding]::UTF8.GetBytes('feathercode-background://__REQUEST__')
+    $pipe.Write($bytes, 0, $bytes.Length)
+    $pipe.Flush()
+} finally { $pipe.Dispose() }
+'sent'
+'@.Replace('__REQUEST__', $Request)
+    [void](Invoke-GuestCode -Code $code)
+}
+
+function Invoke-BackgroundGroup {
+    $tray = "$($app.Target)\tools\feathercode-tray.exe"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $script:working = $null
+    $script:workingProcesses = @()
+    Start-GroupClock 9
+
+    Invoke-Step -Id "T13.0" -Title "The made-up agent in the guest, and the tray program" -Expect "the agent answers in Windows PowerShell; the tray runs" -LimitSec 150 -Setup {
+        Install-IfMissing
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code "Remove-Item '$($script:agentFolder)' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$($script:agentFolder)' | Out-Null" -InProcess)
+        Copy-ToGuest -Path (Join-Path $PSScriptRoot "made-up-agent.ps1") -GuestDirectory $script:agentFolder
+        Set-GuestFile $keymap '[{"context":"Workspace","bindings":{"ctrl-alt-shift-g":["agent::NewExternalAgentThread",{"agent":"made-up"}]}}]'
+        Set-AgentSettings
+        $code = @'
+'{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}' | & '__EXE__' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '__AGENT__\made-up-agent.ps1' -Folder '__AGENT__-check'
+'@.Replace('__EXE__', $script:guestPowershell).Replace('__AGENT__', $script:agentFolder)
+        $answer = Invoke-GuestCode -Code $code
+        if (-not (Test-GuestProcess "feathercode-tray")) { Start-GuestExe -Exe $tray }
+        $runs = Wait-Step "the tray process" 15 { Test-GuestProcess "feathercode-tray" }
+        Set-Check ($answer -match '"protocolVersion":1' -and $runs) "the agent answered initialize: $($answer -match '"protocolVersion":1'); tray runs: $runs" -Output $answer
+    }
+
+    Invoke-Step -Id "T13.1" -Title "Alt+F4 while an agent works" -Expect "no question and no window; the IDE and the agent run on; a notification says so" -LimitSec 100 {
+        $script:working = Start-AgentProject "Feather agents 1" "work 40"
+        $script:workingProcesses = @(Get-AppProcesses)
+        $closed = Close-AgentWindow
+        Add-ToastPicture "agents-toast-working"
+        $after = @(Get-AppProcesses)
+        $main = @($after | Where-Object { $_.Main })
+        $agent = @($after | Where-Object { $_.Id -eq $script:working.AgentId })
+        Set-Check ($closed -and $main.Count -eq 1 -and $agent.Count -eq 1) "no window after Alt+F4: $closed; IDE processes: $($main.Count); agent process $($script:working.AgentId) runs: $($agent.Count -eq 1); read the picture: a notification that an agent still works, and no question" -Output (Format-Processes $after)
+    }
+
+    Invoke-Step -Id "T13.2" -Title "The status file and the tray's popup name the agent" -Expect "background_agents.json holds the working agent; the popup shows it" -LimitSec 50 {
+        $main = @($script:workingProcesses | Where-Object { $_.Main })
+        $script:status = $null
+        [void](Wait-Step "the status file names an agent" 8 { $script:status = Get-BackgroundStatus; $script:status.agents.Count })
+        $popup = Open-TrayPopup -Arguments "--popup"
+        Add-Picture "agents-tray-popup"
+        Send-Keys "esc"
+        [void](Wait-Step "the popup closes" 6 { -not (Get-TrayPopupWindow) })
+        $agents = @($script:status.agents | Where-Object { $_ })
+        $ok = $popup.Alive -and $agents.Count -eq 1 -and $main.Count -eq 1 -and $script:status.process_id -eq $main[0].Id -and
+        $agents[0].agent -match 'made.?up' -and $agents[0].state.kind -eq "working"
+        Set-Check $ok "popup open: $($popup.Alive); status file: $(if ($script:status) { $script:status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }); read the picture: the popup names this agent"
+    }
+
+    Invoke-Step -Id "T13.3" -Title "The turn ends and the idle time passes" -Expect "the IDE, the agent and everything below them are gone; the tray stays" -LimitSec 170 {
+        if (-not $script:workingProcesses) { throw "T13.1 listed no processes" }
+        $before = @(@($script:workingProcesses) + @(Get-AppProcesses) | Sort-Object Id, Started -Unique)
+        $gone = Wait-ProcessesGone $before 150
+        $turn = Get-AgentLines | Where-Object { $_ -match ' out \{.*"stopReason":"end_turn"' } | Select-Object -Last 1
+        $idle = if ($turn) { [int]($gone.At - (Get-LineTime $turn)).TotalSeconds } else { -1 }
+        $trayRuns = Test-GuestProcess "feathercode-tray"
+        $status = Get-BackgroundStatus
+        Add-Picture "agents-all-gone"
+        # The idle time is 60 s: an app that went sooner did not wait for it.
+        $ok = $turn -and $gone.Left.Count -eq 0 -and $idle -ge 55 -and $trayRuns
+        Set-Check $ok "turn finished: $([bool]$turn); gone $idle s after it; processes before: $($before.Count), left: $($gone.Left.Count); tray runs: $trayRuns; status file afterwards: $(if ($status) { $status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' })" `
+            -Output "before:`n$(Format-Processes $before)`nleft:`n$($gone.Left -join "`n")"
+    }
+
+    Invoke-Step -Id "T13.4" -Title "A command left running keeps the IDE, and Stop ends it" -Expect "after the idle time the IDE and the command still run, a notification names the command, and Stop ends all" -LimitSec 170 {
+        $session = Start-AgentProject "Feather agents 4" "leave"
+        [void](Wait-AgentLine ' out \{.*"stopReason":"end_turn"' 20 "the end of the turn")
+        $since = [System.Diagnostics.Stopwatch]::StartNew()
+        $command = [int](Get-GuestText "$($script:agentFolder)\left.pid").Trim()
+        $closed = Close-AgentWindow
+        Add-ToastPicture "agents-toast-command"
+        Hold-For ([math]::Max(0, 70 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the app's idle time of 60 s passes while the command runs"
+        $running = @(Get-AppProcesses)
+        $main = @($running | Where-Object { $_.Main })
+        $sleeper = @($running | Where-Object { $_.Name -eq "powershell.exe" -and $_.Command -match 'Start-Sleep 600' })
+        $status = Get-BackgroundStatus
+        $agents = @($status.agents | Where-Object { $_ })
+        $kept = $main.Count -eq 1 -and @($running | Where-Object { $_.Id -eq $command }).Count -eq 1 -and $sleeper.Count -ge 1
+        $named = $agents.Count -eq 1 -and $agents[0].state.kind -eq "commands_left"
+        $left = @("not asked to stop: the status file names no agent")
+        if ($agents.Count) {
+            Send-BackgroundRequest "stop/$($agents[0].id)"
+            $left = @((Wait-ProcessesGone $running 30).Left)
+        }
+        Set-Check ($closed -and $kept -and $named -and $left.Count -eq 0) "no window after Alt+F4: $closed; 70 s after the turn IDE and command run: $kept; status file: $(if ($status) { $status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }); processes left after Stop: $($left.Count); read the picture: the notification names the command and offers Stop" `
+            -Output "while the command ran:`n$(Format-Processes $running)`nleft after Stop:`n$($left -join "`n")"
+    }
+
+    Invoke-Step -Id "T13.5" -Title "Open the project again while its agent works" -Expect "the same process shows one window with the live session" -LimitSec 90 {
+        $session = Start-AgentProject "Feather agents 5" "work 60"
+        $first = @(Get-AppProcesses | Where-Object { $_.Main })
+        $closed = Close-AgentWindow
+        Start-GuestExe -Exe "$($app.Target)\bin\feathercode.exe" -Arguments $session.Project
+        $shown = Wait-Step "a window of the app again" 20 { @(Get-AppWindows).Count }
+        Wait-ScreenSettled -TimeoutSec 4 -MinSec 2 -What "the session is drawn"
+        Add-Picture "agents-shown-again"
+        $windows = @(Get-AppWindows).Count
+        $now = @(Get-AppProcesses)
+        $main = @($now | Where-Object { $_.Main })
+        $agent = @($now | Where-Object { $_.Id -eq $session.AgentId }).Count -eq 1
+        $reopened = @(Get-AgentLines | Where-Object { $_ -match ' in \{.*"method":"session/(new|load|resume)"' -and (Get-LineTime $_) -gt $session.PromptedAt })
+        $same = $first.Count -eq 1 -and $main.Count -eq 1 -and $main[0].Id -eq $first[0].Id
+        Set-Check ($closed -and $shown -and $windows -eq 1 -and $same -and $agent -and $reopened.Count -eq 0) "no window after Alt+F4: $closed; windows after the command line: $windows; same IDE process: $same; same agent process runs: $agent; sessions opened anew: $($reopened.Count); read the picture: the thread 'work 60' with its parts"
+    }
+
+    Invoke-Step -Id "T13.6" -Title "An agent asks while no window is there" -Expect "a notification; after the answer time of 1 minute the agent ends and the IDE ends" -LimitSec 180 {
+        $session = Start-AgentProject "Feather agents 6" "ask"
+        [void](Wait-AgentLine ' out \{.*session/request_permission' 10 "the agent's question")
+        $processes = @(Get-AppProcesses)
+        $closed = Close-AgentWindow
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        Add-ToastPicture "agents-toast-question"
+        # The second notification comes when the agent is ended, so the picture is taken then.
+        [void](Wait-ProcessesGone @($processes | Where-Object { $_.Id -eq $session.AgentId }) 130)
+        $waited = [int]$clock.Elapsed.TotalSeconds
+        Add-ToastPicture "agents-toast-ended"
+        $gone = Wait-ProcessesGone $processes 30
+        $heard = @(Get-AgentLines | Where-Object { $_ -match ' in \{.*("outcome"|session/cancel)' } | ForEach-Object { $_ -replace '^.*? in ', '' })
+        Set-Check ($closed -and $gone.Left.Count -eq 0 -and $waited -ge 50) "no window after Alt+F4: $closed; the agent ended after $waited s; processes left: $($gone.Left.Count); read the pictures: the question's notification, then the one that says the agent was ended" `
+            -Output "the agent heard:`n$($heard -join "`n")`nleft:`n$($gone.Left -join "`n")"
+    }
+
+    Invoke-Step -Id "T13.7" -Title "Alt+F4 without a working agent" -Expect "the IDE and its agent end within 15 seconds" -LimitSec 60 {
+        [void](Start-AgentProject "Feather agents 7" "work 1")
+        [void](Wait-AgentLine ' out \{.*"stopReason":"end_turn"' 15 "the end of the turn")
+        $processes = @(Get-AppProcesses)
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Keys "alt+f4"
+        $gone = Wait-ProcessesGone $processes 15
+        $windows = @(Get-AppWindows).Count
+        Add-Picture "agents-closed-idle"
+        Set-Check ($gone.Left.Count -eq 0 -and $windows -eq 0) "gone after $($gone.Seconds) s; processes before: $($processes.Count), left: $($gone.Left.Count); windows: $windows" `
+            -Output "before:`n$(Format-Processes $processes)`nleft:`n$($gone.Left -join "`n")"
+    }
+
+    Invoke-Step -Id "T13.8" -Title "The IDE is ended hard" -Expect "a terminal's programs, the language server and the agent with its command are gone within 10 seconds" -LimitSec 110 {
+        # A made-up language server: a process that only waits, started the way a real one is.
+        $server = @{ path = $script:guestPowershell; arguments = @("-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 600 # feather-vm-language-server") }
+        Set-AgentSettings @{ enable_language_server = $true; lsp = @{ "rust-analyzer" = @{ binary = $server } } }
+        $session = Start-AgentProject "Feather agents 8" "leave"
+        [void](Wait-AgentLine ' out \{.*"stopReason":"end_turn"' 20 "the end of the turn")
+        $command = [int](Get-GuestText "$($script:agentFolder)\left.pid").Trim()
+        Open-InApp "$($session.Project)\src\main.rs"
+        $hasServer = Wait-Step "the language server runs" 15 { @(Get-AppProcesses | Where-Object { $_.Command -match 'feather-vm-language-server' }).Count }
+        # Notepad is found by its name too: Windows may start it outside the terminal's tree.
+        $notepads = @'
+Get-CimInstance Win32_Process -Filter "Name='notepad.exe'" | ForEach-Object { 'notepad={0}|{1}' -f $_.ProcessId, $_.CreationDate.ToFileTimeUtc() }
+'listed'
+'@
+        $old = Invoke-GuestCode -Code $notepads -InProcess
+        Send-Keys "alt+f12"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the terminal and its shell"
+        Send-Text "start notepad; ping -t localhost"
+        Send-Keys "enter"
+        $script:new = @()
+        $started = Wait-Step "ping and notepad run" 15 {
+            $script:new = @([regex]::Matches((Invoke-GuestCode -Code $notepads -InProcess), 'notepad=(\d+)\|(\d+)') | Where-Object { $old -notmatch [regex]::Escape($_.Value) })
+            $script:new.Count -and @(Get-AppProcesses | Where-Object { $_.Name -eq "PING.EXE" }).Count
+        }
+        Add-Picture "agents-terminal-before-kill"
+        $processes = @(Get-AppProcesses)
+        $processes += @($script:new | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Groups[1].Value; Started = $_.Groups[2].Value; Main = $false; Name = "Notepad"; Command = "started from the terminal" } } |
+                Where-Object { $processes.Id -notcontains $_.Id })
+        $main = @($processes | Where-Object { $_.Main })
+        if ($main.Count -ne 1) { throw "IDE processes before the end: $($main.Count)" }
+        $have = [ordered]@{
+            ping              = @($processes | Where-Object { $_.Name -eq "PING.EXE" }).Count -ge 1
+            notepad           = $script:new.Count -ge 1
+            "language server" = $hasServer
+            agent             = @($processes | Where-Object { $_.Id -eq $session.AgentId }).Count -eq 1
+            "agent's command" = @($processes | Where-Object { $_.Id -eq $command }).Count -eq 1
+        }
+        # The crash handler outlives the IDE on purpose.
+        $gone = Wait-ProcessesGone $processes 10 -Kill $main[0].Id -Ignore '--crash-handler'
+        $script:openProject = ""
+        Add-Picture "agents-after-kill"
+        if ($gone.Left.Count) {
+            $numbers = @($gone.Left | ForEach-Object { $_.Split(" ")[0] }) -join ","
+            [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess)
+        }
+        $missing = @($have.Keys | Where-Object { -not $have[$_] })
+        Set-Check ($started -and -not $missing -and $gone.Left.Count -eq 0) "running before the end: $(($have.Keys | Where-Object { $have[$_] }) -join ', ')$(if ($missing) { "; not running, so not proven: $($missing -join ', ')" }); left after $($gone.Seconds) s: $($gone.Left.Count)" `
+            -Output "before:`n$(Format-Processes $processes)`nleft:`n$($gone.Left -join "`n")"
+    }
+
+    # Also when the steps above were skipped: the tray runs from the folder an
+    # uninstall removes, and the other groups expect none of these settings.
+    Stop-App
+    $script:openProject = ""
+    [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+    $log = Get-GuestText $script:agentLog
+    if ($log) { Set-Content (Join-Path $logs "agent.log") $log -NoNewline }
+}
+
 # ---------------------------------------------------------------- the groups
 function Invoke-FeatureGroups {
-    $ran = @("T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
+    $ran = @("T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
     if (-not $ran) { return }
     # The newest groups run first, so that a run that is cut short has them. A
     # group that shares the app of another follows it: T5 T8's, T10 T9's. The
     # tray groups close the app and come last.
+    Test-Case "T13" "Closing the window while agents work" "see T13.x" { Invoke-BackgroundGroup }
     Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }
     Test-Case "T12" "HTTP client" "see T12.x" { Invoke-HttpGroup }
     Test-Case "T8" "Tools: tool windows, run configurations, templates, scratch" "see T8.x" { Invoke-ToolsGroup }
