@@ -659,7 +659,7 @@ impl GitActions {
         self.perform("reset", repository, window, cx, async move |repository, cx| {
             let label = commit.display_short();
             if mode == GitResetMode::Hard {
-                let mut confirmed_files = None;
+                let mut confirmed = None;
                 loop {
                     let request = GitRequest::ResetPreview {
                         commit: commit.to_string(),
@@ -669,29 +669,31 @@ impl GitActions {
                     else {
                         bail!("Git answered another question");
                     };
-                    // Files may have changed while the question was open.
-                    if confirmed_files.as_ref() == Some(&preview.lost_files) {
+                    // Files and commits may have changed while the question was open.
+                    let lost = (preview.lost_files, preview.removed_commits);
+                    if confirmed.as_ref() == Some(&lost) {
                         break;
                     }
-                    let mut detail = if preview.lost_files.is_empty() {
+                    let (lost_files, removed_commits) = &lost;
+                    let mut detail = if lost_files.is_empty() {
                         "There are no uncommitted changes that would be lost.".to_string()
                     } else {
                         format!(
                             "Uncommitted changes in these files are lost and cannot be restored with Git:\n{}",
-                            name_files(&preview.lost_files)
+                            name_files(lost_files)
                         )
                     };
-                    if preview.removed_commits > 0 {
+                    if *removed_commits > 0 {
                         detail.push_str(&format!(
                             "\n\n{} removed from {branch}.",
-                            commits_are(preview.removed_commits)
+                            commits_are(*removed_commits)
                         ));
                     }
                     let title = format!("Reset {branch} to {label} and discard all changes?");
                     if !ask(&title, &detail, "Reset", cx).await? {
                         return Ok(Finished::Nothing);
                     }
-                    confirmed_files = Some(preview.lost_files);
+                    confirmed = Some(lost);
                 }
             }
             let operation = GitOperation::Reset {
