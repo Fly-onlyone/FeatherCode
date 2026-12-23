@@ -316,5 +316,8 @@ async fn the_next_start_brings_back_what_only_a_side_window_showed(cx: &mut Test
             .collect::<Vec<_>>()
     });
     texts.sort();
-    assert_eq!(texts, [("of main".to_string(), true), ("of side".to_string(), true)]);
+    assert_eq!(
+        texts,
+        [("of main".to_string(), true), ("of side".to_string(), true)]
+    );
 }
