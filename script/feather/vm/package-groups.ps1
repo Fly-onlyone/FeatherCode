@@ -1044,10 +1044,15 @@ function Invoke-HttpPackageGroup {
         Wait-ScreenSettled -TimeoutSec 4 -What "the actions at the caret"
         Add-Picture "http-generate-action"
         Send-Keys "enter"
+        $opened = Wait-Title "generated-requests\.http" 10
+        Add-Picture "http-generated-request"
+        # The request is in a tab with unsaved changes until it is saved.
+        Send-Keys "ctrl+s"
         $file = "$guestHome\AppData\Local\FeatherCode\scratches\generated-requests.http"
         $made = Wait-GuestFile $file 'localhost:18765/items' 10
-        Add-Picture "http-generated-request"
-        Set-Checks @(New-Check "generated-requests.http with the address of client.py" $made.Ok $made.Value)
+        Set-Checks @(
+            (New-Check "a tab generated-requests.http" $opened.Ok $opened.Value),
+            (New-Check "generated-requests.http with the address of client.py" $made.Ok $made.Value))
     }
 
     Invoke-Step -Id "T20.4" -Title "A terminal tab with another shell, and it comes back" -Expect "Command Prompt from the arrow runs cmd.exe, also after a restart" -LimitSec 100 {
@@ -1357,7 +1362,11 @@ function Invoke-BranchGroup {
         $shown = @($bar | Sort-Object X | ForEach-Object { $_.Name }) -join " "
         $exit = [bool]($elements | Where-Object { $_.Name -eq "Exit" })
         Add-Picture "main-menu-file"
-        Select-Named "Git"
+        # The menu of the bar, not the button of the Git window, which has the same name.
+        $menuOfGit = $bar | Where-Object { $_.Name -ceq "Git" }
+        if (-not $menuOfGit) { throw "the menu bar has no 'Git'" }
+        Send-Click -X $menuOfGit.X -Y $menuOfGit.Y
+        Wait-ScreenSettled -TimeoutSec 3 -What "the Git menu"
         $git = New-NameCheck @("Commit*", "Push*", "Update Project*", "Pull*", "Fetch", "Merge*", "Rebase*", "Branches*", "New Branch*", "New Tag*", "Reset HEAD*") "the Git menu"
         Add-Picture "main-menu-git"
         Set-Checks @(
@@ -1749,7 +1758,7 @@ function Invoke-SettingsGroup {
         Wait-ScreenSettled -TimeoutSec 4 -What "the view modes"
         Send-Text "Compact"
         Send-Keys "enter"
-        $compact = Wait-GuestFile $settings '"ui_density"\s*:\s*"compact"' 10
+        $compact = Wait-GuestFile $settings '"unstable\.ui_density"\s*:\s*"compact"' 10
         Wait-ScreenSettled -TimeoutSec 4 -What "the compact interface"
         Add-Picture "compact-view-mode"
         Set-Checks @(New-Check "ui_density compact in settings.json" $compact.Ok $compact.Value)
@@ -2598,6 +2607,8 @@ Invoke-Git commit -q -m 'vm sessions'
             Select-Named "Feather Agent"
             Select-Named "made-up"
         }
+        # The dialog opens with the caret in "Task", which it needs.
+        Send-Text "vm task in a worktree"
         Add-Picture "new-session-worktree-dialog"
         Select-Named "Start Session"
         $made = Wait-Value "a second worktree" { Get-GuestGit $project "worktree list" } { param($list) @($list -split "`r?`n").Count -eq 2 } 30
