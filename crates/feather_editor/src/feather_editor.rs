@@ -1066,6 +1066,60 @@ mod tests {
         assert!(usages.iter().all(Option::is_none), "{usages:?}");
     }
 
+    #[gpui::test]
+    async fn test_code_vision_starts_at_the_indentation_of_its_declaration(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(init);
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                document_symbol_provider: Some(lsp::OneOf::Left(true)),
+                references_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_request_handler::<lsp::request::DocumentSymbolRequest, _, _>(|_, _, _| async move {
+            #[allow(deprecated)]
+            let symbol = lsp::DocumentSymbol {
+                name: "used".to_string(),
+                detail: None,
+                kind: lsp::SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                range: lsp::Range::new(lsp::Position::new(1, 4), lsp::Position::new(1, 16)),
+                selection_range: lsp::Range::new(
+                    lsp::Position::new(1, 7),
+                    lsp::Position::new(1, 11),
+                ),
+                children: None,
+            };
+            Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![symbol])))
+        });
+        cx.set_request_handler::<lsp::request::References, _, _>(|url, _, _| async move {
+            let range = lsp::Range::new(lsp::Position::new(1, 7), lsp::Position::new(1, 11));
+            Ok(Some(vec![lsp::Location { uri: url, range }]))
+        });
+        cx.set_state("mod shop {\n    ˇfn used() {}\n}\n");
+        wait_for_code_vision(&mut cx);
+
+        // The position is the middle of a cursor on that character.
+        let first = cx.pixel_position("mod shop {\n    ˇfn used() {}\n}\n").x;
+        let second = cx.pixel_position("mod shop {\n    fˇn used() {}\n}\n").x;
+        let declaration = first - (second - first) / 2.;
+        let line = cx
+            .cx
+            .cx
+            .debug_bounds("code_vision_usages")
+            .expect("the line above the declaration");
+        assert!(
+            (line.left() - declaration).abs() < gpui::px(2.),
+            "the line starts at {:?}, the declaration at {declaration:?}",
+            line.left()
+        );
+    }
+
     /// Lets the declarations be found and then those on screen be counted.
     fn wait_for_code_vision(cx: &mut EditorLspTestContext) {
         for delay in [800, 300] {

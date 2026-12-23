@@ -303,7 +303,9 @@ fn renderer(summary: Summary, name: MultiBufferAnchor, editor: WeakEntity<Editor
         };
         h_flex()
             .id(cx.block_id)
-            .pl(cx.anchor_x)
+            // A spacer block starts where the text does, and the anchor is counted from the left
+            // edge of the gutter.
+            .pl(cx.anchor_x - cx.margins.gutter.full_width())
             .h_full()
             .gap_3()
             .when_some(summary.usages, |line, usages| {
