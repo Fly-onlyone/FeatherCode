@@ -3305,6 +3305,31 @@ impl Workspace {
             .collect()
     }
 
+    /// Feather: Delete in Recent Files takes a file out of the history.
+    pub fn forget_recent_path(
+        &mut self,
+        project_path: &ProjectPath,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        if let Some(absolute_path) = self.project.read(cx).absolute_path(project_path, cx) {
+            self.persisted_recent_navigation_history
+                .retain(|path| path != &absolute_path);
+        }
+        let mut paths = HashSet::default();
+        paths.insert(project_path.clone());
+        for pane in &self.panes {
+            pane.update(cx, |pane, cx| {
+                pane.remove_navigation_history_paths(&paths, cx)
+            });
+        }
+        if self.last_active_project_path.as_ref() == Some(project_path) {
+            self.last_active_project_path = None;
+        }
+        self.serialize_workspace(window, cx);
+        cx.notify();
+    }
+
     pub fn clear_navigation_history(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
         for pane in &self.panes {
             pane.update(cx, |pane, cx| pane.nav_history_mut().clear(cx));

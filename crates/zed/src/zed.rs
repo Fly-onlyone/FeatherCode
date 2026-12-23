@@ -819,6 +819,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let find_panel = feather_find::FindPanel::load(workspace_handle.clone(), cx.clone());
         let problems_panel =
             feather_problems::ProblemsPanel::load(workspace_handle.clone(), cx.clone());
+        // Feather: the Hierarchy tool window.
+        let hierarchy_panel =
+            feather_hierarchy::HierarchyPanel::load(workspace_handle.clone(), cx.clone());
         // Feather: the database tools.
         let database_panel =
             feather_database_ui::DatabasePanel::load(workspace_handle.clone(), cx.clone());
@@ -873,6 +876,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             // Feather: the Find and Problems tool windows.
             add_panel_when_ready(find_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(problems_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(hierarchy_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(database_results_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(http_client_panel, workspace_handle.clone(), cx.clone()),
@@ -4018,6 +4022,7 @@ mod tests {
             "DatabaseResultsPanel",
             "DebugPanel",
             "GitPanel",
+            "HierarchyPanel",
             "HttpClientPanel",
             "OutlinePanel",
             "ProjectPanel",
@@ -6592,6 +6597,7 @@ mod tests {
                 "feather_debug",
                 "feather_editor",
                 "feather_find",
+                "feather_hierarchy",
                 "feather_http",
                 "feather_merge",
                 "feather_notifications",
@@ -6607,6 +6613,7 @@ mod tests {
                 "feather_shell",
                 "feather_side_window",
                 "feather_status_bar",
+                "feather_structure",
                 "feather_templates",
                 "feather_todo",
                 "feather_tool_window",
