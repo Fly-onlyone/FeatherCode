@@ -1,0 +1,435 @@
+use super::{
+    super::feather_sessions::tests::{setup, terminal},
+    *,
+};
+use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
+use project::FakeFs;
+use serde_json::json;
+use util::path;
+
+fn program(name: &str) -> String {
+    let extension = if cfg!(windows) { ".exe" } else { "" };
+    format!("{name}{extension}")
+}
+
+/// Puts agents into a folder of the search path that terminals get.
+async fn install(panel: &Entity<AgentPanel>, names: &[&str], cx: &mut VisualTestContext) {
+    let fs = panel.read_with(cx, |panel, _| panel.fs.clone());
+    for name in names {
+        let path = Path::new(path!("/tools")).join(program(name));
+        fs.atomic_write(path, String::new()).await.unwrap();
+    }
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.env =
+                    Some(HashMap::from_iter([(
+                        "PATH".to_string(),
+                        path!("/tools").to_string(),
+                    )]));
+            });
+        });
+    });
+}
+
+fn insert(
+    panel: &Entity<AgentPanel>,
+    agent: &str,
+    title: &str,
+    cx: &mut VisualTestContext,
+) -> TerminalId {
+    let terminal_id = panel
+        .update_in(cx, |panel, window, cx| {
+            panel.insert_test_agent_terminal(agent, title, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    terminal_id
+}
+
+fn report(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    state: ReportedState,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, window, cx| {
+        panel.report_test_agent(terminal_id, state, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn state(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> Option<TerminalAgentState> {
+    panel.read_with(cx, |panel, _| panel.agent_state(terminal_id))
+}
+
+fn typed(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> String {
+    let terminal = terminal(panel, terminal_id, cx);
+    let input = terminal.update(cx, |terminal, _| terminal.take_input_log());
+    String::from_utf8(input.concat()).unwrap()
+}
+
+fn toasts(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.delivered_system_notifications()
+        .into_iter()
+        .map(|toast| toast.body.to_string())
+        .collect()
+}
+
+#[gpui::test]
+async fn test_a_program_below_the_project_is_not_found(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let name = program("claude");
+    fs.insert_tree(
+        path!("/shop"),
+        json!({ "bin": { name.clone(): "" }, "tools": { name.clone(): "" } }),
+    )
+    .await;
+    fs.insert_tree(path!("/tools"), json!({ name.clone(): "" }))
+        .await;
+    fs.insert_symlink(path!("/link"), PathBuf::from(path!("/shop/tools")))
+        .await;
+    let extensions = program_extensions(cfg!(windows), ShellKind::Pwsh);
+    let project = [PathBuf::from(path!("/shop"))];
+    let find = async |folders: &[&str]| {
+        let search_path = std::env::join_paths(folders).unwrap();
+        find_program(fs.as_ref(), "claude", &search_path, extensions, &project).await
+    };
+
+    assert_eq!(
+        find(&["bin", path!("/shop/bin"), path!("/link")]).await,
+        None
+    );
+    assert_eq!(
+        find(&[path!("/shop/bin"), path!("/link"), path!("/tools")]).await,
+        Some(Path::new(path!("/tools")).join(&name))
+    );
+    assert_eq!(find(&[path!("/missing")]).await, None);
+}
+
+#[gpui::test]
+async fn test_the_installed_agents_are_offered(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let look = |cx: &mut VisualTestContext| {
+        panel.update(cx, |panel, cx| panel.look_for_terminal_agents(cx))
+    };
+    assert!(look(cx).await.is_empty());
+
+    install(&panel, &["codex", "claude"], cx).await;
+    let found = look(cx).await;
+    let names = found
+        .iter()
+        .map(|agent| agent.name_in_terminal())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Claude Code in Terminal", "Codex in Terminal"]);
+    panel.read_with(cx, |panel, _| assert_eq!(panel.terminal_agents(), found));
+}
+
+#[gpui::test]
+async fn test_an_agent_starts_reports_through_its_file_and_continues_after_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let agent = TerminalAgent::by_id("claude").unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+    });
+    cx.run_until_parked();
+    let terminal_id = panel
+        .read_with(cx, |panel, _| panel.active_terminal_id())
+        .unwrap();
+    let command = typed(&panel, terminal_id, cx);
+    assert!(command.contains(&program("claude")), "{command}");
+    assert!(command.contains("--settings"), "{command}");
+    assert!(!command.contains("--resume"), "{command}");
+    assert!(command.ends_with('\r'));
+
+    let (fs, file_id) = panel.read_with(cx, |panel, _| {
+        let session = &panel.terminal_agents.sessions[&terminal_id];
+        (panel.fs.clone(), session.file_id)
+    });
+    assert!(fs.is_file(&settings_path(file_id)).await);
+    let report = json!({ "state": "working", "conversation": "conversation-1", "time": 5 });
+    fs.atomic_write(report_path(file_id), report.to_string())
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Working)
+    );
+
+    // The window closes for good, and the next start restores the terminal.
+    panel.update_in(cx, |panel, window, cx| {
+        panel.stop_session(SessionConversation::Terminal(terminal_id), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!fs.is_file(&settings_path(file_id)).await);
+    assert!(!fs.is_file(&report_path(file_id)).await);
+    let is_shown = panel.update_in(cx, |panel, window, cx| {
+        assert!(!panel.has_terminal(terminal_id));
+        panel.show_session(SessionConversation::Terminal(terminal_id), window, cx)
+    });
+    assert!(is_shown);
+    cx.run_until_parked();
+    let command = typed(&panel, terminal_id, cx);
+    assert!(command.contains("--resume conversation-1"), "{command}");
+    assert_eq!(state(&panel, terminal_id, cx), None);
+}
+
+#[gpui::test]
+async fn test_a_terminal_opens_when_its_agent_is_gone(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        let conversation = SessionConversation::Terminal(terminal_id);
+        panel.stop_session(conversation, window, cx);
+        assert!(panel.show_session(conversation, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "");
+    // The conversation is still known when the agent is installed again.
+    let saved = panel.read_with(cx, |panel, cx| panel.terminal_metadata(terminal_id, cx));
+    assert_eq!(
+        saved.unwrap().agent,
+        Some(AgentInTerminal {
+            id: "claude".into(),
+            conversation: Some("conversation-1".into()),
+        })
+    );
+}
+
+#[gpui::test]
+async fn test_the_state_is_shown_with_one_toast_for_each_event(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let hidden = insert(&panel, "claude", "Hidden", cx);
+    insert(&panel, "claude", "Shown", cx);
+    let terminal = terminal(&panel, hidden, cx);
+
+    // Without a report the bell is all there is.
+    terminal.update(cx, |_, cx| cx.emit(TerminalEvent::Bell));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx).len(), 1);
+
+    report(&panel, hidden, ReportedState::Ready, cx);
+    report(&panel, hidden, ReportedState::Working, cx);
+    assert!(toasts(cx).is_empty());
+    let shown_before = cx.shown_system_notifications().len();
+
+    report(&panel, hidden, ReportedState::Waiting, cx);
+    terminal.update(cx, |_, cx| {
+        cx.emit(TerminalEvent::Bell);
+        cx.emit(TerminalEvent::Notification("Permission needed".into()));
+    });
+    report(&panel, hidden, ReportedState::Waiting, cx);
+    assert_eq!(cx.shown_system_notifications().len(), shown_before + 1);
+    let toast = toasts(cx).pop().unwrap();
+    assert!(
+        toast.starts_with("Claude Code · Waiting for your answer"),
+        "{toast}"
+    );
+    panel.read_with(cx, |panel, cx| {
+        let terminals = panel.terminals(cx);
+        let info = terminals.iter().find(|info| info.id == hidden).unwrap();
+        assert_eq!(info.agent_state, Some(TerminalAgentState::Waiting));
+        assert!(info.has_notification);
+    });
+
+    report(&panel, hidden, ReportedState::Working, cx);
+    assert!(toasts(cx).is_empty());
+    report(&panel, hidden, ReportedState::Done, cx);
+    assert!(toasts(cx).pop().unwrap().contains("Finished"));
+}
+
+#[gpui::test]
+async fn test_an_answer_and_an_interruption_change_the_state(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = insert(&panel, "codex", "Fix it", cx);
+    let terminal = terminal(&panel, terminal_id, cx);
+    let press = |key: &'static [u8], cx: &mut VisualTestContext| {
+        terminal.update(cx, |terminal, cx| {
+            terminal.input(key);
+            cx.emit(TerminalEvent::Wakeup);
+        });
+        cx.run_until_parked();
+    };
+
+    report(&panel, terminal_id, ReportedState::Waiting, cx);
+    press(b"\x1b[B", cx);
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Waiting)
+    );
+    press(b"\r", cx);
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Working)
+    );
+
+    // Output goes on, so the key did not stop the agent.
+    press(b"\x1b", cx);
+    for _ in 0..4 {
+        cx.executor().advance_clock(CHECK_DELAY / 4);
+        terminal.update(cx, |_, cx| cx.emit(TerminalEvent::Wakeup));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Working)
+    );
+    cx.executor().advance_clock(CHECK_DELAY);
+    cx.run_until_parked();
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Ready)
+    );
+}
+
+#[gpui::test]
+async fn test_an_agent_that_is_gone_does_not_work(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = insert(&panel, "claude", "Crashed", cx);
+    insert(&panel, "claude", "Shown", cx);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    let check = |is_running: bool, cx: &mut VisualTestContext| {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.agent_checked(terminal_id, is_running, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    check(true, cx);
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Working)
+    );
+    check(false, cx);
+    assert_eq!(state(&panel, terminal_id, cx), None);
+    assert!(
+        toasts(cx)
+            .pop()
+            .unwrap()
+            .contains("ended before it was done")
+    );
+}
+
+#[gpui::test]
+async fn test_the_task_waits_until_the_agent_says_it_is_ready(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude", "codex"], cx).await;
+    let start = |agent: &str, cx: &mut VisualTestContext| {
+        let agent = TerminalAgent::by_id(agent);
+        let conversation = panel
+            .update_in(cx, |panel, window, cx| {
+                panel.start_session_terminal(
+                    agent,
+                    "Fix it".into(),
+                    "Fix the bug".into(),
+                    PathBuf::from("/project"),
+                    window,
+                    cx,
+                )
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            panic!("expected a terminal");
+        };
+        typed(&panel, terminal_id, cx);
+        // The agent asks about the folder first, and takes pasted text there too.
+        let terminal = terminal(&panel, terminal_id, cx);
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(b"\x1b[?2004hTrust this folder?", cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(typed(&panel, terminal_id, cx), "");
+        terminal_id
+    };
+
+    let claude = start("claude", cx);
+    report(&panel, claude, ReportedState::Ready, cx);
+    assert_eq!(typed(&panel, claude, cx), "\x1b[200~Fix the bug\x1b[201~");
+
+    // Codex says nothing before its first turn, and asks about the reports the first time.
+    let see_codex = |terminal_id: TerminalId, cx: &mut VisualTestContext| {
+        let terminal = terminal(&panel, terminal_id, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            let agent_terminal = panel.terminals.get_mut(&terminal_id).unwrap();
+            agent_terminal.last_observed_program = Some("codex".into());
+            panel.terminal_progressed(terminal_id, &terminal, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let codex = start("codex", cx);
+    see_codex(codex, cx);
+    assert_eq!(typed(&panel, codex, cx), "");
+    panel.read_with(cx, |panel, _| {
+        assert!(!panel.pending_terminal_tasks.contains_key(&codex));
+    });
+    report(&panel, codex, ReportedState::Done, cx);
+
+    let codex = start("codex", cx);
+    see_codex(codex, cx);
+    assert_eq!(typed(&panel, codex, cx), "\x1b[200~Fix the bug\x1b[201~");
+}
+
+#[gpui::test]
+async fn test_only_agents_that_work_or_wait_outlive_the_window(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let working = insert(&panel, "claude", "Working", cx);
+    report(&panel, working, ReportedState::Working, cx);
+    let waiting = insert(&panel, "codex", "Waiting", cx);
+    report(&panel, waiting, ReportedState::Waiting, cx);
+    let with_command = insert(&panel, "claude", "Server", cx);
+    report(&panel, with_command, ReportedState::Done, cx);
+    let done = insert(&panel, "claude", "Done", cx);
+    report(&panel, done, ReportedState::Done, cx);
+    let silent = insert(&panel, "gemini", "Silent", cx);
+
+    panel.read_with(cx, |panel, cx| {
+        let silent_view = panel.terminals[&silent].view.clone();
+        assert_eq!(panel.terminals_without_reports(), [silent_view]);
+        assert_eq!(panel.agent_sessions(cx).len(), 4);
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.end_terminals(&[SessionConversation::Terminal(with_command)], window, cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        for (terminal_id, is_kept) in [
+            (working, true),
+            (waiting, true),
+            (with_command, true),
+            (done, false),
+            (silent, false),
+        ] {
+            assert_eq!(panel.has_terminal(terminal_id), is_kept);
+        }
+        // The list of threads still has the one that is done, with its conversation.
+        let store = TerminalThreadMetadataStore::global(cx).read(cx);
+        let saved = store
+            .entry(done)
+            .and_then(|metadata| metadata.agent.clone());
+        assert_eq!(
+            saved.and_then(|agent| agent.conversation),
+            Some("conversation-1".into())
+        );
+    });
+}

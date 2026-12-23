@@ -353,6 +353,27 @@ impl CommandWatch {
     }
 }
 
+/// The commands of an agent that runs in a terminal, below the shell of the terminal.
+#[derive(Clone, Default)]
+pub struct TerminalCommands(CommandWatch);
+
+impl TerminalCommands {
+    pub fn turn_starts(&self, shell_process_id: Option<u32>, cx: &App) {
+        self.0.turn_starts(root_of(shell_process_id), cx);
+    }
+
+    pub fn running(&self, shell_process_id: Option<u32>, cx: &App) -> Task<Vec<RunningCommand>> {
+        self.0.running(root_of(shell_process_id), cx)
+    }
+}
+
+fn root_of(process_id: Option<u32>) -> Option<AgentRoot> {
+    process_id.map(|id| AgentRoot {
+        id,
+        members: Vec::new(),
+    })
+}
+
 fn command_name(process: &ProcessInfo, tree: &ProcessTree) -> String {
     if let Some(script) = process.script() {
         return script;

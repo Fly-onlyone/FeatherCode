@@ -4,7 +4,37 @@ use alacritty_terminal::term::TermMode;
 
 use super::{Modes, Terminal};
 
+/// How often the user pressed a key that answers a question of a program, or stops its work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserInput {
+    pub answers: u64,
+    pub interruptions: u64,
+}
+
+impl UserInput {
+    pub(super) fn note(&mut self, input: &[u8]) {
+        match input {
+            b"\x1b" | b"\x03" => {
+                self.answers += 1;
+                self.interruptions += 1;
+            }
+            b"\r" | [b'1'..=b'9'] | b"a" | b"n" | b"y" => self.answers += 1,
+            _ => {}
+        }
+    }
+}
+
 impl Terminal {
+    pub fn user_input(&self) -> UserInput {
+        self.user_input
+    }
+
+    /// The process that the terminal started. A program in it can be in the foreground instead.
+    pub fn shell_process_id(&self) -> Option<u32> {
+        let process_id = self.pid_getter()?.fallback_pid().as_u32();
+        (process_id != 0).then_some(process_id)
+    }
+
     /// Whether the terminal's program ended.
     pub fn has_exited(&self) -> bool {
         self.child_exited.is_some() || (self.is_pty() && !self.has_active_pty_resources())
@@ -40,8 +70,28 @@ impl Terminal {
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
+    use super::UserInput;
     use crate::{TerminalBuilder, terminal_settings::AlternateScroll};
     use util::paths::PathStyle;
+
+    #[test]
+    fn test_only_keys_that_answer_are_counted() {
+        let mut input = UserInput::default();
+        for typed in ["f", "\x1b[A", "\x1b[200~1\r\x1b[201~", "12"] {
+            input.note(typed.as_bytes());
+        }
+        assert_eq!(input, UserInput::default());
+        for typed in ["1", "\r", "\x1b"] {
+            input.note(typed.as_bytes());
+        }
+        assert_eq!(
+            input,
+            UserInput {
+                answers: 3,
+                interruptions: 1
+            }
+        );
+    }
 
     #[gpui::test]
     fn test_inserted_text_never_runs(cx: &mut TestAppContext) {

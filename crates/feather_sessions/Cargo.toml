@@ -17,6 +17,7 @@ agent_ui.workspace = true
 anyhow.workspace = true
 collections.workspace = true
 editor.workspace = true
+feather_terminal_agents.workspace = true
 fs.workspace = true
 git.workspace = true
 git_ui.workspace = true

@@ -35,9 +35,13 @@ use zed_actions::{
     },
 };
 
+mod feather_agent_terminals;
 mod feather_background;
 mod feather_sessions;
 
+pub use feather_agent_terminals::TerminalAgentState;
+pub(crate) use feather_agent_terminals::remove_old_reports;
+use feather_agent_terminals::{TerminalAgentEntries, TerminalAgents};
 pub use feather_background::PanelSession;
 pub use feather_sessions::{SessionConversation, TextDelivery};
 
@@ -258,6 +262,8 @@ pub struct AgentPanelTerminalInfo {
     pub has_notification: bool,
     /// Feather: the shell in the terminal ended.
     pub has_exited: bool,
+    /// Feather: what the agent in the terminal says about itself.
+    pub agent_state: Option<TerminalAgentState>,
     pub custom_title: Option<SharedString>,
     pub working_directory: Option<PathBuf>,
 }
@@ -1256,6 +1262,7 @@ pub struct AgentPanel {
     pending_terminal_spawn: Option<TerminalId>,
     // Feather: the task of a new session, until an agent in its terminal can take it.
     pending_terminal_tasks: HashMap<TerminalId, String>,
+    terminal_agents: TerminalAgents,
     #[cfg(test)]
     test_terminal_spawn_gate: Option<futures::channel::oneshot::Receiver<()>>,
     new_thread_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -1657,6 +1664,7 @@ impl AgentPanel {
 
         cx.on_release(|this, cx| {
             this.dismiss_all_terminal_notifications(cx);
+            this.forget_all_agents(cx);
         })
         .detach();
 
@@ -1678,6 +1686,7 @@ impl AgentPanel {
             terminals: HashMap::default(),
             pending_terminal_spawn: None,
             pending_terminal_tasks: HashMap::default(),
+            terminal_agents: TerminalAgents::default(),
             #[cfg(test)]
             test_terminal_spawn_gate: None,
             new_thread_menu_handle: PopoverMenuHandle::default(),
@@ -2200,8 +2209,9 @@ impl AgentPanel {
         // as empty and spawning a second, "initial" terminal on activation.
         self.pending_terminal_spawn = Some(terminal_id);
         let terminal_working_directory = working_directory.clone();
-        let init_command = Self::terminal_init_command(run_init_command, cx);
-        let terminal_task = self.create_terminal_shell(working_directory, cx);
+        let init_command = self.first_command(terminal_id, run_init_command, cx);
+        let variables = self.terminal_variables(terminal_id);
+        let terminal_task = self.create_terminal_shell(working_directory, variables, cx);
         let workspace = self.workspace.clone();
         let workspace_id = self.workspace_id;
         let project = self.project.downgrade();
@@ -2255,6 +2265,7 @@ impl AgentPanel {
     fn create_terminal_shell(
         &mut self,
         working_directory: Option<PathBuf>,
+        variables: HashMap<String, String>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<terminal::Terminal>>> {
         // A real shell ties the spawn's timing to the host, so a test that needs
@@ -2269,7 +2280,7 @@ impl AgentPanel {
         }
 
         self.project.update(cx, |project, cx| {
-            project.create_terminal_shell(working_directory, cx)
+            project.create_terminal_shell_with_variables(working_directory, variables, cx)
         })
     }
 
@@ -2376,18 +2387,13 @@ impl AgentPanel {
                 | TerminalEvent::BreadcrumbsChanged => {
                     this.refresh_terminal_metadata(terminal_id, cx);
                     this.report_terminal_program(terminal_id, source, cx);
-                    this.terminal_progressed(terminal_id, terminal, cx);
+                    this.terminal_progressed(terminal_id, terminal, window, cx);
                 }
-                TerminalEvent::Bell => {
-                    this.mark_terminal_notification(terminal_id, None, window, cx)
-                }
+                TerminalEvent::Bell => this.terminal_rang(terminal_id, None, window, cx),
                 // Feather: agents say here what they need.
-                TerminalEvent::Notification(message) => this.mark_terminal_notification(
-                    terminal_id,
-                    Some(message.clone().into()),
-                    window,
-                    cx,
-                ),
+                TerminalEvent::Notification(message) => {
+                    this.terminal_rang(terminal_id, Some(message.clone().into()), window, cx)
+                }
                 TerminalEvent::CloseTerminal => {
                     this.request_close_terminal_from_terminal_event(terminal_id, cx);
                 }
@@ -2488,6 +2494,7 @@ impl AgentPanel {
             self.pending_terminal_spawn = None;
         }
         self.dismiss_terminal_notifications(terminal_id, cx);
+        self.forget_agent(terminal_id, cx);
         if self.terminals.remove(&terminal_id).is_none() {
             return;
         }
@@ -2589,6 +2596,7 @@ impl AgentPanel {
             worktree_paths: project.worktree_paths(cx),
             remote_connection: project.remote_connection_options(cx).cloned(),
             working_directory: terminal.working_directory.clone(),
+            agent: self.agent_in_terminal(terminal_id),
         })
     }
 
@@ -2607,6 +2615,9 @@ impl AgentPanel {
         }
 
         if !self.supports_terminal(cx) {
+            return;
+        }
+        if self.restore_agent_terminal(&metadata, focus, source, workspace, window, cx) {
             return;
         }
 
@@ -2846,7 +2857,9 @@ impl AgentPanel {
             return;
         }
         let settings = AgentSettings::get_global(cx);
-        if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never {
+        if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never
+            || self.waits_in_hidden_window(terminal_id, window, cx)
+        {
             // Feather: a newer toast replaces the one before, one per terminal at a time.
             self.dismiss_terminal_notifications(terminal_id, cx);
             window.request_attention();
@@ -2890,6 +2903,8 @@ impl AgentPanel {
                     });
                 }
                 let Some(handle) = handle else { return };
+                // Feather: the window can have been closed while the agent works.
+                workspace::feather_hidden_windows::show(handle, cx);
                 cx.activate(true);
                 handle
                     .update(cx, |multi_workspace, window, cx| {
@@ -3479,6 +3494,7 @@ impl AgentPanel {
                 created_at: terminal.created_at,
                 has_notification: terminal.has_notification,
                 has_exited: terminal.has_exited,
+                agent_state: self.agent_state(*id),
                 custom_title: terminal.custom_title(cx),
                 working_directory: terminal.working_directory.clone(),
             })
@@ -5203,6 +5219,7 @@ impl Panel for AgentPanel {
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.is_active = active;
         if active {
+            self.look_for_terminal_agents(cx).detach();
             self.ensure_thread_initialized(window, cx);
         }
     }
@@ -6030,8 +6047,17 @@ impl AgentPanel {
 
             let focus_handle = focus_handle.clone();
             let agent_server_store = agent_server_store;
+            let terminal_agents = self.terminal_agents().to_vec();
+            let panel = cx.weak_entity();
 
             Rc::new(move |window, cx| {
+                // Feather: the panel can be updating, for example when a key opens the menu.
+                let panel = panel.clone();
+                cx.defer(move |cx| {
+                    panel
+                        .update(cx, |panel, cx| panel.look_for_terminal_agents(cx).detach())
+                        .log_err();
+                });
                 Some(ContextMenu::build(window, cx, |menu, _window, cx| {
                     menu.context(focus_handle.clone())
                         // Feather: a session has a worktree and a branch of its own.
@@ -6134,10 +6160,15 @@ impl AgentPanel {
                                 .sorted_unstable_by_key(|e| e.display_name.to_lowercase())
                                 .collect::<Vec<_>>();
 
-                            if !agent_items.is_empty() {
+                            // Feather: an agent stands here once for the chat view and once for the
+                            // terminal.
+                            let mut terminal_entries =
+                                TerminalAgentEntries::new(&terminal_agents, workspace.clone());
+                            if !agent_items.is_empty() || !terminal_entries.is_empty() {
                                 menu = menu.separator().header("External Agents");
                             }
                             for item in &agent_items {
+                                menu = terminal_entries.add_before(&item.display_name, menu);
                                 let mut entry = ContextMenuEntry::new(item.display_name.clone());
 
                                 let icon_path =
@@ -6191,7 +6222,7 @@ impl AgentPanel {
                                 menu = menu.item(entry);
                             }
 
-                            menu
+                            terminal_entries.add_rest(menu)
                         })
                         .separator()
                         .item(
@@ -7006,6 +7037,9 @@ impl AgentPanel {
         if !self.supports_terminal(cx) {
             return Ok(());
         }
+        if self.restore_agent_terminal(&metadata, focus, source, workspace, window, cx) {
+            return Ok(());
+        }
 
         let working_directory = self.terminal_restore_working_directory(&metadata, workspace, cx);
         let initial_title = Self::terminal_restore_initial_title(&metadata);
@@ -7054,7 +7088,7 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let init_command = Self::terminal_init_command(run_init_command, cx);
+        let init_command = self.first_command(terminal_id, run_init_command, cx);
         let terminal = self.build_display_only_terminal(cx);
         let terminal_for_init_command = terminal.clone();
         let terminal_view = cx.new(|cx| {
@@ -7850,6 +7884,7 @@ mod tests {
             worktree_paths: project.read_with(cx, |project, cx| project.worktree_paths(cx)),
             remote_connection: None,
             working_directory: None,
+            agent: None,
         };
         assert_eq!(metadata.working_directory, None);
 
@@ -7990,6 +8025,7 @@ mod tests {
             )])),
             remote_connection: None,
             working_directory: None,
+            agent: None,
         };
         let terminal_id = metadata.terminal_id;
         panel
@@ -8163,6 +8199,7 @@ mod tests {
             )])),
             remote_connection: None,
             working_directory: None,
+            agent: None,
         };
         panel
             .update_in(&mut cx, |panel, window, cx| {
@@ -10613,6 +10650,7 @@ mod tests {
             )])),
             remote_connection: None,
             working_directory: None,
+            agent: None,
         };
 
         panel.update_in(&mut cx, |panel, window, cx| {
@@ -10664,6 +10702,7 @@ mod tests {
             )])),
             remote_connection: None,
             working_directory: None,
+            agent: None,
         };
 
         panel.update_in(&mut cx, |panel, window, cx| {

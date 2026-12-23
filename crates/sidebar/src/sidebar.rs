@@ -19,7 +19,7 @@ use agent_ui::threads_archive_view::{
 use agent_ui::{
     AcpThreadImportOnboarding, Agent, AgentPanel, AgentPanelEvent, AgentThreadSource,
     ArchiveSelectedThread, CrossChannelImportOnboarding, DEFAULT_THREAD_TITLE, NewTerminalThread,
-    NewThread, RenameSelectedThread, TerminalId, ThreadId, ThreadImportModal,
+    NewThread, RenameSelectedThread, TerminalAgentState, TerminalId, ThreadId, ThreadImportModal,
     ThreadTitleRegenerationResult, channels_with_threads, import_threads_from_other_channels,
 };
 use agent_ui::{MessageEditorEvent, StateChange, thread_worktree_archive};
@@ -371,15 +371,33 @@ struct TerminalEntry {
     has_notification: bool,
     // Feather: whether the shell of the terminal still runs.
     is_running: bool,
+    // Feather: what an agent in the terminal says about itself.
+    agent_state: Option<TerminalAgentState>,
     highlight_positions: Vec<usize>,
 }
 
 impl TerminalEntry {
     // Feather: upstream shows every terminal as completed.
     fn state_and_time(&self) -> String {
-        let state = if self.is_running { "Running" } else { "Ended" };
+        let state = match self.agent_state {
+            Some(TerminalAgentState::Working) => "Working",
+            Some(TerminalAgentState::Waiting) => "Waiting for You",
+            Some(TerminalAgentState::Done) => "Done",
+            Some(TerminalAgentState::Ready) | None if self.is_running => "Running",
+            Some(TerminalAgentState::Ready) | None => "Ended",
+        };
         let time = format_history_entry_timestamp(self.metadata.created_at);
         format!("{state} · {time}")
+    }
+
+    fn status(&self) -> AgentThreadStatus {
+        match self.agent_state {
+            Some(TerminalAgentState::Working) => AgentThreadStatus::Running,
+            Some(TerminalAgentState::Waiting) => AgentThreadStatus::WaitingForConfirmation,
+            Some(TerminalAgentState::Ready | TerminalAgentState::Done) | None => {
+                AgentThreadStatus::Completed
+            }
+        }
     }
 }
 
@@ -1668,6 +1686,7 @@ impl Sidebar {
         let mut live_notified_terminal_ids: HashSet<TerminalId> = HashSet::new();
         // Feather: what the panels still run, and the threads that can be unread.
         let mut running_terminal_ids: HashSet<TerminalId> = HashSet::new();
+        let mut agent_states: HashMap<TerminalId, TerminalAgentState> = HashMap::new();
         let mut known_thread_ids: HashSet<agent_ui::ThreadId> = HashSet::new();
         for workspace in &workspaces {
             if let Some(agent_panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
@@ -1684,6 +1703,13 @@ impl Sidebar {
                         .terminals(cx)
                         .into_iter()
                         .filter_map(|terminal| (!terminal.has_exited).then_some(terminal.id)),
+                );
+                agent_states.extend(
+                    agent_panel
+                        .read(cx)
+                        .terminals(cx)
+                        .into_iter()
+                        .filter_map(|terminal| Some((terminal.id, terminal.agent_state?))),
                 );
             }
         }
@@ -1749,12 +1775,14 @@ impl Sidebar {
                     let has_notification =
                         live_notified_terminal_ids.contains(&metadata.terminal_id);
                     let is_running = running_terminal_ids.contains(&metadata.terminal_id);
+                    let agent_state = agent_states.get(&metadata.terminal_id).copied();
                     TerminalEntry {
                         metadata,
                         workspace,
                         worktrees,
                         has_notification,
                         is_running,
+                        agent_state,
                         highlight_positions: Vec::new(),
                     }
                 };
@@ -2093,6 +2121,13 @@ impl Sidebar {
                         .chain(store.entries_for_path(group_key.path_list(), group_host))
                         .map(|metadata| metadata.thread_id),
                 );
+            }
+
+            for terminal in &terminals {
+                has_running_threads |= terminal.status() == AgentThreadStatus::Running;
+                if terminal.status() == AgentThreadStatus::WaitingForConfirmation {
+                    waiting_thread_count += 1;
+                }
             }
 
             let has_visible_rows = !threads.is_empty() || !terminals.is_empty();
@@ -7001,6 +7036,7 @@ impl Sidebar {
             .when_some(icon_char, |this, icon_char| this.icon_char(icon_char))
             .worktrees(worktrees)
             .timestamp(timestamp)
+            .status(terminal.status())
             .notified(terminal.has_notification)
             .highlight_positions(highlight_positions)
             .selected(is_active)

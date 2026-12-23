@@ -1,6 +1,7 @@
 //! Feather: starts agent sessions, puts text into them, and shows the toasts of terminal sessions.
 
-use super::*;
+use super::{feather_agent_terminals::AgentTerminalRequest, *};
+use feather_terminal_agents::TerminalAgent;
 use futures::StreamExt as _;
 use terminal::Terminal;
 
@@ -11,7 +12,7 @@ const THREAD_START_TIMEOUT: Duration = Duration::from_secs(60);
 const REPEATED_NOTIFICATION_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The conversation of a session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionConversation {
     Thread(ThreadId),
@@ -74,10 +75,11 @@ impl AgentPanel {
         SessionConversation::Thread(thread_id)
     }
 
-    /// Starts a terminal for an agent that runs in one. The task goes into the agent's input as
-    /// soon as an agent runs there and takes text.
+    /// Starts a terminal for an agent that runs in one: this agent, or the one that the user's
+    /// setting starts. The task goes into the agent's input as soon as it takes text.
     pub fn start_session_terminal(
         &mut self,
+        agent: Option<&'static TerminalAgent>,
         title: SharedString,
         task: String,
         working_directory: PathBuf,
@@ -91,71 +93,120 @@ impl AgentPanel {
         let terminal_id = TerminalId::new();
         self.pending_terminal_tasks.insert(terminal_id, task);
 
-        #[cfg(any(test, feature = "test-support"))]
-        self.insert_display_only_terminal(
-            terminal_id,
-            Some(working_directory),
-            Some(title),
-            None,
-            None,
-            true,
-            true,
-            true,
-            AgentThreadSource::AgentPanel,
-            window,
-            cx,
-        )?;
-        #[cfg(not(any(test, feature = "test-support")))]
-        self.spawn_terminal(
-            terminal_id,
-            Some(working_directory),
-            Some(title),
-            None,
-            None,
-            true,
-            true,
-            true,
-            AgentThreadSource::AgentPanel,
-            window,
-            cx,
-        );
+        match agent {
+            Some(agent) => self.open_agent_terminal(
+                AgentTerminalRequest {
+                    terminal_id,
+                    agent,
+                    conversation: None,
+                    working_directory: Some(working_directory),
+                    custom_title: Some(title),
+                    initial_title: None,
+                    created_at: None,
+                    focus: true,
+                    source: AgentThreadSource::AgentPanel,
+                },
+                window,
+                cx,
+            ),
+            None => self.place_terminal(
+                terminal_id,
+                Some(working_directory),
+                Some(title),
+                None,
+                None,
+                true,
+                AgentThreadSource::AgentPanel,
+                window,
+                cx,
+            )?,
+        }
 
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(TERMINAL_AGENT_START_TIMEOUT)
                 .await;
-            this.update(cx, |this, cx| this.give_task_back(terminal_id, cx))
+            let message = match agent {
+                Some(agent) => format!(
+                    "{} was not ready in time, so the task was not put into it.",
+                    agent.name
+                ),
+                None => {
+                    "No agent started in the terminal, so the task was not put into it.".to_string()
+                }
+            };
+            this.update(cx, |this, cx| this.give_task_back(terminal_id, message, cx))
                 .log_err();
         })
         .detach();
         Ok(SessionConversation::Terminal(terminal_id))
     }
 
+    /// Opens a terminal and shows it.
+    pub(super) fn place_terminal(
+        &mut self,
+        terminal_id: TerminalId,
+        working_directory: Option<PathBuf>,
+        custom_title: Option<SharedString>,
+        initial_title: Option<SharedString>,
+        created_at: Option<DateTime<Utc>>,
+        focus: bool,
+        source: AgentThreadSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.insert_display_only_terminal(
+            terminal_id,
+            working_directory,
+            custom_title,
+            initial_title,
+            created_at,
+            true,
+            focus,
+            true,
+            source,
+            window,
+            cx,
+        )?;
+        #[cfg(not(any(test, feature = "test-support")))]
+        self.spawn_terminal(
+            terminal_id,
+            working_directory,
+            custom_title,
+            initial_title,
+            created_at,
+            true,
+            focus,
+            true,
+            source,
+            window,
+            cx,
+        );
+        Ok(())
+    }
+
     /// Nothing is typed into a shell on a guess, so without an agent the user gets the task back.
-    fn give_task_back(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+    fn give_task_back(&mut self, terminal_id: TerminalId, message: String, cx: &mut Context<Self>) {
         let Some(task) = self.pending_terminal_tasks.remove(&terminal_id) else {
             return;
         };
         if !self.terminals.contains_key(&terminal_id) {
             return;
         }
-        let toast = StatusToast::new(
-            "No agent started in the terminal, so the task was not put into it.",
-            cx,
-            |toast, _| {
-                toast
-                    .icon(
-                        Icon::new(IconName::Info)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .auto_dismiss(false)
-                    .dismiss_button(true)
-                    .action("Copy Task", move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
-                    })
-            },
-        );
+        let toast = StatusToast::new(message, cx, |toast, _| {
+            toast
+                .icon(
+                    Icon::new(IconName::Info)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .auto_dismiss(false)
+                .dismiss_button(true)
+                .action("Copy Task", move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
+                })
+        });
         self.workspace
             .update(cx, |workspace, cx| workspace.toggle_status_toast(toast, cx))
             .log_err();
@@ -166,8 +217,10 @@ impl AgentPanel {
         &mut self,
         terminal_id: TerminalId,
         terminal: &Entity<Terminal>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.agent_progressed(terminal_id, terminal, window, cx);
         let Some(agent_terminal) = self.terminals.get_mut(&terminal_id) else {
             return;
         };
@@ -177,9 +230,34 @@ impl AgentPanel {
             cx.emit(AgentPanelEvent::EntryChanged);
         }
 
-        let agent_takes_text = agent_terminal.last_observed_program.is_some()
-            && terminal.read(cx).accepts_bracketed_paste();
-        if agent_takes_text && let Some(task) = self.pending_terminal_tasks.remove(&terminal_id) {
+        self.hand_over_task(terminal_id, terminal, cx);
+    }
+
+    /// Puts the task of a new session into the input of the agent as soon as it takes text.
+    pub(super) fn hand_over_task(
+        &mut self,
+        terminal_id: TerminalId,
+        terminal: &Entity<Terminal>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pending_terminal_tasks.contains_key(&terminal_id) {
+            return;
+        }
+        let runs_agent = self.takes_text(terminal_id).unwrap_or_else(|| {
+            self.terminals
+                .get(&terminal_id)
+                .is_some_and(|terminal| terminal.last_observed_program.is_some())
+        });
+        if !runs_agent || !terminal.read(cx).accepts_bracketed_paste() {
+            return;
+        }
+        if self.may_ask_about_reports(terminal_id) {
+            let message = "The agent asks first whether it may tell Feather what it does. Answer \
+                           it, and then paste the task.";
+            self.give_task_back(terminal_id, message.to_string(), cx);
+            return;
+        }
+        if let Some(task) = self.pending_terminal_tasks.remove(&terminal_id) {
             terminal.update(cx, |terminal, _| terminal.insert_without_running(&task));
         }
     }
@@ -352,9 +430,14 @@ impl AgentPanel {
         project_name: Option<String>,
     ) -> SharedString {
         let program = self
-            .terminals
-            .get(&terminal_id)
-            .and_then(|terminal| terminal.last_observed_program.clone());
+            .agent_name(terminal_id)
+            .map(str::to_string)
+            .or_else(|| {
+                self.terminals
+                    .get(&terminal_id)?
+                    .last_observed_program
+                    .clone()
+            });
         // A bell says only that it rang.
         let message = message.map_or_else(|| "Rang the bell".to_string(), |text| text.to_string());
         [program, Some(message), project_name]
@@ -421,7 +504,7 @@ async fn wait_for_thread(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use acp_thread::StubAgentConnection;
     use agent_client_protocol::v1::schema as acp_v1;
     use gpui::{TestAppContext, VisualTestContext};
@@ -434,7 +517,9 @@ mod tests {
         init_test, open_thread_with_connection, register_test_sidebar, send_message,
     };
 
-    async fn setup(cx: &mut TestAppContext) -> (Entity<AgentPanel>, VisualTestContext) {
+    pub(in crate::agent_panel) async fn setup(
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentPanel>, VisualTestContext) {
         init_test(cx);
         cx.update(|cx| {
             // Without it the test platform shows no toast.
@@ -472,7 +557,7 @@ mod tests {
         (panel, cx)
     }
 
-    fn terminal(
+    pub(in crate::agent_panel) fn terminal(
         panel: &Entity<AgentPanel>,
         terminal_id: TerminalId,
         cx: &mut VisualTestContext,
@@ -635,6 +720,7 @@ mod tests {
         let conversation = panel
             .update_in(cx, |panel, window, cx| {
                 panel.start_session_terminal(
+                    None,
                     "Fix it".into(),
                     "Fix the bug".into(),
                     PathBuf::from("/project"),
@@ -659,11 +745,11 @@ mod tests {
             assert!(terminal.take_input_log().is_empty());
         });
 
-        panel.update(cx, |panel, cx| {
+        panel.update_in(cx, |panel, window, cx| {
             let agent_terminal = panel.terminals.get_mut(&terminal_id).unwrap();
             agent_terminal.last_observed_program = Some("codex".into());
-            panel.terminal_progressed(terminal_id, &terminal, cx);
-            panel.terminal_progressed(terminal_id, &terminal, cx);
+            panel.terminal_progressed(terminal_id, &terminal, window, cx);
+            panel.terminal_progressed(terminal_id, &terminal, window, cx);
         });
         terminal.update(cx, |terminal, _| {
             assert_eq!(

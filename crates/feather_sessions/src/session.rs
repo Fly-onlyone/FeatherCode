@@ -7,6 +7,7 @@ use std::{
 
 use agent_ui::{Agent, AgentPanel, SessionConversation};
 use anyhow::{Context as _, Result, anyhow, ensure};
+use feather_terminal_agents::TerminalAgent;
 use fs::Fs;
 use git_ui_core::{
     feather_session_records::{SessionRecord, SessionRepository, save_session, session_at},
@@ -34,8 +35,9 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionAgent {
     Agent(Agent),
-    /// An agent that runs in a terminal.
+    /// An agent in a terminal, which the setting of the user starts.
     Terminal,
+    AgentInTerminal(&'static TerminalAgent),
 }
 
 /// A repository of the project a session is started from.
@@ -391,8 +393,16 @@ fn start_conversation(
                 cx,
             )),
             SessionAgent::Terminal => {
-                panel.start_session_terminal(title, request.task.clone(), folder, window, cx)
+                panel.start_session_terminal(None, title, request.task.clone(), folder, window, cx)
             }
+            SessionAgent::AgentInTerminal(agent) => panel.start_session_terminal(
+                Some(*agent),
+                title,
+                request.task.clone(),
+                folder,
+                window,
+                cx,
+            ),
         })
     })?
 }

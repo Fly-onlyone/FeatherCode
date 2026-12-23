@@ -8,6 +8,7 @@ pub mod debounced_delay;
 pub mod debugger;
 pub mod feather_file;
 pub mod feather_local_history;
+mod feather_terminals;
 pub mod git_store;
 pub mod idea;
 pub mod image_store;

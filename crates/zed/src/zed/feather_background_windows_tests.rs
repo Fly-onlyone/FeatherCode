@@ -1,7 +1,11 @@
 use super::*;
 use acp_thread::{PermissionOptions, StubAgentConnection};
 use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
-use agent_ui::test_support::{active_session_id, open_thread_with_connection, send_message};
+use agent_ui::{
+    TerminalId,
+    test_support::{active_session_id, open_thread_with_connection, send_message},
+};
+use feather_terminal_agents::ReportedState;
 use gpui::{
     SystemNotification, SystemNotificationResponse, TestAppContext, UpdateGlobal as _,
     VisualTestContext,
@@ -123,6 +127,39 @@ impl TestProject {
     fn send_and_finish(&self, connection: &StubAgentConnection, cx: &mut TestAppContext) {
         let session_id = self.send(connection, cx);
         connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+        cx.run_until_parked();
+    }
+
+    /// Claude Code in a terminal, after its last report.
+    fn open_agent_terminal(
+        &self,
+        state: Option<ReportedState>,
+        cx: &mut TestAppContext,
+    ) -> TerminalId {
+        let terminal_id = self
+            .window
+            .update(cx, |_, window, cx| {
+                self.panel.update(cx, |panel, cx| {
+                    panel.insert_test_agent_terminal("claude", "Fix it", window, cx)
+                })
+            })
+            .unwrap()
+            .unwrap();
+        cx.run_until_parked();
+        if let Some(state) = state {
+            self.report(terminal_id, state, cx);
+        }
+        terminal_id
+    }
+
+    fn report(&self, terminal_id: TerminalId, state: ReportedState, cx: &mut TestAppContext) {
+        self.window
+            .update(cx, |_, window, cx| {
+                self.panel.update(cx, |panel, cx| {
+                    panel.report_test_agent(terminal_id, state, window, cx);
+                });
+            })
+            .unwrap();
         cx.run_until_parked();
     }
 
@@ -616,4 +653,101 @@ async fn test_the_tray_reads_the_agents_and_can_open_and_stop_them(cx: &mut Test
     wait(Duration::from_secs(10), cx);
     assert!(!project.is_open(cx));
     assert_eq!(feather_background::read_status(&path).unwrap(), None);
+}
+
+#[gpui::test]
+async fn test_an_agent_in_a_terminal_works_on_without_its_window(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!(
+        "feather-background-agents-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let done = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    let working = project.open_agent_terminal(Some(ReportedState::Working), cx);
+
+    project.close(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_hidden(cx));
+    assert!(toast("1 agent is still working.", cx).is_some());
+    let status = feather_background::read_status(&path).unwrap().unwrap();
+    assert_eq!(status.agents.len(), 1);
+    assert_eq!(status.agents[0].agent, "Claude Code");
+    assert_eq!(status.agents[0].state, BackgroundAgentState::Working);
+    project.panel.read_with(cx, |panel, _| {
+        assert!(panel.has_terminal(working));
+        assert!(!panel.has_terminal(done));
+    });
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+
+    project.report(working, ReportedState::Done, cx);
+    assert!(toast("Finished", cx).is_some());
+    wait(Duration::from_secs(70), cx);
+    assert!(!project.is_open(cx));
+    // The user finds out later how it ended.
+    assert!(toast("Finished", cx).is_some());
+    assert_eq!(feather_background::read_status(&path).unwrap(), None);
+}
+
+#[gpui::test]
+async fn test_an_agent_in_a_terminal_waits_for_the_same_time(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Waiting), cx);
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    let waiting = toast("Waiting for your answer", cx).unwrap();
+
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: waiting.tag,
+        action_id: None,
+    });
+    cx.run_until_parked();
+    assert!(!project.is_hidden(cx));
+    project.panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.active_terminal_id(), Some(terminal_id));
+    });
+
+    project.close(cx);
+    wait(Duration::from_secs(29 * 60), cx);
+    assert!(project.is_open(cx));
+    wait(Duration::from_secs(2 * 60), cx);
+    assert!(!project.is_open(cx));
+    assert!(toast("Claude Code waited 30 minutes for an answer", cx).is_some());
+}
+
+#[gpui::test]
+async fn test_the_tray_can_stop_an_agent_in_a_terminal(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.close(cx);
+    let id = cx.update(|cx| {
+        cx.global::<BackgroundWindows>().session_ids[&SessionConversation::Terminal(terminal_id)]
+    });
+    cx.spawn(async move |mut cx| handle_request(BackgroundRequest::Stop(id), &mut cx).await)
+        .await;
+    cx.run_until_parked();
+    project
+        .panel
+        .read_with(cx, |panel, _| assert!(!panel.has_terminal(terminal_id)));
+    wait(Duration::from_secs(10), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_idle_and_silent_agents_in_terminals_end_with_the_window(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    project.open_agent_terminal(Some(ReportedState::Done), cx);
+    project.open_agent_terminal(None, cx);
+    // Only the silent one is named when the window asks about running commands.
+    let asked = project
+        .panel
+        .read_with(cx, |panel, _| panel.terminals_without_reports().len());
+    assert_eq!(asked, 1);
+    project.close(cx);
+    assert!(!project.is_open(cx));
+    assert!(fixture.changes().is_empty());
 }

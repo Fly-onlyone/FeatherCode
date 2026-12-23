@@ -512,6 +512,8 @@ dependencies = [
  "eval_utils",
  "extension",
  "extension_host",
+ "feather_efficiency",
+ "feather_terminal_agents",
  "feature_flags",
  "file_icons",
  "fs",
@@ -6879,6 +6881,7 @@ dependencies = [
  "anyhow",
  "collections",
  "editor",
+ "feather_terminal_agents",
  "fs",
  "git",
  "git_ui",
@@ -6980,6 +6983,18 @@ dependencies = [
  "util",
  "workspace",
  "worktree",
+]
+
+[[package]]
+name = "feather_terminal_agents"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "icons",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "util",
 ]
 
 [[package]]
@@ -24546,6 +24561,7 @@ dependencies = [
  "feather_shell",
  "feather_sync",
  "feather_templates",
+ "feather_terminal_agents",
  "feather_todo",
  "feather_vcs",
  "feature_flags",

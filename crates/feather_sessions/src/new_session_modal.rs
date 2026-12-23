@@ -2,6 +2,7 @@
 
 use agent_ui::{Agent, AgentPanel};
 use editor::{Editor, EditorEvent};
+use feather_terminal_agents::TerminalAgent;
 use git_ui::branch_picker;
 use gpui::{
     Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
@@ -33,14 +34,52 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &OpenNewSession, window, cx| {
         let project_info = load_project(workspace, cx);
         let agents = agents(workspace, cx);
-        let selected_agent = workspace
-            .panel::<AgentPanel>(cx)
+        let panel = workspace.panel::<AgentPanel>(cx);
+        let selected_agent = panel
+            .as_ref()
             .map(|panel| panel.read(cx).selected_agent(cx));
+        let terminal_agents = match panel {
+            Some(panel) => panel.update(cx, |panel, cx| panel.look_for_terminal_agents(cx)),
+            None => Task::ready(Vec::new()),
+        };
         let handle = cx.weak_entity();
         workspace.toggle_modal(window, cx, |window, cx| {
-            NewSessionModal::new(handle, project_info, agents, selected_agent, window, cx)
+            NewSessionModal::new(
+                handle,
+                project_info,
+                agents,
+                terminal_agents,
+                selected_agent,
+                window,
+                cx,
+            )
         });
     });
+}
+
+/// Puts each agent next to its entry for the chat view. The built-in agent stays the first one and
+/// the plain terminal the last one.
+fn add_terminal_agents(
+    agents: &mut Vec<(SessionAgent, SharedString)>,
+    terminal_agents: &[&'static TerminalAgent],
+) {
+    agents.retain(|(agent, _)| !matches!(agent, SessionAgent::AgentInTerminal(_)));
+    let mut terminal_agents = terminal_agents.to_vec();
+    terminal_agents.sort_by_key(|agent| agent.name.to_lowercase());
+    for agent in terminal_agents {
+        let name = agent.name_in_terminal();
+        let position = agents
+            .iter()
+            .skip(1)
+            .position(|(other, other_name)| {
+                *other == SessionAgent::Terminal || other_name.to_lowercase() > name.to_lowercase()
+            })
+            .map_or(agents.len(), |position| position + 1);
+        agents.insert(
+            position,
+            (SessionAgent::AgentInTerminal(agent), name.into()),
+        );
+    }
 }
 
 fn agents(workspace: &Workspace, cx: &App) -> Vec<(SessionAgent, SharedString)> {
@@ -93,7 +132,7 @@ pub(crate) struct NewSessionModal {
     running: Option<Cancellation>,
     error: Option<SharedString>,
     scroll_handle: ScrollHandle,
-    _loading: Task<()>,
+    _loading: [Task<()>; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,6 +141,7 @@ impl NewSessionModal {
         workspace: WeakEntity<Workspace>,
         project_info: Task<anyhow::Result<ProjectInfo>>,
         agents: Vec<(SessionAgent, SharedString)>,
+        terminal_agents: Task<Vec<&'static TerminalAgent>>,
         selected_agent: Option<Agent>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -134,6 +174,14 @@ impl NewSessionModal {
                 },
             ),
         ];
+        let loading_agents = cx.spawn(async move |this, cx| {
+            let terminal_agents = terminal_agents.await;
+            this.update(cx, |this, cx| {
+                add_terminal_agents(&mut this.agents, &terminal_agents);
+                cx.notify();
+            })
+            .log_err();
+        });
         let loading = cx.spawn_in(window, async move |this, cx| {
             let project = project_info.await;
             this.update_in(cx, |this, window, cx| {
@@ -177,7 +225,7 @@ impl NewSessionModal {
             running: None,
             error: None,
             scroll_handle: ScrollHandle::new(),
-            _loading: loading,
+            _loading: [loading, loading_agents],
             _subscriptions: subscriptions,
         }
     }
@@ -477,14 +525,23 @@ impl NewSessionModal {
                  “{folder}”."
             ));
         }
-        if self.agent == SessionAgent::Terminal {
-            notes.push(
-                "The terminal runs the command in agent.terminal_init_command. The task goes into \
-                 the input of the agent that starts there, and you press Enter."
-                    .to_string(),
-            );
-        }
+        notes.extend(terminal_note(&self.agent));
         notes
+    }
+}
+
+fn terminal_note(agent: &SessionAgent) -> Option<String> {
+    match agent {
+        SessionAgent::Agent(_) => None,
+        SessionAgent::Terminal => Some(
+            "The terminal runs the command in agent.terminal_init_command. The task goes into the \
+             input of the agent that starts there, and you press Enter."
+                .to_string(),
+        ),
+        SessionAgent::AgentInTerminal(agent) => Some(format!(
+            "{} starts in a terminal with the task in its input, and you press Enter.",
+            agent.name
+        )),
     }
 }
 
@@ -579,7 +636,7 @@ fn names(names: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 impl NewSessionModal {
     pub fn take_loading_task(&mut self) -> Task<()> {
-        std::mem::replace(&mut self._loading, Task::ready(()))
+        std::mem::replace(&mut self._loading[0], Task::ready(()))
     }
 
     pub fn branch(&self, cx: &App) -> String {
@@ -834,6 +891,53 @@ mod tests {
             ..info()
         };
         assert!(notes_for(&conflicted, &choices).contains("has unresolved conflicts"));
+    }
+
+    #[test]
+    fn test_an_agent_in_a_terminal_stands_next_to_its_chat() {
+        let external = |name: &'static str| {
+            let id = project::AgentId(name.into());
+            (
+                SessionAgent::Agent(Agent::from(id)),
+                SharedString::from(name),
+            )
+        };
+        let mut agents = vec![
+            (
+                SessionAgent::Agent(Agent::NativeAgent),
+                "Feather Agent".into(),
+            ),
+            external("Claude Code"),
+            external("Codex"),
+            (SessionAgent::Terminal, "Terminal".into()),
+        ];
+        let found = ["gemini", "codex", "claude"].map(|id| TerminalAgent::by_id(id).unwrap());
+        // The second search replaces the result of the first one.
+        for _ in 0..2 {
+            add_terminal_agents(&mut agents, &found);
+            let names = agents.iter().map(|(_, name)| name.as_ref());
+            assert_eq!(
+                names.collect::<Vec<_>>(),
+                [
+                    "Feather Agent",
+                    "Claude Code",
+                    "Claude Code in Terminal",
+                    "Codex",
+                    "Codex in Terminal",
+                    "Gemini CLI in Terminal",
+                    "Terminal",
+                ]
+            );
+        }
+        add_terminal_agents(&mut agents, &[]);
+        assert_eq!(agents.len(), 4);
+
+        let note = terminal_note(&SessionAgent::AgentInTerminal(found[2]));
+        assert!(note.is_some_and(|note| note.starts_with("Claude Code starts in a terminal")));
+        assert_eq!(
+            terminal_note(&SessionAgent::Agent(Agent::NativeAgent)),
+            None
+        );
     }
 
     #[test]

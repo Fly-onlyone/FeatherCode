@@ -1,0 +1,376 @@
+//! An agent runs a hook at certain moments: Feather's own program, with the event as JSON on its
+//! input. It writes what the event means into a small file that Feather watches. Of the event, only
+//! the state and the id of the conversation are kept.
+
+use crate::is_conversation_id;
+use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{self, Read as _},
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub(crate) const REPORT_ARGUMENT: &str = "--agent-report";
+pub const REPORT_PATH_VARIABLE: &str = "FEATHER_AGENT_REPORT";
+/// The event of a tool call holds the output of the tool.
+const LONGEST_EVENT: u64 = 64 * 1024 * 1024;
+const WRITE_ATTEMPTS: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportedState {
+    /// The agent has started, or a turn ended without news for the user.
+    Ready,
+    Working,
+    Waiting,
+    Done,
+    Failed,
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub state: ReportedState,
+    /// The conversation that a later start can continue.
+    pub conversation: Option<String>,
+    /// Nanoseconds since 1970. Two reports with the same state are still two events.
+    pub time: u64,
+}
+
+/// Claude Code and Codex use the same names.
+#[derive(Deserialize)]
+struct HookEvent {
+    hook_event_name: String,
+    session_id: Option<String>,
+    source: Option<String>,
+    reason: Option<String>,
+    notification_type: Option<String>,
+    tool_name: Option<String>,
+    background_tasks: Option<Vec<BackgroundTask>>,
+}
+
+#[derive(Deserialize)]
+struct BackgroundTask {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+impl AgentReport {
+    /// `None` when the event changes nothing.
+    pub fn from_event(
+        event: &[u8],
+        previous: Option<&AgentReport>,
+        time: u64,
+    ) -> Result<Option<Self>> {
+        let event: HookEvent =
+            serde_json::from_slice(event).context("the event of the agent is not readable")?;
+        let is_waiting = previous.is_some_and(|report| report.state == ReportedState::Waiting);
+        let mut has_conversation = true;
+        let state =
+            match event.hook_event_name.as_str() {
+                "SessionStart" => {
+                    let source = event.source.as_deref();
+                    if source == Some("compact") {
+                        return Ok(None);
+                    }
+                    // A new conversation cannot be continued before it has a message.
+                    has_conversation = matches!(source, Some("resume" | "fork"));
+                    ReportedState::Ready
+                }
+                "UserPromptSubmit" => ReportedState::Working,
+                "PreToolUse" if event.tool_name.as_deref() == Some("AskUserQuestion") => {
+                    ReportedState::Waiting
+                }
+                "PermissionRequest" | "Elicitation" => ReportedState::Waiting,
+                // Such an event can arrive after the end of the turn.
+                "PostToolUse" | "PostToolUseFailure" | "ElicitationResult" if is_waiting => {
+                    ReportedState::Working
+                }
+                "Notification" => match event.notification_type.as_deref() {
+                    Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog") => {
+                        ReportedState::Waiting
+                    }
+                    Some("idle_prompt") => ReportedState::Ready,
+                    _ => return Ok(None),
+                },
+                // The agent goes on by itself when these are done.
+                "Stop"
+                    if event.background_tasks.iter().flatten().any(|task| {
+                        matches!(task.kind.as_deref(), Some("subagent" | "workflow"))
+                    }) =>
+                {
+                    ReportedState::Working
+                }
+                "Stop" => ReportedState::Done,
+                "StopFailure" => ReportedState::Failed,
+                "Interrupt" => ReportedState::Ready,
+                // The program goes on with another conversation.
+                "SessionEnd" if matches!(event.reason.as_deref(), Some("clear" | "resume")) => {
+                    return Ok(None);
+                }
+                "SessionEnd" => ReportedState::Ended,
+                _ => return Ok(None),
+            };
+        let conversation = event
+            .session_id
+            .filter(|id| has_conversation && is_conversation_id(id))
+            .or_else(|| previous.and_then(|report| report.conversation.clone()));
+        Ok(Some(Self {
+            state,
+            conversation,
+            time,
+        }))
+    }
+
+    pub fn from_file(content: &str) -> Result<Self> {
+        serde_json::from_str(content).context("the report of an agent is not readable")
+    }
+}
+
+/// Call it before anything else in `main`. Returns true when an agent started the program only to
+/// report. A report that fails must not disturb the agent, so the program ends as if it had worked.
+pub fn run_if_invoked() -> bool {
+    if std::env::args_os().nth(1).as_deref() != Some(OsStr::new(REPORT_ARGUMENT)) {
+        return false;
+    }
+    if let Err(error) = report() {
+        eprintln!("{error:#}");
+    }
+    true
+}
+
+fn report() -> Result<()> {
+    let path = std::env::var_os(REPORT_PATH_VARIABLE)
+        .map(PathBuf::from)
+        .context("no terminal of Feather waits for the report")?;
+    let mut event = Vec::new();
+    io::stdin()
+        .lock()
+        .take(LONGEST_EVENT)
+        .read_to_end(&mut event)?;
+    let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    write_report(&path, &event, u64::try_from(time)?)
+}
+
+fn write_report(path: &Path, event: &[u8], time: u64) -> Result<()> {
+    // The variable is an input like any other. Only a report file is ever replaced.
+    ensure!(
+        path.is_absolute() && path.extension() == Some(OsStr::new("json")),
+        "{} is no report file",
+        path.display()
+    );
+    let previous = match fs::read_to_string(path) {
+        Ok(content) => Some(AgentReport::from_file(&content)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let Some(report) = AgentReport::from_event(event, previous.as_ref(), time)? else {
+        return Ok(());
+    };
+    let new_path = path.with_extension(format!("{}.new", std::process::id()));
+    fs::write(&new_path, serde_json::to_vec(&report)?)?;
+    let mut attempt = 1;
+    loop {
+        match fs::rename(&new_path, path) {
+            Ok(()) => return Ok(()),
+            // Windows refuses while Feather or another report has the file open.
+            Err(error) if attempt == WRITE_ATTEMPTS => {
+                fs::remove_file(&new_path)?;
+                return Err(error.into());
+            }
+            Err(_) => {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn next(event: Value, previous: Option<&AgentReport>) -> Option<AgentReport> {
+        AgentReport::from_event(event.to_string().as_bytes(), previous, 7).unwrap()
+    }
+
+    fn state(event: Value, previous: Option<ReportedState>) -> Option<ReportedState> {
+        let previous = previous.map(|state| AgentReport {
+            state,
+            conversation: None,
+            time: 1,
+        });
+        next(event, previous.as_ref()).map(|report| report.state)
+    }
+
+    #[test]
+    fn test_a_turn_with_a_question() {
+        use ReportedState::*;
+        for (event, previous, expected) in [
+            (
+                json!({ "hook_event_name": "SessionStart", "source": "startup" }),
+                None,
+                Some(Ready),
+            ),
+            (
+                json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Fix it" }),
+                Some(Ready),
+                Some(Working),
+            ),
+            (
+                json!({ "hook_event_name": "PostToolUse" }),
+                Some(Working),
+                None,
+            ),
+            (
+                json!({ "hook_event_name": "PermissionRequest" }),
+                Some(Working),
+                Some(Waiting),
+            ),
+            (
+                json!({ "hook_event_name": "PostToolUse" }),
+                Some(Waiting),
+                Some(Working),
+            ),
+            (
+                json!({ "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion" }),
+                Some(Working),
+                Some(Waiting),
+            ),
+            (
+                json!({ "hook_event_name": "SessionStart", "source": "compact" }),
+                Some(Working),
+                None,
+            ),
+            (
+                json!({ "hook_event_name": "Stop", "background_tasks": [] }),
+                Some(Working),
+                Some(Done),
+            ),
+            (
+                json!({ "hook_event_name": "PostToolUse" }),
+                Some(Done),
+                None,
+            ),
+            (
+                json!({ "hook_event_name": "StopFailure", "error": "rate_limit" }),
+                Some(Working),
+                Some(Failed),
+            ),
+            (
+                json!({ "hook_event_name": "SessionEnd", "reason": "clear" }),
+                Some(Done),
+                None,
+            ),
+            (
+                json!({ "hook_event_name": "SessionEnd", "reason": "other" }),
+                Some(Done),
+                Some(Ended),
+            ),
+            (json!({ "hook_event_name": "New" }), Some(Working), None),
+        ] {
+            assert_eq!(state(event.clone(), previous), expected, "{event}");
+        }
+    }
+
+    #[test]
+    fn test_notifications_and_background_work() {
+        use ReportedState::*;
+        let notification =
+            |kind: &str| json!({ "hook_event_name": "Notification", "notification_type": kind });
+        assert_eq!(
+            state(notification("permission_prompt"), Some(Working)),
+            Some(Waiting)
+        );
+        assert_eq!(
+            state(notification("idle_prompt"), Some(Working)),
+            Some(Ready)
+        );
+        assert_eq!(state(notification("auth_success"), Some(Working)), None);
+
+        let stop = |kind: &str| json!({ "hook_event_name": "Stop", "background_tasks": [{ "type": kind }] });
+        assert_eq!(state(stop("subagent"), Some(Working)), Some(Working));
+        assert_eq!(state(stop("shell"), Some(Working)), Some(Done));
+    }
+
+    #[test]
+    fn test_only_a_conversation_with_a_message_can_be_continued() {
+        let started = next(
+            json!({ "hook_event_name": "SessionStart", "source": "startup", "session_id": "one" }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.conversation, None);
+        let working = next(
+            json!({ "hook_event_name": "UserPromptSubmit", "session_id": "one" }),
+            Some(&started),
+        )
+        .unwrap();
+        assert_eq!(working.conversation.as_deref(), Some("one"));
+        let cleared = next(
+            json!({ "hook_event_name": "SessionStart", "source": "clear", "session_id": "two" }),
+            Some(&working),
+        )
+        .unwrap();
+        assert_eq!(cleared.conversation.as_deref(), Some("one"));
+        let resumed = next(
+            json!({ "hook_event_name": "SessionStart", "source": "resume", "session_id": "three" }),
+            Some(&working),
+        )
+        .unwrap();
+        assert_eq!(resumed.conversation.as_deref(), Some("three"));
+        let strange = next(
+            json!({ "hook_event_name": "UserPromptSubmit", "session_id": "--help" }),
+            Some(&resumed),
+        )
+        .unwrap();
+        assert_eq!(strange.conversation.as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn test_a_report_holds_no_text_of_the_conversation() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report.json");
+        let event = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "one",
+            "prompt": "a secret",
+            "cwd": "/code/shop",
+        })
+        .to_string();
+        write_report(&path, event.as_bytes(), 1).unwrap();
+        write_report(&path, event.as_bytes(), 2).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("secret") && !content.contains("shop"));
+        assert_eq!(
+            AgentReport::from_file(&content).unwrap(),
+            AgentReport {
+                state: ReportedState::Working,
+                conversation: Some("one".into()),
+                time: 2,
+            }
+        );
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn test_a_report_goes_only_into_a_report_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let event = br#"{ "hook_event_name": "Stop" }"#;
+        assert!(write_report(Path::new("report.json"), event, 1).is_err());
+        assert!(write_report(&folder.path().join("notes.txt"), event, 1).is_err());
+        // The terminal is closed and its folder is gone.
+        assert!(write_report(&folder.path().join("gone/report.json"), event, 1).is_err());
+        assert!(!folder.path().join("gone").exists());
+        // A file of something else is left alone.
+        let other = folder.path().join("package.json");
+        fs::write(&other, "{}").unwrap();
+        assert!(write_report(&other, event, 1).is_err());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "{}");
+    }
+}

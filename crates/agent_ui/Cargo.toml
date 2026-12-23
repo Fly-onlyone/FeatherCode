@@ -53,6 +53,8 @@ editor.workspace = true
 eval_utils = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
+feather_efficiency.workspace = true
+feather_terminal_agents.workspace = true
 feature_flags.workspace = true
 file_icons.workspace = true
 fs.workspace = true

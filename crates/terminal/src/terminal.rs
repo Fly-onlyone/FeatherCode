@@ -2,6 +2,7 @@ mod mappings;
 
 mod alacritty;
 mod feather_sessions;
+pub use feather_sessions::UserInput;
 mod pty_info;
 pub mod terminal_settings;
 
@@ -1070,6 +1071,7 @@ impl TerminalBuilder {
             },
             child_exited: None,
             keyboard_input_sent: false,
+            user_input: UserInput::default(),
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
@@ -1360,6 +1362,7 @@ impl TerminalBuilder {
                 },
                 child_exited: None,
                 keyboard_input_sent: false,
+                user_input: UserInput::default(),
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 event_loop_task: Task::ready(Ok(())),
@@ -1557,6 +1560,8 @@ pub struct Terminal {
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
     keyboard_input_sent: bool,
+    // Feather: tells that a question of an agent was answered.
+    user_input: UserInput,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
@@ -2225,6 +2230,8 @@ impl Terminal {
     }
 
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        let input = input.into();
+        self.user_input.note(&input);
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
         self.write_input(input);

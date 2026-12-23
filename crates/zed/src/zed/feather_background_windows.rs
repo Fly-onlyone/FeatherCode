@@ -7,7 +7,7 @@ use super::feather_background_state::{
 };
 use acp_thread::{AcpThread, RunningCommand};
 use agent_ui::{
-    AgentPanel, PanelSession, ThreadId, ThreadWork,
+    AgentPanel, PanelSession, SessionConversation, ThreadWork,
     system_notifications::{self, NotificationTag},
 };
 use anyhow::Result;
@@ -91,7 +91,7 @@ struct BackgroundWindows {
     status_path: Option<PathBuf>,
     written_status: Option<BackgroundStatus>,
     hidden: Vec<HiddenWindow>,
-    session_ids: HashMap<ThreadId, u64>,
+    session_ids: HashMap<SessionConversation, u64>,
     watcher: Option<Task<()>>,
     asks_about_running_work: bool,
     /// The question about the agents is on the screen.
@@ -266,7 +266,7 @@ fn sessions_of(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Vec<Observ
         for session in panel.read(cx).loaded_sessions(cx) {
             let ids = &mut cx.global_mut::<BackgroundWindows>().session_ids;
             let next_id = ids.len() as u64 + 1;
-            let id = *ids.entry(session.thread_id).or_insert(next_id);
+            let id = *ids.entry(session.conversation).or_insert(next_id);
             sessions.push(ObservedSession {
                 id,
                 session,
@@ -304,18 +304,19 @@ async fn observe(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Vec
         let busy_connections = sessions
             .iter()
             .filter(|observed| observed.session.work != ThreadWork::Idle)
-            .filter_map(|observed| Some(connection_address(observed.session.thread.as_ref()?, cx)))
+            .filter_map(|observed| Some(connection_address(observed.session.thread()?, cx)))
             .collect::<Vec<_>>();
         let commands = sessions
             .iter()
-            .map(|observed| match &observed.session.thread {
-                Some(thread)
-                    if observed.session.work == ThreadWork::Idle
-                        && !busy_connections.contains(&connection_address(thread, cx)) =>
-                {
-                    thread.read(cx).running_commands(cx)
+            .map(|observed| {
+                let shares_busy_process = observed.session.thread().is_some_and(|thread| {
+                    busy_connections.contains(&connection_address(thread, cx))
+                });
+                if observed.session.work == ThreadWork::Idle && !shares_busy_process {
+                    observed.session.running_commands(cx)
+                } else {
+                    Task::ready(Vec::new())
                 }
-                _ => Task::ready(Vec::new()),
             })
             .collect::<Vec<_>>();
         (sessions, commands)
@@ -444,7 +445,8 @@ fn running_work(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<Vec<
 }
 
 /// The terminals of the terminal panel, the editor tabs and the agent panel. Those of the tool
-/// calls of an agent live in its thread.
+/// calls of an agent live in its thread, and an agent in a terminal that says what it does counts
+/// as a session.
 fn terminals_of_user(workspace: &Entity<Workspace>, cx: &App) -> Vec<Entity<TerminalView>> {
     let workspace = workspace.read(cx);
     let mut terminals = workspace
@@ -456,7 +458,7 @@ fn terminals_of_user(workspace: &Entity<Workspace>, cx: &App) -> Vec<Entity<Term
         }
     }
     if let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) {
-        terminals.extend(agent_panel.read(cx).terminal_views());
+        terminals.extend(agent_panel.read(cx).terminals_without_reports());
     }
     terminals
 }
@@ -491,12 +493,11 @@ fn window_was_hidden(
         return;
     }
     feather_hidden_windows::mark_hidden(window, cx);
-    let projects_without_language_servers = end_work_of_user(window, cx);
+    let projects_without_language_servers = end_work_of_user(window, sessions, cx);
     for observed in sessions {
-        let view = observed.session.view.clone();
         AnyWindowHandle::from(window)
             .update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.send_waiting_message(window, cx));
+                observed.session.send_waiting_message(window, cx);
             })
             .log_err();
     }
@@ -537,6 +538,7 @@ fn close_settings_window(cx: &mut App) {
 /// and still edit files through the project.
 fn end_work_of_user(
     window: WindowHandle<MultiWorkspace>,
+    sessions: &[ObservedSession],
     cx: &mut App,
 ) -> Vec<WeakEntity<Project>> {
     let Some(workspaces) = window
@@ -546,6 +548,12 @@ fn end_work_of_user(
     else {
         return Vec::new();
     };
+    // The commands that an agent left running are below its terminal.
+    let working_conversations = sessions
+        .iter()
+        .filter(|observed| observed.works())
+        .map(|observed| observed.session.conversation)
+        .collect::<Vec<_>>();
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
             // A queued message is not sent while its text has the focus.
@@ -578,7 +586,9 @@ fn end_work_of_user(
                     }
                 }
                 if let Some(agent_panel) = agent_panel {
-                    agent_panel.update(cx, |panel, cx| panel.end_terminals(window, cx));
+                    agent_panel.update(cx, |panel, cx| {
+                        panel.end_terminals(&working_conversations, window, cx);
+                    });
                 }
 
                 let debug_sessions = project.read(cx).dap_store();
@@ -665,7 +675,7 @@ pub(crate) fn show_latest(cx: &mut App) -> bool {
 fn open_session(
     window: WindowHandle<MultiWorkspace>,
     workspace: &Entity<Workspace>,
-    thread_id: ThreadId,
+    conversation: SessionConversation,
     cx: &mut App,
 ) -> Result<()> {
     feather_hidden_windows::show(window, cx);
@@ -677,7 +687,7 @@ fn open_session(
             workspace.reveal_panel::<AgentPanel>(window, cx);
             if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
                 panel.update(cx, |panel, cx| {
-                    if !panel.show_session(thread_id, window, cx) {
+                    if !panel.show_session(conversation, window, cx) {
                         log::warn!("the session of a hidden window is gone");
                     }
                 });
@@ -737,17 +747,16 @@ async fn take_step(
     match step {
         Step::AskForAnswer(id) => {
             if let Some(observed) = session(id) {
-                let view = observed.session.view.clone();
                 AnyWindowHandle::from(window)
                     .update(cx, |_, window, cx| {
-                        view.update(cx, |view, cx| view.show_waiting_notification(window, cx));
+                        observed.session.show_waits(&observed.panel, window, cx);
                     })
                     .log_err();
             }
         }
         Step::GiveUp(id) => {
             if let Some(observed) = session(id) {
-                end_session(observed, cx).await;
+                end_session(window, observed, cx).await;
                 cx.update(|cx| show_unanswered_toast(window, observed, cx));
             }
         }
@@ -775,8 +784,7 @@ async fn close_hidden_window(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
         for observed in sessions_of(window, cx) {
             observed
                 .session
-                .view
-                .update(cx, |view, _| view.keep_final_notification());
+                .keep_final_notification(&observed.panel, cx);
         }
         // The app exits here when this was the last window.
         window
@@ -786,20 +794,33 @@ async fn close_hidden_window(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
 }
 
 /// Cancels the turn and ends the commands that the agent started.
-async fn end_session(observed: &ObservedSession, cx: &mut AsyncApp) {
-    let commands = cx.update(|cx| {
-        if observed.session.work != ThreadWork::Idle {
-            observed.panel.update(cx, |panel, cx| {
-                panel.cancel_thread(&observed.session.thread_id, cx);
-            });
-        }
-        match &observed.session.thread {
-            Some(thread) => thread.read(cx).running_commands(cx),
-            None => Task::ready(Vec::new()),
-        }
-    });
+async fn end_session(
+    window: WindowHandle<MultiWorkspace>,
+    observed: &ObservedSession,
+    cx: &mut AsyncApp,
+) {
+    let is_in_terminal = observed.session.view().is_none();
+    // The commands of an agent in a terminal are not found any more when their terminal is gone.
+    let commands = if is_in_terminal {
+        cx.update(|cx| observed.session.running_commands(cx)).await
+    } else {
+        Vec::new()
+    };
+    if is_in_terminal || observed.session.work != ThreadWork::Idle {
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                observed.panel.update(cx, |panel, cx| {
+                    panel.stop_session(observed.session.conversation, window, cx);
+                });
+            })
+            .log_err();
+    }
+    let commands = if is_in_terminal {
+        commands
+    } else {
+        cx.update(|cx| observed.session.running_commands(cx)).await
+    };
     let process_ids = commands
-        .await
         .iter()
         .map(|command| command.process_id)
         .collect::<Vec<_>>();
@@ -817,7 +838,7 @@ async fn stop_sessions(
     cx: &mut AsyncApp,
 ) {
     for observed in &sessions {
-        end_session(observed, cx).await;
+        end_session(window, observed, cx).await;
         cx.update(|cx| {
             let state = cx.global_mut::<BackgroundWindows>();
             if let Some(hidden) = state
@@ -920,7 +941,7 @@ fn show_unanswered_toast(
         observed.session.agent
     );
     let title: SharedString = observed.session.title.clone();
-    let thread_id = observed.session.thread_id;
+    let conversation = observed.session.conversation;
     let workspace = observed.workspace.downgrade();
     let paths = observed
         .workspace
@@ -937,7 +958,7 @@ fn show_unanswered_toast(
         move |cx| {
             // The window is gone a moment after the session ended, and the project opens anew.
             if let Some(workspace) = workspace.upgrade()
-                && open_session(window, &workspace, thread_id, cx).is_ok()
+                && open_session(window, &workspace, conversation, cx).is_ok()
             {
                 return;
             }
@@ -979,7 +1000,13 @@ async fn handle_request(request: BackgroundRequest, cx: &mut AsyncApp) {
     match request {
         BackgroundRequest::Open(id) => match find_session(id, cx).await {
             Some((window, observed)) => cx.update(|cx| {
-                open_session(window, &observed.workspace, observed.session.thread_id, cx).log_err();
+                open_session(
+                    window,
+                    &observed.workspace,
+                    observed.session.conversation,
+                    cx,
+                )
+                .log_err();
             }),
             None => log::warn!("the tray asked for agent {id}, which is gone"),
         },
@@ -1153,9 +1180,13 @@ pub(crate) async fn stop_agents(cx: &mut AsyncApp) {
     let mut stopped = Vec::new();
     for window in &windows {
         for observed in observe(*window, cx).await {
-            if observed.works() {
-                end_session(&observed, cx).await;
-                stopped.push(observed.session.view);
+            // An agent in a terminal ends with Feather and saves as it goes. Its terminal stays, so
+            // that the next start shows it again.
+            if observed.works()
+                && let Some(view) = observed.session.view()
+            {
+                end_session(*window, &observed, cx).await;
+                stopped.push(view.clone());
             }
         }
     }

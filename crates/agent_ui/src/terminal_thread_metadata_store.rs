@@ -56,6 +56,14 @@ pub struct TerminalThreadMetadata {
     pub worktree_paths: WorktreePaths,
     pub remote_connection: Option<RemoteConnectionOptions>,
     pub working_directory: Option<PathBuf>,
+    pub agent: Option<AgentInTerminal>,
+}
+
+/// Feather: the agent that was started in a terminal, and the conversation it had there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentInTerminal {
+    pub id: SharedString,
+    pub conversation: Option<SharedString>,
 }
 
 impl TerminalThreadMetadata {
@@ -508,6 +516,10 @@ impl Domain for TerminalThreadMetadataDb {
         sql!(
             ALTER TABLE sidebar_terminal_threads ADD COLUMN delta_clones TEXT;
         ),
+        sql!(
+            ALTER TABLE sidebar_terminal_threads ADD COLUMN agent TEXT;
+            ALTER TABLE sidebar_terminal_threads ADD COLUMN agent_conversation TEXT;
+        ),
     ];
 }
 
@@ -518,7 +530,8 @@ impl TerminalThreadMetadataDb {
         self.select::<TerminalThreadMetadata>(
             "SELECT terminal_id, title, custom_title, created_at, \
             working_directory, folder_paths, folder_paths_order, main_worktree_paths, \
-            main_worktree_paths_order, remote_connection, delta_clones \
+            main_worktree_paths_order, remote_connection, delta_clones, \
+            agent, agent_conversation \
             FROM sidebar_terminal_threads \
             ORDER BY created_at DESC",
         )?()
@@ -553,10 +566,19 @@ impl TerminalThreadMetadataDb {
             .transpose()
             .context("serialize terminal thread remote connection")?;
         let delta_clones = row.worktree_paths.serialized_delta_clones();
+        let (agent, agent_conversation) = match row.agent {
+            Some(agent) => (
+                Some(agent.id.to_string()),
+                agent
+                    .conversation
+                    .map(|conversation| conversation.to_string()),
+            ),
+            None => (None, None),
+        };
 
         self.write(move |conn| {
-            let sql = "INSERT INTO sidebar_terminal_threads(terminal_id, title, custom_title, created_at, working_directory, folder_paths, folder_paths_order, main_worktree_paths, main_worktree_paths_order, remote_connection, delta_clones) \
-                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+            let sql = "INSERT INTO sidebar_terminal_threads(terminal_id, title, custom_title, created_at, working_directory, folder_paths, folder_paths_order, main_worktree_paths, main_worktree_paths_order, remote_connection, delta_clones, agent, agent_conversation) \
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
                        ON CONFLICT(terminal_id) DO UPDATE SET \
                            title = excluded.title, \
                            custom_title = excluded.custom_title, \
@@ -567,7 +589,9 @@ impl TerminalThreadMetadataDb {
                            main_worktree_paths = excluded.main_worktree_paths, \
                            main_worktree_paths_order = excluded.main_worktree_paths_order, \
                            remote_connection = excluded.remote_connection, \
-                           delta_clones = excluded.delta_clones";
+                           delta_clones = excluded.delta_clones, \
+                           agent = excluded.agent, \
+                           agent_conversation = excluded.agent_conversation";
             let mut stmt = Statement::prepare(conn, sql)?;
             let mut i = stmt.bind(&terminal_id, 1)?;
             i = stmt.bind(&title, i)?;
@@ -579,7 +603,9 @@ impl TerminalThreadMetadataDb {
             i = stmt.bind(&main_worktree_paths, i)?;
             i = stmt.bind(&main_worktree_paths_order, i)?;
             i = stmt.bind(&remote_connection, i)?;
-            stmt.bind(&delta_clones, i)?;
+            i = stmt.bind(&delta_clones, i)?;
+            i = stmt.bind(&agent, i)?;
+            stmt.bind(&agent_conversation, i)?;
             stmt.exec()
         })
         .await
@@ -616,6 +642,8 @@ impl Column for TerminalThreadMetadata {
         let (remote_connection_json, next): (Option<String>, i32) =
             Column::column(statement, next)?;
         let (delta_clones, next): (Option<String>, i32) = Column::column(statement, next)?;
+        let (agent, next): (Option<String>, i32) = Column::column(statement, next)?;
+        let (agent_conversation, next): (Option<String>, i32) = Column::column(statement, next)?;
 
         let remote_connection = remote_connection_json
             .as_deref()
@@ -642,6 +670,10 @@ impl Column for TerminalThreadMetadata {
                 worktree_paths,
                 remote_connection,
                 working_directory: working_directory.map(PathBuf::from),
+                agent: agent.map(|id| AgentInTerminal {
+                    id: id.into(),
+                    conversation: agent_conversation.map(SharedString::from),
+                }),
             },
             next,
         ))
@@ -675,7 +707,47 @@ mod tests {
             worktree_paths,
             remote_connection: None,
             working_directory: None,
+            agent: None,
         }
+    }
+
+    #[test]
+    fn test_the_agent_of_a_terminal_is_saved_and_old_terminals_still_load() {
+        gpui::block_on(async {
+            let database = TerminalThreadMetadataDb::open_test_db("terminal_agents").await;
+            let mut with_agent = metadata(
+                "Claude Code",
+                WorktreePaths::from_folder_paths(&PathList::default()),
+            );
+            with_agent.agent = Some(AgentInTerminal {
+                id: "claude".into(),
+                conversation: Some("conversation-1".into()),
+            });
+            database.save(with_agent.clone()).await.unwrap();
+
+            // An earlier version wrote no more than this.
+            let old_id = TerminalId::new();
+            let key = old_id.to_key_string();
+            database
+                .write(move |connection| {
+                    connection.exec(&format!(
+                        "INSERT INTO sidebar_terminal_threads(terminal_id, title, created_at) \
+                         VALUES ('{key}', 'Old', '2026-01-01T00:00:00+00:00')"
+                    ))?()
+                })
+                .await
+                .unwrap();
+
+            let loaded = database.list().unwrap();
+            let agent_of = |terminal_id| {
+                loaded
+                    .iter()
+                    .find(|metadata| metadata.terminal_id == terminal_id)
+                    .map(|metadata| metadata.agent.clone())
+            };
+            assert_eq!(agent_of(with_agent.terminal_id), Some(with_agent.agent));
+            assert_eq!(agent_of(old_id), Some(None));
+        });
     }
 
     #[test]
