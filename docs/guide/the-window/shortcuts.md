@@ -4,7 +4,7 @@ description: The shortcuts of the default JetBrains keymap, grouped by task.
 
 # Keyboard shortcuts
 
-These shortcuts work with the default base keymap, **JetBrains**. To change the base keymap or a single shortcut, open the menu button at the top left, then **Feather**, **Settings**, **Open Keymap**.
+These shortcuts work with the default base keymap, **JetBrains**. To change the base keymap or a single shortcut, open the menu button at the top left, then **File**, **Settings**, **Open Keymap**.
 
 Some shortcuts mean something else inside a tool window, such as the Commit window or a database console.
 
@@ -107,8 +107,8 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | --- | --- |
 | Commit | `Ctrl+K` |
 | Push | `Ctrl+Shift+K` |
-| Pull | `Ctrl+T` |
-| Branches | ``Alt+` `` |
+| Update Project | `Ctrl+T` |
+| Branches | ``Alt+` `` or ``Ctrl+Shift+` `` |
 | Git log | `Alt+9` |
 | Roll back a change | `Ctrl+Alt+Z` |
 

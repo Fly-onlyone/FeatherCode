@@ -8,7 +8,7 @@ description: Feather updates itself. The tray application can also go back to an
 
 Feather checks GitHub for a new release about once an hour while it runs. It downloads a new version and checks its SHA-256. When the update is ready, the title bar asks you to restart Feather.
 
-To check now, open the menu button at the top left and choose **Feather**, then **Check for Updates**.
+To check now, open the menu button at the top left and choose **Help**, then **Check for Updates**.
 
 To turn automatic updates off, open Settings with `Ctrl+Alt+S` and switch off **Auto Update**. Or set this in your settings file:
 

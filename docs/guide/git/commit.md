@@ -26,7 +26,7 @@ Tick files with `Space`. To commit only a part of a file, open the file in the l
 {% step %}
 ### Commit
 
-Press `Ctrl+Enter`. To commit and push, press `Ctrl+Alt+K`.
+Press `Ctrl+Enter`. To commit and push, press `Ctrl+Alt+K`. [Push Commits](push-and-update.md#push) then shows what goes to the remote.
 {% endstep %}
 {% endstepper %}
 

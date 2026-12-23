@@ -72,7 +72,9 @@
       "shift-f9": "feather_run::DebugSelected",
       "alt-shift-f10": "feather_run::ToggleConfigurationList",
       "shift-f11": "editor::ViewBookmarks",
-      "ctrl-t": "git::Pull",
+      // Update Project. The branches have JetBrains' Ctrl+Shift+` too, which opened a new terminal.
+      "ctrl-t": "git::UpdateProject",
+      "ctrl-shift-`": "git::Branch",
       "alt-`": "git::Branch",
       "alt-2": "feather_bookmarks::ToggleFocus",
       "alt-3": "pane::DeploySearch",

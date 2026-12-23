@@ -47,11 +47,15 @@ pub mod commit_view;
 mod conflict_view;
 mod diff_multibuffer;
 mod feather_branch_tree;
+mod feather_branches;
+pub mod feather_branches_dialogs;
 mod feather_fields_modal;
 mod feather_git_actions;
 pub mod feather_git_window;
 mod feather_log_filters;
+mod feather_push;
 pub mod feather_review;
+pub mod feather_update;
 pub mod git_graph;
 pub mod git_panel;
 mod git_panel_settings;
@@ -77,18 +81,17 @@ pub fn init(cx: &mut App) {
     commit_view::init(cx);
     git_graph::init(cx);
     feather_git_window::init(cx);
+    // Feather: Update Project and the dialogs for merge, rebase, pull and reset.
+    feather_update::init(cx);
+    feather_branches_dialogs::init(cx);
 
+    // Feather: the branch widget opens the popup of JetBrains IDEs.
     git_ui_core::set_branch_picker_builder(
         |workspace, repository, window, cx| {
-            let picker = git_picker::popover(
-                workspace,
-                repository,
-                git_picker::GitPickerTab::Branches,
-                gpui::rems(34.),
-                window,
-                cx,
-            );
-            cx.new(|cx| git_ui_core::GitPickerPopover::new(picker, cx))
+            let popup = cx
+                .new(|cx| feather_branches::BranchesPopup::new(workspace, repository, window, cx));
+            popup.focus_handle(cx).focus(window, cx);
+            cx.new(|cx| git_ui_core::GitPickerPopover::new(popup, cx))
         },
         cx,
     );
@@ -183,6 +186,9 @@ pub fn init(cx: &mut App) {
                 },
             );
             workspace.register_action(|workspace, _: &git::Fetch, window, cx| {
+                if refuses_to_send(workspace, cx) {
+                    return;
+                }
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
                     return;
                 };
@@ -191,6 +197,9 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::FetchFrom, window, cx| {
+                if refuses_to_send(workspace, cx) {
+                    return;
+                }
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
                     return;
                 };
@@ -199,38 +208,30 @@ pub fn init(cx: &mut App) {
                 });
             });
             workspace.register_action(|workspace, _: &git::Push, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, false, window, cx);
-                });
+                feather_push::open_push(workspace, window, cx);
             });
+            // Feather: the Push dialog chooses the target and the force, and Pull has a dialog.
             workspace.register_action(|workspace, _: &git::PushTo, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(false, true, window, cx);
-                });
+                if workspace.project().read(cx).is_local() {
+                    feather_push::open_push(workspace, window, cx);
+                } else {
+                    feather_push::push_with_the_panel(workspace, false, true, window, cx);
+                }
             });
             workspace.register_action(|workspace, _: &git::ForcePush, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.push(true, false, window, cx);
-                });
+                if workspace.project().read(cx).is_local() {
+                    feather_push::open_push(workspace, window, cx);
+                } else {
+                    feather_push::push_with_the_panel(workspace, true, false, window, cx);
+                }
             });
             workspace.register_action(|workspace, _: &git::Pull, window, cx| {
-                let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
-                    return;
-                };
-                panel.update(cx, |panel, cx| {
-                    panel.pull(false, window, cx);
-                });
+                feather_branches_dialogs::open_pull(workspace, window, cx);
             });
             workspace.register_action(|workspace, _: &git::PullRebase, window, cx| {
+                if refuses_to_send(workspace, cx) {
+                    return;
+                }
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
                     return;
                 };
@@ -360,6 +361,15 @@ pub fn init(cx: &mut App) {
         );
     })
     .detach();
+}
+
+/// Feather: says why and answers `true` when no remote of the project may be contacted.
+fn refuses_to_send(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
+    let is_restricted = feather_git_actions::is_restricted(workspace.project(), cx);
+    if is_restricted {
+        workspace.show_error(feather_git_actions::NOT_TRUSTED, cx);
+    }
+    is_restricted
 }
 
 fn open_file_diff(

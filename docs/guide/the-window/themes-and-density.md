@@ -10,7 +10,7 @@ Open Settings with `Ctrl+Alt+S` to change these. Or edit your settings file.
 
 ## Theme
 
-To pick a theme, open the menu button at the top left, then **Feather**, **Settings**, **Select Theme...**.
+To pick a theme, open the menu button at the top left, then **File**, **Settings**, **Select Theme...**.
 
 Included are the Material themes (Oceanic, Darker, Lighter, Palenight, Deep Ocean, Forest, Sky Blue, Sandy Beach, Volcano, Space), Night Owl, Light Owl, Moonlight, Solarized and SynthWave '84. Most have a normal and a contrast variant.
 

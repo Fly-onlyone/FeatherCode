@@ -2141,11 +2141,13 @@
     "worktree_directory": "../worktrees",
     // Settings for automatically fetching the default branch's remote and the current branch's upstream remote.
     "auto_fetch": {
-      // Whether to automatically fetch in the background.
-      "enabled": false,
+      // Whether to automatically fetch in the background. It never asks for a password, and it
+      // leaves projects alone that are not trusted.
+      "enabled": true,
       // How long to wait between automatic fetches, in seconds.
       // Only applies when auto fetch is enabled. (min: 15)
-      "interval_secs": 60,
+      // Feather: 20 minutes, as often as JetBrains IDEs look for incoming commits.
+      "interval_secs": 1200,
     },
   },
   // The list of custom Git hosting providers.

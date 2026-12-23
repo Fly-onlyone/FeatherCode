@@ -44,6 +44,12 @@ pub enum GitRequest {
         from: String,
         to: Option<String>,
     },
+    /// The branches that were checked out last, the newest first.
+    RecentBranches,
+    /// The commit that a branch, a tag or a hash stands for.
+    ResolveRevision {
+        revision: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +62,8 @@ pub enum GitResponse {
     Tags(Vec<String>),
     ChangedFiles(Vec<ChangedFile>),
     Comparison(Vec<ComparedFile>),
+    RecentBranches(Vec<String>),
+    Revision(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +117,65 @@ pub enum GitOperation {
     Continue,
     Skip,
     Abort,
+    /// A merge with the options of its dialog. `reference` is the name of a branch or a tag.
+    MergeWith {
+        reference: String,
+        options: Vec<MergeOption>,
+        message: Option<String>,
+    },
+    /// Rebases `branch`, or the current branch, from `upstream` onto `onto` or `upstream`.
+    RebaseWith {
+        upstream: String,
+        onto: Option<String>,
+        branch: Option<String>,
+        options: Vec<RebaseOption>,
+    },
+    DeleteTag {
+        name: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeOption {
+    NoFastForward,
+    FastForwardOnly,
+    Squash,
+    NoCommit,
+    NoVerify,
+    AllowUnrelatedHistories,
+}
+
+impl MergeOption {
+    pub fn as_argument(self) -> &'static str {
+        match self {
+            Self::NoFastForward => "--no-ff",
+            Self::FastForwardOnly => "--ff-only",
+            Self::Squash => "--squash",
+            Self::NoCommit => "--no-commit",
+            Self::NoVerify => "--no-verify",
+            Self::AllowUnrelatedHistories => "--allow-unrelated-histories",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RebaseOption {
+    RebaseMerges,
+    KeepEmpty,
+    /// All commits of the branch, so there is no upstream.
+    Root,
+    UpdateRefs,
+}
+
+impl RebaseOption {
+    pub fn as_argument(self) -> &'static str {
+        match self {
+            Self::RebaseMerges => "--rebase-merges",
+            Self::KeepEmpty => "--keep-empty",
+            Self::Root => "--root",
+            Self::UpdateRefs => "--update-refs",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +396,12 @@ impl GitOperations {
             GitRequest::Compare { from, to } => {
                 GitResponse::Comparison(self.compare(&from, to.as_deref()).await?)
             }
+            GitRequest::RecentBranches => {
+                GitResponse::RecentBranches(self.recent_branches().await?)
+            }
+            GitRequest::ResolveRevision { revision } => {
+                GitResponse::Revision(self.resolve_revision(&revision).await?)
+            }
         })
     }
 
@@ -385,6 +458,7 @@ impl GitOperations {
             }
             GitOperation::CheckOutCommit { commit } => {
                 self.refuse_while_stopped().await?;
+                refuse_option(commit)?;
                 self.command(&["checkout", "--detach", commit, "--"])
                     .await?
             }
@@ -478,6 +552,49 @@ impl GitOperations {
                 let stopped = self.expect_stopped_operation().await?;
                 self.command(&[stopped.kind.command(), "--abort"]).await?
             }
+            GitOperation::MergeWith {
+                reference,
+                options,
+                message,
+            } => {
+                self.refuse_while_stopped().await?;
+                refuse_option(reference)?;
+                let mut arguments = vec!["merge", "--no-edit"];
+                arguments.extend(options.iter().map(|option| option.as_argument()));
+                if let Some(message) = message {
+                    arguments.extend(["-m", message.as_str()]);
+                }
+                arguments.push(reference);
+                self.command(&arguments).await?
+            }
+            GitOperation::RebaseWith {
+                upstream,
+                onto,
+                branch,
+                options,
+            } => {
+                self.refuse_while_stopped().await?;
+                let is_from_the_root = options.contains(&RebaseOption::Root);
+                let mut arguments = vec!["rebase"];
+                arguments.extend(options.iter().map(|option| option.as_argument()));
+                if let Some(onto) = onto {
+                    refuse_option(onto)?;
+                    arguments.extend(["--onto", onto.as_str()]);
+                }
+                if !is_from_the_root {
+                    refuse_option(upstream)?;
+                    arguments.push(upstream);
+                }
+                if let Some(branch) = branch {
+                    refuse_option(branch)?;
+                    arguments.push(branch);
+                }
+                self.command(&arguments).await?
+            }
+            GitOperation::DeleteTag { name } => {
+                refuse_option(name)?;
+                self.command(&["tag", "-d", name]).await?
+            }
         };
 
         if result.succeeded {
@@ -504,6 +621,59 @@ impl GitOperations {
             return Ok(OperationOutcome::WouldOverwrite { files, message });
         }
         bail!(message)
+    }
+
+    async fn recent_branches(&self) -> Result<Vec<String>> {
+        const MOST_RECENT_BRANCHES: usize = 5;
+
+        let log = self
+            .command(&["reflog", "show", "--format=%gs", "--max-count=500", "HEAD"])
+            .await?;
+        // A repository without a commit has no log of its HEAD.
+        if !log.succeeded {
+            return Ok(Vec::new());
+        }
+        let current = self.command(&["symbolic-ref", "--quiet", "HEAD"]).await?;
+        let current = current.stdout.trim().strip_prefix("refs/heads/");
+        let branches = self
+            .text(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])
+            .await?;
+        let branches = branches.lines().collect::<collections::HashSet<_>>();
+        let mut recent = Vec::new();
+        for line in log.stdout.lines() {
+            let Some((from, to)) = line
+                .strip_prefix("checkout: moving from ")
+                .and_then(|moved| moved.split_once(" to "))
+            else {
+                continue;
+            };
+            for name in [to, from] {
+                if Some(name) != current
+                    && branches.contains(name)
+                    && !recent.iter().any(|known| known == name)
+                {
+                    recent.push(name.to_string());
+                }
+            }
+            if recent.len() >= MOST_RECENT_BRANCHES {
+                break;
+            }
+        }
+        recent.truncate(MOST_RECENT_BRANCHES);
+        Ok(recent)
+    }
+
+    async fn resolve_revision(&self, revision: &str) -> Result<String> {
+        refuse_option(revision)?;
+        let commit = format!("{revision}^{{commit}}");
+        let found = self
+            .command(&["rev-parse", "--verify", "--quiet", &commit])
+            .await?;
+        anyhow::ensure!(
+            found.succeeded,
+            "{revision} is not a branch, tag or commit of this repository"
+        );
+        Ok(found.stdout.trim().to_string())
     }
 
     async fn refuse_while_stopped(&self) -> Result<()> {
@@ -996,7 +1166,15 @@ fn starts_or_moves_a_sequence(operation: &GitOperation) -> bool {
             | GitOperation::Rebase { .. }
             | GitOperation::Continue
             | GitOperation::Skip
+            | GitOperation::MergeWith { .. }
+            | GitOperation::RebaseWith { .. }
     )
+}
+
+/// A name that starts with a dash would be read as an option.
+fn refuse_option(name: &str) -> Result<()> {
+    anyhow::ensure!(!name.starts_with('-'), "{name:?} is not a valid name");
+    Ok(())
 }
 
 fn literal_path(path: &str) -> String {

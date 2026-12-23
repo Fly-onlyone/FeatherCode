@@ -19,7 +19,7 @@ Check these in order:
 
 ## A shortcut does nothing
 
-* Check that the base keymap is **JetBrains**. Open **Feather**, **Settings**, **Open Keymap**.
+* Check that the base keymap is **JetBrains**. Open **File**, **Settings**, **Open Keymap**.
 * The place you are in can use the key for something else.
 * Another program can take the key before Feather does.
 * Not every JetBrains action exists. See [Keyboard shortcuts](the-window/shortcuts.md).
@@ -34,7 +34,7 @@ Feather runs configurations for Cargo, Python, Node.js, npm, shell scripts, Go, 
 
 ## Feather does not update
 
-Open **Feather**, then **Check for Updates**. GitHub limits how often one network can ask, so a shared network can be refused for up to an hour. You can also download the newest installer from the [releases page](https://github.com/Fly-onlyone/FeatherCode/releases/latest).
+Open **Help**, then **Check for Updates**. GitHub limits how often one network can ask, so a shared network can be refused for up to an hour. You can also download the newest installer from the [releases page](https://github.com/Fly-onlyone/FeatherCode/releases/latest).
 
 ## I lost changes
 

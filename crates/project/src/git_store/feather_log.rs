@@ -125,8 +125,8 @@ fn job_name(operation: &GitOperation) -> &'static str {
         GitOperation::CherryPick { .. } => "feather_cherry_pick",
         GitOperation::Revert { .. } => "feather_revert",
         GitOperation::Reset { .. } => "feather_reset",
-        GitOperation::Merge { .. } => "feather_merge",
-        GitOperation::Rebase { .. } => "feather_rebase",
+        GitOperation::Merge { .. } | GitOperation::MergeWith { .. } => "feather_merge",
+        GitOperation::Rebase { .. } | GitOperation::RebaseWith { .. } => "feather_rebase",
         GitOperation::Continue => "feather_continue",
         GitOperation::Skip => "feather_skip",
         GitOperation::Abort => "feather_abort",
@@ -134,7 +134,8 @@ fn job_name(operation: &GitOperation) -> &'static str {
         | GitOperation::RenameBranch { .. }
         | GitOperation::DeleteBranch { .. }
         | GitOperation::FastForwardBranch { .. }
-        | GitOperation::MarkResolved { .. } => "feather_operation",
+        | GitOperation::MarkResolved { .. }
+        | GitOperation::DeleteTag { .. } => "feather_operation",
     }
 }
 
@@ -155,6 +156,9 @@ fn describe(operation: &GitOperation) -> String {
         GitOperation::Continue => "continuing".into(),
         GitOperation::Skip => "skipping a commit".into(),
         GitOperation::Abort => "aborting".into(),
+        GitOperation::MergeWith { reference, .. } => format!("git merge {reference}"),
+        GitOperation::RebaseWith { upstream, .. } => format!("git rebase {upstream}"),
+        GitOperation::DeleteTag { name } => format!("git tag -d {name}"),
     }
 }
 

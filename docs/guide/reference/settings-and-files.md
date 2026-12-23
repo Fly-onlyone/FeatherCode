@@ -8,7 +8,7 @@ description: Change settings in the dialog or the settings file, and find your f
 
 Press `Ctrl+Alt+S` to open Settings. Search for the setting you want.
 
-To edit the file instead, open the menu button at the top left, then **Feather**, **Settings**, **Open Settings File**. The file holds only what you changed. **Open Default Settings** shows all keys with their defaults.
+To edit the file instead, open the menu button at the top left, then **File**, **Settings**, **Open Settings File**. The file holds only what you changed. **Open Default Settings** shows all keys with their defaults.
 
 For the settings of one project, press `Ctrl+Alt+Shift+S`. Feather keeps them in `.idea/feather.xml`.
 

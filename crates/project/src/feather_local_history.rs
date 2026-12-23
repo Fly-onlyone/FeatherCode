@@ -122,6 +122,8 @@ fn label_of_git_job(description: &str) -> Option<&'static str> {
         "pull" => "Before Git Pull",
         "bring_session_back" => "Before Taking Over an Agent Session",
         "feather_merge" => "Before Git Merge",
+        "feather_update" => "Before Update Project",
+        "feather_restore_changes" => "Before Applying a Git Stash",
         "feather_continue" => "Before Continuing a Git Operation",
         "feather_skip" => "Before Skipping a Commit",
         "feather_abort" => "Before Aborting a Git Operation",

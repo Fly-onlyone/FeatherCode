@@ -22,6 +22,7 @@
 * [Git](git/README.md)
   * [Commit window](git/commit.md)
   * [Log and branches](git/log.md)
+  * [Push, update and merge](git/push-and-update.md)
 * [Databases](databases.md)
 * [HTTP client](http-client.md)
 * [AI agents](agents/README.md)

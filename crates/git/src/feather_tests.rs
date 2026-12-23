@@ -2,7 +2,8 @@ use crate::{
     feather_log::{LogAuthor, LogDates, LogFilter},
     feather_operations::{
         BranchDeletionPreview, ChangeKind, GitOperation, GitRequest, GitResetMode, GitResponse,
-        OperationOutcome, PushPreview, ResetPreview, StoppedOperationKind,
+        MergeOption, OperationOutcome, PushPreview, RebaseOption, ResetPreview,
+        StoppedOperationKind,
     },
     repository::{
         GRAPH_CHUNK_SIZE, GitRepository, InitialGraphCommitData, LogOrder, LogSource,
@@ -1313,4 +1314,106 @@ async fn test_changed_files_and_comparison(cx: &mut TestAppContext) {
     assert_eq!(files[0].new_text.as_deref(), Some("on the disk\n"));
     assert_eq!(files[1].new_text, None);
     assert_eq!(files[1].old_text.as_deref(), Some("new\n"));
+}
+
+#[gpui::test]
+async fn test_merge_with_the_options_of_its_dialog(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.commit("a.txt", "a\n", "base");
+    repository.git(&["switch", "-c", "feature"]);
+    repository.commit("b.txt", "b\n", "feature work");
+    repository.git(&["switch", "main"]);
+    let head = repository.head();
+    let merge = |options: Vec<MergeOption>, message: Option<&str>| GitOperation::MergeWith {
+        reference: "feature".into(),
+        options,
+        message: message.map(String::from),
+    };
+
+    repository
+        .run(merge(vec![MergeOption::Squash], None))
+        .await
+        .unwrap();
+    assert_eq!(repository.head(), head);
+    assert_eq!(repository.git(&["status", "--porcelain"]), "A  b.txt");
+    repository.git(&["reset", "--hard", "--quiet"]);
+
+    repository
+        .run(merge(
+            vec![MergeOption::NoFastForward],
+            Some("Take the feature"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(repository.subjects()[0], "Take the feature");
+    assert_eq!(
+        repository.git(&["rev-list", "--merges", "--count", "HEAD"]),
+        "1"
+    );
+}
+
+#[gpui::test]
+async fn test_rebase_onto_another_base(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.commit("a.txt", "a\n", "base");
+    repository.git(&["switch", "-c", "old"]);
+    repository.commit("old.txt", "old\n", "on old");
+    repository.git(&["switch", "-c", "feature"]);
+    repository.commit("feature.txt", "feature\n", "feature work");
+    repository.git(&["switch", "main"]);
+
+    repository
+        .run(GitOperation::RebaseWith {
+            upstream: "old".into(),
+            onto: Some("main".into()),
+            branch: Some("feature".into()),
+            options: vec![RebaseOption::KeepEmpty],
+        })
+        .await
+        .unwrap();
+    assert_eq!(repository.subjects(), ["feature work", "base"]);
+    assert_eq!(repository.git(&["branch", "--show-current"]), "feature");
+
+    let option = GitOperation::RebaseWith {
+        upstream: "--exec=echo".into(),
+        onto: None,
+        branch: None,
+        options: Vec::new(),
+    };
+    assert!(repository.run(option).await.is_err());
+}
+
+#[gpui::test]
+async fn test_recent_branches_revisions_and_tags(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    let first = repository.commit("a.txt", "a\n", "base");
+    for branch in ["one", "two", "gone"] {
+        repository.git(&["switch", "-c", branch]);
+    }
+    repository.git(&["switch", "one"]);
+    repository.git(&["switch", "main"]);
+    repository.git(&["branch", "-D", "gone"]);
+    let GitResponse::RecentBranches(recent) =
+        repository.answer(GitRequest::RecentBranches).await.unwrap()
+    else {
+        panic!("no recent branches");
+    };
+    assert_eq!(recent, ["one", "two"]);
+
+    repository.git(&["tag", "v1"]);
+    let resolve = |revision: &str| GitRequest::ResolveRevision {
+        revision: revision.into(),
+    };
+    assert_eq!(
+        repository.answer(resolve("v1")).await.unwrap(),
+        GitResponse::Revision(first)
+    );
+    assert!(repository.answer(resolve("nothing")).await.is_err());
+    assert!(repository.answer(resolve("--all")).await.is_err());
+
+    repository
+        .run(GitOperation::DeleteTag { name: "v1".into() })
+        .await
+        .unwrap();
+    assert_eq!(repository.git(&["tag"]), "");
 }
