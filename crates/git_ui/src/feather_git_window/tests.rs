@@ -229,6 +229,22 @@ async fn test_log_opens_as_a_tool_window_at_the_bottom(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_a_narrow_log_fits_the_graph_to_its_lanes(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+
+    for (width, is_fitted) in [(600., true), (1600., false)] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        test.select(commit(2), cx);
+        let graph = cx.debug_bounds("git-graph-fitted-graph");
+        assert_eq!(graph.is_some(), is_fitted);
+        if let Some(graph) = graph {
+            assert!(graph.size.width < px(100.), "{graph:?}");
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_details_go_below_the_commits_of_a_narrow_log(cx: &mut TestAppContext) {
     let (test, cx) = open_window(cx).await;
     test.focus(cx);

@@ -58,11 +58,11 @@ use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
     Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry, DiffStat,
     Disclosure, Divider, HeaderResizeInfo, HighlightedLabel, IndentGuideColors, ListItem,
-    ListItemSpacing, RedistributableColumnsState, ScrollableHandle, Table, TableInteractionState,
-    TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar, bind_redistributable_columns,
-    field_shape, focus_ring_color, hover_state_layer, prelude::*, redistribute_hidden_fractions,
-    redistribute_hidden_widths, render_redistributable_columns_resize_handles, render_table_header,
-    table_row::TableRow,
+    ListItemSpacing, Metrics, RedistributableColumnsState, ScrollableHandle, Table,
+    TableInteractionState, TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar,
+    bind_redistributable_columns, field_shape, focus_ring_color, hover_state_layer, prelude::*,
+    redistribute_hidden_fractions, redistribute_hidden_widths,
+    render_redistributable_columns_resize_handles, render_table_header, table_row::TableRow,
 };
 use util::{ResultExt, debug_panic};
 use workspace::{
@@ -89,12 +89,10 @@ const LINE_WIDTH: Pixels = px(2.0);
 const RESIZE_HANDLE_WIDTH: f32 = 8.0;
 const COPIED_STATE_DURATION: Duration = Duration::from_secs(2);
 const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
-const TREE_INDENT: f32 = 20.0;
 const TABLE_COLUMN_COUNT: usize = 4;
 const REFS_COLUMN_INDEX: usize = 0;
 const GRAPH_COLUMN_INDEX: usize = 1;
 const GRAPH_LAYOUT_TABLE_OFFSET: usize = 2;
-const ROW_VERTICAL_PADDING: Pixels = px(4.0);
 
 const REF_CHIP_GAP: Rems = rems(0.25);
 const REF_LABEL_PADDING: Rems = rems(0.375);
@@ -339,15 +337,15 @@ impl ChangedFileEntry {
         commit_sha: SharedString,
         repository: WeakEntity<Repository>,
         workspace: WeakEntity<Workspace>,
-        _cx: &App,
+        cx: &App,
     ) -> AnyElement {
         let file_name = self.file_name.clone();
         let dir_path = self.dir_path.clone();
 
         ListItem::new(("changed-file", ix))
-            .spacing(ListItemSpacing::Sparse)
+            // Feather: the indent of a JetBrains tree.
             .indent_level(depth)
-            .indent_step_size(px(TREE_INDENT))
+            .indent_step_size(Metrics::get(cx).tree_indent.pixels())
             .start_slot(git_status_icon(self.status))
             .child(
                 Label::new(file_name.clone())
@@ -437,9 +435,9 @@ impl ChangedFileDirectoryEntry {
             });
 
         ListItem::new(("changed-file-dir", ix))
-            .spacing(ListItemSpacing::Sparse)
+            // Feather: the indent of a JetBrains tree.
             .indent_level(self.depth)
-            .indent_step_size(px(TREE_INDENT))
+            .indent_step_size(Metrics::get(cx).tree_indent.pixels())
             .start_slot(folder_icon)
             .child(
                 Label::new(self.name.clone())
@@ -1612,10 +1610,12 @@ impl GitGraph {
     /// required so that the canvas's float math and the `uniform_list` layout
     /// (which snaps to device pixels) agree on row positions; otherwise rows
     /// drift apart as the user scrolls when `ui_font_size` is fractional.
-    fn row_height(window: &Window, _cx: &App) -> Pixels {
-        let rem_size = window.rem_size();
-        let line_height = window.text_style().line_height_in_pixels(rem_size);
-        let raw = line_height + ROW_VERTICAL_PADDING;
+    fn row_height(window: &Window, cx: &App) -> Pixels {
+        // Feather: the row of the log of a JetBrains IDE.
+        let raw = Metrics::get(cx)
+            .log_row_height
+            .rems()
+            .to_pixels(window.rem_size());
         let scale = window.scale_factor();
 
         (raw * scale).round() / scale
@@ -1636,7 +1636,10 @@ impl GitGraph {
     }
 
     fn graph_canvas_content_width(&self) -> Pixels {
-        (LANE_WIDTH * self.graph_data.max_lanes.max(6) as f32) + LEFT_PADDING * 2.0
+        // Feather: a narrow log fits the graph to its lanes.
+        self.fitted_graph_width().unwrap_or_else(|| {
+            (LANE_WIDTH * self.graph_data.max_lanes.max(6) as f32) + LEFT_PADDING * 2.0
+        })
     }
 
     fn is_path_history(&self) -> bool {
@@ -1672,7 +1675,8 @@ impl GitGraph {
             .column_widths
             .read(cx)
             .preview_fractions(window.rem_size());
-        let hidden_columns = self.hidden_columns();
+        // Feather: a fitted graph takes no share of the width.
+        let hidden_columns = self.hidden_shared_columns();
         let fractions = redistribute_hidden_fractions(&raw, Some(&hidden_columns));
 
         // Hidden columns occupy no space in the layout, so report them as zero here even though
@@ -3768,7 +3772,7 @@ impl GitGraph {
                                 .when(is_tree_view, |list| {
                                     list.with_decoration(
                                         ui::indent_guides(
-                                            px(TREE_INDENT),
+                                            Metrics::get(cx).tree_indent.pixels(),
                                             IndentGuideColors::panel(cx),
                                         )
                                         .with_left_offset(
@@ -4649,7 +4653,9 @@ impl GitGraph {
             let header_resize_info =
                 HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
 
-            let hidden_columns = self.hidden_columns();
+            // Feather: a fitted graph has its own place and no divider.
+            let fitted_graph_width = self.fitted_graph_width();
+            let hidden_columns = self.hidden_shared_columns();
             let column_filter = hidden_columns.clone();
             let has_details_below = self.feather.has_details_below();
 
@@ -4708,55 +4714,59 @@ impl GitGraph {
                                         cx.stop_propagation();
                                     }),
                                 )
-                                .child(render_table_header(
-                                    if !is_path_history {
-                                        TableRow::from_vec(
-                                            vec![
-                                                Label::new("Refs")
-                                                    .color(Color::Muted)
-                                                    .truncate()
-                                                    .into_any_element(),
-                                                Label::new("Graph")
-                                                    .color(Color::Muted)
-                                                    .truncate()
-                                                    .into_any_element(),
-                                                Label::new("Description")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Date")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Author")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Commit")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                            ],
-                                            GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT,
-                                        )
-                                    } else {
-                                        TableRow::from_vec(
-                                            vec![
-                                                Label::new("Description")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Date")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Author")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Commit")
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                            ],
-                                            4,
-                                        )
-                                    },
-                                    header_context,
-                                    Some(header_resize_info),
-                                    Some(self.column_widths.entity_id()),
+                                .child(self.with_fitted_graph_header(
+                                    fitted_graph_width,
+                                    render_table_header(
+                                        if !is_path_history {
+                                            TableRow::from_vec(
+                                                vec![
+                                                    Label::new("Refs")
+                                                        .color(Color::Muted)
+                                                        .truncate()
+                                                        .into_any_element(),
+                                                    Label::new("Graph")
+                                                        .color(Color::Muted)
+                                                        .truncate()
+                                                        .into_any_element(),
+                                                    Label::new("Description")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                    Label::new("Date")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                    Label::new("Author")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                    Label::new("Commit")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                ],
+                                                GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT,
+                                            )
+                                        } else {
+                                            TableRow::from_vec(
+                                                vec![
+                                                    Label::new("Description")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                    Label::new("Date")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                    Label::new("Author")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                    Label::new("Commit")
+                                                        .color(Color::Muted)
+                                                        .into_any_element(),
+                                                ],
+                                                4,
+                                            )
+                                        },
+                                        header_context,
+                                        Some(header_resize_info),
+                                        Some(self.column_widths.entity_id()),
+                                        cx,
+                                    ),
                                     cx,
                                 )),
                         )
@@ -4783,6 +4793,11 @@ impl GitGraph {
                                         .size_full()
                                         .child(self.render_graph_canvas(window, cx)),
                                 );
+                            // Feather: a fitted graph is outside the columns that share the width.
+                            let (fitted_canvas, shared_canvas) = match fitted_graph_width {
+                                Some(width) => (Some((width, graph_canvas)), None),
+                                None => (None, Some(graph_canvas)),
+                            };
 
                             let commits_table = Table::new(4)
                                 .interactable(&self.table_interaction_state)
@@ -4804,8 +4819,7 @@ impl GitGraph {
                                     let weak_for_context_menu = weak.clone();
 
                                     // Feather: the Material state layer.
-                                    let hover_bg =
-                                        hover_state_layer(gpui::transparent_black(), cx);
+                                    let hover_bg = hover_state_layer(gpui::transparent_black(), cx);
                                     let selected_bg = if is_focused {
                                         cx.theme().colors().element_selected
                                     } else {
@@ -4870,51 +4884,59 @@ impl GitGraph {
                                     cx.processor(Self::render_table_rows),
                                 );
 
-                            bind_redistributable_columns(
+                            let columns = bind_redistributable_columns(
                                 div()
                                     .relative()
                                     .flex_1()
-                                    .w_full()
+                                    .min_w_0()
+                                    .h_full()
                                     .overflow_hidden()
                                     .child(
                                         h_flex()
                                             .size_full()
                                             .when(refs_visible, |this| {
                                                 this.child(
-                                                    self.with_graph_row_interactions(
-                                                        div().id("refs-column"),
-                                                        cx,
+                                                        self.with_graph_row_interactions(
+                                                            div().id("refs-column"),
+                                                            cx,
+                                                        )
+                                                        .relative()
+                                                        .w(DefiniteLength::Fraction(refs_fraction))
+                                                        .h_full()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            self.render_graph_ref_labels(
+                                                                window, cx,
+                                                            ),
+                                                        ),
                                                     )
-                                                    .relative()
-                                                    .w(DefiniteLength::Fraction(refs_fraction))
-                                                    .h_full()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .child(self.render_graph_ref_labels(window, cx)),
-                                                )
                                             })
-                                            .when(graph_visible, |this| {
-                                                this.child(
-                                                    self.with_graph_row_interactions(
-                                                        div().id("graph-column"),
-                                                        cx,
+                                            .when_some(
+                                                shared_canvas.filter(|_| graph_visible),
+                                                |this, graph_canvas| {
+                                                    this.child(
+                                                        self.with_graph_row_interactions(
+                                                            div().id("graph-column"),
+                                                            cx,
+                                                        )
+                                                        .map(|this| {
+                                                            if table_collapsed {
+                                                                this.w(graph_content_width)
+                                                            } else {
+                                                                this.w(DefiniteLength::Fraction(
+                                                                    graph_fraction,
+                                                                ))
+                                                            }
+                                                        })
+                                                        .relative()
+                                                        .h_full()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .child(graph_canvas),
                                                     )
-                                                    .map(|this| {
-                                                        if table_collapsed {
-                                                            this.w(graph_content_width)
-                                                        } else {
-                                                            this.w(DefiniteLength::Fraction(
-                                                                graph_fraction,
-                                                            ))
-                                                        }
-                                                    })
-                                                    .relative()
-                                                    .h_full()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .child(graph_canvas),
-                                                )
-                                            })
+                                                },
+                                            )
                                             .child(
                                                 div()
                                                     .tab_index(2)
@@ -4942,7 +4964,29 @@ impl GitGraph {
                                     )),
                                 self.column_widths.clone(),
                                 Some(hidden_columns),
-                            )
+                            );
+
+                            h_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_hidden()
+                                .when_some(fitted_canvas, |this, (width, graph_canvas)| {
+                                    this.child(
+                                        self.with_graph_row_interactions(
+                                            div().id("fitted-graph-column"),
+                                            cx,
+                                        )
+                                        .debug_selector(|| "git-graph-fitted-graph".into())
+                                        .relative()
+                                        .flex_none()
+                                        .w(width)
+                                        .h_full()
+                                        .overflow_hidden()
+                                        .child(graph_canvas),
+                                    )
+                                })
+                                .child(columns)
                         }),
                 )
                 .on_drag_move::<DraggedSplitHandle>(cx.listener(|this, event, window, cx| {
@@ -4956,10 +5000,13 @@ impl GitGraph {
                 .when(has_details_below, |this| {
                     this.child(self.render_details_below(window, cx))
                 })
-                .when(self.selected_entry_idx.is_some() && !has_details_below, |this| {
-                    this.child(self.render_commit_view_resize_handle(window, cx))
-                        .child(self.render_commit_detail_panel(window, cx))
-                })
+                .when(
+                    self.selected_entry_idx.is_some() && !has_details_below,
+                    |this| {
+                        this.child(self.render_commit_view_resize_handle(window, cx))
+                            .child(self.render_commit_detail_panel(window, cx))
+                    },
+                )
         };
 
         div()

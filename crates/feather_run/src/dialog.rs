@@ -13,7 +13,7 @@ use gpui::{
 };
 use project::WorktreeId;
 use ui::{
-    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, ListItem, ListItemSpacing, Modal,
+    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, ListItem, Metrics, Modal,
     ModalFooter, ModalHeader, SwitchField, ToggleState, Tooltip, WithScrollbar as _, prelude::*,
 };
 use ui_input::InputField;
@@ -293,7 +293,7 @@ impl RunConfigurationsDialog {
         let configuration = &draft.edited;
         let name = TextInput::new(Some("Name"), "Name", &configuration.name, 1, window, cx);
         let folder = TextInput::new(
-            Some("Folder in the list"),
+            Some("Folder in the List"),
             "None",
             configuration.folder.as_deref().unwrap_or(""),
             1,
@@ -654,11 +654,12 @@ impl RunConfigurationsDialog {
 
     fn render_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_focused = self.list_focus_handle.is_focused(window);
+        let metrics = Metrics::get(cx);
         let mut list = v_flex()
             .id("run-configuration-names")
             .size_full()
-            .p_1()
-            .gap_0p5()
+            .px(metrics.panel_toolbar_inset_x.rems())
+            .py(metrics.panel_toolbar_inset_y.rems())
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll_handle);
         let origins = self.origins(cx);
@@ -701,7 +702,6 @@ impl RunConfigurationsDialog {
             list = list.child(
                 ListItem::new(("run-configuration", index))
                     .rounded()
-                    .spacing(ListItemSpacing::Sparse)
                     .toggle_state(is_current)
                     .focused(is_current && is_focused)
                     .start_slot(kind_icon(&entry))
@@ -769,8 +769,9 @@ impl RunConfigurationsDialog {
         h_flex()
             .debug_selector(|| "run-configuration-list-buttons".into())
             .flex_none()
-            .p_1()
-            .gap_1()
+            .px(Metrics::get(cx).dialog_inset_x.rems())
+            .py(Metrics::get(cx).dialog_inset_y.rems())
+            .gap(Metrics::get(cx).dialog_button_gap.rems())
             .child(
                 DropdownMenu::new("add-run-configuration", "Add", menu)
                     .style(DropdownStyle::Outlined)
@@ -778,6 +779,7 @@ impl RunConfigurationsDialog {
             )
             .child(
                 Button::new("remove-run-configuration", "Remove")
+                    .for_dialog()
                     .disabled(!can_remove)
                     .tab_index(0isize)
                     .tooltip(Tooltip::text("Deletes the configuration from its file"))
@@ -819,7 +821,7 @@ impl RunConfigurationsDialog {
             menu
         });
         v_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(Label::new(label).size(LabelSize::Small))
             .child(
                 DropdownMenu::new(id, current, menu)
@@ -911,7 +913,7 @@ impl RunConfigurationsDialog {
             .collect();
         self.render_choice(
             "run-configuration-storage",
-            "Store as",
+            "Store As",
             choices,
             move |this, index, cx| {
                 if let Some((storage, _)) = storages.get(index) {
@@ -924,13 +926,14 @@ impl RunConfigurationsDialog {
     }
 
     fn render_variables(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         let mut rows = v_flex()
-            .gap_1()
-            .child(Label::new("Environment variables").size(LabelSize::Small));
+            .gap(metrics.dialog_row_gap.rems())
+            .child(Label::new("Environment Variables").size(LabelSize::Small));
         for (index, variable) in form.variables.iter().enumerate() {
             rows = rows.child(
                 h_flex()
-                    .gap_1()
+                    .gap(metrics.dialog_label_gap.rems())
                     .child(div().flex_1().child(variable.name.input.clone()))
                     .child(div().flex_1().child(variable.value.input.clone()))
                     .child(
@@ -953,6 +956,7 @@ impl RunConfigurationsDialog {
         rows.child(
             h_flex().child(
                 Button::new("add-variable", "Add Variable")
+                    .for_dialog()
                     .tab_index(0isize)
                     .on_click(cx.listener(|this, _, window, cx| {
                         let variable = VariableInput {
@@ -972,7 +976,7 @@ impl RunConfigurationsDialog {
         .child(
             SwitchField::new(
                 "inherit-environment",
-                Some("Include the environment variables of the system"),
+                Some("Include the Environment Variables of the System"),
                 None,
                 ToggleState::from(form.draft.edited.environment.inherits),
                 cx.listener(|this, state: &ToggleState, _, cx| {
@@ -1007,8 +1011,8 @@ impl RunConfigurationsDialog {
             }
         }
         v_flex()
-            .gap_1()
-            .child(Label::new("Starts these at the same time").size(LabelSize::Small))
+            .gap(Metrics::get(cx).dialog_row_gap.rems())
+            .child(Label::new("Starts These at the Same Time").size(LabelSize::Small))
             .children(
                 references
                     .into_iter()
@@ -1040,17 +1044,20 @@ impl RunConfigurationsDialog {
     }
 
     fn render_form(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let metrics = Metrics::get(cx);
         let Some(form) = &self.form else {
             return div()
-                .p_4()
+                .px(metrics.dialog_inset_x.rems())
+                .py(metrics.dialog_inset_y.rems())
                 .child(Label::new("Add a configuration to run this project.").color(Color::Muted))
                 .into_any_element();
         };
         let configuration = &form.draft.edited;
         let Some(kind) = configuration.kind else {
             return v_flex()
-                .p_4()
-                .gap_2()
+                .px(metrics.dialog_inset_x.rems())
+                .py(metrics.dialog_inset_y.rems())
+                .gap(metrics.dialog_row_gap.rems())
                 .child(Label::new(configuration.name.clone()))
                 .child(
                     Label::new(format!(
@@ -1065,7 +1072,8 @@ impl RunConfigurationsDialog {
         let mut content = v_flex()
             .id("run-configuration-form")
             .size_full()
-            .p_3()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
             .gap_3()
             .overflow_y_scroll()
             .track_scroll(&self.form_scroll_handle);
@@ -1099,7 +1107,7 @@ impl RunConfigurationsDialog {
             content = content.child(self.render_variables(form, cx)).child(
                 SwitchField::new(
                     "allow-parallel-runs",
-                    Some("Allow parallel runs"),
+                    Some("Allow Parallel Runs"),
                     None,
                     ToggleState::from(configuration.allows_parallel_runs),
                     cx.listener(|this, state: &ToggleState, _, cx| {
@@ -1117,8 +1125,8 @@ impl RunConfigurationsDialog {
         if !steps.is_empty() {
             content = content.child(
                 v_flex()
-                    .gap_1()
-                    .child(Label::new("Before launch").size(LabelSize::Small))
+                    .gap(metrics.dialog_label_gap.rems())
+                    .child(Label::new("Before Launch").size(LabelSize::Small))
                     .children(
                         steps
                             .into_iter()
@@ -1276,7 +1284,7 @@ impl Render for RunConfigurationsDialog {
                         )
                         .map(|(text, color)| {
                             div()
-                                .px_3()
+                                .px(Metrics::get(cx).dialog_inset_x.rems())
                                 .child(Label::new(text).size(LabelSize::Small).color(color))
                         }),
                 )
@@ -1284,9 +1292,10 @@ impl Render for RunConfigurationsDialog {
                     ModalFooter::new().end_slot(
                         h_flex()
                             .debug_selector(|| "run-configurations-buttons".into())
-                            .gap_1()
+                            .gap(Metrics::get(cx).dialog_button_gap.rems())
                             .child(
                                 Button::new("run-configurations-cancel", "Cancel")
+                                    .for_dialog()
                                     .tab_index(0isize)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(DismissEvent);
@@ -1294,6 +1303,7 @@ impl Render for RunConfigurationsDialog {
                             )
                             .child(
                                 Button::new("run-configurations-apply", "Apply")
+                                    .for_dialog()
                                     .tab_index(0isize)
                                     .disabled(self.is_saving)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1302,6 +1312,7 @@ impl Render for RunConfigurationsDialog {
                             )
                             .child(
                                 Button::new("run-configurations-save", "OK")
+                                    .for_dialog()
                                     .style(ButtonStyle::Filled)
                                     .tab_index(0isize)
                                     .loading(self.is_saving)

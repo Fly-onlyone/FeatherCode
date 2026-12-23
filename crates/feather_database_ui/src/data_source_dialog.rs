@@ -19,7 +19,7 @@ use menu::{Cancel, SecondaryConfirm};
 use project::WorktreeId;
 use std::path::PathBuf;
 use ui::{
-    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, Severity, SwitchField,
+    Banner, ContextMenu, DropdownMenu, DropdownStyle, KeyBinding, Metrics, Severity, SwitchField,
     ToggleState, Tooltip, WithScrollbar as _, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
@@ -622,15 +622,21 @@ impl DataSourceDialog {
         }
         h_flex()
             .items_end()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(div().flex_1().min_w_0().child(input))
+            // As high as the field, so that the button is beside the field and not its label.
             .child(
-                IconButton::new(("choose-file", field as usize), IconName::Folder)
-                    .aria_label("Choose a file")
-                    .tooltip(Tooltip::text("Choose a file"))
-                    .tab_index(0isize)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.choose_file(field, window, cx)),
+                h_flex()
+                    .flex_none()
+                    .h(Metrics::get(cx).control_height.rems())
+                    .child(
+                        IconButton::new(("choose-file", field as usize), IconName::Folder)
+                            .aria_label("Choose a file")
+                            .tooltip(Tooltip::text("Choose a file"))
+                            .tab_index(0isize)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_file(field, window, cx)
+                            })),
                     ),
             )
             .into_any_element()
@@ -658,7 +664,7 @@ impl DataSourceDialog {
             menu
         });
         v_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(Label::new("Database system").size(LabelSize::Small))
             .child(
                 DropdownMenu::new("database-engine", current.name(), menu)
@@ -712,7 +718,7 @@ impl DataSourceDialog {
             .gap_2()
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap(Metrics::get(cx).dialog_label_gap.rems())
                     .child(Label::new("Encryption").size(LabelSize::Small))
                     .child(
                         DropdownMenu::new("database-tls", mode.name(), menu)
@@ -733,7 +739,7 @@ impl DataSourceDialog {
     fn render_password(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_typed = self.typed_password(cx).is_some();
         v_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(self.render_field(TextField::Password, cx))
             .child(
                 Label::new(if self.forgets_password {
@@ -751,7 +757,7 @@ impl DataSourceDialog {
             .when(self.has_stored_password && !self.forgets_password, |this| {
                 this.child(
                     h_flex().child(
-                        Button::new("forget-password", "Forget Password")
+                        Button::new("forget-password", "Forget Password").for_dialog()
                             .tab_index(0isize)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.forgets_password = true;
@@ -769,7 +775,7 @@ impl DataSourceDialog {
             .child(
                 h_flex()
                     .items_start()
-                    .gap_2()
+                    .gap(Metrics::get(cx).dialog_column_gap.rems())
                     .child(
                         div()
                             .flex_1()
@@ -822,6 +828,7 @@ impl DataSourceDialog {
                     .child(Label::new("Connecting…").color(Color::Muted))
                     .child(
                         Button::new("cancel-test", "Cancel")
+                            .for_dialog()
                             .tab_index(0isize)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.test = TestState::None;
@@ -844,10 +851,11 @@ impl DataSourceDialog {
             ),
         };
         v_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_row_gap.rems())
             .child(
                 h_flex().child(
                     Button::new("test-connection", "Test Connection")
+                        .for_dialog()
                         .style(ButtonStyle::Outlined)
                         .tab_index(0isize)
                         .disabled(is_running)
@@ -876,9 +884,10 @@ impl DataSourceDialog {
                 )))
                 .action_slot(
                     h_flex()
-                        .gap_1()
+                        .gap(Metrics::get(cx).dialog_button_gap.rems())
                         .child(
                             Button::new("move-password", "Use It There")
+                                .for_dialog()
                                 .tab_index(0isize)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.answer_move(true, window, cx)
@@ -886,6 +895,7 @@ impl DataSourceDialog {
                         )
                         .child(
                             Button::new("drop-password", "Ask Me Again")
+                                .for_dialog()
                                 .tab_index(0isize)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.answer_move(false, window, cx)
@@ -1089,10 +1099,12 @@ impl Render for DataSourceDialog {
         } else {
             "New Data Source"
         };
+        let metrics = Metrics::get(cx);
         let mut form = v_flex()
             .id("data-source-form")
             .size_full()
-            .p_3()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
             .gap_3()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle);
@@ -1133,7 +1145,7 @@ impl Render for DataSourceDialog {
                     )
                     .children(url.map(|url| {
                         v_flex()
-                            .gap_1()
+                            .gap(metrics.dialog_label_gap.rems())
                             .child(Label::new("URL").size(LabelSize::Small))
                             .child(
                                 Label::new(url)
@@ -1161,7 +1173,8 @@ impl Render for DataSourceDialog {
             .overflow_hidden()
             .child(
                 div()
-                    .p_3()
+                    .px(metrics.dialog_inset_x.rems())
+                    .py(metrics.dialog_inset_y.rems())
                     .child(Headline::new(title).size(HeadlineSize::XSmall)),
             )
             .child(
@@ -1173,24 +1186,27 @@ impl Render for DataSourceDialog {
                     .vertical_scrollbar_for(&self.scroll_handle, window, cx),
             )
             .children(self.render_move_question(cx))
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().px_3().child(Label::new(error).color(Color::Error))),
-            )
+            .children(self.error.clone().map(|error| {
+                div()
+                    .px(metrics.dialog_inset_x.rems())
+                    .child(Label::new(error).color(Color::Error))
+            }))
             .child(
                 h_flex()
-                    .p_3()
-                    .gap_1()
+                    .px(metrics.dialog_inset_x.rems())
+                    .py(metrics.dialog_inset_y.rems())
+                    .gap(metrics.dialog_button_gap.rems())
                     .justify_end()
                     .child(
                         Button::new("cancel-data-source", "Cancel")
+                            .for_dialog()
                             .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .when(can_save, |this| {
                         this.child(
                             Button::new("save-data-source", "OK")
+                                .for_dialog()
                                 .style(ButtonStyle::Filled)
                                 .tab_index(0isize)
                                 .loading(self.is_saving)

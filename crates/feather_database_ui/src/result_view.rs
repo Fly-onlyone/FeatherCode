@@ -9,7 +9,7 @@ use crate::{
     SelectGridEnd, SelectGridStart, SelectLeft, SelectRight, SelectRowEnd, SelectRowStart,
     SelectUp, SetDefault, SetNull, ShowValue, SubmitChanges, describe_error,
     pending_changes::{ChangedRow, PendingChanges},
-    result_grid::{CellStyle, CellText, CellTexts, ColumnLayout, ROW_HEIGHT},
+    result_grid::{CellStyle, CellText, CellTexts, ColumnLayout, row_height},
     session::{self, RunEnd, Session},
     store::DatabaseStore,
     update_in,
@@ -36,8 +36,8 @@ use std::{
     sync::Arc,
 };
 use ui::{
-    Banner, ContextMenu, Divider, ScrollAxes, Scrollbars, Severity, Tooltip, WithScrollbar as _,
-    field_shape, focus_ring_color, prelude::*, tonal_fill,
+    Banner, ContextMenu, Divider, Metrics, ScrollAxes, Scrollbars, Severity, ToolWindowHeader,
+    Tooltip, WithScrollbar as _, field_shape, focus_ring_color, prelude::*, tonal_fill,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -664,7 +664,7 @@ impl ResultView {
         handle.set_offset(point(-wanted, offset.y));
     }
 
-    fn page_rows(&self) -> usize {
+    fn page_rows(&self, window: &Window, cx: &App) -> usize {
         let height = self
             .scroll_handle
             .0
@@ -673,7 +673,9 @@ impl ResultView {
             .bounds()
             .size
             .height;
-        ((height / ROW_HEIGHT) as usize).saturating_sub(1).max(1)
+        ((height / row_height(window, cx)) as usize)
+            .saturating_sub(1)
+            .max(1)
     }
 
     fn move_cursor(&mut self, step: Move, extends: bool, cx: &mut Context<Self>) {
@@ -1356,7 +1358,7 @@ impl ResultView {
             + (self.gutter_width() + self.layout.left(self.cursor.column) + offset.x)
                 .clamp(px(0.), bounds.size.width.max(px(0.)));
         let y = bounds.origin.y
-            + (ROW_HEIGHT * (self.cursor.row + 1) + offset.y)
+            + (row_height(window, cx) * (self.cursor.row + 1) + offset.y)
                 .clamp(px(0.), bounds.size.height.max(px(0.)));
         self.open_menu_at(point(x, y), window, cx);
     }
@@ -1505,7 +1507,7 @@ impl ResultView {
             .relative()
             .flex_none()
             .w_full()
-            .h(ROW_HEIGHT + px(2.))
+            .h(row_height(window, cx) + px(2.))
             .overflow_hidden()
             .bg(background)
             .border_b_1()
@@ -1602,7 +1604,7 @@ impl ResultView {
             .id(("database-row", row))
             .relative()
             .flex_none()
-            .h(ROW_HEIGHT)
+            .h(row_height(window, cx))
             .w(gutter + self.layout.total_width())
             .border_b_1()
             .border_color(border)
@@ -1767,19 +1769,19 @@ impl ResultView {
                       is_enabled: bool| {
             let tooltip_action = action.boxed_clone();
             let focus_handle = self.focus_handle.clone();
-            IconButton::new(id, icon)
-                .icon_size(IconSize::Small)
+            ToolWindowHeader::button(id, icon)
                 .aria_label(label)
                 .tab_index(0isize)
                 .disabled(!is_enabled)
                 .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
                 .on_click(move |_, window, cx| focus_handle.dispatch_action(&*action, window, cx))
         };
+        let metrics = Metrics::get(cx);
         h_flex()
             .flex_none()
             .w_full()
-            .px_1()
-            .py_0p5()
+            .px(metrics.panel_toolbar_inset_x.rems())
+            .py(metrics.panel_toolbar_inset_y.rems())
             .gap_1()
             .flex_wrap()
             .border_b_1()
@@ -1883,8 +1885,8 @@ impl ResultView {
                         .on_action(cx.listener(Self::cancel_filter))
                         .flex_1()
                         .min_w(px(160.))
-                        .px_1p5()
-                        .py_0p5()
+                        .min_h(metrics.control_height.rems())
+                        .px(metrics.control_inset.rems())
                         .gap_1p5()
                         .child(Icon::new(IconName::Filter).size(IconSize::Small).color(
                             if self.view.filter.is_empty() {
@@ -2003,8 +2005,8 @@ impl ResultView {
         for notice in self.notice.iter().cloned().chain(warning) {
             messages.push(
                 div()
-                    .px_2()
-                    .py_0p5()
+                    .px(Metrics::get(cx).header_inset.rems())
+                    .py_1p5()
                     .child(
                         Label::new(notice)
                             .size(LabelSize::Small)
@@ -2174,11 +2176,11 @@ impl Render for ResultView {
             .on_action(
                 cx.listener(|this, _: &ExtendRight, _, cx| this.move_cursor(Move::Right, true, cx)),
             )
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
-                this.move_cursor(Move::Up(this.page_rows()), false, cx)
+            .on_action(cx.listener(|this, _: &PageUp, window, cx| {
+                this.move_cursor(Move::Up(this.page_rows(window, cx)), false, cx)
             }))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
-                this.move_cursor(Move::Down(this.page_rows()), false, cx)
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| {
+                this.move_cursor(Move::Down(this.page_rows(window, cx)), false, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectRowStart, _, cx| {
                 this.move_cursor(Move::RowStart, false, cx)

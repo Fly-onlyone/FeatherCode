@@ -7,7 +7,7 @@ use gpui::{
 };
 use language::language_settings::SoftWrap;
 use menu::{Cancel, SecondaryConfirm};
-use ui::{KeyBinding, field_shape, prelude::*};
+use ui::{KeyBinding, Metrics, field_shape, prelude::*};
 use workspace::{DismissDecision, ModalView, Workspace};
 
 type OnSave = Box<dyn FnOnce(String, &mut Window, &mut App)>;
@@ -233,6 +233,7 @@ impl Render for ValueDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_focused = self.editor.focus_handle(cx).is_focused(window);
         let is_editable = self.on_save.is_some();
+        let metrics = Metrics::get(cx);
         v_flex()
             .key_context("DatabaseValueDialog")
             .on_action(cx.listener(Self::cancel))
@@ -241,7 +242,8 @@ impl Render for ValueDialog {
             .w(rems(48.))
             .h(rems(32.))
             .max_h(modal_max_height(window))
-            .p_3()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
             .gap_2()
             .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall))
             .children(self.note.clone().map(|note| {
@@ -253,7 +255,7 @@ impl Render for ValueDialog {
                 field_shape(div(), is_focused, cx)
                     .flex_1()
                     .min_h_0()
-                    .p_1()
+                    .p_1p5()
                     .child(self.editor.clone()),
             )
             .child(
@@ -261,9 +263,10 @@ impl Render for ValueDialog {
                     .justify_between()
                     .child(
                         h_flex()
-                            .gap_1()
+                            .gap(metrics.dialog_button_gap.rems())
                             .child(
                                 Button::new("copy-value", "Copy")
+                                    .for_dialog()
                                     .tab_index(0isize)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let text = this.editor.read(cx).text(cx);
@@ -273,6 +276,7 @@ impl Render for ValueDialog {
                             .when(self.is_json, |this| {
                                 this.child(
                                     Button::new("format-json", "Format JSON")
+                                        .for_dialog()
                                         .toggle_state(self.is_formatted)
                                         .tab_index(0isize)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -283,18 +287,20 @@ impl Render for ValueDialog {
                     )
                     .child(
                         h_flex()
-                            .gap_1()
+                            .gap(metrics.dialog_button_gap.rems())
                             .child(
                                 Button::new(
                                     "close-value",
                                     if is_editable { "Cancel" } else { "Close" },
                                 )
+                                .for_dialog()
                                 .tab_index(0isize)
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
                             .when(is_editable, |this| {
                                 this.child(
                                     Button::new("save-value", "Take Over")
+                                        .for_dialog()
                                         .style(ButtonStyle::Filled)
                                         .tab_index(0isize)
                                         .key_binding(KeyBinding::for_action(&SecondaryConfirm, cx))

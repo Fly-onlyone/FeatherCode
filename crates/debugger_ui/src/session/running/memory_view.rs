@@ -19,7 +19,7 @@ use project::debugger::{MemoryCell, dap_command::DataBreakpointContext, session:
 use settings::Settings;
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, Divider, DropdownMenu, PopoverMenuHandle, ScrollableHandle,
+    ContextMenu, Divider, DropdownMenu, Metrics, PopoverMenuHandle, ScrollableHandle,
     StatefulInteractiveElement, Tooltip, WithScrollbar, prelude::*,
 };
 use workspace::Workspace;
@@ -877,7 +877,12 @@ impl Render for MemoryView {
                     .child(
                         // Feather: the Material text field.
                         ui::field_shape(
-                            h_flex().px_1().h_6().w_full().gap_1(),
+                            // Feather: the measures of a JetBrains text field.
+                            h_flex()
+                                .px(Metrics::get(cx).control_inset.rems())
+                                .min_h(Metrics::get(cx).control_height.rems())
+                                .w_full()
+                                .gap_1p5(),
                             self.query_editor
                                 .focus_handle(cx)
                                 .contains_focused(window, cx),

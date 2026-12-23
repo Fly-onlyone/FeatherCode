@@ -979,7 +979,7 @@ async fn test_the_dialog_fits_a_small_window(cx: &mut TestAppContext) {
 
     let editor = dialog(&fixture, cx)
         .expect("the dialog is open")
-        .read_with(cx, |dialog, cx| dialog.input("Script text", cx))
+        .read_with(cx, |dialog, cx| dialog.input("Script Text", cx))
         .expect("a script has a text");
     editor.read_with(cx, |editor, cx| {
         assert_eq!(editor.text(cx), "echo");

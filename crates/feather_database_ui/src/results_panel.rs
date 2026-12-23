@@ -33,7 +33,7 @@ use std::{
     },
     time::Duration,
 };
-use ui::{Banner, Severity, Tab, TabBar, Tooltip, WithScrollbar as _, prelude::*};
+use ui::{Banner, Metrics, Severity, Tab, TabBar, Tooltip, WithScrollbar as _, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -767,8 +767,8 @@ impl ResultsPanel {
                 let count = export.rows.load(Ordering::SeqCst);
                 let session = export.session.clone();
                 h_flex()
-                    .px_2()
-                    .py_0p5()
+                    .px(Metrics::get(cx).header_inset.rems())
+                    .py_1p5()
                     .gap_2()
                     .child(Label::new(format!(
                         "Exporting {}: {} so far",

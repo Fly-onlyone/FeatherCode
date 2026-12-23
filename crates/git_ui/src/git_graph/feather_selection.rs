@@ -1,6 +1,9 @@
 //! Several selected commits and the actions of the log window, on top of the upstream graph.
 
-use super::{ChangedFileEntry, GitGraph, REFS_COLUMN_INDEX, ScrollStrategy};
+use super::{
+    ChangedFileEntry, GRAPH_COLUMN_INDEX, GitGraph, LANE_WIDTH, LEFT_PADDING, REFS_COLUMN_INDEX,
+    ScrollStrategy,
+};
 use crate::{
     commit_context_menu::{git_context_menu_tasks, git_task_context},
     create_tag_at_commit,
@@ -22,7 +25,7 @@ use gpui::{
 use project::git_store::{Repository, RepositoryId};
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 use time::{OffsetDateTime, UtcOffset};
-use ui::{ContextMenu, WithScrollbar as _, prelude::*, table_row::TableRow};
+use ui::{ContextMenu, Metrics, WithScrollbar as _, prelude::*, table_row::TableRow};
 
 actions!(
     git_graph,
@@ -63,6 +66,10 @@ actions!(
 );
 
 const MOST_COMMITS_WITH_FILES: usize = 200;
+/// A fitted graph is at least as wide as its heading, and takes at most this share of the width of
+/// the commits.
+const FITTED_GRAPH_MIN_REMS: f32 = 3.5;
+const FITTED_GRAPH_MAX_SHARE: f32 = 0.25;
 
 /// Below this width the details go under the commits, and the first column is left out.
 const WIDE_LOG_REMS: f32 = 50.;
@@ -87,10 +94,7 @@ impl LogLayout {
     /// are closed.
     fn new(width: Pixels, details: Option<f32>, rem_size: Pixels) -> Self {
         let has_details_below = details.is_some() && width < rem_size * WIDE_LOG_REMS;
-        let commits_width = match details {
-            Some(share) if !has_details_below => width - (width * share).max(DETAILS_MIN_WIDTH),
-            _ => width,
-        };
+        let commits_width = Self::commits_width(width, details, rem_size);
         Self {
             has_details_below,
             hides_commit: commits_width < rem_size * WIDE_LOG_REMS,
@@ -99,6 +103,23 @@ impl LogLayout {
             has_short_date: commits_width < rem_size * LONG_DATE_MIN_REMS,
         }
     }
+
+    fn commits_width(width: Pixels, details: Option<f32>, rem_size: Pixels) -> Pixels {
+        match details {
+            Some(share) if width >= rem_size * WIDE_LOG_REMS => {
+                width - (width * share).max(DETAILS_MIN_WIDTH)
+            }
+            _ => width,
+        }
+    }
+}
+
+/// The room of the lanes of a graph in a narrow log.
+fn graph_width_of_lanes(lane_count: usize, commits_width: Pixels, rem_size: Pixels) -> Pixels {
+    let lanes = LEFT_PADDING * 2.0 + LANE_WIDTH * lane_count.max(1) as f32;
+    lanes
+        .min(commits_width * FITTED_GRAPH_MAX_SHARE)
+        .max(rem_size * FITTED_GRAPH_MIN_REMS)
 }
 
 /// The day of a commit of this year, the month of an older one.
@@ -124,6 +145,8 @@ pub(super) struct FeatherGraph {
     files_scroll_handle: UniformListScrollHandle,
     load_files: Option<Task<()>>,
     layout: LogLayout,
+    /// The width of the commits and the size of a rem, when the graph is fitted to its lanes.
+    fitted_graph: Option<(Pixels, Pixels)>,
 }
 
 #[derive(Default)]
@@ -852,7 +875,63 @@ impl GitGraph {
             .selected_entry_idx
             .is_some()
             .then(|| self.commit_details_split_state.read(cx).right_ratio());
-        self.feather.layout = LogLayout::new(width, details, window.rem_size());
+        let rem_size = window.rem_size();
+        self.feather.layout = LogLayout::new(width, details, rem_size);
+        // Without the column of the branches the graph is the first one, and the text beside it
+        // needs the room that the graph does not.
+        let is_fitted = self.feather.layout.has_refs_in_description
+            && self.is_graph_column_visible()
+            && self.is_column_visible(self.table_column_offset());
+        self.feather.fitted_graph =
+            is_fitted.then(|| (LogLayout::commits_width(width, details, rem_size), rem_size));
+    }
+
+    pub(super) fn fitted_graph_width(&self) -> Option<Pixels> {
+        let (commits_width, rem_size) = self.feather.fitted_graph?;
+        Some(graph_width_of_lanes(
+            self.graph_data.max_lanes,
+            commits_width,
+            rem_size,
+        ))
+    }
+
+    /// The columns that take no share of the width: those that are not shown, and a fitted graph,
+    /// which has its own place.
+    pub(super) fn hidden_shared_columns(&self) -> TableRow<bool> {
+        let mut hidden = self.hidden_columns();
+        if self.feather.fitted_graph.is_some()
+            && let Some(is_hidden) = hidden.as_mut_slice().get_mut(GRAPH_COLUMN_INDEX)
+        {
+            *is_hidden = true;
+        }
+        hidden
+    }
+
+    /// Puts the heading of a fitted graph before the headings of the other columns.
+    pub(super) fn with_fitted_graph_header(
+        &self,
+        fitted_graph_width: Option<Pixels>,
+        header: AnyElement,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(width) = fitted_graph_width else {
+            return header;
+        };
+        h_flex()
+            .w_full()
+            .child(
+                div()
+                    .flex_none()
+                    .w(width)
+                    .px_1()
+                    // As high as a heading of the table, which has padding on two levels.
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(Label::new("Graph").color(Color::Muted).truncate()),
+            )
+            .child(div().flex_1().min_w_0().child(header))
+            .into_any_element()
     }
 
     /// The columns that are not shown: those that the user hid, and those without room.
@@ -984,7 +1063,8 @@ impl GitGraph {
         let commit_count = self.feather.rows.len();
         let content = match &self.feather.files {
             SelectionFiles::Loading => v_flex()
-                .p_2()
+                .px(Metrics::get(cx).header_inset.rems())
+                .py_2()
                 .child(
                     Label::new("Reading the changed files…")
                         .size(LabelSize::Small)
@@ -992,7 +1072,8 @@ impl GitGraph {
                 )
                 .into_any_element(),
             SelectionFiles::Failed(error) => v_flex()
-                .p_2()
+                .px(Metrics::get(cx).header_inset.rems())
+                .py_2()
                 .child(
                     Label::new(error.clone())
                         .size(LabelSize::Small)
@@ -1033,7 +1114,7 @@ impl GitGraph {
                 v_flex()
                     .size_full()
                     .child(
-                        div().p_2().child(
+                        div().px(Metrics::get(cx).header_inset.rems()).py_2().child(
                             Label::new(match count {
                                 1 => "1 changed file".to_string(),
                                 count => format!("{count} changed files"),
@@ -1061,7 +1142,8 @@ impl GitGraph {
                 ))
                 .child(
                     h_flex()
-                        .p_2()
+                        .px(Metrics::get(cx).header_inset.rems())
+                        .py_2()
                         .gap_2()
                         .justify_between()
                         .child(Label::new(format!("{commit_count} commits selected")))
@@ -1215,6 +1297,17 @@ mod tests {
             LogLayout::new(px(1200.), Some(0.), rem_size),
             LogLayout::default()
         );
+    }
+
+    #[test]
+    fn test_a_fitted_graph_has_the_room_of_its_lanes() {
+        let rem_size = px(16.);
+        let width = |lanes, commits| graph_width_of_lanes(lanes, px(commits), rem_size);
+        // One lane is narrower than the heading.
+        assert_eq!(width(1, 400.), px(56.));
+        assert_eq!(width(2, 400.), px(60.));
+        // Many lanes leave the text its room.
+        assert_eq!(width(12, 400.), px(100.));
     }
 
     #[test]

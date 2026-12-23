@@ -6,7 +6,7 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Window,
 };
 use menu::{Cancel, Confirm};
-use ui::{SwitchField, ToggleState, prelude::*};
+use ui::{Metrics, SwitchField, ToggleState, prelude::*};
 use ui_input::InputField;
 use workspace::{ModalView, Workspace};
 
@@ -106,6 +106,7 @@ impl Render for PasswordPrompt {
                 self.source_name, self.user
             )
         };
+        let metrics = Metrics::get(cx);
         v_flex()
             .key_context("DatabasePasswordPrompt")
             .on_action(cx.listener(Self::cancel))
@@ -114,7 +115,8 @@ impl Render for PasswordPrompt {
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(28.))
-            .p_3()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
             .gap_3()
             .child(Headline::new(question).size(HeadlineSize::XSmall))
             .children(self.message.clone().map(|message| {
@@ -142,14 +144,14 @@ impl Render for PasswordPrompt {
             .child(
                 h_flex()
                     .justify_end()
-                    .gap_1()
+                    .gap(metrics.dialog_button_gap.rems())
                     .child(
-                        Button::new("cancel", "Cancel")
+                        Button::new("cancel", "Cancel").for_dialog()
                             .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        Button::new("connect", "Connect")
+                        Button::new("connect", "Connect").for_dialog()
                             .style(ButtonStyle::Filled)
                             .tab_index(0isize)
                             .on_click(cx.listener(|this, _, window, cx| {

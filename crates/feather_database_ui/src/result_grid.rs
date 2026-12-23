@@ -1,10 +1,17 @@
 //! Where the columns of a wide result are, and the texts of its cells.
 
 use feather_database::{CellValue, NewValue, ResultColumn, Row};
-use gpui::{Pixels, SharedString, px};
+use gpui::{App, Pixels, SharedString, Window, px};
 use std::{cell::RefCell, collections::HashMap, ops::Range};
+use ui::Metrics;
 
-pub const ROW_HEIGHT: Pixels = px(24.);
+/// The height of a row of the grid, that of a row of a JetBrains IDE. It grows with the font size.
+pub fn row_height(window: &Window, cx: &App) -> Pixels {
+    Metrics::get(cx)
+        .row_height
+        .rems()
+        .to_pixels(window.rem_size())
+}
 const MINIMUM_WIDTH: Pixels = px(40.);
 const MAXIMUM_FIRST_WIDTH: f32 = 360.;
 const CHARACTER_WIDTH: f32 = 7.6;

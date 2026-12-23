@@ -30,7 +30,8 @@ use search::{BufferSearchBar, buffer_search::Deploy};
 use settings::Settings as _;
 use std::{ops::Range, path::Path, sync::Arc, time::Duration};
 use ui::{
-    Banner, Chip, ContextMenu, PopoverMenu, Tab, TabBar, Tooltip, WithScrollbar as _, prelude::*,
+    Banner, Chip, ContextMenu, Metrics, PopoverMenu, Tab, TabBar, ToolWindowHeader, Tooltip,
+    WithScrollbar as _, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -768,8 +769,7 @@ impl ResponseView {
         let id = self.entry;
         let is_running = state == EntryState::Running;
         let button = |id: &'static str, icon: IconName, label: &'static str| {
-            IconButton::new(id, icon)
-                .icon_size(IconSize::Small)
+            ToolWindowHeader::button(id, icon)
                 .aria_label(label)
                 .tab_index(0isize)
         };
@@ -777,8 +777,8 @@ impl ResponseView {
         let view = cx.weak_entity();
         h_flex()
             .w_full()
-            .px_2()
-            .py_1()
+            .px(Metrics::get(cx).header_inset.rems())
+            .py(Metrics::get(cx).panel_toolbar_inset_y.rems())
             .gap_2()
             .flex_wrap()
             .children(status.map(|status| {
@@ -995,7 +995,7 @@ impl ResponseView {
                 )
                 .action_slot(
                     h_flex()
-                        .gap_1()
+                        .gap_2()
                         .child(
                             Button::new("copy-device-code", "Copy Code")
                                 .label_size(LabelSize::Small)
@@ -1092,8 +1092,7 @@ impl ResponseView {
             )
         })
         .end_child(
-            IconButton::new("search-response", IconName::MagnifyingGlass)
-                .icon_size(IconSize::Small)
+            ToolWindowHeader::button("search-response", IconName::MagnifyingGlass)
                 .aria_label("Find")
                 .tab_index(0isize)
                 .tooltip(|_, cx| Tooltip::for_action("Find", &Deploy::find(), cx))
@@ -1112,7 +1111,8 @@ impl ResponseView {
                     div()
                         .flex_none()
                         .w_full()
-                        .p_1()
+                        .px(Metrics::get(cx).panel_toolbar_inset_x.rems())
+                        .py(Metrics::get(cx).panel_toolbar_inset_y.rems())
                         .border_b_1()
                         .border_color(cx.theme().colors().border_variant)
                         .child(self.search_bar.clone()),
@@ -1135,11 +1135,15 @@ impl ResponseView {
                         .size_full()
                         .children(self.body.as_ref().and_then(|body| body.note.clone()).map(
                             |note| {
-                                div().px_2().py_1().flex_none().child(
-                                    Label::new(note)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Warning),
-                                )
+                                div()
+                                    .px(Metrics::get(cx).header_inset.rems())
+                                    .py_1p5()
+                                    .flex_none()
+                                    .child(
+                                        Label::new(note)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Warning),
+                                    )
                             },
                         ))
                         .child(
@@ -1207,8 +1211,9 @@ impl ResponseView {
                 v_flex()
                     .id("http-tests")
                     .size_full()
-                    .p_2()
-                    .gap_1()
+                    .px(Metrics::get(cx).header_inset.rems())
+                    .py_2()
+                    .gap(Metrics::get(cx).dialog_row_gap.rems())
                     .overflow_y_scroll()
                     .track_scroll(&self.tests_scroll)
                     .children(rows),
@@ -1247,8 +1252,8 @@ impl ResponseView {
                 h_flex()
                     .id(("http-message", index))
                     .w_full()
-                    .h_6()
-                    .px_2()
+                    .min_h(Metrics::get(cx).row_height.rems())
+                    .px(Metrics::get(cx).header_inset.rems())
                     .gap_2()
                     .when(is_selected, |this| {
                         this.bg(cx.theme().colors().ghost_element_selected)
@@ -1300,11 +1305,15 @@ impl ResponseView {
             .size_full()
             .when(left_out > 0, |this| {
                 this.child(
-                    div().px_2().flex_none().child(
-                        Label::new(format!("{left_out} older messages are not shown."))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    div()
+                        .px(Metrics::get(cx).header_inset.rems())
+                        .py_1p5()
+                        .flex_none()
+                        .child(
+                            Label::new(format!("{left_out} older messages are not shown."))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
             })
             .child(
@@ -1335,26 +1344,28 @@ impl ResponseView {
             )
             .when(is_open, |this| {
                 let is_focused = self.message_input.focus_handle(cx).is_focused(window);
+                let metrics = Metrics::get(cx);
                 this.child(
                     h_flex()
                         .flex_none()
                         .w_full()
-                        .p_1()
-                        .gap_1()
+                        .px(metrics.panel_toolbar_inset_x.rems())
+                        .py(metrics.panel_toolbar_inset_y.rems())
+                        .gap(metrics.dialog_label_gap.rems())
                         .items_end()
                         .key_context("HttpMessage")
                         .when(can_send, |this| {
                             this.child(
-                                ui::field_shape(div(), is_focused, cx)
+                                ui::field_shape(v_flex().justify_center(), is_focused, cx)
                                     .flex_1()
                                     .min_w_0()
-                                    .px_2()
+                                    .min_h(metrics.control_height.rems())
+                                    .px(metrics.control_inset.rems())
                                     .py_1()
                                     .child(self.message_input.clone()),
                             )
                             .child(
-                                IconButton::new("send-message", IconName::Send)
-                                    .icon_size(IconSize::Small)
+                                ToolWindowHeader::button("send-message", IconName::Send)
                                     .aria_label("Send Message")
                                     .tab_index(0isize)
                                     .tooltip(|_, cx| {

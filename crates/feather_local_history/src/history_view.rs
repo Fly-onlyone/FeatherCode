@@ -25,7 +25,7 @@ use gpui::{
 use language::{Buffer, BufferEvent, Capability, OffsetRangeExt as _, Point, Rope};
 use project::{Project, ProjectEntryId, ProjectPath, feather_local_history::is_available};
 use settings::Settings as _;
-use ui::{Button, Divider, ListItem, Tooltip, prelude::*};
+use ui::{Button, Divider, ListItem, Metrics, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Item, ItemHandle as _, Workspace,
@@ -1037,7 +1037,8 @@ impl LocalHistoryView {
         let file = row.file.and_then(|file| self.changed_files.get(file));
         let item = ListItem::new(("local-history-file", index))
             .inset(true)
-            .indent_level(row.depth);
+            .indent_level(row.depth)
+            .indent_step_size(Metrics::get(cx).tree_indent.pixels());
         let Some(file) = file else {
             return Some(
                 item.selectable(false)
@@ -1086,11 +1087,12 @@ impl LocalHistoryView {
         } else {
             !self.changed_files.is_empty()
         };
+        let metrics = Metrics::get(cx);
         h_flex()
             .w_full()
-            .px_2()
-            .py_1()
-            .gap_2()
+            .px(metrics.header_inset.rems())
+            .py(metrics.panel_toolbar_inset_y.rems())
+            .gap(metrics.dialog_column_gap.rems())
             .justify_between()
             .child(
                 Label::new(format!("Local History of {}", self.target.name()))
@@ -1099,13 +1101,14 @@ impl LocalHistoryView {
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(metrics.dialog_label_gap.rems())
                     .flex_none()
                     .child(
                         Button::new(
                             "local-history-revert",
                             if is_file { "Revert" } else { "Revert All" },
                         )
+                        .for_dialog()
                         .style(ButtonStyle::Filled)
                         .tab_index(0_isize)
                         .disabled(!has_revision || !can_revert)
@@ -1117,6 +1120,7 @@ impl LocalHistoryView {
                     .when(!is_file, |toolbar| {
                         toolbar.child(
                             Button::new("local-history-revert-file", "Revert File")
+                                .for_dialog()
                                 .style(ButtonStyle::Outlined)
                                 .tab_index(0_isize)
                                 .disabled(self.selected_file.is_none())
@@ -1127,6 +1131,7 @@ impl LocalHistoryView {
                     })
                     .child(
                         Button::new("local-history-label", "Put Label\u{2026}")
+                            .for_dialog()
                             .tab_index(0_isize)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(PutLabel), cx);
@@ -1134,6 +1139,7 @@ impl LocalHistoryView {
                     )
                     .child(
                         Button::new("local-history-deleted", "Recently Deleted\u{2026}")
+                            .for_dialog()
                             .tab_index(0_isize)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(RecentlyDeleted), cx);
@@ -1155,7 +1161,8 @@ impl LocalHistoryView {
                 true => list.w(rems(REVISIONS_WIDTH_REMS)).flex_none(),
                 false => list.flex_1().min_w_0(),
             })
-            .p_1()
+            .px_1p5()
+            .py_1()
             .border_r_1()
             .border_color(border)
             .when(count == 0 && self.is_loaded, |list| {
@@ -1191,7 +1198,8 @@ impl LocalHistoryView {
                 true => list.w(rems(FILES_WIDTH_REMS)).flex_none(),
                 false => list.flex_1().min_w_0(),
             })
-            .p_1()
+            .px_1p5()
+            .py_1()
             .border_r_1()
             .border_color(border)
             .child(

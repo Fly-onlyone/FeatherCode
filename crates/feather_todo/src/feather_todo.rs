@@ -18,6 +18,7 @@ use collections::HashMap;
 use editor::{Bias, Editor, EditorEvent};
 use feather_shell::{
     FileTree, FocusFilter, PreviewSelectedEntry, empty_state, file_label, file_row, filter_field,
+    tree_row, tree_side_padding,
 };
 use gpui::{
     Action, AnyElement, App, AsyncApp, AsyncWindowContext, ClickEvent, Context, Entity, EntityId,
@@ -35,7 +36,7 @@ use project::{
     search::SearchResult,
 };
 use settings::{Settings as _, SettingsStore};
-use ui::{HighlightedLabel, ListItem, Tab, WithScrollbar, prelude::*};
+use ui::{HighlightedLabel, ListItem, ToolWindowHeader, ToolWindowTab, WithScrollbar, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -890,9 +891,7 @@ impl TodoPanel {
             }
             Some(item) => {
                 let line = self.lines(path.as_ref())?.get(item)?;
-                ListItem::new(("tool-window-row", index))
-                    .indent_level(1)
-                    .indent_step_size(px(16.))
+                tree_row(ListItem::new(("tool-window-row", index)), 1, cx)
                     .toggle_state(selected)
                     .child(
                         h_flex()
@@ -927,26 +926,16 @@ impl TodoPanel {
 
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |id: &'static str, label: &'static str, scope: Scope| {
-            Tab::new(id)
+            ToolWindowTab::new(id, label)
                 .toggle_state(self.scope == scope)
-                .child(Label::new(label))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_scope(scope, cx)))
         };
         let project_tab = tab("todo-project-tab", "Project", Scope::Project);
         let current_file_tab = tab("todo-current-file-tab", "Current File", Scope::CurrentFile);
         let filter_is_focused = self.filter_editor.focus_handle(cx).is_focused(window);
-        h_flex()
-            .flex_none()
-            .gap_2()
-            .pr_2()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .child(project_tab)
-                    .child(current_file_tab),
-            )
+        ToolWindowHeader::new("todo-header")
+            .tab(project_tab)
+            .tab(current_file_tab)
             .child(filter_field(&self.filter_editor, filter_is_focused, cx))
     }
 
@@ -1040,6 +1029,8 @@ impl Render for TodoPanel {
                 }),
             )
             .size_full()
+            .px(tree_side_padding(cx))
+            .py_1()
             .track_scroll(&self.tree.scroll_handle);
             div()
                 .flex_1()

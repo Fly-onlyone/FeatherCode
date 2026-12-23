@@ -19,7 +19,7 @@ use feather_database::{
     Engine, ExportFormat, Support, browse_statement,
     schema::{Routine, RoutineKind, Schema, SchemaObject, Table, TableKind},
 };
-use feather_shell::empty_state;
+use feather_shell::{empty_state, tree_row, tree_side_padding};
 use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, ClipboardItem, Context,
     DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels, Point,
@@ -33,8 +33,8 @@ use project::Project;
 use settings::{Settings as _, SettingsStore};
 use std::ops::Range;
 use ui::{
-    Banner, ContextMenu, ListItem, ListItemSpacing, Severity, Tooltip, WithScrollbar as _,
-    prelude::*,
+    Banner, ContextMenu, ListItem, ListItemSpacing, Severity, ToolWindowHeader, Tooltip,
+    WithScrollbar as _, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -1046,10 +1046,8 @@ impl DatabasePanel {
         };
         let toggled = row.key.clone();
         Some(
-            ListItem::new(("database-node", index))
+            tree_row(ListItem::new(("database-node", index)), row.depth, cx)
                 .spacing(ListItemSpacing::Dense)
-                .indent_level(row.depth)
-                .indent_step_size(px(14.))
                 .toggle_state(is_selected)
                 .toggle(row.is_open)
                 .always_show_disclosure_icon(true)
@@ -1106,58 +1104,51 @@ impl DatabasePanel {
                       is_enabled: bool| {
             let tooltip_action = action.boxed_clone();
             let focus_handle = focus_handle.clone();
-            IconButton::new(id, icon)
-                .icon_size(IconSize::Small)
+            ToolWindowHeader::button(id, icon)
                 .aria_label(label)
                 .tab_index(0isize)
                 .disabled(!is_enabled)
                 .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
                 .on_click(move |_, window, cx| focus_handle.dispatch_action(&*action, window, cx))
         };
-        h_flex()
-            .flex_none()
-            .w_full()
-            .px_1()
-            .py_0p5()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(button(
+        ToolWindowHeader::new("database-header")
+            .title("Database")
+            .action(button(
                 "new-data-source",
                 IconName::Plus,
                 "New Data Source…",
                 Box::new(NewDataSource),
                 true,
             ))
-            .child(button(
+            .action(button(
                 "refresh-database",
                 IconName::RotateCw,
                 "Refresh",
                 Box::new(Refresh),
                 has_source,
             ))
-            .child(button(
+            .action(button(
                 "open-database-console",
                 IconName::Terminal,
                 "Open Console",
                 Box::new(OpenConsole),
                 has_source,
             ))
-            .child(button(
+            .action(button(
                 "open-database-table",
                 IconName::Table,
                 "Open Table",
                 Box::new(OpenTable),
                 self.selected_table().is_some(),
             ))
-            .child(button(
+            .action(button(
                 "disconnect-database",
                 IconName::Disconnected,
                 "Disconnect",
                 Box::new(Disconnect),
                 has_source,
             ))
-            .child(button(
+            .action(button(
                 "edit-data-source",
                 IconName::Settings,
                 "Properties…",
@@ -1308,6 +1299,8 @@ impl Render for DatabasePanel {
                 }),
             )
             .size_full()
+            .px(tree_side_padding(cx))
+            .py_1()
             .track_scroll(&self.scroll_handle);
             div()
                 .flex_1()

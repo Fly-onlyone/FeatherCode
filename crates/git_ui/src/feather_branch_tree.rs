@@ -18,7 +18,9 @@ use gpui::{
 use menu::{Confirm, SecondaryConfirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::git_store::{Repository, RepositoryEvent};
 use std::{collections::BTreeMap, ops::Range};
-use ui::{ContextMenu, ListItem, ListItemSpacing, Tooltip, WithScrollbar as _, prelude::*};
+use ui::{
+    ContextMenu, ListItem, ListItemSpacing, Metrics, Tooltip, WithScrollbar as _, prelude::*,
+};
 use util::ResultExt as _;
 
 actions!(
@@ -752,12 +754,15 @@ impl BranchTree {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let is_focused = self.focus_handle.is_focused(window);
+        // The first level stays free, as a row draws its arrow to its left.
+        let indent = Metrics::get(cx).tree_indent.pixels();
         range
             .filter_map(|index| Some((index, self.rows.get(index)?)))
             .map(|(index, row)| {
                 let is_selected = self.selected == Some(index);
                 let item = ListItem::new(("branch-tree-row", index))
                     .spacing(ListItemSpacing::Dense)
+                    .indent_step_size(indent)
                     .focused(is_selected && is_focused)
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -781,6 +786,7 @@ impl BranchTree {
                     ));
                 match row {
                     Row::AllBranches => item
+                        .indent_level(1)
                         .toggle_state(is_selected || self.shown_references.is_empty())
                         .start_slot(tree_icon(IconName::GitGraph, Color::Muted))
                         .child(Label::new("All Branches").size(LabelSize::Small))
@@ -793,7 +799,7 @@ impl BranchTree {
                     } => {
                         let (key, is_open) = (key.clone(), *is_open);
                         item.toggle_state(is_selected)
-                            .indent_level(*depth)
+                            .indent_level(*depth + 1)
                             .toggle(is_open)
                             .always_show_disclosure_icon(true)
                             .on_toggle(cx.listener(move |this, _, _, cx| {
@@ -827,7 +833,7 @@ impl BranchTree {
                         };
                         let full_name = SharedString::from(short_reference(reference).to_string());
                         item.toggle_state(is_selected || is_shown)
-                            .indent_level(*depth)
+                            .indent_level(*depth + 1)
                             .start_slot(icon)
                             .child(
                                 Label::new(name.clone())
@@ -887,20 +893,25 @@ impl Focusable for BranchTree {
 impl Render for BranchTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row_count = self.rows.len();
+        let metrics = Metrics::get(cx);
         v_flex()
             .size_full()
             .child(
-                h_flex().p_1().child(
-                    h_flex()
-                        .w_full()
-                        .h_7()
-                        .px_1p5()
-                        .map(|this| {
-                            let is_focused = self.search_editor.focus_handle(cx).is_focused(window);
-                            ui::field_shape(this, is_focused, cx)
-                        })
-                        .child(self.search_editor.clone()),
-                ),
+                h_flex()
+                    .px(metrics.panel_toolbar_inset_x.rems())
+                    .py(metrics.panel_toolbar_inset_y.rems())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_h(metrics.control_height.rems())
+                            .px(metrics.control_inset.rems())
+                            .map(|this| {
+                                let is_focused =
+                                    self.search_editor.focus_handle(cx).is_focused(window);
+                                ui::field_shape(this, is_focused, cx)
+                            })
+                            .child(self.search_editor.clone()),
+                    ),
             )
             .child(
                 div()
@@ -938,6 +949,7 @@ impl Render for BranchTree {
                             cx.processor(Self::render_rows),
                         )
                         .size_full()
+                        .py_1()
                         .track_scroll(&self.scroll_handle),
                     )
                     .vertical_scrollbar_for(&self.scroll_handle, window, cx),

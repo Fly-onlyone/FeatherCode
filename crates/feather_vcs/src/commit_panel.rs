@@ -41,8 +41,8 @@ use std::{
     time::Duration,
 };
 use ui::{
-    Checkbox, ContextMenu, Disclosure, PopoverMenu, Tooltip, field_shape, focus_ring_color,
-    hover_state_layer, prelude::*, tonal_fill,
+    Checkbox, ContextMenu, Disclosure, Metrics, PopoverMenu, ToolWindowHeader, ToolWindowTab,
+    Tooltip, field_shape, focus_ring_color, prelude::*, tonal_fill,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -1780,49 +1780,28 @@ impl CommitPanel {
             .filter(|list| !list.is_deleted && !list.is_unshelved)
             .count();
         let tab = |id: &'static str, label: &'static str, count: usize, tab: PanelTab| {
-            let is_active = self.tab == tab;
-            h_flex()
-                .id(id)
-                .relative()
-                .h_full()
-                .flex_1()
-                .justify_center()
-                .gap_1()
-                .cursor_pointer()
-                .when(!is_active, |this| {
-                    this.hover(|style| style.bg(hover_state_layer(gpui::transparent_black(), cx)))
-                })
-                .child(Label::new(label).when(!is_active, |label| label.color(Color::Muted)))
+            ToolWindowTab::new(id, label)
+                .toggle_state(self.tab == tab)
                 .when(count > 0, |this| {
-                    this.child(
+                    this.end_slot(
                         Label::new(count.to_string())
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
                 })
-                .child(div().absolute().bottom_0().left_0().right_0().map(|this| {
-                    if is_active {
-                        this.h(px(2.)).bg(cx.theme().colors().text_accent)
-                    } else {
-                        this.h(px(1.)).bg(cx.theme().colors().border)
-                    }
-                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_tab(tab, cx);
                     this.list_focus_handle.focus(window, cx);
                 }))
         };
-        h_flex()
-            .h(rems_from_px(32_f32))
-            .flex_none()
-            .w_full()
-            .child(tab(
+        ToolWindowHeader::new("commit-tabs")
+            .tab(tab(
                 "commit-tab",
                 "Commit",
                 self.changes.read(cx).count(),
                 PanelTab::Commit,
             ))
-            .child(tab("shelf-tab", "Shelf", shelved, PanelTab::Shelf))
+            .tab(tab("shelf-tab", "Shelf", shelved, PanelTab::Shelf))
     }
 
     fn render_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1852,7 +1831,7 @@ impl CommitPanel {
             .on_action(cx.listener(Self::unshelve))
             .when(is_empty, |this| {
                 this.child(
-                    div().p_3().child(
+                    div().px(Metrics::get(cx).header_inset.rems()).py_2().child(
                         Label::new(match self.tab {
                             PanelTab::Commit => "There are no changes.",
                             PanelTab::Shelf => {
@@ -1895,6 +1874,10 @@ impl CommitPanel {
         };
         let colors = cx.theme().colors();
         let (hover, selection) = (colors.element_hover, colors.element_selected);
+        let metrics = Metrics::get(cx);
+        // The disclosure has its icon that far inside of it.
+        let left = metrics.tree_inset.rems().0 - rems_from_px(4_f32).0
+            + level * metrics.tree_indent.rems().0;
 
         let disclosure = match self.is_open(row) {
             Some(is_open) => Disclosure::new(("commit-row-disclosure", index), is_open)
@@ -1923,10 +1906,10 @@ impl CommitPanel {
             h_flex()
                 .id(("commit-row", index))
                 .w_full()
-                .h(rems_from_px(24_f32))
-                .pl(rems_from_px(4. + level * 16.))
+                .h(metrics.row_height.rems())
+                .pl(rems(left))
                 .pr_2()
-                .gap_1()
+                .gap(metrics.row_icon_gap.rems())
                 .when(is_selected, |this| this.bg(selection))
                 .when(!is_selected, |this| this.hover(|style| style.bg(hover)))
                 .border_1()
@@ -1958,6 +1941,7 @@ impl CommitPanel {
 
     fn render_row_content(&self, row: &Row, cx: &App) -> AnyElement {
         let changes = self.changes.read(cx);
+        let icon_gap = Metrics::get(cx).row_icon_gap.rems();
         let title = |text: SharedString, count: usize| {
             h_flex()
                 .min_w_0()
@@ -2037,6 +2021,7 @@ impl CommitPanel {
                     file.repo_path.as_std_path(),
                     folder,
                     file_status_label_color(Some(file.status)),
+                    icon_gap,
                     cx,
                 )
                 .when(file.status.is_conflicted(), |this| {
@@ -2103,6 +2088,7 @@ impl CommitPanel {
                         .map(|folder| folder.as_unix_str().to_string())
                         .filter(|folder| !folder.is_empty()),
                     file_status_label_color(Some(FileStatus::index(code))),
+                    icon_gap,
                     cx,
                 )
                 .into_any_element()
@@ -2140,6 +2126,7 @@ impl CommitPanel {
                         .map(|folder| folder.to_string_lossy().replace('\\', "/"))
                         .filter(|folder| !folder.is_empty()),
                     color,
+                    icon_gap,
                     cx,
                 )
                 .into_any_element()
@@ -2161,8 +2148,8 @@ impl CommitPanel {
                     .flatten()
                     .unwrap_or_default();
                 div()
-                    .px_2()
-                    .py_1()
+                    .px(Metrics::get(cx).header_inset.rems())
+                    .py_1p5()
                     .bg(tonal_fill(cx.theme().status().warning_background, cx))
                     .child(
                         Label::new(format!(
@@ -2190,9 +2177,9 @@ impl CommitPanel {
                 .id("commit-notice")
                 .flex_none()
                 .items_start()
-                .px_2()
-                .py_1()
-                .gap_1()
+                .px(Metrics::get(cx).header_inset.rems())
+                .py_1p5()
+                .gap_1p5()
                 .bg(tonal_fill(background, cx))
                 .child(Icon::new(icon).size(IconSize::Small).color(color))
                 .child(
@@ -2231,13 +2218,13 @@ impl CommitPanel {
     fn render_message(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_focused = self.editor.focus_handle(cx).is_focused(window);
         let is_busy = self.busy.is_some();
+        let metrics = Metrics::get(cx);
         let this = cx.weak_entity();
         let history = {
             let this = this.clone();
             PopoverMenu::new("commit-history-menu")
                 .trigger_with_tooltip(
-                    IconButton::new("commit-history", IconName::HistoryRerun)
-                        .icon_size(IconSize::Small)
+                    ToolWindowHeader::button("commit-history", IconName::HistoryRerun)
                         .aria_label("Commit Message History")
                         .tab_index(0isize),
                     Tooltip::text("Commit Message History"),
@@ -2247,8 +2234,7 @@ impl CommitPanel {
         };
         let options = PopoverMenu::new("commit-options-menu")
             .trigger_with_tooltip(
-                IconButton::new("commit-options", IconName::Settings)
-                    .icon_size(IconSize::Small)
+                ToolWindowHeader::button("commit-options", IconName::Settings)
                     .aria_label("Commit Options")
                     .tab_index(0isize),
                 Tooltip::text("Commit Options"),
@@ -2258,8 +2244,9 @@ impl CommitPanel {
 
         v_flex()
             .flex_none()
-            .p_2()
-            .gap_2()
+            .px(metrics.commit_message_inset_x.rems())
+            .py(metrics.commit_message_inset_y.rems())
+            .gap(metrics.commit_message_inset_y.rems())
             .border_t_1()
             .border_color(cx.theme().colors().border)
             .child(
@@ -2294,13 +2281,20 @@ impl CommitPanel {
                     ),
             )
             .child(
-                field_shape(div().px_2().py_1(), is_focused, cx)
-                    .key_context("CommitMessage")
-                    .child(self.editor.clone()),
+                field_shape(
+                    div()
+                        .px(metrics.control_inset.rems())
+                        .py(metrics.commit_message_inset_y.rems()),
+                    is_focused,
+                    cx,
+                )
+                .key_context("CommitMessage")
+                .child(self.editor.clone()),
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .flex_wrap()
+                    .gap(metrics.dialog_button_gap.rems())
                     .child(
                         Button::new(
                             "commit",
@@ -2310,6 +2304,7 @@ impl CommitPanel {
                                 "Commit"
                             },
                         )
+                        .for_dialog()
                         .style(ButtonStyle::Filled)
                         .disabled(is_busy)
                         .loading(self.busy == Some("Committing…"))
@@ -2323,6 +2318,7 @@ impl CommitPanel {
                     )
                     .child(
                         Button::new("commit-and-push", "Commit and Push…")
+                            .for_dialog()
                             .disabled(is_busy)
                             .tab_index(0isize)
                             .tooltip(|_, cx| {
@@ -2345,14 +2341,17 @@ impl CommitPanel {
     }
 
     fn render_shelf_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         h_flex()
             .flex_none()
-            .p_2()
-            .gap_1()
+            .px(metrics.commit_message_inset_x.rems())
+            .py(metrics.commit_message_inset_y.rems())
+            .gap(metrics.dialog_button_gap.rems())
             .border_t_1()
             .border_color(cx.theme().colors().border)
             .child(
                 Button::new("unshelve", "Unshelve")
+                    .for_dialog()
                     .style(ButtonStyle::Filled)
                     .disabled(self.busy.is_some())
                     .tab_index(0isize)
@@ -2410,14 +2409,14 @@ fn add_move(
     })
 }
 
-fn render_file(path: &Path, folder: Option<String>, color: Color, cx: &App) -> Div {
+fn render_file(path: &Path, folder: Option<String>, color: Color, icon_gap: Rems, cx: &App) -> Div {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     h_flex()
         .min_w_0()
-        .gap_1()
+        .gap(icon_gap)
         .children(FileIcons::get_icon(path, cx).map(|icon| {
             Icon::from_path(icon)
                 .size(IconSize::Small)
@@ -2562,12 +2561,14 @@ impl Render for CommitPanel {
             return base.child(
                 v_flex()
                     .track_focus(&self.list_focus_handle)
-                    .p_3()
-                    .gap_2()
+                    .px(Metrics::get(cx).dialog_inset_x.rems())
+                    .py(Metrics::get(cx).dialog_inset_y.rems())
+                    .gap(Metrics::get(cx).dialog_button_gap.rems())
                     .items_start()
                     .child(Label::new("This project has no Git repository.").color(Color::Muted))
                     .child(
                         Button::new("commit-init", "Initialize Repository")
+                            .for_dialog()
                             .style(ButtonStyle::Filled)
                             .tab_index(0isize)
                             .on_click(|_, window, cx| {

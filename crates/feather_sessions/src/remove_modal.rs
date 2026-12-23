@@ -13,7 +13,9 @@ use gpui::{
     ScrollHandle, Task, TaskExt as _, WeakEntity, Window,
 };
 use project::git_store::Repository;
-use ui::{KeyBinding, Modal, ModalFooter, ModalHeader, SwitchField, ToggleState, prelude::*};
+use ui::{
+    KeyBinding, Metrics, Modal, ModalFooter, ModalHeader, SwitchField, ToggleState, prelude::*,
+};
 use util::{ResultExt as _, path_list::PathList};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace};
 use zed_actions::feather_sessions::RemoveSession;
@@ -369,32 +371,34 @@ impl ModalView for RemoveModal {}
 impl Render for RemoveModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_remove = !self.is_busy && matches!(self.parts, Some(Ok(_)));
-        let form = v_flex()
-            .w_full()
-            .flex_none()
-            .px_3()
-            .pb_2()
-            .gap_3()
-            .child(
-                v_flex().w_full().gap_1().children(
-                    self.sentences()
-                        .into_iter()
-                        .map(|(text, color)| Label::new(text).size(LabelSize::Small).color(color)),
-                ),
-            )
-            .child(
-                SwitchField::new(
-                    "remove-session-branch",
-                    Some("Delete the branch as well"),
-                    None,
-                    ToggleState::from(self.with_branch),
-                    cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.with_branch = *state == ToggleState::Selected;
-                        cx.notify();
-                    }),
+        let form =
+            v_flex()
+                .w_full()
+                .flex_none()
+                .px(Metrics::get(cx).dialog_inset_x.rems())
+                .pb(Metrics::get(cx).dialog_inset_y.rems())
+                .gap_3()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(Metrics::get(cx).dialog_row_gap.rems())
+                        .children(self.sentences().into_iter().map(|(text, color)| {
+                            Label::new(text).size(LabelSize::Small).color(color)
+                        })),
                 )
-                .tab_index(0),
-            );
+                .child(
+                    SwitchField::new(
+                        "remove-session-branch",
+                        Some("Delete the branch as well"),
+                        None,
+                        ToggleState::from(self.with_branch),
+                        cx.listener(|this, state: &ToggleState, _, cx| {
+                            this.with_branch = *state == ToggleState::Selected;
+                            cx.notify();
+                        }),
+                    )
+                    .tab_index(0),
+                );
         v_flex()
             .id("remove-session")
             .key_context("FeatherSession")
@@ -419,9 +423,10 @@ impl Render for RemoveModal {
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
-                                .gap_1()
+                                .gap(Metrics::get(cx).dialog_button_gap.rems())
                                 .child(
                                     Button::new("remove-session-cancel", "Keep")
+                                        .for_dialog()
                                         .tab_index(0_isize)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.cancel(&menu::Cancel, window, cx);
@@ -429,6 +434,7 @@ impl Render for RemoveModal {
                                 )
                                 .child(
                                     Button::new("remove-session-start", "Remove")
+                                        .for_dialog()
                                         .style(ButtonStyle::Filled)
                                         .tab_index(0_isize)
                                         .loading(self.is_busy)

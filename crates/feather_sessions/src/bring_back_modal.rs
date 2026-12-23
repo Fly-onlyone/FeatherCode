@@ -10,7 +10,7 @@ use gpui::{
     TaskExt as _, Window,
 };
 use ui::{
-    KeyBinding, Modal, ModalFooter, ModalHeader, ToggleButtonGroup, ToggleButtonSimple,
+    KeyBinding, Metrics, Modal, ModalFooter, ModalHeader, ToggleButtonGroup, ToggleButtonSimple,
     field_shape, prelude::*,
 };
 use util::ResultExt as _;
@@ -269,15 +269,16 @@ impl BringBackModal {
         window: &Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
+        let metrics = Metrics::get(cx);
         v_flex()
             .w_full()
-            .gap_1()
+            .gap(metrics.dialog_label_gap.rems())
             .child(Label::new(label).size(LabelSize::Small))
             .child(
                 field_shape(h_flex(), editor.focus_handle(cx).is_focused(window), cx)
                     .w_full()
-                    .px_2()
-                    .py_1p5()
+                    .min_h(metrics.control_height.rems())
+                    .px(metrics.control_inset.rems())
                     .child(div().flex_1().min_w_0().child(editor.clone())),
             )
     }
@@ -425,7 +426,13 @@ impl ModalView for BringBackModal {}
 impl Render for BringBackModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_done = self.done.is_some();
-        let mut form = v_flex().w_full().flex_none().px_3().pb_2().gap_3();
+        let metrics = Metrics::get(cx);
+        let mut form = v_flex()
+            .w_full()
+            .flex_none()
+            .px(metrics.dialog_inset_x.rems())
+            .pb(metrics.dialog_inset_y.rems())
+            .gap_3();
         if !is_done {
             form = form.child(self.render_methods(cx));
             if self.method != Method::Apply {
@@ -440,7 +447,7 @@ impl Render for BringBackModal {
         form = form.child(
             v_flex()
                 .w_full()
-                .gap_1()
+                .gap(metrics.dialog_row_gap.rems())
                 .children(
                     self.sentences()
                         .into_iter()
@@ -463,6 +470,7 @@ impl Render for BringBackModal {
                 .child(
                     h_flex().child(
                         Button::new("commit-session-work", "Commit Session Work")
+                            .for_dialog()
                             .style(ButtonStyle::Outlined)
                             .tab_index(0_isize)
                             .disabled(self.is_busy)
@@ -506,6 +514,7 @@ impl Render for BringBackModal {
                         ModalFooter::new()
                             .start_slot(
                                 Button::new("session-pull-request", "Create Pull Request…")
+                                    .for_dialog()
                                     .tab_index(0_isize)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.create_pull_request(window, cx);
@@ -513,12 +522,13 @@ impl Render for BringBackModal {
                             )
                             .end_slot(
                                 h_flex()
-                                    .gap_1()
+                                    .gap(metrics.dialog_button_gap.rems())
                                     .child(
                                         Button::new(
                                             "bring-back-cancel",
                                             if is_done { "Keep Worktree" } else { "Cancel" },
                                         )
+                                        .for_dialog()
                                         .tab_index(0_isize)
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -528,6 +538,7 @@ impl Render for BringBackModal {
                                     )
                                     .child(
                                         Button::new("bring-back-start", primary_label)
+                                            .for_dialog()
                                             .style(ButtonStyle::Filled)
                                             .tab_index(0_isize)
                                             .loading(self.is_busy)

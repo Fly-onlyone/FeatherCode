@@ -11,7 +11,8 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate};
 use ui::{
-    ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, Section, Tooltip, prelude::*,
+    ListItem, ListItemSpacing, Metrics, Modal, ModalFooter, ModalHeader, Section, Tooltip,
+    prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
@@ -421,7 +422,7 @@ impl Form {
 impl Render for Form {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .gap_2()
+            .gap_3()
             .children(self.fields.iter().cloned())
             .children(
                 self.error
@@ -462,20 +463,23 @@ impl Render for Form {
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
-                                .gap_1()
+                                .gap(Metrics::get(cx).dialog_button_gap.rems())
                                 .child(
                                     Button::new("form-cancel", "Cancel")
+                                        .for_dialog()
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                                 )
                                 .children(self.second_label.clone().map(|label| {
-                                    Button::new("form-second", label).disabled(busy).on_click(
-                                        cx.listener(|this, _, window, cx| {
+                                    Button::new("form-second", label)
+                                        .for_dialog()
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit(true, window, cx)
-                                        }),
-                                    )
+                                        }))
                                 }))
                                 .child(
                                     Button::new("form-confirm", self.confirm_label.clone())
+                                        .for_dialog()
                                         .style(ButtonStyle::Filled)
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, window, cx| {

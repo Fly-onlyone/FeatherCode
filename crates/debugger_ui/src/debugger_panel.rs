@@ -36,7 +36,7 @@ use task::{DebugScenario, SharedTaskContext};
 
 use ui::{
     ButtonLike, ContextMenu, Divider, ElevationIndex, PopoverMenu, PopoverMenuHandle, SplitButton,
-    Tab, TintColor, Tooltip, prelude::*,
+    TintColor, ToolWindowHeader, Tooltip, prelude::*,
 };
 use util::redact::redact_command;
 use util::rel_path::RelPath;
@@ -695,7 +695,8 @@ impl DebugPanel {
                 .justify_between()
                 .border_b_1()
                 .border_color(cx.theme().colors().border)
-                .when(is_side, |this| this.gap_1().h(Tab::container_height(cx)))
+                // Feather: the height of a tool window header.
+                .when(is_side, |this| this.gap_1().h(ToolWindowHeader::height(cx)))
                 .child(
                     h_flex()
                         .justify_between()
@@ -1898,7 +1899,8 @@ impl Render for DebugPanel {
                         .child(
                             h_flex()
                                 .track_focus(&self.breakpoint_list.focus_handle(cx))
-                                .h(Tab::container_height(cx))
+                                // Feather: the height of a tool window header.
+                                .h(ToolWindowHeader::height(cx))
                                 .p_1p5()
                                 .w_full()
                                 .justify_between()

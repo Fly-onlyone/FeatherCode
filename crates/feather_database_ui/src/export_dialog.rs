@@ -7,7 +7,7 @@ use gpui::{
 };
 use menu::{Cancel, Confirm};
 use std::path::PathBuf;
-use ui::{ContextMenu, DropdownMenu, DropdownStyle, SwitchField, ToggleState, prelude::*};
+use ui::{ContextMenu, DropdownMenu, DropdownStyle, Metrics, SwitchField, ToggleState, prelude::*};
 use ui_input::InputField;
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
@@ -215,7 +215,7 @@ impl ExportDialog {
             menu
         });
         v_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(Label::new(label).size(LabelSize::Small))
             .child(
                 DropdownMenu::new(id, current, menu)
@@ -290,6 +290,7 @@ impl Render for ExportDialog {
             cx,
         );
         let is_csv = self.kind == FormatKind::Csv;
+        let metrics = Metrics::get(cx);
         v_flex()
             .key_context("DatabaseExportDialog")
             .track_focus(&self.focus_handle)
@@ -299,7 +300,8 @@ impl Render for ExportDialog {
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(30.))
-            .p_3()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
             .gap_3()
             .child(Headline::new(format!("Export {}", self.label)).size(HeadlineSize::XSmall))
             .child(
@@ -351,14 +353,16 @@ impl Render for ExportDialog {
             .child(
                 h_flex()
                     .justify_end()
-                    .gap_1()
+                    .gap(metrics.dialog_button_gap.rems())
                     .child(
                         Button::new("cancel-export-dialog", "Cancel")
+                            .for_dialog()
                             .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
                         Button::new("choose-export-file", "Choose File…")
+                            .for_dialog()
                             .style(ButtonStyle::Filled)
                             .tab_index(0isize)
                             .on_click(cx.listener(|this, _, window, cx| {

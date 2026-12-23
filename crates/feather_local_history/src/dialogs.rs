@@ -9,7 +9,7 @@ use gpui::{
     PromptLevel, Render, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use project::{Project, feather_local_history::is_available};
-use ui::{Divider, KeyBinding, ListItem, ListItemSpacing, prelude::*};
+use ui::{Divider, KeyBinding, ListItem, ListItemSpacing, Metrics, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
 use zed_actions::{
@@ -175,11 +175,13 @@ impl Focusable for PutLabelDialog {
 
 impl Render for PutLabelDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         v_flex()
             .key_context("LocalHistoryLabel")
             .w(rems(LABEL_WIDTH_REMS))
-            .p_3()
-            .gap_3()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
+            .gap(metrics.dialog_button_gap.rems())
             .elevation_3(cx)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
@@ -187,21 +189,24 @@ impl Render for PutLabelDialog {
             .child(
                 ui::field_shape(h_flex(), true, cx)
                     .w_full()
-                    .px_2()
-                    .py_1()
+                    .min_h(metrics.control_height.rems())
+                    .px(metrics.control_inset.rems())
                     .child(self.editor.clone()),
             )
             .child(
                 h_flex()
                     .justify_end()
-                    .gap_1()
+                    .gap(metrics.dialog_button_gap.rems())
                     .child(
-                        Button::new("local-history-label-cancel", "Cancel").on_click(cx.listener(
-                            |this, _, window, cx| this.cancel(&menu::Cancel, window, cx),
-                        )),
+                        Button::new("local-history-label-cancel", "Cancel")
+                            .for_dialog()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel(&menu::Cancel, window, cx)
+                            })),
                     )
                     .child(
                         Button::new("local-history-label-put", "Put Label")
+                            .for_dialog()
                             .style(ButtonStyle::Filled)
                             .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -522,14 +527,15 @@ impl Render for RecentlyDeletedDialog {
             .child(
                 h_flex()
                     .h_9()
-                    .px_2p5()
+                    .px(Metrics::get(cx).header_inset.rems())
                     .child(div().flex_1().child(self.query_editor.clone())),
             )
             .child(Divider::horizontal())
             .child(
                 v_flex()
                     .id("local-history-deleted-files")
-                    .p_1()
+                    .px(Metrics::get(cx).popup_inset.rems())
+                    .py_1()
                     .max_h(rems(LIST_MAX_HEIGHT_REMS))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
@@ -538,7 +544,7 @@ impl Render for RecentlyDeletedDialog {
                         list.child(
                             div()
                                 .px_2()
-                                .py_1()
+                                .py_1p5()
                                 .child(Label::new(empty_text).color(Color::Muted)),
                         )
                     }),

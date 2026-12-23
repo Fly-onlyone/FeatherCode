@@ -136,7 +136,8 @@ impl Render for MultibufferHint {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .px_2()
-            .py_0p5()
+            // Feather: room around the text.
+            .py_1()
             .justify_between()
             .bg(cx.theme().status().info_background.opacity(0.5))
             .border_1()

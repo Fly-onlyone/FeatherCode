@@ -17,7 +17,7 @@ use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use std::{ops::Range, time::Duration};
-use ui::{Banner, Divider, Tooltip, WithScrollbar as _, prelude::*};
+use ui::{Banner, Divider, Metrics, ToolWindowHeader, Tooltip, WithScrollbar as _, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -255,8 +255,8 @@ impl HttpClientPanel {
                     h_flex()
                         .id(("http-request", id))
                         .w_full()
-                        .h_7()
-                        .px_2()
+                        .min_h(Metrics::get(cx).row_height.rems())
+                        .px(Metrics::get(cx).tree_inset.rems())
                         .gap_2()
                         .when(is_selected, |this| {
                             this.bg(cx.theme().colors().ghost_element_selected)
@@ -315,8 +315,7 @@ impl HttpClientPanel {
                       is_disabled: bool| {
             let shown_action = action.boxed_clone();
             let focus_handle = focus_handle.clone();
-            IconButton::new(id, icon)
-                .icon_size(IconSize::Small)
+            ToolWindowHeader::button(id, icon)
                 .icon_color(color)
                 .aria_label(label)
                 .tab_index(0isize)
@@ -327,13 +326,9 @@ impl HttpClientPanel {
                     window.dispatch_action(action.boxed_clone(), cx)
                 })
         };
-        h_flex()
-            .flex_none()
-            .w_full()
-            .px_1()
-            .py_0p5()
-            .gap_1()
-            .child(button(
+        ToolWindowHeader::new("http-client-header")
+            .title("HTTP Client")
+            .action(button(
                 "again",
                 IconName::Rerun,
                 Color::Success,
@@ -341,7 +336,7 @@ impl HttpClientPanel {
                 RunAgain.boxed_clone(),
                 self.selected.is_none(),
             ))
-            .child(button(
+            .action(button(
                 "cancel",
                 IconName::Stop,
                 Color::Error,
@@ -349,7 +344,7 @@ impl HttpClientPanel {
                 CancelRequests.boxed_clone(),
                 !is_running,
             ))
-            .child(button(
+            .action(button(
                 "clear",
                 IconName::Trash,
                 Color::Default,
@@ -357,7 +352,7 @@ impl HttpClientPanel {
                 ClearRequests.boxed_clone(),
                 is_empty,
             ))
-            .child(button(
+            .action(button(
                 "new",
                 IconName::Plus,
                 Color::Default,

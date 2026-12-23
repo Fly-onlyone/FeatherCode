@@ -22,7 +22,8 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use ui::{ContextMenu, ListItem, ScrollAxes, ScrollableHandle, Tooltip, WithScrollbar, prelude::*};
 use util::{debug_panic, maybe};
 
-static INDENT_STEP_SIZE: Pixels = px(10.0);
+// Feather: the indent of a JetBrains tree.
+static INDENT_STEP_SIZE: Pixels = px(18.0);
 
 actions!(
     variable_list,
@@ -1476,7 +1477,7 @@ impl VariableList {
                     .selectable(false)
                     .disabled(self.disabled)
                     .indent_level(state.depth)
-                    .indent_step_size(px(10.))
+                    .indent_step_size(INDENT_STEP_SIZE)
                     .always_show_disclosure_icon(true)
                     .toggle(state.is_expanded)
                     .on_toggle({

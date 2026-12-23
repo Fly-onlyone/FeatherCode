@@ -14,6 +14,7 @@ use anyhow::Result;
 use editor::{Editor, EditorEvent, actions::SelectAll};
 use feather_shell::{
     FileTree, FocusFilter, PreviewSelectedEntry, empty_state, file_label, file_row, filter_field,
+    tree_row, tree_side_padding,
 };
 use gpui::{
     Action, AnyElement, App, AsyncWindowContext, ClickEvent, Context, Entity, EventEmitter,
@@ -30,7 +31,9 @@ use project::{
 };
 use settings::{Settings as _, SettingsStore};
 use text::{Anchor, Point};
-use ui::{IconButtonShape, ListItem, Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    IconButtonShape, ListItem, Metrics, ToolWindowHeader, Tooltip, WithScrollbar, prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -582,9 +585,7 @@ impl BookmarksPanel {
                             .into_any_element()
                     }
                 };
-                ListItem::new(("tool-window-row", index))
-                    .indent_level(1)
-                    .indent_step_size(px(16.))
+                tree_row(ListItem::new(("tool-window-row", index)), 1, cx)
                     .toggle_state(selected)
                     .child(
                         h_flex()
@@ -686,6 +687,8 @@ impl Render for BookmarksPanel {
                 }),
             )
             .size_full()
+            .px(tree_side_padding(cx))
+            .py_1()
             .track_scroll(&self.tree.scroll_handle);
             div()
                 .flex_1()
@@ -716,19 +719,19 @@ impl Render for BookmarksPanel {
             .on_action(cx.listener(Self::expand_selected))
             .on_action(cx.listener(Self::collapse_selected))
             .child(
-                h_flex()
-                    .flex_none()
-                    .p_1()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
+                ToolWindowHeader::new("bookmarks-header")
+                    .title("Bookmarks")
                     .child(filter_field(&self.filter_editor, filter_is_focused, cx)),
             )
             .children(self.notices().into_iter().map(|notice| {
-                div().px_2().py_1().child(
-                    Label::new(notice)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
+                div()
+                    .px(Metrics::get(cx).header_inset.rems())
+                    .py_1p5()
+                    .child(
+                        Label::new(notice)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
             }))
             .child(content)
     }

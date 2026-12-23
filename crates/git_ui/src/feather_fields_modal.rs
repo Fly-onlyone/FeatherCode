@@ -5,7 +5,7 @@ use gpui::{
     WeakEntity, Window,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
-use ui::{field_shape, prelude::*};
+use ui::{Metrics, field_shape, prelude::*};
 use workspace::{ModalView, Workspace};
 
 /// Opens a modal once the menu it was chosen in has closed and has given the focus back, so that the
@@ -139,6 +139,7 @@ impl Focusable for FieldsModal {
 
 impl Render for FieldsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         v_flex()
             .key_context("GitFieldsModal")
             .on_action(cx.listener(Self::cancel))
@@ -151,13 +152,14 @@ impl Render for FieldsModal {
             }))
             .elevation_2(cx)
             .w(rems(34.))
-            .p_3()
-            .gap_2()
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
+            .gap_3()
             .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall))
             .children(self.fields.iter().map(|(label, editor)| {
                 let is_focused = editor.focus_handle(cx).is_focused(window);
                 v_flex()
-                    .gap_1()
+                    .gap(metrics.dialog_label_gap.rems())
                     .child(
                         Label::new(*label)
                             .size(LabelSize::Small)
@@ -165,8 +167,8 @@ impl Render for FieldsModal {
                     )
                     .child(
                         h_flex()
-                            .h_8()
-                            .px_2()
+                            .min_h(metrics.control_height.rems())
+                            .px(metrics.control_inset.rems())
                             .map(|this| field_shape(this, is_focused, cx))
                             .child(editor.clone()),
                     )
@@ -179,13 +181,15 @@ impl Render for FieldsModal {
             .child(
                 h_flex()
                     .justify_end()
-                    .gap_2()
+                    .gap(metrics.dialog_button_gap.rems())
                     .child(
                         Button::new("cancel", "Cancel")
+                            .for_dialog()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .children(self.buttons.iter().enumerate().rev().map(|(index, label)| {
                         Button::new(("submit", index), *label)
+                            .for_dialog()
                             .style(if index == 0 {
                                 ButtonStyle::Filled
                             } else {

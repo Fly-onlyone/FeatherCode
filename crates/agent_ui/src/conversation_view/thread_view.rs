@@ -47,7 +47,7 @@ use project::ResolvedPath;
 use settings::update_settings_file_with_completion;
 use ui::{
     ButtonLike, CalloutBorderPosition, Checkbox, Indicator, SpinnerLabel, SpinnerVariant,
-    SplitButton, SplitButtonStyle, Tab, ToggleState, field_shape, focus_ring_color,
+    SplitButton, SplitButtonStyle, ToggleState, ToolWindowHeader, field_shape, focus_ring_color,
 };
 use url::Url;
 use util::markdown::source_position_from_fragment;
@@ -2108,7 +2108,8 @@ impl ThreadView {
                     .id(("recoverable-submission", row_id))
                     .w_full()
                     .px_3()
-                    .py_0p5()
+                    // Feather: room around the text.
+                    .py_1p5()
                     .gap_2()
                     .child(
                         div()
@@ -5725,7 +5726,8 @@ impl ThreadView {
         Some(
             h_flex()
                 .w_full()
-                .h(Tab::container_height(cx))
+                // Feather: the height of a tool window header.
+                .h(ToolWindowHeader::height(cx))
                 .border_b_1()
                 .when(is_done && is_canceled_or_failed, |this| {
                     this.border_dashed()
@@ -10984,7 +10986,8 @@ impl ThreadView {
             .child(
                 h_flex()
                     .px_1()
-                    .py_0p5()
+                    // Feather: room around the text.
+                    .py_1()
                     .child(self.render_sandbox_docs_link(
                         "sandbox-authorization-docs-link",
                         None,

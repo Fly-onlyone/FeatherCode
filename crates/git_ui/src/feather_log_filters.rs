@@ -14,7 +14,7 @@ use gpui::{
 };
 use project::git_store::Repository;
 use std::time::Duration;
-use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
 use workspace::Workspace;
 use zed_actions::search::ToggleCaseSensitive;
 
@@ -491,6 +491,7 @@ impl Render for LogFilterBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_focused = self.text_editor.focus_handle(cx).is_focused(window);
         let conditions = self.conditions();
+        let metrics = Metrics::get(cx);
         v_flex()
             .key_context("GitLogFilters")
             .w_full()
@@ -500,15 +501,16 @@ impl Render for LogFilterBar {
             .child(
                 h_flex()
                     .w_full()
-                    .p_1()
-                    .gap_1()
+                    .px(metrics.panel_toolbar_inset_x.rems())
+                    .py(metrics.panel_toolbar_inset_y.rems())
+                    .gap(metrics.dialog_label_gap.rems())
                     .flex_wrap()
                     .child(
                         h_flex()
-                            .h_7()
+                            .min_h(metrics.control_height.rems())
                             .w(rems(18.))
-                            .px_1p5()
-                            .gap_1()
+                            .px(metrics.control_inset.rems())
+                            .gap_1p5()
                             .map(|this| ui::field_shape(this, is_focused, cx))
                             .child(
                                 Icon::new(IconName::MagnifyingGlass)
@@ -517,26 +519,29 @@ impl Render for LogFilterBar {
                             )
                             .child(div().flex_1().min_w_0().child(self.text_editor.clone()))
                             .child(
-                                IconButton::new("log-case-sensitive", IconName::CaseSensitive)
-                                    .icon_size(IconSize::Small)
-                                    .toggle_state(self.filter.text_is_case_sensitive)
-                                    .tab_index(0isize)
-                                    .aria_label("Match case")
-                                    .tooltip(Tooltip::for_action_title(
-                                        "Match Case",
-                                        &ToggleCaseSensitive,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                ToolWindowHeader::button(
+                                    "log-case-sensitive",
+                                    IconName::CaseSensitive,
+                                )
+                                .toggle_state(self.filter.text_is_case_sensitive)
+                                .tab_index(0isize)
+                                .aria_label("Match case")
+                                .tooltip(Tooltip::for_action_title(
+                                    "Match Case",
+                                    &ToggleCaseSensitive,
+                                ))
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.toggle_case_sensitive(
                                             &ToggleCaseSensitive,
                                             window,
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                IconButton::new("log-regex", IconName::Regex)
-                                    .icon_size(IconSize::Small)
+                                ToolWindowHeader::button("log-regex", IconName::Regex)
                                     .toggle_state(self.filter.text_is_regex)
                                     .tab_index(0isize)
                                     .aria_label("Regular expression")
@@ -582,9 +587,9 @@ impl Render for LogFilterBar {
                 this.child(
                     h_flex()
                         .w_full()
-                        .px_1()
-                        .pb_1()
-                        .gap_1()
+                        .px(metrics.panel_toolbar_inset_x.rems())
+                        .pb(metrics.panel_toolbar_inset_y.rems())
+                        .gap(metrics.dialog_label_gap.rems())
                         .flex_wrap()
                         .children(conditions.into_iter().enumerate().map(
                             |(index, (condition, label))| {

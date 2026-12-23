@@ -7,7 +7,7 @@ use editor::Editor;
 use file_icons::FileIcons;
 use gpui::{App, Entity, ScrollStrategy, SharedString, UniformListScrollHandle, actions};
 use project::{Project, ProjectPath};
-use ui::{ListItem, ListItemSpacing, field_shape, prelude::*};
+use ui::{ListItem, ListItemSpacing, Metrics, field_shape, prelude::*};
 
 actions!(
     feather_tool_window,
@@ -216,6 +216,18 @@ pub fn file_label(project: &Project, path: &ProjectPath, cx: &App) -> (SharedStr
     (name.into(), directory.into())
 }
 
+/// Puts a row of a tree at its depth, with the indent of a JetBrains tree. The first level stays
+/// free, as a row draws its arrow to its left.
+pub fn tree_row(item: ListItem, depth: usize, cx: &App) -> ListItem {
+    item.indent_level(depth + 1)
+        .indent_step_size(Metrics::get(cx).tree_indent.pixels())
+}
+
+/// What a tree keeps free at its sides. A row has a part of that distance inside of itself.
+pub fn tree_side_padding(cx: &App) -> Rems {
+    Metrics::get(cx).tree_inset.rems() - DynamicSpacing::Base06.rems(cx)
+}
+
 /// The row of a file, above the rows of its items.
 pub fn file_row(
     index: usize,
@@ -231,7 +243,7 @@ pub fn file_row(
         .unwrap_or_else(|| Icon::new(IconName::File))
         .size(IconSize::Medium)
         .color(Color::Muted);
-    ListItem::new(("tool-window-row", index))
+    tree_row(ListItem::new(("tool-window-row", index)), 0, cx)
         .spacing(ListItemSpacing::Dense)
         .toggle_state(selected)
         .toggle(Some(expanded))
@@ -258,11 +270,12 @@ pub fn file_row(
 
 /// The filter field of a tool window.
 pub fn filter_field(editor: &Entity<Editor>, is_focused: bool, cx: &App) -> impl IntoElement {
+    let metrics = Metrics::get(cx);
     field_shape(h_flex(), is_focused, cx)
         .flex_1()
         .min_w_0()
-        .px_1p5()
-        .py_0p5()
+        .min_h(metrics.control_height.rems())
+        .px(metrics.control_inset.rems())
         .gap_1p5()
         .child(
             Icon::new(IconName::MagnifyingGlass)

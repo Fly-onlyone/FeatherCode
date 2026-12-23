@@ -9,7 +9,7 @@ use gpui::{
 };
 use std::{path::Path, sync::Arc};
 use ui::{
-    ContextMenu, DropdownMenu, IconPosition, KeyBinding, Modal, ModalFooter, ModalHeader,
+    ContextMenu, DropdownMenu, IconPosition, KeyBinding, Metrics, Modal, ModalFooter, ModalHeader,
     PopoverMenu, SwitchField, ToggleState, Tooltip, field_shape, prelude::*,
 };
 use util::ResultExt as _;
@@ -332,15 +332,16 @@ impl NewSessionModal {
     ) -> impl IntoElement + use<> {
         let is_focused = editor.focus_handle(cx).is_focused(window);
         let error_color = cx.theme().status().error;
+        let metrics = Metrics::get(cx);
         v_flex()
             .w_full()
-            .gap_1()
+            .gap(metrics.dialog_label_gap.rems())
             .child(Label::new(label).size(LabelSize::Small))
             .child(
                 field_shape(h_flex(), is_focused, cx)
                     .w_full()
-                    .px_2()
-                    .py_1p5()
+                    .min_h(metrics.control_height.rems())
+                    .px(metrics.control_inset.rems())
                     .when(problem.is_some(), |this| this.border_color(error_color))
                     .child(div().flex_1().min_w_0().child(editor.clone())),
             )
@@ -387,7 +388,7 @@ impl NewSessionModal {
             menu
         });
         v_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).dialog_label_gap.rems())
             .child(Label::new("Agent").size(LabelSize::Small))
             .child(DropdownMenu::new("session-agent", selected, menu).tab_index(0))
     }
@@ -410,7 +411,7 @@ impl NewSessionModal {
         let this = cx.weak_entity();
         Some(
             v_flex()
-                .gap_1()
+                .gap(Metrics::get(cx).dialog_label_gap.rems())
                 .child(Label::new("Starts From").size(LabelSize::Small))
                 .child(
                     PopoverMenu::new("session-base-picker")
@@ -436,6 +437,7 @@ impl NewSessionModal {
                         })
                         .trigger_with_tooltip(
                             Button::new("session-base", label)
+                                .for_dialog()
                                 .style(ButtonStyle::Outlined)
                                 .tab_index(0_isize)
                                 .end_icon(
@@ -625,14 +627,14 @@ impl Render for NewSessionModal {
         let mut form = v_flex()
             .w_full()
             .flex_none()
-            .px_3()
-            .pb_2()
+            .px(Metrics::get(cx).dialog_inset_x.rems())
+            .pb(Metrics::get(cx).dialog_inset_y.rems())
             .gap_3()
             .child(self.render_field("Task", &self.task_editor, None, window, cx))
             .child(
                 h_flex()
                     .w_full()
-                    .gap_4()
+                    .gap(Metrics::get(cx).dialog_column_gap.rems())
                     .child(self.render_agent(window, cx))
                     .children(self.render_base(cx)),
             );
@@ -678,7 +680,7 @@ impl Render for NewSessionModal {
         form = form.child(
             v_flex()
                 .w_full()
-                .gap_1()
+                .gap(Metrics::get(cx).dialog_row_gap.rems())
                 .children(
                     self.notes()
                         .into_iter()
@@ -717,7 +719,7 @@ impl Render for NewSessionModal {
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
-                                .gap_1()
+                                .gap(Metrics::get(cx).dialog_button_gap.rems())
                                 .child(
                                     Button::new(
                                         "cancel-session",
@@ -727,6 +729,7 @@ impl Render for NewSessionModal {
                                             "Cancel"
                                         },
                                     )
+                                    .for_dialog()
                                     .tab_index(0_isize)
                                     .disabled(is_cancelling)
                                     .on_click(cx.listener(
@@ -737,6 +740,7 @@ impl Render for NewSessionModal {
                                 )
                                 .child(
                                     Button::new("start-session", "Start Session")
+                                        .for_dialog()
                                         .style(ButtonStyle::Filled)
                                         .tab_index(0_isize)
                                         .loading(self.running.is_some())

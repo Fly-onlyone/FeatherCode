@@ -30,7 +30,7 @@ use project::{
     git_store::{GitStoreEvent, Repository, RepositoryEvent},
 };
 use std::time::Duration;
-use ui::{Banner, CommonAnimationExt as _, Tooltip, WithScrollbar as _, prelude::*};
+use ui::{Banner, CommonAnimationExt as _, Metrics, Tooltip, WithScrollbar as _, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -1041,8 +1041,9 @@ impl GitActions {
                     .children(files.iter().enumerate().map(|(index, path)| {
                         h_flex()
                             .w_full()
-                            .px_2()
-                            .gap_1()
+                            .min_h(Metrics::get(cx).row_height.rems())
+                            .px(Metrics::get(cx).header_inset.rems())
+                            .gap_1p5()
                             .justify_between()
                             .child(
                                 Button::new(("conflicted-file", index), path.clone())
@@ -1088,9 +1089,9 @@ impl Render for GitActions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.running.map(|name| {
             h_flex()
-                .px_2()
-                .py_0p5()
-                .gap_1()
+                .px(Metrics::get(cx).header_inset.rems())
+                .py_1p5()
+                .gap_1p5()
                 .child(
                     Icon::new(IconName::LoadCircle)
                         .size(IconSize::Small)
@@ -1105,7 +1106,7 @@ impl Render for GitActions {
         });
         let is_running = self.running.is_some();
         let stopped = self.stopped.clone().map(|stopped| {
-            let mut buttons = h_flex().gap_1().child(
+            let mut buttons = h_flex().gap_2().child(
                 Button::new("continue-operation", "Continue")
                     .style(ButtonStyle::Filled)
                     .label_size(LabelSize::Small)
@@ -1138,8 +1139,9 @@ impl Render for GitActions {
                     })),
             );
             v_flex()
-                .gap_1()
-                .p_1()
+                .gap(Metrics::get(cx).panel_toolbar_inset_y.rems())
+                .px(Metrics::get(cx).panel_toolbar_inset_x.rems())
+                .py(Metrics::get(cx).panel_toolbar_inset_y.rems())
                 .child(
                     Banner::new()
                         .severity(Severity::Warning)

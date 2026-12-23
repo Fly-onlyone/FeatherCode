@@ -11,7 +11,7 @@ use gpui::{
     Action, Anchor, App, Context, Entity, EventEmitter, Focusable as _, Render, Subscription,
     WeakEntity, Window,
 };
-use ui::{ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, Divider, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
 
 const NO_ENVIRONMENT: &str = "No Environment";
@@ -208,8 +208,7 @@ impl Render for HttpToolbar {
                       is_disabled: bool| {
             let editor = editor.clone();
             let shown_action = action.boxed_clone();
-            IconButton::new(id, icon)
-                .icon_size(IconSize::Small)
+            ToolWindowHeader::button(id, icon)
                 .icon_color(color)
                 .aria_label(label)
                 .tab_index(0isize)
@@ -288,8 +287,7 @@ impl Render for HttpToolbar {
             .child(
                 PopoverMenu::new("http-add-request")
                     .trigger_with_tooltip(
-                        IconButton::new("add-request", IconName::Plus)
-                            .icon_size(IconSize::Small)
+                        ToolWindowHeader::button("add-request", IconName::Plus)
                             .aria_label("Add Request")
                             .tab_index(0isize),
                         Tooltip::text("Add Request"),
@@ -302,8 +300,7 @@ impl Render for HttpToolbar {
             .child(
                 PopoverMenu::new("http-more")
                     .trigger_with_tooltip(
-                        IconButton::new("more-http-actions", IconName::Ellipsis)
-                            .icon_size(IconSize::Small)
+                        ToolWindowHeader::button("more-http-actions", IconName::Ellipsis)
                             .aria_label("More")
                             .tab_index(0isize),
                         Tooltip::text("More"),

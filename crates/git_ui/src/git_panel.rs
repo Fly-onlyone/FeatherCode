@@ -99,8 +99,8 @@ use time::OffsetDateTime;
 use ui::{
     ButtonLike, Checkbox, Chip, ContextMenu, ContextMenuEntry, Divider, DocumentationSide,
     ElevationIndex, IndentGuideColors, KeyBinding, PopoverMenu, PopoverMenuHandle,
-    ProjectEmptyState, ScrollAxes, Scrollbars, SplitButton, Tab, TintColor, Tooltip, WithScrollbar,
-    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+    ProjectEmptyState, ScrollAxes, Scrollbars, SplitButton, TintColor, ToolWindowHeader, Tooltip,
+    WithScrollbar, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::paths::PathStyle;
 use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_path::RelPath};
@@ -120,7 +120,8 @@ const GIT_PANEL_KEY: &str = "GitPanel";
 const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const RECENT_COMMIT_COUNT: usize = 3;
 // TODO: We should revise this part. It seems the indentation width is not aligned with the one in project panel
-const TREE_INDENT: f32 = 16.0;
+// Feather: the indent of a JetBrains tree.
+const TREE_INDENT: f32 = 18.0;
 const MAX_HISTORY_TAG_CHIPS: usize = 3;
 // Horizontal offset that aligns the tree indent guides with the row icon column.
 const INDENT_GUIDE_LEFT_OFFSET: gpui::Pixels = gpui::px(19.);
@@ -7380,7 +7381,8 @@ impl GitPanel {
         Some(
             h_flex()
                 .debug_selector(|| "git-panel-changes-header".into())
-                .min_h(Tab::container_height(cx))
+                // Feather: the height of a tool window header.
+                .min_h(ToolWindowHeader::height(cx))
                 .w_full()
                 .pl_1()
                 .pr_2()
@@ -7956,7 +7958,8 @@ impl GitPanel {
 
         h_flex()
             .relative()
-            .h(Tab::container_height(cx))
+            // Feather: the height of a tool window header.
+            .h(ToolWindowHeader::height(cx))
             .w_full()
             .child(tab(
                 ElementId::Name("changes-tab".into()),

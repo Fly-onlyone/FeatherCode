@@ -8,7 +8,7 @@ use gpui::{
     Task, WeakEntity, Window, rems,
 };
 use picker::{Picker, PickerDelegate};
-use ui::{ListItem, ListItemSpacing, ListSubHeader, prelude::*};
+use ui::{ListItem, ListItemSpacing, ListSubHeader, Metrics, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
 
@@ -400,8 +400,8 @@ impl PickerDelegate for ListDelegate {
         Some(
             h_flex()
                 .w_full()
-                .px_2()
-                .py_1()
+                .px(Metrics::get(cx).header_inset.rems())
+                .py_1p5()
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(Label::new(hint).size(LabelSize::Small).color(Color::Muted))

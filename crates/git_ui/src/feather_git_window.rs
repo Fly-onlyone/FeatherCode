@@ -23,7 +23,7 @@ use project::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use ui::{Tooltip, prelude::*};
+use ui::{Metrics, ToolWindowHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -451,8 +451,8 @@ impl GitWindow {
         h_flex()
             .id(("git-window-tab", id))
             .debug_selector(move || format!("git-window-tab-{id}"))
-            .h_7()
-            .px_2()
+            .h_full()
+            .px(Metrics::get(cx).tab_inset.rems())
             .gap_1()
             .border_b_2()
             .border_color(if is_active {
@@ -462,7 +462,6 @@ impl GitWindow {
             })
             .child(
                 Button::new(("git-window-tab-button", id), title)
-                    .label_size(LabelSize::Small)
                     .color(if is_active {
                         Color::Default
                     } else {
@@ -528,8 +527,11 @@ impl GitWindow {
                 ))
             })
             .flatten();
+        // Not a `ToolWindowHeader`: these tabs scroll and close with the middle button. The height
+        // is the same.
         h_flex()
             .w_full()
+            .h(ToolWindowHeader::height(cx))
             .flex_none()
             .justify_between()
             .border_b_1()
@@ -537,6 +539,7 @@ impl GitWindow {
             .child(
                 h_flex()
                     .id("git-window-tabs")
+                    .h_full()
                     .min_w_0()
                     .overflow_x_scroll()
                     .children(tabs),
@@ -544,7 +547,7 @@ impl GitWindow {
             .child(
                 h_flex()
                     .flex_none()
-                    .px_1()
+                    .pr_2()
                     .gap_1()
                     .when_some(other_repository_name, |this, name| {
                         this.child(
@@ -563,8 +566,7 @@ impl GitWindow {
                     })
                     .when(shows_log && self.log.is_some(), |this| {
                         this.child(
-                            IconButton::new("toggle-branches", IconName::ListTree)
-                                .icon_size(IconSize::Small)
+                            ToolWindowHeader::button("toggle-branches", IconName::ListTree)
                                 .toggle_state(!self.hides_branches)
                                 .tab_index(0isize)
                                 .aria_label("Show the branches")
@@ -603,9 +605,9 @@ impl GitWindow {
                     .when(is_simplified, |this| {
                         this.child(
                             h_flex()
-                                .px_2()
-                                .pb_1()
-                                .gap_1()
+                                .px(Metrics::get(cx).header_inset.rems())
+                                .pb_1p5()
+                                .gap_1p5()
                                 .debug_selector(|| "simplified-log-note".into())
                                 .child(
                                     Icon::new(IconName::Info)

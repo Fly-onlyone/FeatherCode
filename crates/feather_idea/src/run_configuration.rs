@@ -88,7 +88,7 @@ const CARGO_FIELDS: &[Field] = &[
     field("command", "Command", OptionElement, Text, "run"),
     field(
         "workingDirectory",
-        "Working directory",
+        "Working Directory",
         OptionElement,
         FileUrl,
         "",
@@ -108,7 +108,7 @@ const CARGO_FIELDS: &[Field] = &[
     ),
     field(
         "allFeatures",
-        "Use all features in tests and benchmarks",
+        "Use All Features in Tests and Benchmarks",
         OptionElement,
         Toggle,
         "false",
@@ -127,10 +127,10 @@ const CARGO_FIELDS: &[Field] = &[
 ];
 
 const PYTHON_FIELDS: &[Field] = &[
-    field("SCRIPT_NAME", "Script or module", OptionElement, Path, ""),
+    field("SCRIPT_NAME", "Script or Module", OptionElement, Path, ""),
     field(
         "MODULE_MODE",
-        "Run a module instead of a script",
+        "Run a Module Instead of a Script",
         OptionElement,
         Toggle,
         "false",
@@ -138,35 +138,35 @@ const PYTHON_FIELDS: &[Field] = &[
     field("PARAMETERS", "Parameters", OptionElement, Text, ""),
     field(
         "SDK_HOME",
-        "Interpreter (empty: that of the project)",
+        "Interpreter (Empty: That of the Project)",
         OptionElement,
         Path,
         "",
     ),
     field(
         "INTERPRETER_OPTIONS",
-        "Interpreter options",
+        "Interpreter Options",
         OptionElement,
         Text,
         "",
     ),
     field(
         "WORKING_DIRECTORY",
-        "Working directory",
+        "Working Directory",
         OptionElement,
         Path,
         "",
     ),
     field(
         "ADD_CONTENT_ROOTS",
-        "Add content roots to PYTHONPATH",
+        "Add Content Roots to PYTHONPATH",
         OptionElement,
         Toggle,
         "true",
     ),
     field(
         "ADD_SOURCE_ROOTS",
-        "Add source roots to PYTHONPATH",
+        "Add Source Roots to PYTHONPATH",
         OptionElement,
         Toggle,
         "true",
@@ -181,20 +181,20 @@ const NODE_FIELDS: &[Field] = &[
     field("path-to-js-file", "File", Attribute, Path, ""),
     field(
         "application-parameters",
-        "Application parameters",
+        "Application Parameters",
         Attribute,
         Text,
         "",
     ),
-    field("node-parameters", "Node parameters", Attribute, Text, ""),
+    field("node-parameters", "Node Parameters", Attribute, Text, ""),
     field(
         "path-to-node",
-        "Node interpreter (“project”: from PATH)",
+        "Node Interpreter (“project”: from PATH)",
         Attribute,
         Path,
         "project",
     ),
-    field("working-dir", "Working directory", Attribute, Path, ""),
+    field("working-dir", "Working Directory", Attribute, Path, ""),
 ];
 
 const NPM_FIELDS: &[Field] = &[
@@ -202,10 +202,10 @@ const NPM_FIELDS: &[Field] = &[
     field("command", "Command", Element, Text, "run"),
     field("scripts", "Scripts", Items("script"), Text, ""),
     field("arguments", "Arguments", Element, Text, ""),
-    field("node-options", "Node options", Element, Text, ""),
+    field("node-options", "Node Options", Element, Text, ""),
     field(
         "package-manager",
-        "Package manager (empty: npm)",
+        "Package Manager (Empty: npm)",
         Element,
         Text,
         "",
@@ -216,17 +216,17 @@ const NPM_FIELDS: &[Field] = &[
 const SHELL_FIELDS: &[Field] = &[
     field(
         "EXECUTE_SCRIPT_FILE",
-        "Run a file instead of the script text",
+        "Run a File Instead of the Script Text",
         OptionElement,
         Toggle,
         "true",
     ),
-    field("SCRIPT_PATH", "Script file", OptionElement, Path, ""),
-    field("SCRIPT_OPTIONS", "Script options", OptionElement, Text, ""),
-    field("SCRIPT_TEXT", "Script text", OptionElement, Text, ""),
+    field("SCRIPT_PATH", "Script File", OptionElement, Path, ""),
+    field("SCRIPT_OPTIONS", "Script Options", OptionElement, Text, ""),
+    field("SCRIPT_TEXT", "Script Text", OptionElement, Text, ""),
     field(
         "SCRIPT_WORKING_DIRECTORY",
-        "Working directory",
+        "Working Directory",
         OptionElement,
         Path,
         "",
@@ -234,7 +234,7 @@ const SHELL_FIELDS: &[Field] = &[
     field("INTERPRETER_PATH", "Interpreter", OptionElement, Path, ""),
     field(
         "INTERPRETER_OPTIONS",
-        "Interpreter options",
+        "Interpreter Options",
         OptionElement,
         Text,
         "",
@@ -249,20 +249,20 @@ const GO_KINDS: FieldFormat = Choice(&[
 ]);
 
 const GO_BUILD_FIELDS: &[Field] = &[
-    field("kind", "Run kind", Element, GO_KINDS, "PACKAGE"),
-    field("package", "Package path", Element, Text, ""),
+    field("kind", "Run Kind", Element, GO_KINDS, "PACKAGE"),
+    field("package", "Package Path", Element, Text, ""),
     field("directory", "Directory", Element, Path, ""),
     field("filePath", "File", Element, Path, ""),
-    field("working_directory", "Working directory", Element, Path, ""),
-    field("go_parameters", "Go tool arguments", Element, Text, ""),
-    field("parameters", "Program arguments", Element, Text, ""),
+    field("working_directory", "Working Directory", Element, Path, ""),
+    field("go_parameters", "Go Tool Arguments", Element, Text, ""),
+    field("parameters", "Program Arguments", Element, Text, ""),
     hidden("sudo", Element, "false"),
 ];
 
 const GO_TEST_FIELDS: &[Field] = &[
     field(
         "framework",
-        "Test framework",
+        "Test Framework",
         Element,
         Choice(&[
             ("gotest", "Tests"),
@@ -271,14 +271,14 @@ const GO_TEST_FIELDS: &[Field] = &[
         ]),
         "gotest",
     ),
-    field("kind", "Test kind", Element, GO_KINDS, "PACKAGE"),
-    field("package", "Package path", Element, Text, ""),
+    field("kind", "Test Kind", Element, GO_KINDS, "PACKAGE"),
+    field("package", "Package Path", Element, Text, ""),
     field("directory", "Directory", Element, Path, ""),
     field("filePath", "File", Element, Path, ""),
     field("pattern", "Pattern", Element, Text, ""),
-    field("working_directory", "Working directory", Element, Path, ""),
-    field("go_parameters", "Go tool arguments", Element, Text, ""),
-    field("parameters", "Program arguments", Element, Text, ""),
+    field("working_directory", "Working Directory", Element, Path, ""),
+    field("go_parameters", "Go Tool Arguments", Element, Text, ""),
+    field("parameters", "Program Arguments", Element, Text, ""),
     hidden("sudo", Element, "false"),
 ];
 
@@ -672,13 +672,13 @@ pub fn update_configuration(
     }
     let folder = merge.change("Folder", &base.folder, &current.folder, &edited.folder);
     let parallel = merge.change(
-        "Allow parallel runs",
+        "Allow Parallel Runs",
         &base.allows_parallel_runs,
         &current.allows_parallel_runs,
         &edited.allows_parallel_runs,
     );
     let inherits = merge.change(
-        "Include system environment variables",
+        "Include System Environment Variables",
         &base.environment.inherits,
         &current.environment.inherits,
         &edited.environment.inherits,
