@@ -9969,7 +9969,7 @@ fn collaboration_page() -> SettingsPage {
 }
 
 fn ai_page(cx: &App) -> SettingsPage {
-    fn general_section() -> [SettingsPageItem; 8] {
+    fn general_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("General"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -10123,6 +10123,19 @@ fn ai_page(cx: &App) -> SettingsPage {
                 in_json: false,
                 files: USER,
                 render: render_external_agents_page,
+            }),
+            // Feather: what the New Session menus list beside the agents.
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Session Presets".into(),
+                r#type: Default::default(),
+                json_path: Some("agent.session_presets"),
+                description: Some(
+                    "Name an agent with its model, mode and first text for new sessions.".into(),
+                ),
+                search_aliases: &["new session", "preset", "effort", "agent mode"],
+                in_json: true,
+                files: USER,
+                render: crate::pages::render_session_presets_page,
             }),
             SettingsPageItem::SubPageLink(SubPageLink {
                 title: "MCP Servers".into(),

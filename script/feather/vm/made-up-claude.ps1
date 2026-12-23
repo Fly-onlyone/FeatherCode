@@ -20,6 +20,7 @@ function Write-Log([string]$Text) {
 }
 
 Write-Log "start arguments=$($args -join ' ')"
+Write-Log "folder=$((Get-Location).ProviderPath)"
 Write-Log "report=$env:FEATHER_AGENT_REPORT"
 
 $settingsPath = $null

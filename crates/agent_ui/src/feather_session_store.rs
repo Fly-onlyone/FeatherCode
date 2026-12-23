@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, ensure};
 use chrono::{DateTime, Utc};
 use collections::{HashMap, HashSet};
@@ -16,7 +17,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscrip
 use util::ResultExt as _;
 use workspace::{ItemId, PathList, SerializedPathList, WorkspaceId};
 
-use crate::SessionConversation;
+use crate::{SessionConversation, thread_metadata_store::ThreadMetadataStore};
 
 /// The table that `workspace::delete_unloaded_items` cleans up for the tabs of sessions.
 pub const SESSION_TABS_TABLE: &str = "feather_agent_session_tabs";
@@ -149,6 +150,39 @@ pub struct SessionStore {
 
 pub fn init(cx: &mut App) {
     SessionStore::init_global(cx);
+    // The built-in agent is in a crate below this one, so its threads are followed from here.
+    cx.observe_new(|_: &mut agent::Thread, _, cx| {
+        cx.subscribe_self(
+            |thread: &mut agent::Thread, event: &agent::ProviderCostChanged, cx| {
+                // What a subagent's requests cost is in the total of the thread that started it.
+                if !thread.is_subagent() {
+                    report_provider_cost(thread.id(), event.total_usd_picos, cx);
+                }
+            },
+        )
+        .detach();
+    })
+    .detach();
+}
+
+/// The total of a thread of the built-in agent. A total that finds no session yet comes again with
+/// the next request.
+fn report_provider_cost(session_id: &acp::SessionId, usd_picos: i64, cx: &mut App) {
+    let thread_id = ThreadMetadataStore::try_global(cx).and_then(|metadata| {
+        let metadata = metadata.read(cx);
+        Some(metadata.entry_by_session(session_id)?.thread_id)
+    });
+    let (Some(thread_id), Some(store)) = (thread_id, SessionStore::try_global(cx)) else {
+        return;
+    };
+    let total = StoredCost {
+        picos: usd_picos,
+        currency: "USD".into(),
+        source: CostSource::Provider,
+    };
+    store.update(cx, |store, cx| {
+        store.report_total_cost(SessionConversation::Thread(thread_id), total, cx);
+    });
 }
 
 impl SessionStore {

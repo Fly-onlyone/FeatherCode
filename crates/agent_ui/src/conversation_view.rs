@@ -81,10 +81,12 @@ use super::config_options::ConfigOptionsView;
 use super::entry_view_state::EntryViewState;
 use crate::ModeSelector;
 use crate::ModelSelectorPopover;
+use crate::SessionConversation;
 use crate::agent_connection_store::{
     AgentConnectedState, AgentConnectionEntryEvent, AgentConnectionStore,
 };
 use crate::agent_diff::AgentDiff;
+use crate::agent_panel::{activate_for_session, mark_unread, report_thread_cost};
 use crate::completion_provider::{AgentContextSelection, AvailableSkill};
 use crate::entry_view_state::{EntryViewEvent, ViewEvent};
 use crate::message_editor::{InputAttempt, MessageEditor, MessageEditorEvent};
@@ -2403,6 +2405,7 @@ impl ConversationView {
                 // next turn starts.
                 // Feather: a turn that the user stopped is not news to them.
                 if !sent_queued_message && *stop_reason != Some(acp_v2::StopReason::Cancelled) {
+                    self.turn_ended(window, cx);
                     let used_tools = thread.read(cx).used_tools_since_last_user_message();
                     self.notify_with_sound(
                         if used_tools {
@@ -2508,6 +2511,11 @@ impl ConversationView {
                     active.update(cx, |active, cx| {
                         active.update_turn_tokens(*update, cx);
                     });
+                }
+                // Feather: the cost would be gone when the thread is unloaded.
+                if !is_subagent && let Some(cost) = thread.read(cx).cost().cloned() {
+                    let is_native = self.as_native_connection(cx).is_some();
+                    report_thread_cost(self.thread_id, &cost, is_native, cx);
                 }
             }
             AcpThreadEvent::AvailableCommandsUpdated(available_commands) => {
@@ -2882,7 +2890,12 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
-        let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
+        // Feather: the user signs in where they see the terminal.
+        let shown_workspace = workspace
+            .read(cx)
+            .presenter()
+            .unwrap_or_else(|| workspace.clone());
+        let Some(terminal_panel) = shown_workspace.read(cx).panel::<TerminalPanel>(cx) else {
             return Task::ready(Err(anyhow!("Terminal panel is unavailable")));
         };
 
@@ -3646,7 +3659,15 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         self.error_notified = true;
+        self.turn_ended(window, cx);
         self.notify_with_sound(caption, window, cx);
+    }
+
+    // Feather: the list of sessions marks what the user has not seen yet.
+    fn turn_ended(&self, window: &Window, cx: &mut Context<Self>) {
+        if !self.agent_status_visible(window, cx) {
+            mark_unread(SessionConversation::Thread(self.thread_id), cx);
+        }
     }
 
     // Feather: for the paths that can report a failure which was already announced.
@@ -3703,6 +3724,15 @@ impl ConversationView {
     }
 
     fn agent_status_visible(&self, window: &Window, cx: &Context<Self>) -> bool {
+        // Feather: the thread can be in a tab, also of another project's window.
+        if workspace::session_tabs_enabled(cx) {
+            let session = SessionConversation::Thread(self.thread_id);
+            return self
+                .workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).panel::<AgentPanel>(cx))
+                .is_some_and(|panel| panel.read(cx).is_session_shown(session, window, cx));
+        }
         if !window.is_window_active() {
             return false;
         }
@@ -3718,14 +3748,7 @@ impl ConversationView {
 
     #[cfg(feature = "audio")]
     fn play_notification_sound(&self, window: &Window, cx: &mut Context<Self>) {
-        let visible = window.is_window_active()
-            && if let Some(mw) = window.root::<MultiWorkspace>().flatten() {
-                self.is_visible(&mw, cx)
-            } else {
-                self.workspace
-                    .upgrade()
-                    .is_some_and(|workspace| self.is_visible_in_agent_panel(&workspace, cx))
-            };
+        let visible = self.agent_status_visible(window, cx);
         let settings = AgentSettings::get_global(cx);
         if settings.play_sound_when_agent_done.should_play(visible) {
             Audio::play_sound(Sound::AgentDone, cx);
@@ -3880,7 +3903,8 @@ impl ConversationView {
                 .update(cx, |multi_workspace, window, cx| {
                     window.activate_window();
                     if let Some(workspace) = workspace.upgrade() {
-                        multi_workspace.activate(workspace.clone(), None, window, cx);
+                        // Feather: a tab shows the session, whatever project the window shows.
+                        activate_for_session(multi_workspace, &workspace, window, cx);
                         workspace.update(cx, |workspace, cx| {
                             workspace.reveal_panel::<AgentPanel>(window, cx);
                             if let Some(panel) = workspace.panel::<AgentPanel>(cx) {

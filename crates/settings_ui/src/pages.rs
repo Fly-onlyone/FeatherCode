@@ -3,6 +3,7 @@ mod audio_test_window;
 mod backup_and_sync;
 mod edit_prediction_provider_setup;
 mod external_agents_page;
+mod feather_session_presets;
 mod feature_flags;
 mod file_templates_page;
 mod llm_providers_page;
@@ -24,6 +25,7 @@ pub(crate) use edit_prediction_provider_setup::render_edit_prediction_setup_page
 pub(crate) use external_agents_page::{
     CustomAgentForm, render_add_agent_popover, render_external_agents_page,
 };
+pub(crate) use feather_session_presets::render_session_presets_page;
 pub(crate) use feature_flags::render_feature_flags_page;
 pub(crate) use file_templates_page::render_file_templates_page;
 pub(crate) use llm_providers_page::{

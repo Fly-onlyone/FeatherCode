@@ -1,17 +1,21 @@
-//! Agent sessions: each works on a branch and in a worktree of its own, is reviewed there, and is
-//! brought back into the checkout it came from.
+//! Agent sessions: how they start, in the project folder or on a branch and in a worktree of their
+//! own, how their changes are reviewed, and how those of a worktree are brought back into the
+//! checkout they came from.
 
 mod bring_back;
 mod bring_back_modal;
 mod names;
 mod new_session;
 mod new_session_modal;
+mod presets;
 mod remove;
 mod remove_modal;
 mod review;
 mod review_message;
 mod session;
+mod session_changes;
 mod session_git;
+mod session_header;
 mod worktree;
 
 #[cfg(test)]
@@ -19,11 +23,15 @@ mod git_tests;
 #[cfg(test)]
 mod session_tests;
 
+use agent_ui::SessionTabHeader;
+use feather_shell::NewSessionSlot;
 use gpui::App;
 use settings::{AgentSessionPresetContent, RegisterSetting, Settings};
 use workspace::Workspace;
 
 pub use new_session::{new_session_button, start_session_now};
+pub use new_session_modal::open_worktree_dialog;
+pub use remove_modal::open_dialog as open_remove_dialog;
 
 #[derive(Clone, Debug, PartialEq, Eq, RegisterSetting)]
 pub struct SessionSettings {
@@ -47,7 +55,10 @@ impl Settings for SessionSettings {
 }
 
 pub fn init(cx: &mut App) {
+    cx.set_global(NewSessionSlot(new_session_button));
+    cx.set_global(SessionTabHeader(session_header::session_header));
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+        new_session::register(workspace);
         new_session_modal::register(workspace);
         review::register(workspace);
         bring_back_modal::register(workspace);

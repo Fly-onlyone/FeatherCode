@@ -40,6 +40,12 @@ pub struct AgentReport {
     /// Nanoseconds since 1970. Two reports with the same state are still two events.
     pub time: u64,
     /// What the agent says the conversation has cost so far. Feather never calculates it.
+    ///
+    /// No agent sends it with an event today, so it stays empty. Claude Code tells the amount only
+    /// to a status line, and one that Feather set for a start would change what the user sees:
+    /// without a status line of their own, Claude Code then leaves out hints of its footer, and
+    /// with one, Feather would have to find and run it in their place.
+    /// https://code.claude.com/docs/en/statusline
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
 }

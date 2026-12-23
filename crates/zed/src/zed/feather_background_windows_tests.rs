@@ -110,6 +110,41 @@ impl Fixture {
         TestProject { window, panel }
     }
 
+    /// The project of a session that the user did not open, held by the window of `shown`.
+    async fn load_in_background(
+        &self,
+        shown: &TestProject,
+        path: &str,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, TestProject) {
+        self.app_state
+            .fs
+            .as_fake()
+            .insert_tree(path, json!({ "a.txt": "" }))
+            .await;
+        let window = shown.window;
+        let workspace = cx
+            .update(|cx| {
+                Workspace::new_local(
+                    vec![PathBuf::from(path)],
+                    self.app_state.clone(),
+                    Some(window),
+                    None,
+                    None,
+                    OpenMode::Background,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .workspace;
+        cx.run_until_parked();
+        let panel = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx))
+            .expect("a project has an agent panel");
+        (workspace, TestProject { window, panel })
+    }
+
     fn changes(&self) -> Vec<(Change, WindowHandle<MultiWorkspace>)> {
         self.visibility.0.borrow().clone()
     }
@@ -201,6 +236,13 @@ impl TestProject {
             panel.active_conversation_view().unwrap().read(cx).work(cx)
         })
     }
+}
+
+fn starts_language_servers(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> bool {
+    workspace.read_with(cx, |workspace, cx| {
+        let project = workspace.project().read(cx);
+        project.lsp_store().read(cx).starts_language_servers()
+    })
 }
 
 /// Lets the watcher check as often as it does in this time.
@@ -749,4 +791,99 @@ async fn test_idle_and_silent_agents_in_terminals_end_with_the_window(cx: &mut T
     project.close(cx);
     assert!(!project.is_open(cx));
     assert!(fixture.changes().is_empty());
+}
+
+#[gpui::test]
+async fn test_a_window_hides_for_the_agent_of_a_project_in_the_background(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let shop = fixture.open_new(path!("/shop"), cx).await;
+    let (_api_workspace, api) = fixture.load_in_background(&shop, path!("/api"), cx).await;
+    let connection = StubAgentConnection::new();
+    let session_id = api.send(&connection, cx);
+
+    shop.close(cx);
+    assert!(shop.is_hidden(cx));
+    assert!(toast("1 agent is still working.", cx).is_some());
+    wait(Duration::from_secs(600), cx);
+    assert!(shop.is_open(cx));
+
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    wait(Duration::from_secs(70), cx);
+    assert!(!shop.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_showing_a_window_starts_no_language_server_of_a_project_in_the_background(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    let shop = fixture.open_new(path!("/shop"), cx).await;
+    let (api_workspace, api) = fixture.load_in_background(&shop, path!("/api"), cx).await;
+    api.send(&StubAgentConnection::new(), cx);
+    shop.close(cx);
+    assert!(!shop.starts_language_servers(cx));
+    assert!(!starts_language_servers(&api_workspace, cx));
+
+    assert!(cx.update(show_latest));
+    cx.run_until_parked();
+    assert!(shop.starts_language_servers(cx));
+    assert!(!starts_language_servers(&api_workspace, cx));
+    // The next start does not restore a project that the user never opened.
+    api_workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.session_id(), None);
+    });
+
+    shop.window
+        .update(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(api_workspace.clone(), None, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(starts_language_servers(&api_workspace, cx));
+}
+
+#[gpui::test]
+async fn test_the_session_of_a_project_in_the_background_opens_as_a_tab_on_the_screen(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    cx.update(|cx| {
+        cx.set_global(workspace::SessionTabs {
+            toggle_list: |_, _| {},
+            focus_list: |_, _| {},
+            step: |_, _, _| {},
+        });
+    });
+    let shop = fixture.open_new(path!("/shop"), cx).await;
+    let shop_workspace = shop
+        .window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let (_api_workspace, api) = fixture.load_in_background(&shop, path!("/api"), cx).await;
+    api.send(&StubAgentConnection::new(), cx);
+    shop.close(cx);
+    let (conversation, id) = cx.update(|cx| {
+        cx.global::<BackgroundWindows>()
+            .session_ids
+            .iter()
+            .map(|(conversation, id)| (*conversation, *id))
+            .next()
+            .expect("the session was seen when the window closed")
+    });
+
+    cx.spawn(async move |mut cx| handle_request(BackgroundRequest::Open(id), &mut cx).await)
+        .await;
+    cx.run_until_parked();
+    assert!(!shop.is_hidden(cx));
+    shop.window
+        .read_with(cx, |multi_workspace, cx| {
+            assert_eq!(multi_workspace.workspace(), &shop_workspace);
+            let has_tab = shop_workspace
+                .read(cx)
+                .items_of_type::<agent_ui::AgentSessionTab>(cx)
+                .any(|tab| tab.read(cx).session() == conversation);
+            assert!(has_tab);
+        })
+        .unwrap();
 }

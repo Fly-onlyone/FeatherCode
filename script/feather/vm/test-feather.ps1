@@ -9,10 +9,11 @@
 # -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
 # for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
 # steps after its limit and calls the rest inconclusive.
-#   T14  about 8 min, limit 11: a made-up claude (made-up-claude.ps1) in a
-#        terminal of the agent panel: the menu entry, its states, Alt+F4 while it
-#        works, the conversation continued, and the question before an ordinary
-#        command ends.
+#   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
+#        terminal tab: New Session in the toolbar, its states in the list at the
+#        left, a closed tab, Alt+F4 while it works, the conversation continued, a
+#        session of another project in the same window, and the question before
+#        an ordinary command ends.
 #   T13  about 8 min, limit 9: Alt+F4 while a made-up agent (made-up-agent.ps1)
 #        works, asks or has left a command running, the status file and the tray,
 #        the window shown again, and every process gone after a hard end.

@@ -35,4 +35,4 @@ The setting `terminal.shell` chooses the shell. The default, `"system"`, uses th
 
 ## When you close the window
 
-Terminals end with their window. If a command still runs, Feather asks first. Claude Code and Codex, started from the agent panel, are different: they can finish their work. See [Closing the window while agents work](../agents/closing.md).
+Terminals end with their window. If a command still runs, Feather asks first. Claude Code and Codex, started with **New Session**, are different: they can finish their work. See [Closing the window while agents work](../agents/closing.md).

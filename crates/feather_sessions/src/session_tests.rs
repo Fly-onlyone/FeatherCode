@@ -1,25 +1,35 @@
 //! Tests of whole sessions, with real repositories and a made-up agent.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use agent_ui::{
-    Agent, AgentPanel, SessionConversation,
-    terminal_thread_metadata_store::TerminalThreadMetadataStore,
+    Agent, AgentPanel, AgentSessionTab, LineCounts, SessionConversation, SessionProject,
+    SessionStore, terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::ThreadMetadataStore,
 };
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use editor::SplittableEditor;
+use feather_terminal_agents::TerminalAgentOptions;
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext,
+};
 use project::Project;
+use settings::{AgentSessionPresetContent, SettingsStore};
 use tempfile::TempDir;
 use util::command::new_command;
-use workspace::{MultiWorkspace, Workspace};
+use workspace::{MultiWorkspace, PathList, SessionTabs, Workspace};
 use zed_actions::feather_sessions::NewSessionInWorktree;
 
 use crate::{
+    new_session::{last_choice, remember_choice, start_session_now},
     new_session_modal::NewSessionModal,
+    presets::{StartChoice, apply_options, refused_message},
     session::{
         NewSession, ProjectInfo, SessionAgent, conversation_of, is_cancellation, load_project,
         open_session, start_session,
     },
+    session_changes::{ReviewKind, Target, changed_repositories, count_changes, open_review},
+    session_header::session_header,
     worktree::Cancellation,
 };
 
@@ -69,6 +79,7 @@ async fn open_project(
         agent::ThreadStore::init_global(cx);
         ThreadMetadataStore::init_global(cx);
         TerminalThreadMetadataStore::init_global(cx);
+        SessionStore::init_global(cx);
         language_model::LanguageModelRegistry::test(cx);
         crate::init(cx);
         // The app adds the panels when it opens a window, which these tests do not do.
@@ -108,6 +119,7 @@ fn request(agent: SessionAgent) -> NewSession {
     NewSession {
         task: "Fix the login bug".into(),
         agent,
+        options: TerminalAgentOptions::default(),
         branch: "feather/fix-the-login-bug".into(),
         base: None,
         take_changes: false,
@@ -291,4 +303,371 @@ async fn test_the_dialog_names_the_branch_after_the_task(cx: &mut TestAppContext
     dialog.read_with(cx, |dialog, cx| {
         assert_eq!(dialog.branch(cx), "team/login");
     });
+}
+
+/// The files and the programs are real, so the executor does not know when they are done.
+fn wait_until(cx: &mut VisualTestContext, mut is_done: impl FnMut(&mut VisualTestContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if is_done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        // The header counts again after a pause.
+        cx.executor().advance_clock(Duration::from_millis(100));
+    }
+    panic!("waited too long");
+}
+
+fn agent_panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<AgentPanel> {
+    workspace
+        .read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx))
+        .unwrap()
+}
+
+async fn start_now(
+    workspace: &Entity<Workspace>,
+    preset: Option<&str>,
+    cx: &mut VisualTestContext,
+) -> anyhow::Result<SessionConversation> {
+    let workspace = workspace.clone();
+    let preset = preset.map(|preset| preset.to_string().into());
+    let session = cx.update(|window, cx| start_session_now(workspace, preset, window, cx));
+    session.await
+}
+
+fn set_presets(presets: Vec<AgentSessionPresetContent>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.agent.get_or_insert_default().session_presets = Some(presets);
+            });
+        });
+    });
+}
+
+fn use_stub_agent(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| remember_choice(StartChoice::Agent("stub".into()), cx));
+}
+
+#[gpui::test]
+async fn test_a_session_starts_at_once_in_the_project_folder(cx: &mut TestAppContext) {
+    let folder = project_folder(true);
+    let app = folder.path().join("app");
+    let (multi_workspace, workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_stub_agent(cx);
+
+    let session = start_now(&workspace, None, cx).await.unwrap();
+    cx.run_until_parked();
+    let SessionConversation::Thread(thread_id) = session else {
+        panic!("the stub runs in the chat");
+    };
+    let panel = agent_panel(&workspace, cx);
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.active_thread_id(cx), Some(thread_id));
+        assert!(panel.active_thread_is_draft(cx), "nothing is sent");
+    });
+    let head = git(&app, &["rev-parse", "HEAD"]);
+    cx.update(|_, cx| {
+        let starts = SessionStore::global(cx)
+            .read(cx)
+            .extras(session)
+            .start_commits;
+        assert_eq!(
+            starts
+                .into_iter()
+                .map(|(_, commit)| commit)
+                .collect::<Vec<_>>(),
+            [head]
+        );
+    });
+
+    let again = start_now(&workspace, None, cx).await.unwrap();
+    assert_eq!(again, session, "an unused session is used again");
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(multi_workspace.workspaces().count(), 1);
+    });
+}
+
+#[gpui::test]
+async fn test_a_choice_that_the_agent_does_not_offer_does_not_stop_the_session(
+    cx: &mut TestAppContext,
+) {
+    let folder = project_folder(true);
+    let (_, workspace, mut cx) = open_project(&folder.path().join("app"), cx).await;
+    let cx = &mut cx;
+    set_presets(
+        vec![AgentSessionPresetContent {
+            name: "Odd".into(),
+            agent: "stub".into(),
+            model: Some("no-such-model".into()),
+            text: Some("Look first.".into()),
+            ..AgentSessionPresetContent::default()
+        }],
+        cx,
+    );
+
+    let session = start_now(&workspace, Some("Odd"), cx).await.unwrap();
+    cx.run_until_parked();
+    let SessionConversation::Thread(thread_id) = session else {
+        panic!("the preset is for the chat");
+    };
+    let panel = agent_panel(&workspace, cx);
+    let view = panel.read_with(cx, |panel, cx| {
+        assert_eq!(
+            panel.editor_text(thread_id, cx).as_deref(),
+            Some("Look first.")
+        );
+        assert!(panel.active_thread_is_draft(cx), "the text is not sent");
+        panel.active_conversation_view().unwrap().clone()
+    });
+
+    let thread = panel.read_with(cx, |panel, cx| panel.active_agent_thread(cx).unwrap());
+    let options = TerminalAgentOptions {
+        model: Some("no-such-model".into()),
+        ..TerminalAgentOptions::default()
+    };
+    let applying = cx.update(|window, cx| {
+        let view = view.downgrade();
+        window.spawn(cx, async move |cx| {
+            apply_options(&view, &thread, &options, cx).await
+        })
+    });
+    assert_eq!(
+        refused_message(&applying.await),
+        "The agent does not offer the model “no-such-model”. The session started without it."
+    );
+    assert_eq!(
+        cx.update(|_, cx| last_choice(cx)),
+        Some(StartChoice::Preset("Odd".into()))
+    );
+
+    let error = start_now(&workspace, Some("Gone"), cx).await.unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "There is no preset with the name “Gone”."
+    );
+    // The preset that was used last is gone, and New Session still finds an agent.
+    set_presets(Vec::new(), cx);
+    assert!(start_now(&workspace, None, cx).await.is_ok());
+}
+
+#[gpui::test]
+async fn test_a_preset_starts_an_agent_in_a_terminal(cx: &mut TestAppContext) {
+    let folder = project_folder(true);
+    let (_, workspace, mut cx) = open_project(&folder.path().join("app"), cx).await;
+    let cx = &mut cx;
+    set_presets(
+        vec![
+            AgentSessionPresetContent {
+                name: "Plan".into(),
+                agent: "claude".into(),
+                in_terminal: Some(true),
+                mode: Some("plan".into()),
+                ..AgentSessionPresetContent::default()
+            },
+            AgentSessionPresetContent {
+                name: "Unknown".into(),
+                agent: "no-such-agent".into(),
+                in_terminal: Some(true),
+                ..AgentSessionPresetContent::default()
+            },
+        ],
+        cx,
+    );
+
+    let session = start_now(&workspace, Some("Plan"), cx).await.unwrap();
+    let SessionConversation::Terminal(terminal_id) = session else {
+        panic!("the preset is for a terminal");
+    };
+    let panel = agent_panel(&workspace, cx);
+    // The agent is not installed for the test, and its terminal opens in any case.
+    wait_until(cx, |cx| {
+        panel.read_with(cx, |panel, _| panel.has_terminal(terminal_id))
+    });
+
+    let error = start_now(&workspace, Some("Unknown"), cx)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("does not know the agent “no-such-agent”"),
+        "{error:#}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_worktree_session_leaves_the_project_as_it_is(cx: &mut TestAppContext) {
+    let folder = project_folder(true);
+    let app = folder.path().join("app");
+    let (multi_workspace, first_workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(SessionTabs {
+            toggle_list: |_, _| {},
+            focus_list: |_, _| {},
+            step: |_, _, _| {},
+        });
+    });
+
+    start(
+        &first_workspace,
+        request(SessionAgent::Agent(Agent::Stub)),
+        Cancellation::default(),
+        cx,
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+
+    let session_workspace = multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(*multi_workspace.workspace(), first_workspace);
+        let session_workspace = multi_workspace
+            .workspaces()
+            .find(|workspace| **workspace != first_workspace)
+            .cloned()
+            .expect("the project of the session is loaded");
+        assert!(multi_workspace.is_in_background(&session_workspace));
+        session_workspace
+    });
+    wait_for_git(&session_workspace, cx).await;
+    let session = session_workspace
+        .read_with(cx, |workspace, cx| open_session(workspace, cx))
+        .expect("the worktree is that of a session");
+    assert_eq!(session.part.base_branch.as_deref(), Some("main"));
+    let panel = agent_panel(&session_workspace, cx);
+    let shown = panel.read_with(cx, |panel, cx| panel.active_thread_id(cx));
+    assert_eq!(
+        conversation_of(&session.record),
+        shown.map(SessionConversation::Thread)
+    );
+    assert_eq!(git(&app, &["branch", "--show-current"]), "main");
+}
+
+#[gpui::test]
+async fn test_the_counted_lines_are_those_of_the_review(cx: &mut TestAppContext) {
+    let folder = project_folder(true);
+    let app = folder.path().join("app");
+    let (_, workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_stub_agent(cx);
+    let session = start_now(&workspace, None, cx).await.unwrap();
+
+    std::fs::write(app.join("committed.txt"), "1\n2\n3\n").unwrap();
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "-m", "Second"]);
+    std::fs::write(app.join("a.txt"), "changed\nadded\n").unwrap();
+    std::fs::write(app.join("new.txt"), "new\n").unwrap();
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let head = git(&app, &["rev-parse", "HEAD"]);
+    wait_until(cx, |cx| {
+        project.read_with(cx, |project, cx| {
+            let repository = project.active_repository(cx).unwrap();
+            let repository = repository.read(cx);
+            repository
+                .head_commit
+                .as_ref()
+                .is_some_and(|commit| commit.sha == head)
+                && repository.cached_status().count() == 2
+        })
+    });
+
+    let counting = cx.update(|_, cx| {
+        let repositories = changed_repositories(Some(session), &project, cx);
+        count_changes(&repositories, cx)
+    });
+    let expected = LineCounts {
+        added: 6,
+        removed: 1,
+    };
+    assert_eq!(counting.await.unwrap(), expected);
+
+    for (kind, expected) in [
+        (ReviewKind::SinceStart, expected),
+        (
+            ReviewKind::Uncommitted,
+            LineCounts {
+                added: 3,
+                removed: 1,
+            },
+        ),
+    ] {
+        cx.update(|window, cx| open_review(&workspace, Some(session), kind, window, cx));
+        wait_until(cx, |cx| {
+            workspace.read_with(cx, |workspace, cx| {
+                let review = workspace
+                    .active_item(cx)
+                    .and_then(|item| item.act_as::<SplittableEditor>(cx));
+                let Some(review) = review else {
+                    return false;
+                };
+                let editor = review.read(cx).rhs_editor().read(cx);
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                snapshot.total_changed_lines() == (expected.added, expected.removed)
+            })
+        });
+        // The comments of the review go to the session that it was opened for.
+        workspace.update(cx, |workspace, cx| {
+            let target = Target::in_front(workspace, cx).unwrap();
+            assert_eq!(target.owner, cx.entity());
+            assert_eq!(target.session, Some(session));
+        });
+    }
+}
+
+/// Shows the header of a new session where the title bar of the window is. The header is there as
+/// long as its tab.
+async fn show_header(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> (SessionConversation, Entity<AgentSessionTab>) {
+    use_stub_agent(cx);
+    let session = start_now(workspace, None, cx).await.unwrap();
+    let roots = workspace.read_with(cx, |workspace, cx| workspace.root_paths(cx));
+    let project = SessionProject {
+        folders: PathList::new(&roots),
+        remote: None,
+    };
+    let opening =
+        cx.update(|window, cx| agent_ui::open_session(session, project, true, window, cx));
+    let tab = opening.await.unwrap();
+    cx.update(|window, cx| {
+        let header = session_header(tab.clone(), window, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_titlebar_item(header, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("session-header").is_some());
+    (session, tab)
+}
+
+#[gpui::test]
+async fn test_the_header_counts_the_lines_of_a_repository(cx: &mut TestAppContext) {
+    let folder = project_folder(true);
+    let app = folder.path().join("app");
+    let (_, workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    let (session, _tab) = show_header(&workspace, cx).await;
+    assert!(cx.debug_bounds("review-session").is_some());
+
+    let lines = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| SessionStore::global(cx).read(cx).extras(session).lines)
+    };
+    wait_until(cx, |cx| lines(cx) == Some(LineCounts::default()));
+    std::fs::write(app.join("new.txt"), "1\n2\n").unwrap();
+    let expected = LineCounts {
+        added: 2,
+        removed: 0,
+    };
+    wait_until(cx, |cx| lines(cx) == Some(expected));
+}
+
+#[gpui::test]
+async fn test_a_folder_without_git_has_no_button_for_a_review(cx: &mut TestAppContext) {
+    let folder = project_folder(false);
+    let (_, workspace, mut cx) = open_project(&folder.path().join("app"), cx).await;
+    let cx = &mut cx;
+    let _shown = show_header(&workspace, cx).await;
+    assert!(cx.debug_bounds("review-session").is_none());
 }

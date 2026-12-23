@@ -217,6 +217,8 @@ impl BranchDiff {
                 && branch_diff.as_ref().is_none_or(|expected| {
                     item.diff.read(cx).branch_diff().entity_id() == expected.entity_id()
                 })
+                // Feather: the repositories of two projects can have the same id.
+                && item.project == project
         });
         if let Some(existing) = existing {
             workspace.activate_item(&existing, true, true, window, cx);
@@ -353,6 +355,10 @@ impl BranchDiff {
         self.diff.read(cx).diff_base(cx)
     }
 
+    pub(crate) fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
     pub(crate) fn repo(&self, cx: &App) -> Option<Entity<Repository>> {
         self.diff.read(cx).repo(cx)
     }
@@ -470,8 +476,14 @@ impl Item for BranchDiff {
         Some(self.tab_content_text(0, cx))
     }
 
-    fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
+    fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
         match self.diff_base(cx) {
+            // Feather: with several reviews open, each names its repository.
+            DiffBase::Merge { base_ref } if detail > 0 => feather_review::title_with_repository(
+                feather_review::branch_diff_title(base_ref),
+                self.repo(cx),
+                cx,
+            ),
             DiffBase::Merge { base_ref } => feather_review::branch_diff_title(base_ref),
             DiffBase::Head | DiffBase::Index | DiffBase::Staged => "Changes".into(),
         }
@@ -557,10 +569,12 @@ impl Item for BranchDiff {
     fn save(
         &mut self,
         options: SaveOptions,
-        project: Entity<Project>,
+        _: Entity<Project>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        // Feather: the review of a session can show another project than that of the pane.
+        let project = self.project.clone();
         self.diff
             .update(cx, |diff, cx| diff.save(options, project, window, cx))
     }
@@ -577,10 +591,11 @@ impl Item for BranchDiff {
 
     fn reload(
         &mut self,
-        project: Entity<Project>,
+        _: Entity<Project>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        let project = self.project.clone();
         self.diff
             .update(cx, |diff, cx| diff.reload(project, window, cx))
     }
@@ -679,6 +694,10 @@ impl SerializableItem for BranchDiff {
         _closing: bool,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
+        // Feather: a restored diff belongs to the project of its workspace.
+        if workspace.project() != &self.project {
+            return None;
+        }
         let workspace_id = workspace.database_id()?;
         let DiffBase::Merge { base_ref } = self.diff_base(cx).clone() else {
             return None;
@@ -771,6 +790,7 @@ impl Render for BranchDiffToolbar {
         let selected_base_ref = base_ref.clone();
         let base_ref_label = feather_review::base_label(&base_ref);
         let repository = branch_diff.read(cx).repo(cx);
+        let can_bring_back = feather_review::can_bring_back(&base_ref, repository.as_ref(), cx);
         let workspace = branch_diff.read(cx).workspace.clone();
         let project = branch_diff.read(cx).project.clone();
         let buffers = branch_diff.read(cx).diff.read(cx).branch_diff().clone();
@@ -912,7 +932,7 @@ impl Render for BranchDiffToolbar {
                 )
             })
             // Feather: the way from the review to the checkout the session came from.
-            .when(feather_review::is_commit(&base_ref), |this| {
+            .when(can_bring_back, |this| {
                 this.child(Divider::vertical()).child(
                     Button::new("bring-session-back", "Bring Back…").on_click(cx.listener(
                         |this, _, window, cx| {

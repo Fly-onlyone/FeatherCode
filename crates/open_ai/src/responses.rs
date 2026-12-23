@@ -746,6 +746,9 @@ pub struct ResponseUsage {
     pub output_tokens_details: ResponseOutputTokensDetails,
     #[serde(default)]
     pub total_tokens: Option<u64>,
+    /// Feather: the cost of the request, as xAI and services that speak its dialect send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_in_usd_ticks: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]

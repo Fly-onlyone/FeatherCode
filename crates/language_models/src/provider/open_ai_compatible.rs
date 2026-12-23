@@ -4,6 +4,7 @@ use futures::{FutureExt, StreamExt, future::BoxFuture};
 use gpui::{App, AppContext, AsyncApp, Entity, Task};
 use http_client::{CustomHeaders, HttpClient};
 use language_model::chat_completion::ChatCompletionEventMapper;
+use language_model::feather_provider_cost::x_ai_cost;
 use language_model::{
     AuthenticateError, IconOrSvg, LanguageModel, LanguageModelClient, LanguageModelCompletionError,
     LanguageModelCompletionStream, LanguageModelEffortLevel, LanguageModelId, LanguageModelName,
@@ -327,7 +328,8 @@ impl LanguageModelClient for OpenAiCompatibleLanguageModelProvider {
             let completions = self.stream_chat_completion(&request_limiter, request, cx);
             let executor = cx.background_executor().clone();
             async move {
-                let mapper = ChatCompletionEventMapper::new();
+                // Only the field that names its unit: a `cost` of an unknown service can be anything.
+                let mapper = ChatCompletionEventMapper::new().with_cost_reader(x_ai_cost);
                 Ok(language_model::stream_in_background(
                     mapper.map_stream(completions.await?).boxed(),
                     executor,

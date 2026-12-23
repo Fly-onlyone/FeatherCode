@@ -5,8 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_ui::{Agent, AgentPanel, SessionConversation};
+use agent_ui::{Agent, AgentPanel, NewExternalAgentThread, SessionConversation, ThreadId};
 use anyhow::{Context as _, Result, anyhow, ensure};
+use collections::HashSet;
 use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use fs::Fs;
 use git_ui_core::{
@@ -14,23 +15,28 @@ use git_ui_core::{
     feather_session_worktree::open_session_worktrees,
     worktree_service::classify_worktrees,
 };
-use gpui::{App, AsyncWindowContext, Entity, SharedString, Task, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Entity, Global, SharedString, Task, WeakEntity, Window};
 use notifications::status_toast::StatusToast;
 use project::{git_store::Repository, project_settings::ProjectSettings};
 use settings::Settings as _;
 use ui::prelude::*;
 use util::ResultExt as _;
-use workspace::{MultiWorkspace, Workspace};
+use workspace::{MultiWorkspace, Workspace, session_tabs_enabled};
 
 use crate::{
     SessionSettings,
     names::{folder_for_branch, free_name, title_for_task},
+    presets::{Preparation, prepare_chat},
+    session_changes::remember_start,
     session_git::SessionGit,
     worktree::{
         self, Cancellation, Cancelled, CreatedWorktree, RepositoryInfo, WorktreeRequest,
         discard_worktree,
     },
 };
+
+pub const NO_AGENT_PANEL: &str =
+    "The agent panel is turned off. Turn on AI features in the settings first.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionAgent {
@@ -63,6 +69,8 @@ pub enum ProjectInfo {
 pub struct NewSession {
     pub task: String,
     pub agent: SessionAgent,
+    /// What a preset chooses for the agent.
+    pub options: TerminalAgentOptions,
     pub branch: String,
     pub base: Option<String>,
     pub take_changes: bool,
@@ -192,7 +200,8 @@ pub fn worktree_paths(sources: &[Source], branch: &str, cx: &App) -> Result<Vec<
     paths(&name)
 }
 
-/// Starts a session. After a cancellation or an error nothing of it is left.
+/// Starts a session. After a cancellation or an error nothing of it is left. The project on the
+/// screen stays there, and the session shows in a tab.
 pub fn start_session(
     workspace: WeakEntity<Workspace>,
     project: ProjectInfo,
@@ -205,15 +214,19 @@ pub fn start_session(
         let has_agent_panel = workspace.read_with(cx, |workspace, cx| {
             workspace.panel::<AgentPanel>(cx).is_some()
         })?;
-        ensure!(
-            has_agent_panel,
-            "The agent panel is turned off. Turn on AI features in the settings first."
-        );
+        ensure!(has_agent_panel, NO_AGENT_PANEL);
         let title = title_for_task(&request.task);
         let (sources, other_folders) = match project {
             ProjectInfo::WithoutWorktree(_) => {
                 cancellation.check()?;
-                start_conversation(&workspace, &request, title.into(), None, cx)?;
+                let workspace = workspace.upgrade().context("The project was closed.")?;
+                cx.update(|window, cx| {
+                    let start = conversation_start(&request, title.into());
+                    let session = start_conversation(&workspace, start, None, window, cx)?;
+                    let project = workspace.read(cx).project().clone();
+                    remember_start(session, &project, cx);
+                    anyhow::Ok(())
+                })??;
                 return Ok(());
             }
             ProjectInfo::Repositories {
@@ -251,6 +264,7 @@ pub fn start_session(
                     source_path: source.folder.clone(),
                     branch: created.branch.clone(),
                     base_sha: created.base_sha.clone(),
+                    base_branch: request.base.clone().or_else(|| source.info.branch.clone()),
                     copied_files: created.copied_files.clone(),
                     brought_back: false,
                 })
@@ -262,25 +276,34 @@ pub fn start_session(
             .await
             .context("The session was created and could not be saved.")?;
 
-        cx.update(|window, cx| {
-            if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
-                multi_workspace.update(cx, |multi_workspace, cx| {
-                    multi_workspace.activate(session_workspace.clone(), None, window, cx);
-                });
-            }
-        })?;
         let folder = created.first().map(|created| created.path.clone());
-        let conversation = start_conversation(
-            &session_workspace.downgrade(),
-            &request,
-            title.into(),
-            folder,
-            cx,
-        )
-        .context("The worktree is ready, and the agent did not start.")?;
+        let conversation = cx
+            .update(|window, cx| {
+                // Without tabs only the panel of its own project shows the session.
+                if !session_tabs_enabled(cx)
+                    && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
+                {
+                    multi_workspace.update(cx, |multi_workspace, cx| {
+                        multi_workspace.activate(session_workspace.clone(), None, window, cx);
+                    });
+                }
+                let start = conversation_start(&request, title.into());
+                start_conversation(&session_workspace, start, folder, window, cx)
+            })?
+            .context("The worktree is ready, and the agent did not start.")?;
         record.conversation = Some(serde_json::to_string(&conversation)?);
         cx.update(|_, cx| save_session(&record, cx))?.await
     })
+}
+
+fn conversation_start(request: &NewSession, title: SharedString) -> ConversationStart {
+    ConversationStart {
+        agent: request.agent.clone(),
+        options: request.options.clone(),
+        title: Some(title),
+        text: Some(request.task.clone()),
+        sends_text: true,
+    }
 }
 
 async fn create_worktrees(
@@ -364,55 +387,139 @@ async fn discard(
     error
 }
 
-fn start_conversation(
-    workspace: &WeakEntity<Workspace>,
-    request: &NewSession,
-    title: SharedString,
-    folder: Option<PathBuf>,
-    cx: &mut AsyncWindowContext,
-) -> Result<SessionConversation> {
-    workspace.update_in(cx, |workspace, window, cx| {
-        let panel = workspace
-            .panel::<AgentPanel>(cx)
-            .context("The agent panel is not there.")?;
-        workspace.focus_panel::<AgentPanel>(window, cx);
-        let folder = folder
-            .or_else(|| {
-                workspace
-                    .root_paths(cx)
-                    .first()
-                    .map(|path| path.to_path_buf())
-            })
-            .context("No folder is open.")?;
-        panel.update(cx, |panel, cx| match &request.agent {
-            SessionAgent::Agent(agent) => Ok(panel.start_session_thread(
-                agent.clone(),
-                title,
-                request.task.clone(),
-                window,
-                cx,
-            )),
-            SessionAgent::Terminal => panel.start_session_terminal(
-                None,
-                TerminalAgentOptions::default(),
-                title,
-                request.task.clone(),
-                folder,
-                window,
-                cx,
-            ),
-            SessionAgent::AgentInTerminal(agent) => panel.start_session_terminal(
-                Some(*agent),
-                TerminalAgentOptions::default(),
-                title,
-                request.task.clone(),
-                folder,
-                window,
-                cx,
-            ),
-        })
-    })?
+/// How the conversation of a session starts.
+pub struct ConversationStart {
+    pub agent: SessionAgent,
+    /// What a preset chooses.
+    pub options: TerminalAgentOptions,
+    /// `None` lets the agent or the first message name the session.
+    pub title: Option<SharedString>,
+    pub text: Option<String>,
+    /// Whether an agent in the chat begins with the text. A terminal gets it into its input in any
+    /// case.
+    pub sends_text: bool,
 }
+
+/// Starts an agent in the project of the workspace. An empty chat with the same agent is used
+/// again. No workspace of the window may be updating.
+pub fn start_conversation(
+    workspace: &Entity<Workspace>,
+    start: ConversationStart,
+    folder: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<SessionConversation> {
+    let panel = workspace
+        .read(cx)
+        .panel::<AgentPanel>(cx)
+        .context(NO_AGENT_PANEL)?;
+    let folder = folder
+        .or_else(|| {
+            workspace
+                .read(cx)
+                .root_paths(cx)
+                .first()
+                .map(|path| path.to_path_buf())
+        })
+        .context("Open a folder first. An agent works in one.")?;
+    // The panel is asked for its tab after this, when the session is in it.
+    workspace.update(cx, |workspace, cx| {
+        workspace.focus_panel::<AgentPanel>(window, cx);
+    });
+
+    let ConversationStart {
+        agent,
+        options,
+        title,
+        text,
+        sends_text,
+    } = start;
+    let terminal_agent = match agent {
+        SessionAgent::Agent(agent) => {
+            let has_options = options != TerminalAgentOptions::default();
+            return match text {
+                Some(task) if sends_text && !has_options => Ok(panel.update(cx, |panel, cx| {
+                    let title = title.unwrap_or_else(|| title_for_task(&task).into());
+                    panel.start_session_thread(agent, title, task, window, cx)
+                })),
+                text => {
+                    let preparation = Preparation {
+                        options,
+                        text,
+                        sends_text,
+                    };
+                    start_chat(&panel, &agent, preparation, window, cx)
+                }
+            };
+        }
+        SessionAgent::Terminal => None,
+        SessionAgent::AgentInTerminal(agent) => Some(agent),
+    };
+    panel.update(cx, |panel, cx| {
+        panel.start_session_terminal(
+            terminal_agent,
+            options,
+            // Without a title and a text the terminal names itself, and nothing is put into it.
+            title.unwrap_or_default(),
+            text.unwrap_or_default(),
+            folder,
+            window,
+            cx,
+        )
+    })
+}
+
+/// Shows an empty chat, and prepares it as soon as its agent is connected.
+fn start_chat(
+    panel: &Entity<AgentPanel>,
+    agent: &Agent,
+    preparation: Preparation,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<SessionConversation> {
+    let action = serde_json::from_value::<NewExternalAgentThread>(
+        serde_json::json!({ "agent": agent.id().0.to_string() }),
+    )?;
+    let has_options = preparation.options != TerminalAgentOptions::default();
+    let thread_id = panel.update(cx, |panel, cx| {
+        // An unused chat keeps what a preset chose for it, which nobody asked for now.
+        let unused = panel.ephemeral_draft_thread_id(cx);
+        if let Some(unused) = unused
+            && cx.default_global::<PreparedChats>().0.remove(&unused)
+        {
+            panel.remove_thread_without_activating_draft(unused, window, cx);
+        }
+        panel.new_external_agent_thread(&action, window, cx);
+        panel.active_thread_id(cx)
+    });
+    let thread_id = thread_id.context("The agent panel did not open a chat.")?;
+    let conversation = SessionConversation::Thread(thread_id);
+    if has_options {
+        cx.default_global::<PreparedChats>().0.insert(thread_id);
+    }
+    if has_options || preparation.text.is_some() {
+        let view = panel
+            .read(cx)
+            .conversation_view_for_id(&thread_id, cx)
+            .context("The agent panel did not open a chat.")?
+            .downgrade();
+        prepare_chat(
+            panel.downgrade(),
+            conversation,
+            view,
+            preparation,
+            window,
+            cx,
+        );
+    }
+    Ok(conversation)
+}
+
+/// The chats that began with the choices of a preset.
+#[derive(Default)]
+struct PreparedChats(HashSet<ThreadId>);
+
+impl Global for PreparedChats {}
 
 pub fn is_cancellation(error: &anyhow::Error) -> bool {
     error.downcast_ref::<Cancelled>().is_some()

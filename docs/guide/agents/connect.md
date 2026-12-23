@@ -6,18 +6,18 @@ description: Set up an agent and use it in the chat view or in a terminal.
 
 ## Chat view or terminal
 
-You can use an installed agent in two ways. The menu for a new thread and **New Session** list both, for example:
+You can use an installed agent in two ways. The menu of **New Session** lists both, for example:
 
 | Entry | What you get |
 | --- | --- |
-| **Claude Code** | The chat view in the agent panel. |
+| **Claude Code** | The chat view of Feather. |
 | **Claude Code in Terminal** | The agent's own command line program, in a terminal. |
 
 An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the project is on another computer or its terminal runs WSL.
 
 ## Feather Agent
 
-Open the settings (`Ctrl+Alt+S`), go to **AI**, open **LLM Providers** and set up your provider. Then start a new thread with **Feather Agent** in the agent panel.
+Open the settings (`Ctrl+Alt+S`), go to **AI**, open **LLM Providers** and set up your provider. Then choose **Feather Agent** in the menu of **New Session**.
 
 ## External agents
 
@@ -25,19 +25,19 @@ Open the settings (`Ctrl+Alt+S`), go to **AI**, open **LLM Providers** and set u
 {% step %}
 ### Open the list of agents
 
-In the agent panel, open the menu for a new thread and choose **Add More Agents**.
+Open the menu of **New Session** and choose **Manage Agents…**.
 {% endstep %}
 
 {% step %}
 ### Install
 
-Find the agent in the **ACP Registry** and press **Install**.
+Press **Add Agent**, choose **Install from Registry**, find the agent and press **Install**.
 {% endstep %}
 
 {% step %}
-### Start a thread
+### Start a session
 
-Choose the agent under **External Agents** in the same menu. Sign in if the agent asks you to.
+Choose the agent in the menu of **New Session**. Sign in if the agent asks you to.
 {% endstep %}
 {% endstepper %}
 
@@ -55,7 +55,7 @@ Choose the entry that ends in **in Terminal**. These agents are known:
 | Gemini CLI | `gemini` | No | No, it starts anew |
 | OpenCode | `opencode` | No | No, it starts anew |
 
-An agent that shows its state is listed in the session list as **Working**, **Waiting for You** or **Done**, and you get the same notifications as for a chat thread. To know the state, Feather adds hooks to the agent for that one start. Your own settings and hooks of the agent stay in force and are not changed.
+An agent that shows its state is marked in the [list of sessions](sessions.md#the-list) while it works, needs your input or is done, and you get the same notifications as for a chat session. To know the state, Feather adds hooks to the agent for that one start. Your own settings and hooks of the agent stay in force and are not changed.
 
 {% hint style="info" %}
 Codex asks you to review the hooks the first time. Until you allow them, Feather does not know what Codex does.

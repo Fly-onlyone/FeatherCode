@@ -280,6 +280,12 @@ impl Workspace {
         store: WeakEntity<managed_resources::ManagedResourceStore>,
         cx: &mut Context<Self>,
     ) -> Task<managed_resources::ResourcePermission> {
+        // Feather: the question is answered in the workspace that is on the screen.
+        if let Some(presenter) = self.presenter() {
+            return presenter.update(cx, |presenter, cx| {
+                presenter.request_resource_approval(request, host, store, cx)
+            });
+        }
         let (sender, receiver) = futures::channel::oneshot::channel();
         let existing = self
             .notifications
@@ -569,6 +575,25 @@ impl Workspace {
         cx: &mut Context<Self>,
         build_notification: impl FnOnce(&mut Context<Self>) -> Entity<V>,
     ) {
+        // Feather: a workspace that is not on the screen notifies in the one that is.
+        if let Some(presenter) = self.presenter() {
+            let notification = build_notification(cx);
+            cx.defer(move |cx| {
+                presenter.update(cx, |presenter, cx| {
+                    presenter.show_notification_here(id, cx, |_| notification);
+                });
+            });
+            return;
+        }
+        self.show_notification_here(id, cx, build_notification);
+    }
+
+    fn show_notification_here<V: Notification>(
+        &mut self,
+        id: NotificationId,
+        cx: &mut Context<Self>,
+        build_notification: impl FnOnce(&mut Context<Self>) -> Entity<V>,
+    ) {
         self.show_notification_without_handling_dismiss_events(&id, cx, |cx| {
             let notification = build_notification(cx);
             cx.subscribe(&notification, {
@@ -604,7 +629,7 @@ impl Workspace {
         if self.suppressed_notifications.contains(id) {
             return;
         }
-        self.dismiss_notification(id, cx);
+        self.remove_notification(id, cx);
         self.notifications
             .push((id.clone(), build_notification(cx)));
         cx.notify();
@@ -619,6 +644,17 @@ impl Workspace {
     }
 
     pub fn dismiss_notification(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
+        // Feather: it was shown there, see `show_notification`.
+        if let Some(presenter) = self.presenter() {
+            let id = id.clone();
+            cx.defer(move |cx| {
+                presenter.update(cx, |presenter, cx| presenter.dismiss_notification(&id, cx));
+            });
+        }
+        self.remove_notification(id, cx);
+    }
+
+    fn remove_notification(&mut self, id: &NotificationId, cx: &mut Context<Self>) {
         self.notifications.retain(|(existing_id, _)| {
             if existing_id == id {
                 cx.notify();
@@ -630,6 +666,13 @@ impl Workspace {
     }
 
     pub fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        // Feather: a workspace that is not on the screen notifies in the one that is.
+        if let Some(presenter) = self.presenter() {
+            cx.defer(move |cx| {
+                presenter.update(cx, |presenter, cx| presenter.show_toast(toast, cx));
+            });
+            return;
+        }
         self.dismiss_notification(&toast.id, cx);
         self.show_notification(toast.id.clone(), cx, |cx| {
             cx.new(|cx| {

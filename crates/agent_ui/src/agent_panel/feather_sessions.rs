@@ -77,7 +77,8 @@ impl AgentPanel {
 
     /// Starts a terminal for an agent that runs in one: this agent, or the one that the user's
     /// setting starts. The task goes into the agent's input as soon as it takes text. The options
-    /// count only for an agent that is named.
+    /// count only for an agent that is named. An empty title leaves the name to the terminal, and
+    /// without a task the agent waits for the user.
     pub fn start_session_terminal(
         &mut self,
         agent: Option<&'static TerminalAgent>,
@@ -93,7 +94,15 @@ impl AgentPanel {
             "This project cannot run a terminal."
         );
         let terminal_id = TerminalId::new();
-        self.pending_terminal_tasks.insert(terminal_id, task);
+        let has_task = !task.is_empty();
+        if has_task {
+            self.pending_terminal_tasks.insert(terminal_id, task);
+        }
+        let title = (!title.is_empty()).then_some(title);
+        let initial_title = match (&title, agent) {
+            (None, Some(agent)) => Some(agent.name_in_terminal().into()),
+            _ => None,
+        };
 
         match agent {
             Some(agent) => self.open_agent_terminal(
@@ -103,8 +112,8 @@ impl AgentPanel {
                     conversation: None,
                     options,
                     working_directory: Some(working_directory),
-                    custom_title: Some(title),
-                    initial_title: None,
+                    custom_title: title,
+                    initial_title,
                     created_at: None,
                     focus: true,
                     source: AgentThreadSource::AgentPanel,
@@ -115,7 +124,7 @@ impl AgentPanel {
             None => self.place_terminal(
                 terminal_id,
                 Some(working_directory),
-                Some(title),
+                title,
                 None,
                 None,
                 true,
@@ -125,6 +134,9 @@ impl AgentPanel {
             )?,
         }
 
+        if !has_task {
+            return Ok(SessionConversation::Terminal(terminal_id));
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(TERMINAL_AGENT_START_TIMEOUT)
@@ -279,7 +291,7 @@ impl AgentPanel {
                 return Task::ready(self.insert_into_terminal(terminal_id, &text, window, cx));
             }
             Some(SessionConversation::Thread(thread_id)) => {
-                if self.show_thread(thread_id, window, cx) {
+                if self.show_thread(thread_id, true, window, cx) {
                     return self.send_to_shown_thread(text, window, cx);
                 }
             }
@@ -335,10 +347,14 @@ impl AgentPanel {
     pub(super) fn show_thread(
         &mut self,
         thread_id: ThreadId,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.active_thread_id(cx) == Some(thread_id) {
+            if focus {
+                self.request_tab(SessionConversation::Thread(thread_id), true, window, cx);
+            }
             return true;
         }
         let saved = ThreadMetadataStore::try_global(cx).and_then(|store| {
@@ -354,7 +370,7 @@ impl AgentPanel {
         let (agent, work_dirs, title) = match saved {
             Some((agent, work_dirs, title)) => (agent, Some(work_dirs), title),
             // A thread that has just started may not be saved yet.
-            None if self.is_retained_thread(&thread_id) => {
+            None if self.thread_in_memory(thread_id, cx).is_some() => {
                 (self.selected_agent.clone(), None, None)
             }
             None => return false,
@@ -364,7 +380,7 @@ impl AgentPanel {
             thread_id,
             work_dirs,
             title,
-            true,
+            focus,
             AgentThreadSource::GitPanel,
             window,
             cx,

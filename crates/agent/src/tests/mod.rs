@@ -57,6 +57,52 @@ use util::path;
 pub(crate) mod test_tools;
 use test_tools::*;
 
+#[gpui::test]
+async fn test_the_cost_that_a_provider_reports_is_added_and_saved(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    let totals = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&thread, {
+            let totals = totals.clone();
+            move |_, event: &ProviderCostChanged, _| totals.borrow_mut().push(event.total_usd_picos)
+        })
+    });
+    let db_thread = thread.read_with(cx, |thread, cx| thread.to_db(cx)).await;
+    assert_eq!(db_thread.provider_cost_picos, None);
+
+    // A later amount of one request replaces the earlier one, and requests are added.
+    for (prompt, reported) in [("Message 1", vec![3, 5]), ("Message 2", vec![7])] {
+        thread
+            .update(cx, |thread, cx| {
+                thread.send(ClientUserMessageId::new(), [prompt], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        fake.send_last_text(&model, "Response");
+        for usd_picos in reported {
+            fake.send_last_event(&model, LanguageModelCompletionEvent::Cost { usd_picos });
+        }
+        fake.end_last(&model);
+        cx.run_until_parked();
+    }
+    assert_eq!(*totals.borrow(), [3, 5, 12]);
+
+    let subagent = cx.update(|cx| cx.new(|cx| Thread::new_subagent(&thread, None, cx)));
+    subagent.update(cx, |subagent, cx| {
+        subagent.set_cost_parent(thread.downgrade());
+        subagent.add_provider_cost(4, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*totals.borrow(), [3, 5, 12, 16]);
+    let db_thread = thread.read_with(cx, |thread, cx| thread.to_db(cx)).await;
+    assert_eq!(db_thread.provider_cost_picos, Some(16));
+}
+
 /// Returns the fake provider that serves the registry's default model.
 pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<FakeLanguageModelProvider> {
     cx.update(|cx| {

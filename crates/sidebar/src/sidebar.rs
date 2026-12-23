@@ -1434,7 +1434,8 @@ impl Sidebar {
             .read(cx)
             .entry(thread_id)
             .is_some_and(|m| m.archived);
-        if is_archived {
+        // Feather: a hidden sidebar must not open a tab. The tab of an archived thread closes.
+        if is_archived && !workspace::session_tabs_enabled(cx) {
             self.create_new_thread(&workspace, window, cx);
         }
     }

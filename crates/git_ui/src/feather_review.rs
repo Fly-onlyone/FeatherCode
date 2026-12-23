@@ -1,12 +1,18 @@
 //! Feather: keeps the review comments of a diff until they are sent, and opens the review of an agent
-//! session, which is the diff of its worktree against the commit it began at.
+//! session, which is the diff of its files against the commit it began at.
+
+use std::{path::Path, sync::Arc};
 
 use anyhow::Result;
 use db::kvp::KeyValueStore;
 use editor::{Editor, ReviewComment, SplittableEditor};
 use futures::{StreamExt as _, channel::mpsc};
+use git_ui_core::feather_session_records::session_at;
 use gpui::{App, Context, Entity, SharedString, Window};
-use project::git_store::{Repository, diff_buffer_list::DiffBase};
+use project::{
+    Project,
+    git_store::{Repository, diff_buffer_list::DiffBase},
+};
 use ui::{Divider, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -14,6 +20,9 @@ use workspace::Workspace;
 use crate::{branch_diff::BranchDiff, diff_multibuffer::DiffMultibuffer};
 
 const NAMESPACE: &str = "feather_review_comments";
+
+/// The base of a review that shows only what is in no commit.
+pub const UNCOMMITTED: &str = "HEAD";
 
 #[derive(Default)]
 pub(crate) struct ReviewState {
@@ -39,28 +48,62 @@ impl Save {
     }
 }
 
-/// Opens the changes of a session since it began.
+/// Opens the changes of a session since the commit `base`, or since the last commit for
+/// [`UNCOMMITTED`]. `project` is that of the session, which can be another one than that of
+/// `workspace`.
 pub fn open_session_review(
     workspace: &mut Workspace,
+    project: Entity<Project>,
     repository: Entity<Repository>,
-    base_sha: &str,
+    base: SharedString,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let project = workspace.project().clone();
     BranchDiff::deploy_branch_diff_with_base_ref(
-        workspace,
-        project,
-        repository,
-        base_sha.to_string().into(),
-        None,
-        None,
-        window,
-        cx,
+        workspace, project, repository, base, None, None, window, cx,
     );
 }
 
+/// The review of a session that is the active tab.
+pub struct ShownReview {
+    pub project: Entity<Project>,
+    pub folder: Arc<Path>,
+    pub base: SharedString,
+}
+
+pub fn shown_review(workspace: &Workspace, cx: &App) -> Option<ShownReview> {
+    let diff = workspace.active_item_as::<BranchDiff>(cx)?;
+    let diff = diff.read(cx);
+    let DiffBase::Merge { base_ref } = diff.diff_base(cx) else {
+        return None;
+    };
+    if !is_review(base_ref) {
+        return None;
+    }
+    Some(ShownReview {
+        project: diff.project().clone(),
+        folder: diff.repo(cx)?.read(cx).work_directory_abs_path.clone(),
+        base: base_ref.clone(),
+    })
+}
+
 /// Only the review of a session compares with a commit. The other diffs compare with a branch.
+fn is_review(base_ref: &str) -> bool {
+    base_ref == UNCOMMITTED || is_commit(base_ref)
+}
+
+/// Whether the diff shows the work of a session with a worktree of its own.
+pub(crate) fn can_bring_back(
+    base_ref: &str,
+    repository: Option<&Entity<Repository>>,
+    cx: &App,
+) -> bool {
+    is_review(base_ref)
+        && repository.is_some_and(|repository| {
+            session_at(&repository.read(cx).work_directory_abs_path, cx).is_some()
+        })
+}
+
 pub(crate) fn is_commit(base_ref: &str) -> bool {
     matches!(base_ref.len(), 40 | 64)
         && base_ref
@@ -69,15 +112,33 @@ pub(crate) fn is_commit(base_ref: &str) -> bool {
 }
 
 pub(crate) fn branch_diff_title(base_ref: &SharedString) -> SharedString {
-    if is_commit(base_ref) {
+    if base_ref == UNCOMMITTED {
+        "Uncommitted Changes".into()
+    } else if is_commit(base_ref) {
         "Session Review".into()
     } else {
         format!("Changes since {base_ref}").into()
     }
 }
 
+pub(crate) fn title_with_repository(
+    title: SharedString,
+    repository: Option<Entity<Repository>>,
+    cx: &App,
+) -> SharedString {
+    let folder = repository
+        .map(|repository| repository.read(cx).work_directory_abs_path.clone())
+        .and_then(|folder| Some(folder.file_name()?.to_string_lossy().into_owned()));
+    match folder {
+        Some(folder) => format!("{title} ({folder})").into(),
+        None => title,
+    }
+}
+
 pub(crate) fn base_label(base_ref: &SharedString) -> String {
-    if is_commit(base_ref) {
+    if base_ref == UNCOMMITTED {
+        "Since the last commit".to_string()
+    } else if is_commit(base_ref) {
         "Since the session began".to_string()
     } else {
         format!("Base: {base_ref}")
@@ -96,7 +157,7 @@ pub(crate) fn configure_editor(
         editor.set_show_diff_review_button(takes_comments, cx);
     });
     if let DiffBase::Merge { base_ref } = diff_base
-        && is_commit(base_ref)
+        && is_review(base_ref)
     {
         editor.keep_unified(window, cx);
     }
@@ -239,6 +300,10 @@ mod tests {
         }
         assert_eq!(branch_diff_title(&BASE.into()), "Session Review");
         assert_eq!(branch_diff_title(&"main".into()), "Changes since main");
+        assert_eq!(
+            branch_diff_title(&UNCOMMITTED.into()),
+            "Uncommitted Changes"
+        );
     }
 
     async fn open_review(
@@ -248,7 +313,17 @@ mod tests {
     ) -> Entity<BranchDiff> {
         workspace.update_in(cx, |workspace, window, cx| {
             let repository = project.read(cx).active_repository(cx).unwrap();
-            open_session_review(workspace, repository, BASE, window, cx);
+            open_session_review(
+                workspace,
+                project.clone(),
+                repository,
+                BASE.into(),
+                window,
+                cx,
+            );
+            let review = shown_review(workspace, cx).unwrap();
+            assert_eq!(&review.project, project);
+            assert_eq!(review.base, BASE);
         });
         cx.run_until_parked();
         workspace

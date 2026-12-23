@@ -5,6 +5,7 @@ use futures::{FutureExt, StreamExt, future::BoxFuture};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, SharedString, Task};
 use http_client::{CustomHeaders, HttpClient};
 use language_model::chat_completion::{ChatCompletionEventMapper, ResponseStreamEvent};
+use language_model::feather_provider_cost::x_ai_cost;
 use language_model::{
     ApiKeyConfiguration, ApiKeyState, AuthenticateError, EnvVar, IconOrSvg, LanguageModel,
     LanguageModelClient, LanguageModelCompletionError, LanguageModelCompletionStream,
@@ -296,7 +297,7 @@ impl LanguageModelClient for XAiLanguageModelProvider {
         let completions = self.stream_chat_completion(&request_limiter, request, cx);
         let executor = cx.background_executor().clone();
         async move {
-            let mapper = ChatCompletionEventMapper::new();
+            let mapper = ChatCompletionEventMapper::new().with_cost_reader(x_ai_cost);
             Ok(language_model::stream_in_background(
                 mapper.map_stream(completions.await?).boxed(),
                 executor,

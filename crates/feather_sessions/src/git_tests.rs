@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use agent_ui::LineCounts;
 use collections::HashMap;
 use tempfile::TempDir;
 
@@ -13,6 +14,7 @@ use crate::{
     bring_back::{Check, Method, Obstacle, bring_back, check, commit_session_work, merge, squash},
     remove::{find_losses, remove_worktree},
     session::is_cancellation,
+    session_changes::count_lines,
     session_git::{SessionGit, Status},
     worktree::{
         Cancellation, CreatedWorktree, WorktreeRequest, create_worktree, discard_worktree, inspect,
@@ -281,6 +283,83 @@ fn test_a_repository_without_a_commit_is_recognized() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("is not a commit"), "{error}");
+}
+
+fn count(git: &SessionGit, base: Option<&str>, parts: &[&str]) -> LineCounts {
+    let parts = parts
+        .iter()
+        .map(|part| part.to_string())
+        .collect::<Vec<_>>();
+    smol::block_on(count_lines(git, base, &parts)).unwrap()
+}
+
+#[test]
+fn test_all_changes_since_the_start_are_counted() {
+    let repository = TestRepository::new();
+    let start = repository.run(&["rev-parse", "HEAD"]);
+    assert_eq!(
+        count(&repository.git, Some(&start), &[]),
+        LineCounts::default()
+    );
+
+    repository.write("a.txt", "one\nTWO\nthree\n");
+    repository.commit("Second");
+    repository.write("a.txt", "one\nTWO\nthree\nfour\n");
+    repository.run(&["add", "a.txt"]);
+    fs::remove_file(repository.root().join("b.txt")).unwrap();
+    repository.write("folder/new file.txt", "1\n2\n");
+    repository.write("open.txt", "1\n2");
+    fs::write(repository.root().join("image.bin"), [0_u8, 10, 10, 10]).unwrap();
+    repository.write("build/ignored.txt", "ignored\n");
+    let index = fs::read(repository.root().join(".git").join("index")).unwrap();
+    assert_eq!(
+        count(&repository.git, Some(&start), &[]),
+        LineCounts {
+            // Two in a.txt, and two in each new file.
+            added: 6,
+            removed: 2,
+        }
+    );
+    assert_eq!(
+        fs::read(repository.root().join(".git").join("index")).unwrap(),
+        index,
+        "a changed index would ask for the next count"
+    );
+    assert_eq!(
+        count(&repository.git, Some(&start), &["folder"]),
+        LineCounts {
+            added: 2,
+            removed: 0,
+        },
+        "the project is a folder of the repository"
+    );
+}
+
+#[test]
+fn test_line_endings_are_no_change() {
+    let repository = TestRepository::new();
+    let start = repository.run(&["rev-parse", "HEAD"]);
+    repository.write("a.txt", "one\r\ntwo\r\nthree\r\n");
+    assert_eq!(
+        count(&repository.git, Some(&start), &[]),
+        LineCounts::default()
+    );
+}
+
+#[test]
+fn test_without_a_commit_all_lines_are_new() {
+    let repository = TestRepository::empty();
+    repository.write("a.txt", "a\n");
+    repository.run(&["add", "a.txt"]);
+    repository.write("a.txt", "a\nb\n");
+    repository.write("new.txt", "new\n");
+    assert_eq!(
+        count(&repository.git, None, &[]),
+        LineCounts {
+            added: 3,
+            removed: 0,
+        }
+    );
 }
 
 #[test]

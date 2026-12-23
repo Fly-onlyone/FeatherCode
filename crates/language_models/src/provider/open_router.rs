@@ -5,6 +5,7 @@ use futures::{FutureExt, StreamExt, future::BoxFuture};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, SharedString, Task};
 use http_client::{CustomHeaders, HttpClient};
 use language_model::chat_completion::ChatCompletionEventMapper;
+use language_model::feather_provider_cost::open_router_cost;
 use language_model::{
     ApiKeyConfiguration, ApiKeyState, AuthenticateError, EnvVar, IconOrSvg, LanguageModel,
     LanguageModelClient, LanguageModelCompletionError, LanguageModelCompletionStream,
@@ -393,7 +394,9 @@ impl LanguageModelClient for OpenRouterLanguageModelProvider {
         let executor = cx.background_executor().clone();
         let future = request_limiter.stream(async move {
             let response = request.await?;
-            let events = ChatCompletionEventMapper::new().map_stream(response);
+            let events = ChatCompletionEventMapper::new()
+                .with_cost_reader(open_router_cost)
+                .map_stream(response);
             Ok(language_model::stream_in_background(
                 events.boxed(),
                 executor,

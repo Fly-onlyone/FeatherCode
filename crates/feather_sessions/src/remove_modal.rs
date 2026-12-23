@@ -22,8 +22,9 @@ use zed_actions::feather_sessions::RemoveSession;
 
 use crate::{
     remove::{Losses, find_losses, remove_worktree},
-    review::show_not_a_session,
+    review::{in_front, show_not_a_session},
     session::{folder_name, open_session, show_message, with_git},
+    session_changes::shown_workspace,
     session_git::SessionGit,
 };
 
@@ -31,22 +32,34 @@ const WIDTH_REMS: f32 = 40.;
 
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &RemoveSession, window, cx| {
-        let Some(session) = open_session(workspace, cx) else {
-            show_not_a_session(workspace, cx);
-            return;
-        };
-        let handle = cx.weak_entity();
-        let repositories = workspace
-            .project()
-            .read(cx)
-            .repositories(cx)
-            .values()
-            .filter_map(|repository| {
-                let folder = repository.read(cx).work_directory_abs_path.clone();
-                let part = session.record.repository_at(&folder)?.clone();
-                Some((part, repository.clone()))
-            })
-            .collect();
+        in_front(workspace, window, cx, |target, window, cx| {
+            open_dialog(&target.owner, window, cx);
+        });
+    });
+}
+
+/// Asks here, whatever project the session belongs to. No workspace of the window may be updating.
+pub fn open_dialog(owner: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let Some(shown) = shown_workspace(window, cx) else {
+        return;
+    };
+    let Some(session) = open_session(owner.read(cx), cx) else {
+        return show_not_a_session(window, cx);
+    };
+    let repositories = owner
+        .read(cx)
+        .project()
+        .read(cx)
+        .repositories(cx)
+        .values()
+        .filter_map(|repository| {
+            let folder = repository.read(cx).work_directory_abs_path.clone();
+            let part = session.record.repository_at(&folder)?.clone();
+            Some((part, repository.clone()))
+        })
+        .collect::<Vec<_>>();
+    let handle = owner.downgrade();
+    shown.update(cx, |workspace, cx| {
         workspace.toggle_modal(window, cx, |_, cx| {
             RemoveModal::new(handle, session.record, repositories, cx)
         });

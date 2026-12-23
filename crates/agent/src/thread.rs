@@ -1358,6 +1358,14 @@ pub struct Thread {
     /// `cumulative_token_usage` for the in-flight completion request. Reset at
     /// the start of each request.
     current_request_token_usage: TokenUsage,
+    /// Feather: what the providers say the requests of this thread and of its subagents cost, in
+    /// 10⁻¹² US dollars. `None` while none has said anything.
+    provider_cost_picos: Option<i64>,
+    /// Feather: the amount of the in-flight request that `provider_cost_picos` holds. Reset at the
+    /// start of each request.
+    current_request_cost_picos: i64,
+    /// Feather: the thread that started this subagent, whose session its requests count for.
+    cost_parent: Option<WeakEntity<Thread>>,
     pending_compaction_telemetry: Option<CompactionTelemetry>,
     initial_project_snapshot: Shared<Task<Option<Arc<ProjectSnapshot>>>>,
     pub(crate) context_server_registry: Entity<ContextServerRegistry>,
@@ -1502,6 +1510,9 @@ impl Thread {
             context_usage: None,
             cumulative_token_usage: TokenUsage::default(),
             current_request_token_usage: TokenUsage::default(),
+            provider_cost_picos: None,
+            current_request_cost_picos: 0,
+            cost_parent: None,
             pending_compaction_telemetry: None,
             initial_project_snapshot: {
                 let project_snapshot = Self::project_snapshot(project.clone(), cx);
@@ -1882,6 +1893,9 @@ impl Thread {
             context_usage,
             cumulative_token_usage: db_thread.cumulative_token_usage,
             current_request_token_usage: TokenUsage::default(),
+            provider_cost_picos: db_thread.provider_cost_picos,
+            current_request_cost_picos: 0,
+            cost_parent: None,
             pending_compaction_telemetry: None,
             initial_project_snapshot: Task::ready(db_thread.initial_project_snapshot).shared(),
             context_server_registry,
@@ -1990,6 +2004,7 @@ impl Thread {
             initial_project_snapshot: None,
             cumulative_token_usage: self.cumulative_token_usage,
             request_token_usage: self.request_token_usage.clone(),
+            provider_cost_picos: self.provider_cost_picos,
             model: (&self.model).into(),
             profile: Some(self.profile_id.clone()),
             subagent_context: self.subagent_context.clone(),
@@ -2609,6 +2624,37 @@ impl Thread {
         self.record_request_usage(update, cx);
     }
 
+    /// Feather: counts what the provider says the running request cost. A later amount of the
+    /// same request replaces the earlier one.
+    fn record_request_cost(&mut self, usd_picos: i64, cx: &mut Context<Self>) {
+        let change = usd_picos.saturating_sub(self.current_request_cost_picos);
+        self.current_request_cost_picos = usd_picos;
+        self.add_provider_cost(change, cx);
+    }
+
+    /// Feather: adds to what this thread cost, and to what the thread cost that started it.
+    pub(crate) fn add_provider_cost(&mut self, usd_picos: i64, cx: &mut Context<Self>) {
+        let total_usd_picos = self
+            .provider_cost_picos
+            .unwrap_or(0)
+            .saturating_add(usd_picos);
+        self.provider_cost_picos = Some(total_usd_picos);
+        cx.emit(ProviderCostChanged { total_usd_picos });
+        cx.notify();
+        if let Some(parent) = self.cost_parent.clone() {
+            cx.defer(move |cx| {
+                // Without the parent there is no session that the amount belongs to.
+                parent
+                    .update(cx, |parent, cx| parent.add_provider_cost(usd_picos, cx))
+                    .ok();
+            });
+        }
+    }
+
+    pub(crate) fn set_cost_parent(&mut self, parent: WeakEntity<Thread>) {
+        self.cost_parent = Some(parent);
+    }
+
     /// Records that the last request overflowed the model's context window so
     /// the token usage indicator reports `Exceeded` instead of the stale usage
     /// from the last successful request. Providers don't report usage for
@@ -2888,6 +2934,7 @@ impl Thread {
             self.advance_prompt_id();
             let request = self.build_compaction_request(request_end_ix, &model, cx);
             self.current_request_token_usage = TokenUsage::default();
+            self.current_request_cost_picos = 0;
             (model.clone(), request)
         });
 
@@ -3207,6 +3254,7 @@ impl Thread {
                 this.refresh_turn_tools(cx);
                 let request = this.build_completion_request(intent, cx)?;
                 this.current_request_token_usage = TokenUsage::default();
+                this.current_request_cost_picos = 0;
                 anyhow::Ok((model, provider, request))
             })??;
 
@@ -3533,6 +3581,7 @@ impl Thread {
             let model = this.compaction_model(cx)?;
             let request = this.build_compaction_request(insertion_ix, &model, cx);
             this.current_request_token_usage = TokenUsage::default();
+            this.current_request_cost_picos = 0;
             // Preserve telemetry across retries so the retry count keeps
             // accumulating rather than resetting on each attempt.
             if this.pending_compaction_telemetry.is_none() {
@@ -3620,6 +3669,9 @@ impl Thread {
                         this.update(cx, |this, _cx| {
                             this.accumulate_token_usage(usage);
                         })?;
+                    }
+                    LanguageModelCompletionEvent::Cost { usd_picos } => {
+                        this.update(cx, |this, cx| this.record_request_cost(usd_picos, cx))?;
                     }
                     LanguageModelCompletionEvent::Stop(_)
                     | LanguageModelCompletionEvent::Started
@@ -3882,6 +3934,7 @@ impl Thread {
                 }
                 self.update_token_usage(usage, cx);
             }
+            Cost { usd_picos } => self.record_request_cost(usd_picos, cx),
             Stop(StopReason::Refusal(details)) => {
                 return Err(CompletionError::Refusal(details).into());
             }
@@ -4326,6 +4379,7 @@ impl Thread {
         let task = cx
             .spawn(async move |this, cx| {
                 let mut summary = String::new();
+                let mut cost = None;
                 let provider = cx
                     .update(|cx| LanguageModelRegistry::read_global(cx).provider_for_model(&model))
                     .log_err()?;
@@ -4337,6 +4391,10 @@ impl Thread {
                     let event = event.log_err()?;
                     let text = match event {
                         LanguageModelCompletionEvent::Text(text) => text,
+                        LanguageModelCompletionEvent::Cost { usd_picos } => {
+                            cost = Some(usd_picos);
+                            continue;
+                        }
                         _ => continue,
                     };
 
@@ -4350,6 +4408,9 @@ impl Thread {
                 this.update(cx, |this, cx| {
                     this.summary = Some(summary.clone());
                     this.pending_summary_generation = None;
+                    if let Some(cost) = cost {
+                        this.add_provider_cost(cost, cx);
+                    }
                     cx.notify()
                 })
                 .ok()?;
@@ -4405,9 +4466,15 @@ impl Thread {
         let temperature = AgentSettings::temperature_for_model(&model, cx);
         let request = build_thread_title_request(&self.id, &self.messages, temperature);
 
-        let title_generation = cx.spawn(async move |_this, cx| {
-            stream_thread_title(model, request, cx)
-                .await
+        let title_generation = cx.spawn(async move |this, cx| {
+            let mut cost = None;
+            let title = stream_thread_title_and_cost(model, request, &mut cost, cx).await;
+            if let Some(cost) = cost {
+                // A thread that is gone has no session to count for.
+                this.update(cx, |this, cx| this.add_provider_cost(cost, cx))
+                    .ok();
+            }
+            title
                 .context("failed to generate thread title")
                 .map(SharedString::from)
         });
@@ -5499,13 +5566,29 @@ pub async fn stream_thread_title(
     request: LanguageModelRequest,
     cx: &AsyncApp,
 ) -> Result<String> {
+    stream_thread_title_and_cost(model, request, &mut None, cx).await
+}
+
+/// Feather: `cost` gets what the provider says the request cost, when that comes before the title
+/// is complete.
+async fn stream_thread_title_and_cost(
+    model: LanguageModel,
+    request: LanguageModelRequest,
+    cost: &mut Option<i64>,
+    cx: &AsyncApp,
+) -> Result<String> {
     let mut title = String::new();
     let provider =
         cx.update(|cx| LanguageModelRegistry::read_global(cx).provider_for_model(&model))?;
     let mut events = provider.stream_completion(&model, request, cx).await?;
     while let Some(event) = events.next().await {
-        let LanguageModelCompletionEvent::Text(text) = event? else {
-            continue;
+        let text = match event? {
+            LanguageModelCompletionEvent::Text(text) => text,
+            LanguageModelCompletionEvent::Cost { usd_picos } => {
+                *cost = Some(usd_picos);
+                continue;
+            }
+            _ => continue,
         };
         if let Some(newline_ix) = text.find(|ch| ch == '\n' || ch == '\r') {
             title.push_str(&text[..newline_ix]);
@@ -5519,6 +5602,14 @@ pub async fn stream_thread_title(
 pub struct TokenUsageUpdated(pub Option<acp_thread::TokenUsage>);
 
 impl EventEmitter<TokenUsageUpdated> for Thread {}
+
+/// Feather: what the requests of this thread and of its subagents cost so far, in 10⁻¹² US
+/// dollars, as the providers report it.
+pub struct ProviderCostChanged {
+    pub total_usd_picos: i64,
+}
+
+impl EventEmitter<ProviderCostChanged> for Thread {}
 
 pub(crate) struct CancellationRequested;
 

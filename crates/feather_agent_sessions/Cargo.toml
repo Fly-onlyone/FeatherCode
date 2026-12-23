@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 acp_thread.workspace = true
+agent.workspace = true
 agent-client-protocol.workspace = true
 agent_servers.workspace = true
 agent_settings.workspace = true
@@ -44,7 +45,6 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
-agent.workspace = true
 agent_ui = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
@@ -56,4 +56,5 @@ settings = { workspace = true, features = ["test-support"] }
 theme.workspace = true
 theme_settings.workspace = true
 title_bar = { workspace = true, features = ["test-support"] }
+util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
