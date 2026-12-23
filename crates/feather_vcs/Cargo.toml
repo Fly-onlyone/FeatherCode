@@ -57,5 +57,8 @@ pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+# Feather: tested together with git_ui, the remote crate has its test connection, which the recent
+# projects picker under the title bar must know of.
+title_bar = { workspace = true, features = ["test-support"] }
 util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

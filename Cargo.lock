@@ -7169,6 +7169,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
+ "title_bar",
  "ui",
  "util",
  "uuid",

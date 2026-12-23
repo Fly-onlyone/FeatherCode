@@ -49,7 +49,8 @@ impl Settings for CodeVisionSettings {
     }
 }
 
-struct CodeVisionAddon(Entity<CodeVision>);
+// The addon keeps the entity alive; only tests read it back.
+struct CodeVisionAddon(#[cfg_attr(not(test), expect(dead_code))] Entity<CodeVision>);
 
 impl Addon for CodeVisionAddon {
     fn to_any(&self) -> &dyn std::any::Any {

@@ -293,7 +293,7 @@ pub(crate) fn build(
             });
         }
         if facts.has_file {
-            let focus = submenu_focus.clone();
+            let focus = submenu_focus;
             let (is_markdown, is_svg) = (facts.is_markdown, facts.is_svg);
             menu = menu.submenu("Open In", move |menu, _, _| {
                 in_context(menu, &focus)

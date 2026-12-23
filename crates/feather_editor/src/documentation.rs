@@ -100,6 +100,11 @@ fn show(
         focus_handle: cx.focus_handle(),
         scroll_handle: ScrollHandle::new(),
     });
+    let focused = window.focused(cx);
     let pane = workspace.adjacent_pane(window, cx);
     workspace.add_item(pane, Box::new(tab), None, false, false, window, cx);
+    // A pane that is split off takes the focus for itself.
+    if let Some(focused) = focused {
+        window.focus(&focused, cx);
+    }
 }

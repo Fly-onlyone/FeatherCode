@@ -18,7 +18,7 @@ struct InPlaceRename {
     others: Vec<Range<Anchor>>,
     old_name: String,
     language_server_id: Option<LanguageServerId>,
-    /// An empty entry in the undo history, into which the whole session is folded at its end.
+    /// An empty entry in the undo history, back to which the session is undone at its end.
     marker: TransactionId,
     transactions: Vec<TransactionId>,
     /// The state of the text after the last change that was looked at.
@@ -352,18 +352,22 @@ fn finish(
 
     let buffer = renaming.buffer.clone();
     let new_name = text_of(buffer.read(cx), &renaming.primary);
-    let edits = old_names(&renaming, cx);
-    let restored = replace(&buffer, edits, cx);
     if forget_history {
-        buffer.update(cx, |buffer, _| {
+        // Undoing what was typed brings back the very characters of the old name. Writing it anew
+        // would leave copies of it behind when an earlier change is undone.
+        buffer.update(cx, |buffer, cx| {
+            buffer.undo_to_transaction(renaming.marker, cx);
             // Only what happened since the session began: an undo may have named older entries.
-            for transaction in renaming.transactions.iter().copied().chain(restored) {
-                if transaction > renaming.marker {
-                    buffer.merge_transactions(transaction, renaming.marker);
+            for transaction in &renaming.transactions {
+                if *transaction > renaming.marker {
+                    buffer.forget_transaction(*transaction);
                 }
             }
             buffer.forget_transaction(renaming.marker);
         });
+    } else {
+        let edits = old_names(&renaming, cx);
+        replace(&buffer, edits, cx);
     }
     let end = renaming.primary.end.to_offset(&buffer.read(cx).snapshot());
     if editor.is_focused(window) {
