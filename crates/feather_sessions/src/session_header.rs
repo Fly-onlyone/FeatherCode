@@ -13,7 +13,7 @@ use gpui::{Anchor, AnyView, Entity, EntityId, Subscription, Task, WeakEntity};
 use project::git_store::{GitStoreEvent, RepositoryEvent};
 use ui::{
     ButtonLike, ContextMenu, ContextMenuEntry, DiffStat, Metrics, PopoverMenu, SplitButton,
-    SplitButtonStyle, ToolWindowHeader, Tooltip, prelude::*,
+    SplitButtonStyle, Tooltip, prelude::*,
 };
 use workspace::Workspace;
 
@@ -392,9 +392,6 @@ impl Render for SessionHeader {
         let line = h_flex()
             .debug_selector(|| "session-header".into())
             .w_full()
-            .h(ToolWindowHeader::height(cx))
-            .pl(metrics.header_inset.rems())
-            .pr(metrics.header_inset_end.rems())
             .gap(metrics.action_gap.rems())
             .justify_between();
         let Some(tab) = self.tab.upgrade() else {

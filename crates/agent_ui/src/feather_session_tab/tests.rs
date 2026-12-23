@@ -518,7 +518,7 @@ async fn test_a_file_of_another_project_opens_here_and_is_saved_there(cx: &mut T
     owner.read_with(cx, |owner, cx| assert_eq!(owner.items(cx).count(), 0));
     editor.update_in(cx, |editor, window, cx| {
         assert_eq!(editor.text(cx), "other");
-        editor.set_text("changed\n", window, cx);
+        editor.set_text("changed", window, cx);
     });
     let saving = window.workspace.update_in(cx, |workspace, window, cx| {
         workspace.save_active_item(SaveIntent::Save, window, cx)
@@ -526,7 +526,8 @@ async fn test_a_file_of_another_project_opens_here_and_is_saved_there(cx: &mut T
     cx.run_until_parked();
     saving.await.unwrap();
     let read = async |path: &str| window.fs.load(Path::new(path)).await.unwrap();
-    assert_eq!(read(path!("/other/file.txt")).await, "changed\n");
+    // Saving adds a line end, which depends on the system.
+    assert_eq!(read(path!("/other/file.txt")).await.trim_end(), "changed");
     assert_eq!(read(path!("/shown/file.txt")).await, "shown");
 }
 
@@ -616,6 +617,55 @@ async fn test_an_unsaved_file_keeps_a_project_loaded(cx: &mut TestAppContext) {
     cx.executor().advance_clock(UNLOAD_DELAY * 3);
     cx.run_until_parked();
     assert_eq!(open_projects(&window, cx), 2);
+}
+
+struct Question(FocusHandle);
+
+impl EventEmitter<gpui::DismissEvent> for Question {}
+
+impl Focusable for Question {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl workspace::ModalView for Question {}
+
+impl Render for Question {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.0)
+    }
+}
+
+#[gpui::test]
+async fn test_a_project_stays_loaded_while_a_dialog_asks_about_it(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    let loading = cx.update(|window, cx| load_project(project_at(path!("/other")), window, cx));
+    cx.run_until_parked();
+    let owner = loading.await.unwrap();
+    owner.update_in(cx, |owner, window, cx| {
+        owner.toggle_modal(window, cx, |_, cx| Question(cx.focus_handle()));
+    });
+    drop(owner);
+    cx.run_until_parked();
+    window.workspace.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.has_active_modal(window, cx));
+    });
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(UNLOAD_DELAY + Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert_eq!(open_projects(&window, cx), 2);
+
+    window.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.hide_modal(window, cx);
+    });
+    cx.executor()
+        .advance_clock(UNLOAD_DELAY + Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(open_projects(&window, cx), 1);
 }
 
 #[gpui::test]

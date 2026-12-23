@@ -16,6 +16,7 @@ use futures::future::Shared;
 use gpui::{AnyView, AnyWindowHandle, EntityId};
 use project::trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent};
 use remote::RemoteConnectionOptions;
+use ui::Metrics;
 use workspace::{
     ItemId, MultiWorkspaceEvent, Pane, SerializableItem, ToggleWorktreeSecurity,
     delete_unloaded_items, feather_hidden_windows, item::Item, session_tabs_enabled,
@@ -503,15 +504,16 @@ impl AgentSessionTab {
             }
             None => (None, None, None),
         };
+        let metrics = Metrics::get(cx);
 
         h_flex()
             .id("agent-session-header")
             .h(ToolWindowHeader::height(cx))
             .flex_none()
             .w_full()
-            .gap_1()
-            .pl_2()
-            .pr_1()
+            .gap(metrics.action_gap.rems())
+            .pl(metrics.header_inset.rems())
+            .pr(metrics.header_inset_end.rems())
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
