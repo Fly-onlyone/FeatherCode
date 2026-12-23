@@ -1,4 +1,5 @@
-# The groups T5 to T14 of test-feather.ps1, which dot-sources this file. It only
+# The groups T5 to T14 of test-feather.ps1, which dot-sources this file and then
+# package-groups.ps1 with the groups T15 to T30. It only
 # defines functions, so that the parts that need no guest (the test projects,
 # the git download, the archive check) can be run by themselves.
 #
@@ -237,7 +238,8 @@ function Test-Selected {
 # Before the guest starts, so that a download that fails is known at once.
 function Initialize-FeatureGroups {
     param([string]$GitZip, [string]$Cache)
-    if (-not (@("T14", "T8", "T5", "T9", "T10") | Where-Object { Test-Selected $_ })) { return }
+    $withGit = @("T14", "T8", "T5", "T9", "T10") + @($script:packageGroups | ForEach-Object { $_.Id })
+    if (-not ($withGit | Where-Object { Test-Selected $_ })) { return }
     try {
         $script:gitZipPath = if ($GitZip) { (Resolve-Path -LiteralPath $GitZip).Path } else { Get-MinGit -Folder $Cache }
     } catch {
@@ -317,8 +319,10 @@ function Start-Feather {
     }
     Stop-App
     $folders = @($script:guestExtraPath, $script:guestGit | Where-Object { $_ }) -join ";"
+    # Without this variable the app gives UI Automation nothing but the dialogs of Windows.
     $code = @'
 $env:Path = '__FOLDERS__;' + $env:Path
+$env:ZED_EXPERIMENTAL_A11Y = '1'
 Start-Process -FilePath '__EXE__' -ArgumentList '"__PROJECT__"'
 '@.Replace('__FOLDERS__', $folders).Replace('__EXE__', "$($app.Target)\feathercode.exe").Replace('__PROJECT__', $Project)
     [void](Invoke-GuestCode -Code $code)
@@ -342,38 +346,66 @@ function Invoke-Palette {
     Wait-ScreenSettled -TimeoutSec 4 -What "the command '$Name' has run"
 }
 
-# A control of the app found by its accessible name through UI Automation, and
-# clicked with the mouse. $false when the tree does not give it, so that the
-# caller can fall back to the keyboard.
-function Invoke-NamedControl {
-    param([string]$Name, [string]$ProcessName = $app.Process, [int]$TimeoutSec = 8, [switch]$NoClick)
+# Every accessible name of the app's windows with the middle of its control, once
+# one of them is like -Until or the time is used up. -Dialog looks only into the
+# question and file windows of Windows.
+function Get-AppElements {
+    param([string]$Until = "*", [switch]$Dialog, [string]$ProcessName = $app.Process, [int]$TimeoutSec = 8)
     $code = $script:GuestTypes + "`n" + @'
 [void][VmTest.Windows]::SetProcessDPIAware()
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$automation = [System.Windows.Automation.AutomationElement]
 $everything = [System.Windows.Automation.Condition]::TrueCondition
+$isDialog = New-Object System.Windows.Automation.PropertyCondition($automation::ClassNameProperty, '#32770')
 $deadline = (Get-Date).AddSeconds(__TIMEOUT__)
-$found = $false
 do {
     $ids = @(Get-Process -Name '__PROCESS__' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $everything)) {
-        if ($found -or $ids -notcontains $window.Current.ProcessId) { continue }
-        foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $everything)) {
-            if ($element.Current.Name -like '__NAME__') {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $found = $false
+    foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $everything)) {
+        if ($ids -notcontains $window.Current.ProcessId) { continue }
+        $roots = @($window)
+        # An owned window is a child of its owner in this tree.
+        if (__DIALOG__) { $roots = @($window.FindAll([System.Windows.Automation.TreeScope]::Subtree, $isDialog)) }
+        foreach ($root in $roots) {
+            foreach ($element in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $everything)) {
+                $name = $element.Current.Name -replace '\s+', ' '
+                if (-not $name) { continue }
                 $area = $element.Current.BoundingRectangle
-                if (-not $area.IsEmpty -and $area.Width -gt 0) {
-                    "center=$([int]($area.X + $area.Width / 2)),$([int]($area.Y + $area.Height / 2))"
-                    $found = $true
-                    break
-                }
+                if ($area.IsEmpty -or $area.Width -le 0) { continue }
+                $lines.Add("$([int]($area.X + $area.Width / 2))`t$([int]($area.Y + $area.Height / 2))`t$name")
+                if ($name -like '__UNTIL__') { $found = $true }
             }
         }
     }
     if (-not $found) { Start-Sleep -Milliseconds 400 }
 } while (-not $found -and (Get-Date) -lt $deadline)
-'@.Replace('__TIMEOUT__', "$TimeoutSec").Replace('__PROCESS__', $ProcessName).Replace('__NAME__', $Name.Replace("'", "''"))
-    $run = Invoke-GuestScript -TimeoutSec ($TimeoutSec + 45) -Script $code
-    if ($run.Output -notmatch 'center=(\d+),(\d+)') { return $false }
-    if (-not $NoClick) { Send-Click -X ([int]$Matches[1]) -Y ([int]$Matches[2]) }
+$data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($lines -join "`n")))
+for ($at = 0; $at -lt $data.Length; $at += 4000) { 'data=' + $data.Substring($at, [Math]::Min(4000, $data.Length - $at)) }
+'listed'
+'@.Replace('__TIMEOUT__', "$TimeoutSec").Replace('__PROCESS__', $ProcessName).Replace('__DIALOG__', "`$$($Dialog.IsPresent)").Replace('__UNTIL__', $Until.Replace("'", "''"))
+    # In the helper's own process: a new PowerShell for each look costs seconds.
+    $run = Invoke-GuestScript -InProcess -TimeoutSec ($TimeoutSec + 45) -Script $code
+    if ($run.Output -notmatch '(?m)^listed') { throw "the guest did not list the app's controls: $($run.Output) $($run.Stderr)" }
+    $data = @($run.Output -split "`r?`n" | Where-Object { $_ -like "data=*" } | ForEach-Object { $_.Substring(5) }) -join ""
+    foreach ($line in [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($data)) -split "`n") {
+        $x, $y, $name = $line -split "`t", 3
+        if ($name) { [pscustomobject]@{ X = [int]$x; Y = [int]$y; Name = $name } }
+    }
+}
+
+# A control of the app found by its accessible name through UI Automation, and
+# clicked with the mouse. $false when the tree does not give it, so that the
+# caller can fall back to the keyboard. The names seen are then in
+# $script:seenNames, and after a hit its middle is in $script:namedPoint.
+function Invoke-NamedControl {
+    param([string]$Name, [string]$ProcessName = $app.Process, [int]$TimeoutSec = 8, [switch]$NoClick, [switch]$Dialog,
+        [ValidateSet("left", "right")][string]$Button = "left")
+    $elements = @(Get-AppElements -Until $Name -ProcessName $ProcessName -TimeoutSec $TimeoutSec -Dialog:$Dialog)
+    $script:seenNames = @($elements | ForEach-Object { $_.Name })
+    $script:namedPoint = $elements | Where-Object { $_.Name -like $Name } | Select-Object -First 1
+    if (-not $script:namedPoint) { return $false }
+    if (-not $NoClick) { Send-Click -X $script:namedPoint.X -Y $script:namedPoint.Y -Button $Button }
     $true
 }
 
@@ -535,9 +567,10 @@ function Invoke-ToolsGroup {
         Send-Text "4"
         Send-Keys "enter"
         Send-Keys "ctrl+f11"
-        Wait-ScreenSettled -TimeoutSec 3 -What "the label is asked for"
-        Send-Text "VMMARK"
-        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the digits and letters are offered"
+        # A mnemonic is one key and closes the popup: more text would go into the file.
+        Send-Text "m"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the popup closes"
         Send-Keys "ctrl+g"
         Send-Text "1"
         Send-Keys "enter"
@@ -552,7 +585,7 @@ function Invoke-ToolsGroup {
         [void](Wait-Step "the marker is saved" 8 { (Get-GuestText $main) -cmatch 'VMBOOK' })
         $lines = @((Get-GuestText $main) -split "`r?`n")
         $at = 1 + [array]::FindIndex([string[]]$lines, [Predicate[string]] { param($line) $line -cmatch 'VMBOOK' })
-        Set-Check ($at -eq 4) "the marker typed after Enter in the tool window is on line $at; read the picture for the label VMMARK"
+        Set-Check ($at -eq 4) "the marker typed after Enter in the tool window is on line $at; read the picture for the mnemonic M"
     }
 
     Invoke-Step -Id "T8.4" -Title "Run configurations dialog" -Expect "it shows the configurations of .idea\runConfigurations" -LimitSec 40 {
@@ -564,7 +597,7 @@ function Invoke-ToolsGroup {
         Set-Verdict -Status note -Observed "read the picture: 'Write marker' and 'Show versions', and the fields of a Shell Script configuration"
     }
 
-    Invoke-Step -Id "T8.5" -Title "Run a shell script configuration" -Expect "the script runs in a terminal and writes run-output.txt" -LimitSec 70 {
+    Invoke-Step -Id "T8.5" -Title "Run a shell script configuration" -Expect "the script runs in the Run window and writes run-output.txt" -LimitSec 70 {
         $output = "$project\run-output.txt"
         Open-InApp $main
         Send-Keys "alt+shift+f10"
@@ -574,9 +607,9 @@ function Invoke-ToolsGroup {
         Wait-ScreenSettled -TimeoutSec 3 -MinSec 0.7 -What "the configuration is listed"
         Send-Keys "enter"
         $ran = Wait-Step "the script's file is written" 40 { (Get-GuestText $output) -match 'feather-run-42' }
-        Wait-ScreenSettled -TimeoutSec 4 -What "the terminal shows the output"
-        Add-Picture "run-terminal"
-        Set-Check $ran "run-output.txt: '$((Get-GuestText $output).Trim())'; read the second picture for 'feather-run-shown-42' in the terminal and the name on the run widget"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the Run window shows the output"
+        Add-Picture "run-window-output"
+        Set-Check $ran "run-output.txt: '$((Get-GuestText $output).Trim())'; read the second picture for 'feather-run-shown-42' in the Run window and the name on the run widget"
     }
 
     Invoke-Step -Id "T8.6" -Title "New file from a template" -Expect "the project's template 'Vm note' is offered and its variables are filled in" -LimitSec 50 {
@@ -732,11 +765,11 @@ foreach ($list in $xml.SelectNodes("//component[@name='ChangeListManager']/list"
         Set-Check $ok "git diff: $($diff -replace '\r?\n', ', '); .idea\shelf: $($shelf -replace '\r?\n', ', ')"
     }
 
-    Invoke-Step -Id "T9.4" -Title "Unshelve" -Expect "beta.txt has its change again" -LimitSec 40 {
+    Invoke-Step -Id "T9.4" -Title "Unshelve Silently" -Expect "beta.txt has its change again" -LimitSec 40 {
         Send-Keys "alt+0"
         Send-Keys "ctrl+2"
         Send-Keys "home"
-        Invoke-Palette "feather vcs: unshelve"
+        Invoke-Palette "feather vcs: unshelve silently"
         $back = Wait-Step "beta.txt is changed again" 15 { (Get-GuestText "$project\beta.txt") -match 'beta changed' }
         $diff = Get-GuestGit $project "diff --name-only"
         Add-Picture "unshelved"
@@ -1022,18 +1055,18 @@ New-Item -ItemType Directory -Force (Join-Path $project 'data') | Out-Null
 function Get-GuestRows {
     param([Parameter(Mandatory)][string]$Sql)
     $copy = Join-Path $logs "database\read.db"
-    Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
-    $shared = "C:\vmtest\db-export\read.db"
+    # Through the script's output: a copy over PowerShell Direct takes ten seconds and more.
     $code = @'
 $from = [IO.File]::Open('__FROM__', 'Open', 'Read', 'ReadWrite, Delete')
-try {
-    $to = [IO.File]::Create('__TO__')
-    try { $from.CopyTo($to) } finally { $to.Dispose() }
-} finally { $from.Dispose() }
+try { $bytes = New-Object IO.MemoryStream; $from.CopyTo($bytes) } finally { $from.Dispose() }
+$data = [Convert]::ToBase64String($bytes.ToArray())
+for ($at = 0; $at -lt $data.Length; $at += 4000) { 'data=' + $data.Substring($at, [Math]::Min(4000, $data.Length - $at)) }
 'copied'
-'@.Replace('__FROM__', $script:guestDatabase).Replace('__TO__', $shared)
-    if ((Invoke-GuestCode -Code $code -InProcess) -notmatch 'copied') { throw "the guest did not copy its database" }
-    Copy-FromGuest -GuestPath $shared -Destination $copy
+'@.Replace('__FROM__', $script:guestDatabase)
+    $output = Invoke-GuestCode -Code $code -InProcess
+    if ($output -notmatch '(?m)^copied') { throw "the guest did not give its database: $output" }
+    $data = @($output -split "`r?`n" | Where-Object { $_ -like "data=*" } | ForEach-Object { $_.Substring(5) }) -join ""
+    [IO.File]::WriteAllBytes($copy, [Convert]::FromBase64String($data))
     Get-DatabaseRows -Python $script:python -Path $copy -Sql $Sql
 }
 
@@ -1068,7 +1101,7 @@ function Invoke-DatabaseGroup {
     $project = "$guestHome\Documents\Feather data"
     $script:guestDatabase = "$project\data\$($script:databaseName)"
     $export = "C:\vmtest\db-export\export.csv"
-    Start-GroupClock 4
+    Start-GroupClock 6
 
     Invoke-Step -Id "T11.0" -Title "A project with an SQLite file and two data sources" -Expect "the app opens it" -LimitSec 120 -Setup {
         $script:python = Find-Python
@@ -1090,7 +1123,7 @@ function Invoke-DatabaseGroup {
         Set-Check ((Get-GuestRows "SELECT count(*) FROM items") -eq "300") "items in the guest's file: $(Get-GuestRows 'SELECT count(*) FROM items')"
     }
 
-    Invoke-Step -Id "T11.1" -Title "Database window lists the sources and opens the tables" -Expect "both sources; the tables items and log open in the results window" -LimitSec 60 {
+    Invoke-Step -Id "T11.1" -Title "Database window lists the sources and opens the tables" -Expect "both sources; the tables items and log open as tabs of the editor area" -LimitSec 60 {
         Show-DatabaseWindow
         Add-Picture "database-window"
         Send-Keys "home", "right"
@@ -1235,6 +1268,7 @@ while ($listener.IsListening) {
     $headers = ($request.Headers.AllKeys | ForEach-Object { "${_}: $($request.Headers[$_])" }) -join ' | '
     Add-Content -LiteralPath '__FOLDER__\requests.log' "request=$($request.HttpMethod) $($request.Url.PathAndQuery) | $headers | body: $($body -replace '\s+', ' ')"
     $answer = [Text.Encoding]::UTF8.GetBytes('{"token":"vm-token-77","echo":"' + $request.Headers['X-Api-Key'] + '"}')
+    $context.Response.Headers.Add('Set-Cookie', 'vmcookie=made-up-cookie; Path=/')
     $context.Response.ContentType = 'application/json'
     $context.Response.ContentLength64 = $answer.Length
     $context.Response.OutputStream.Write($answer, 0, $answer.Length)
@@ -1337,31 +1371,6 @@ function Invoke-RequestLine {
     Send-Keys "ctrl+shift+f10"
 }
 
-# The Run button of the bar above the text, found by its green: no key chooses
-# the environment, so the button beside it has to be clicked.
-function Find-RunButton {
-    param($Window)
-    $size = Get-GuestScreenSize
-    if (-not $size) { return }
-    $bytes = Get-GuestScreenBytes -Width $size.Width -Height $size.Height
-    if (-not $bytes) { return }
-    $left = [math]::Max(0, $Window.Left)
-    $top = [math]::Max(0, $Window.Top)
-    # Below the tabs and above the first line of the text.
-    for ($y = $top + 80; $y -lt $top + 116; $y++) {
-        for ($x = $left + 36; $x -lt $left + 90; $x++) {
-            $at = 2 * ($y * $size.Width + $x)
-            $value = [int]$bytes[$at] -bor ([int]$bytes[$at + 1] -shl 8)
-            $red = ($value -shr 11) * 8
-            $green = (($value -shr 5) -band 63) * 4
-            $blue = ($value -band 31) * 8
-            if ($green -gt 140 -and $green -gt $red + 20 -and $green -gt $blue + 30) {
-                return [pscustomobject]@{ X = $x; Y = $y }
-            }
-        }
-    }
-}
-
 function Invoke-HttpGroup {
     $project = "$guestHome\Documents\Feather http"
     $file = "$project\vm.http"
@@ -1384,31 +1393,18 @@ function Invoke-HttpGroup {
         Invoke-Palette "workspace: close all docks"
         Wait-ScreenSettled -TimeoutSec 4 -What "the request file is drawn"
         Add-Picture "http-file"
-        $window = Show-GuestWindow -ProcessName $app.Process
-        # Beside the Run button where its green is seen, else where the layout puts the bar.
-        $places = @()
-        $run = Find-RunButton $window
-        if ($run) { $places += , @(($run.X + 120), ($run.Y + 6)) }
-        $places += , @(([math]::Max(0, $window.Left) + 170), ([math]::Max(0, $window.Top) + 96))
-        $opened = $false
-        foreach ($place in $places) {
-            $before = Get-ScreenFrame
-            Send-Click -X $place[0] -Y $place[1]
-            # A tooltip is smaller than this; the list of environments is not.
-            $opened = Wait-ScreenChange -TimeoutSec 4 -Since $before -Tolerance 0.02 -What "the list of environments" -PassThru
-            if ($opened) { break }
-        }
-        Add-Picture "http-environments"
-        # Without the list these keys would edit the file and move its lines.
-        if (-not $opened) {
-            Set-Verdict -Status inconclusive -Observed "no click opened the list of environments, so the requests below miss their values; read the pictures for where the bar is"
+        # The button of the bar says which environment is chosen.
+        if (-not (Invoke-NamedControl "No Environment")) {
+            Set-Check $false "expected a button 'No Environment' in the bar of the file; saw: $($script:seenNames -join ', ')"
             return
         }
-        # "No Environment" is first, "dev" second.
-        Send-Keys "home", "down", "enter"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the list of environments"
+        Add-Picture "http-environments"
+        $listed = Invoke-NamedControl "dev"
+        $seen = $script:seenNames -join ', '
         Wait-ScreenSettled -TimeoutSec 3 -What "the environment is chosen"
         Add-Picture "http-environment-chosen"
-        Set-Verdict -Status note -Observed "clicked $($place -join ','); read the pictures: colours and run marks, the list with 'dev', then 'dev' on the button"
+        Set-Check $listed "expected 'dev' in the list of environments, and on the button afterwards; saw: $seen. Read the pictures: colours and run marks"
     }
 
     Invoke-Step -Id "T12.2" -Title "The request at the cursor" -Expect "the server gets the environment's header, the key and the body of the pre-request script" -LimitSec 60 {
@@ -2468,11 +2464,13 @@ Remove-Item '__KEYMAP__' -Force -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------- the groups
 function Invoke-FeatureGroups {
-    $ran = @("T14", "T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
+    $ran = @(@($script:packageGroups | ForEach-Object { $_.Id }) + @("T14", "T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4")) |
+        Where-Object { Test-Selected $_ }
     if (-not $ran) { return }
     # The newest groups run first, so that a run that is cut short has them. A
     # group that shares the app of another follows it: T5 T8's, T10 T9's. The
     # tray groups close the app and come last.
+    foreach ($group in $script:packageGroups) { Test-Case $group.Id $group.Title "see $($group.Id).x" $group.Body }
     Test-Case "T14" "Agents in a terminal" "see T14.x" { Invoke-TerminalAgentGroup }
     Test-Case "T13" "Closing the window while agents work" "see T13.x" { Invoke-BackgroundGroup }
     Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }

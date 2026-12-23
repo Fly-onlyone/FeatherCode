@@ -1718,6 +1718,14 @@
     },
   },
   {
+    // Feather: Tab leaves the search field of the welcome screen, and the arrows walk the list.
+    "context": "FeatherWelcome",
+    "bindings": {
+      "tab": "feather_welcome::FocusNext",
+      "shift-tab": "feather_welcome::FocusPrevious",
+    },
+  },
+  {
     "context": "GitGraphSearchBar > Editor",
     "bindings": {
       "tab": "git_graph::FocusNextTabStop",

@@ -114,6 +114,8 @@ extensions_ui.workspace = true
 feather_agent_sessions.workspace = true
 feather_background.workspace = true
 feather_bookmarks.workspace = true
+# Feather: the Hierarchy tool window.
+feather_hierarchy.workspace = true
 feather_database_ui.workspace = true
 feather_editor.workspace = true
 feather_efficiency.workspace = true
@@ -121,6 +123,9 @@ feather_http_ui.workspace = true
 feather_local_history.workspace = true
 feather_material.workspace = true
 feather_merge.workspace = true
+# Feather: the Notifications window, the welcome screen and New Project.
+feather_notifications.workspace = true
+feather_welcome.workspace = true
 feather_run.workspace = true
 feather_run_window.workspace = true
 feather_search.workspace = true

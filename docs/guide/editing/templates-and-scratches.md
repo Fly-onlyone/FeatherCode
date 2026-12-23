@@ -6,7 +6,7 @@ description: Create files from templates, insert live templates, and keep loose 
 
 ## New file from a template
 
-In the project tree, press `Alt+Insert`. Choose **File**, **Folder**, **HTTP Request** or a template. Feather offers your own templates and those of the project in `.idea/fileTemplates`.
+In the project tree, press `Alt+Insert`. Choose **File**, **Scratch File**, **Directory**, **HTTP Request** or a template. Feather offers your own templates and those of the project in `.idea/fileTemplates`.
 
 Templates use the variables of JetBrains templates, such as `${NAME}`, `${DATE}` and `${PACKAGE_NAME}`, and `#if` blocks. A template that creates several files does not work.
 

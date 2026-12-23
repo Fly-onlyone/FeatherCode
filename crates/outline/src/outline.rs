@@ -7,13 +7,51 @@ use editor::{MultiBufferOffset, RowHighlightOptions, SelectionEffects};
 use fuzzy_nucleo::StringMatch;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    ParentElement, Point, Rems, Render, Styled, StyledText, Task, WeakEntity, Window, div, rems,
+    ParentElement, Point, Rems, Render, Styled, StyledText, Task, WeakEntity, Window, actions, div,
+    rems,
 };
 use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
 use theme::ActiveTheme;
 use ui::{ListItem, ListItemSpacing, prelude::*, utils::buffer_text_style};
 use workspace::{DismissDecision, ModalView};
+
+// Feather: how the symbols are shown, shared with the Structure tool window.
+pub mod feather_arrange;
+
+pub use feather_arrange::StructureOptions;
+
+actions!(
+    feather_structure,
+    [
+        /// Sorts the symbols of the structure alphabetically, or in the order of the file again.
+        SortAlphabetically,
+        /// Sorts the symbols of the structure by visibility.
+        SortByVisibility,
+        /// Shows or hides the fields in the structure.
+        ShowFields,
+    ]
+);
+
+/// An option of the structure.
+#[derive(Clone, Copy)]
+pub enum StructureOption {
+    SortByName,
+    SortByVisibility,
+    Fields,
+}
+
+impl StructureOption {
+    pub fn toggle(self, options: &mut StructureOptions) {
+        match self {
+            StructureOption::SortByName => options.sort_by_name = !options.sort_by_name,
+            StructureOption::SortByVisibility => {
+                options.sort_by_visibility = !options.sort_by_visibility
+            }
+            StructureOption::Fields => options.hide_fields = !options.hide_fields,
+        }
+    }
+}
 
 pub fn init(cx: &mut App) {
     cx.observe_new(OutlineView::register).detach();
@@ -40,7 +78,7 @@ pub fn toggle(
     if workspace.read(cx).active_modal::<OutlineView>(cx).is_some() {
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
-                OutlineView::new(Outline::new(Vec::new()), editor.clone(), window, cx)
+                OutlineView::new(Vec::new(), editor.clone(), window, cx)
             });
         });
         return;
@@ -57,10 +95,9 @@ pub fn toggle(
                 return;
             }
             cx.update(|window, cx| {
-                let outline = Outline::new(items);
                 workspace.update(cx, |workspace, cx| {
                     workspace.toggle_modal(window, cx, |window, cx| {
-                        OutlineView::new(outline, editor, window, cx)
+                        OutlineView::new(items, editor, window, cx)
                     });
                 });
             })
@@ -139,6 +176,17 @@ impl ModalView for OutlineView {
 impl Render for OutlineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            // Feather: the chords of the options.
+            .key_context("FeatherStructure")
+            .on_action(cx.listener(|view, _: &SortAlphabetically, window, cx| {
+                view.toggle_option(StructureOption::SortByName, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &SortByVisibility, window, cx| {
+                view.toggle_option(StructureOption::SortByVisibility, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &ShowFields, window, cx| {
+                view.toggle_option(StructureOption::Fields, window, cx)
+            }))
             .on_action(cx.listener(
                 |_this: &mut OutlineView,
                  _: &zed_actions::outline::ToggleOutline,
@@ -153,6 +201,18 @@ impl Render for OutlineView {
 }
 
 impl OutlineView {
+    fn toggle_option(
+        &mut self,
+        option: StructureOption,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.toggle_option(option, cx);
+            picker.refresh(window, cx);
+        });
+    }
+
     fn register(editor: &mut Editor, _: Option<&mut Window>, cx: &mut Context<Editor>) {
         if editor.mode().is_full() {
             let handle = cx.entity().downgrade();
@@ -167,13 +227,13 @@ impl OutlineView {
     }
 
     fn new(
-        outline: Outline<Anchor>,
+        items: Vec<OutlineItem<Anchor>>,
         editor: Entity<Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> OutlineView {
         let project = editor.read(cx).project().cloned();
-        let delegate = OutlineViewDelegate::new(cx.entity().downgrade(), outline, editor, cx);
+        let delegate = OutlineViewDelegate::new(cx.entity().downgrade(), items, editor, cx);
         let picker = cx.new(|cx| {
             let picker = if let Some(project) = project {
                 let preview = picker_preview::editor_preview(project, window, cx);
@@ -196,6 +256,8 @@ struct OutlineViewDelegate {
     outline_view: WeakEntity<OutlineView>,
     active_editor: Entity<Editor>,
     outline: Arc<Outline<Anchor>>,
+    /// Feather: the symbols in the order of the file, from which `outline` is arranged.
+    items: Vec<OutlineItem<Anchor>>,
     selected_match_index: usize,
     prev_scroll_position: Option<Point<ScrollOffset>>,
     matches: Vec<OutlineSearchEntry>,
@@ -206,12 +268,17 @@ enum OutlineRowHighlights {}
 impl OutlineViewDelegate {
     fn new(
         outline_view: WeakEntity<OutlineView>,
-        outline: Outline<Anchor>,
+        items: Vec<OutlineItem<Anchor>>,
         editor: Entity<Editor>,
 
         cx: &mut Context<OutlineView>,
     ) -> Self {
+        let outline = Outline::new(feather_arrange::arrange(
+            items.clone(),
+            StructureOptions::get(cx),
+        ));
         Self {
+            items,
             outline_view,
             matches: Default::default(),
             selected_match_index: 0,
@@ -219,6 +286,18 @@ impl OutlineViewDelegate {
             active_editor: editor,
             outline: Arc::new(outline),
         }
+    }
+
+    // Feather: arranges the symbols anew.
+    fn toggle_option(&mut self, option: StructureOption, cx: &mut App) {
+        let mut options = StructureOptions::get(cx);
+        option.toggle(&mut options);
+        options.set(cx);
+        self.outline = Arc::new(Outline::new(feather_arrange::arrange(
+            self.items.clone(),
+            options,
+        )));
+        self.matches = Vec::new();
     }
 
     fn restore_active_editor(&mut self, window: &mut Window, cx: &mut App) {
@@ -436,6 +515,46 @@ impl PickerDelegate for OutlineViewDelegate {
             .update(cx, |_, cx| cx.emit(DismissEvent))
             .ok();
         self.restore_active_editor(window, cx);
+    }
+
+    // Feather: the options of the File Structure popup of JetBrains.
+    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        let options = StructureOptions::get(cx);
+        let toggle = |id: &'static str, label: &'static str, on: bool, option: StructureOption| {
+            Button::new(id, label)
+                .label_size(LabelSize::Small)
+                .toggle_state(on)
+                .on_click(cx.listener(move |picker, _, window, cx| {
+                    picker.delegate.toggle_option(option, cx);
+                    picker.refresh(window, cx);
+                }))
+        };
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .child(toggle(
+                    "structure-sort-name",
+                    "Sort Alphabetically",
+                    options.sort_by_name,
+                    StructureOption::SortByName,
+                ))
+                .child(toggle(
+                    "structure-sort-visibility",
+                    "Sort by Visibility",
+                    options.sort_by_visibility,
+                    StructureOption::SortByVisibility,
+                ))
+                .child(toggle(
+                    "structure-fields",
+                    "Show Fields",
+                    !options.hide_fields,
+                    StructureOption::Fields,
+                ))
+                .into_any_element(),
+        )
     }
 
     fn render_match(

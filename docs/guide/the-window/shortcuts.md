@@ -31,10 +31,13 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Start or end of the code block (with `Shift` to select) | `Ctrl+[`, `Ctrl+]` |
 | Find usages | `Alt+F7` |
 | Show usages at the caret | `Ctrl+Alt+F7` |
+| Type hierarchy | `Ctrl+H` |
 | Call hierarchy | `Ctrl+Alt+H` |
+| Method hierarchy | `Ctrl+Shift+H` |
 | Next or previous problem | `F2`, `Shift+F2` |
 | Set or remove a bookmark | `F11` |
-| Bookmark with a description | `Ctrl+F11` |
+| Choose a bookmark mnemonic | `Ctrl+F11` |
+| Set or go to a numbered bookmark | `Ctrl+Shift+0`-`9`, `Ctrl+0`-`9` |
 | Show bookmarks | `Shift+F11` |
 
 ## Search
@@ -108,7 +111,13 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Debug the selected configuration | `Shift+F9` |
 | Debug what is at the cursor, or the current file | `Ctrl+Shift+F9` |
 | Set or remove a breakpoint | `Ctrl+F8` |
-| Edit a log breakpoint | `Ctrl+Shift+F8` |
+| All breakpoints | `Ctrl+Shift+F8` |
+| Set a breakpoint that goes once hit | `Ctrl+Alt+Shift+F8` |
+| Evaluate an expression | `Alt+F8` |
+| Show the value at the cursor while paused | `Ctrl+Alt+F8` |
+| Choose which call to step into | `Shift+F7` |
+| Show where the program stands | `Alt+F10` |
+| Run to the cursor and ignore breakpoints | `Ctrl+Alt+F9` |
 | Step over | `F8` |
 | Step into | `F7` |
 | Step out | `Shift+F8` |

@@ -2234,7 +2234,8 @@ impl Editor {
     }
 
     /// Opens a multibuffer with the given project locations in it.
-    pub(super) fn open_locations_in_multibuffer(
+    // Feather: the Project window shows the usages of a file this way.
+    pub fn open_locations_in_multibuffer(
         workspace: &mut Workspace,
         locations: std::collections::HashMap<Entity<Buffer>, Vec<Range<Point>>>,
         title: String,

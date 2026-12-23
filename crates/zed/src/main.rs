@@ -41,7 +41,7 @@ use gpui::{
 
 use gpui_tokio::Tokio;
 use language::LanguageRegistry;
-use onboarding::{FIRST_OPEN, show_onboarding_view};
+use onboarding::FIRST_OPEN;
 use project_panel::ProjectPanel;
 use prompt_store::PromptBuilder;
 use remote::RemoteConnectionOptions;
@@ -780,9 +780,14 @@ fn main() {
         // Feather: the Find and Problems tool windows.
         feather_find::init(cx);
         feather_problems::init(cx);
+        // Feather: the Hierarchy tool window.
+        feather_hierarchy::init(cx);
         feather_database_ui::init(cx);
         feather_http_ui::init(cx);
         feather_templates::init(app_state.fs.clone(), cx);
+        // Feather: the Notifications window, the welcome screen and New Project.
+        feather_notifications::init(cx);
+        feather_welcome::init(cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);
@@ -2077,6 +2082,8 @@ pub(crate) async fn restore_or_create_workspace(
                             WorkspaceSettings::get_global(cx).restore_on_startup;
                         match restore_on_startup {
                             workspace::RestoreOnStartupBehavior::Launchpad => {}
+                            // Feather: an empty window shows the welcome screen.
+                            _ if workspace.welcome_screen().is_some() => {}
                             _ => {
                                 Editor::new_file(workspace, &Default::default(), window, cx);
                             }
@@ -2087,7 +2094,9 @@ pub(crate) async fn restore_or_create_workspace(
             .await?;
         }
     } else if matches!(kvp.read_kvp(FIRST_OPEN), Ok(None)) {
-        cx.update(|cx| show_onboarding_view(app_state, cx)).await?;
+        // Feather: the welcome screen asks what the onboarding asks.
+        cx.update(|cx| feather_welcome::show_first_start(app_state, cx))
+            .await?;
     } else {
         cx.update(|cx| {
             workspace::open_new(
@@ -2098,6 +2107,8 @@ pub(crate) async fn restore_or_create_workspace(
                     let restore_on_startup = WorkspaceSettings::get_global(cx).restore_on_startup;
                     match restore_on_startup {
                         workspace::RestoreOnStartupBehavior::Launchpad => {}
+                        // Feather: an empty window shows the welcome screen.
+                        _ if workspace.welcome_screen().is_some() => {}
                         _ => {
                             Editor::new_file(workspace, &Default::default(), window, cx);
                         }

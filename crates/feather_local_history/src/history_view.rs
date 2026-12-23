@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::Result;
 use buffer_diff::{BufferDiff, RestoreDiffOperations};
-use collections::{BTreeMap, HashSet};
+use collections::{BTreeMap, HashMap, HashSet};
 use editor::{
     DiffHunkRenderer, Editor, EditorEvent, EditorSettings, MultiBuffer, SplittableEditor,
 };
@@ -427,6 +427,102 @@ fn load_history(
     Ok(history)
 }
 
+/// The versions whose label, or whose text of one of the files, holds `query`, which is in lower
+/// case. Blocks, so it runs in the background.
+fn revisions_with_text(
+    store: &HistoryStore,
+    files: &[FileHistory],
+    revisions: &[Revision],
+    query: &str,
+) -> Result<HashSet<i64>> {
+    let mut holds: HashMap<i64, bool> = HashMap::default();
+    let mut found = HashSet::default();
+    for revision in revisions {
+        if revision
+            .label
+            .as_ref()
+            .is_some_and(|label| label.to_lowercase().contains(query))
+        {
+            found.insert(revision.id);
+            continue;
+        }
+        for file in files {
+            let FileState::Content(content) = file.state_at(revision.id) else {
+                continue;
+            };
+            let has_text = match holds.get(&content) {
+                Some(has_text) => *has_text,
+                None => {
+                    let has_text = revert::decode(store.content(content)?)
+                        .is_some_and(|decoded| decoded.text.to_lowercase().contains(query));
+                    holds.insert(content, has_text);
+                    has_text
+                }
+            };
+            if has_text {
+                found.insert(revision.id);
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The changes from the version to what was recorded last, as a patch with paths from the project's
+/// folder. Files that are not text are left out. Blocks, so it runs in the background.
+fn patch_since(
+    store: &HistoryStore,
+    files: &[FileHistory],
+    revision: i64,
+    roots: &[Arc<Path>],
+) -> Result<String> {
+    let text_of = |state: FileState| -> Result<Option<String>> {
+        Ok(match state {
+            FileState::Content(content) => {
+                revert::decode(store.content(content)?).map(|decoded| decoded.text)
+            }
+            FileState::Missing | FileState::Unknown => None,
+        })
+    };
+    let mut patch = String::new();
+    for file in changed_files(files, revision) {
+        let Some(latest) = files
+            .iter()
+            .find(|history| history.path == file.path)
+            .map(FileHistory::latest)
+        else {
+            continue;
+        };
+        let old = text_of(file.state)?;
+        let new = text_of(latest)?;
+        if old.is_none() && new.is_none() {
+            continue;
+        }
+        let relative = roots
+            .iter()
+            .find_map(|root| file.path.strip_prefix(root).ok())
+            .unwrap_or(&file.path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        match &old {
+            Some(_) => patch.push_str(&format!("--- a/{relative}\n")),
+            None => patch.push_str("--- /dev/null\n"),
+        }
+        match &new {
+            Some(_) => patch.push_str(&format!("+++ b/{relative}\n")),
+            None => patch.push_str("+++ /dev/null\n"),
+        }
+        patch.push_str(&language::unified_diff(
+            old.as_deref().unwrap_or_default(),
+            new.as_deref().unwrap_or_default(),
+        ));
+        if !patch.ends_with('\n') {
+            patch.push('\n');
+        }
+    }
+    Ok(patch)
+}
+
 /// The moment to start with: the last one at which something was different from now.
 fn first_revision_to_show(history: &History) -> Option<i64> {
     history
@@ -462,6 +558,11 @@ pub(crate) struct LocalHistoryView {
     store: Arc<HistoryStore>,
     target: Target,
     history: History,
+    filter: Entity<Editor>,
+    /// All versions, of which `history` holds those that the search found.
+    all_revisions: Vec<Revision>,
+    matching: Option<HashSet<i64>>,
+    _search: Task<()>,
     is_loaded: bool,
     problem: Option<SharedString>,
     selected_revision: Option<i64>,
@@ -510,19 +611,39 @@ impl LocalHistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = vec![cx.subscribe_in(
-            history,
-            window,
-            |this, _, event: &LocalHistoryEvent, window, cx| match event {
-                LocalHistoryEvent::Changed => this.load(RELOAD_DELAY, window, cx),
-            },
-        )];
+        let filter = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Search in revisions", window, cx);
+            editor
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(
+                history,
+                window,
+                |this, _, event: &LocalHistoryEvent, window, cx| match event {
+                    LocalHistoryEvent::Changed => this.load(RELOAD_DELAY, window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &filter,
+                window,
+                |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.search(window, cx);
+                    }
+                },
+            ),
+        ];
         let mut this = Self {
             project,
             workspace,
             store: history.read(cx).store.clone(),
             target,
             history: History::default(),
+            filter,
+            all_revisions: Vec::new(),
+            matching: None,
+            _search: Task::ready(()),
             is_loaded: false,
             problem: None,
             selected_revision: None,
@@ -575,8 +696,14 @@ impl LocalHistoryView {
         self.is_loaded = true;
         match history {
             Ok(history) => {
+                self.all_revisions = history.revisions.clone();
                 self.history = history;
                 self.problem = None;
+                self.show_matching();
+                // New versions may hold the searched text too.
+                if self.matching.is_some() {
+                    self.search(window, cx);
+                }
             }
             Err(error) => {
                 self.problem = Some(format!("The local history cannot be read: {error:#}").into());
@@ -630,6 +757,110 @@ impl LocalHistoryView {
         }
         self.show_selected(window, cx);
         cx.notify();
+    }
+
+    fn show_matching(&mut self) {
+        self.history.revisions = match &self.matching {
+            Some(matching) => self
+                .all_revisions
+                .iter()
+                .filter(|revision| matching.contains(&revision.id))
+                .cloned()
+                .collect(),
+            None => self.all_revisions.clone(),
+        };
+    }
+
+    /// Keeps the versions whose label or text holds what was typed.
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.filter.read(cx).text(cx).to_lowercase();
+        if query.is_empty() {
+            self._search = Task::ready(());
+            self.matching = None;
+            self.apply_search(window, cx);
+            return;
+        }
+        let store = self.store.clone();
+        let files = self.history.files.clone();
+        let revisions = self.all_revisions.clone();
+        self._search = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DIFF_DELAY).await;
+            let found = cx
+                .background_spawn(
+                    async move { revisions_with_text(&store, &files, &revisions, &query) },
+                )
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                match found {
+                    Ok(found) => this.matching = Some(found),
+                    Err(error) => {
+                        show_notice(format!("The revisions cannot be searched: {error:#}"), cx);
+                        this.matching = None;
+                    }
+                }
+                this.apply_search(window, cx);
+            })
+            .log_err();
+        });
+    }
+
+    fn apply_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_matching();
+        let selected = self
+            .selected_revision
+            .filter(|selected| {
+                self.history
+                    .revisions
+                    .iter()
+                    .any(|revision| revision.id == *selected)
+            })
+            .or_else(|| first_revision_to_show(&self.history));
+        self.select_revision(selected, window, cx);
+    }
+
+    /// Writes what changed since the selected version as a patch to a file that the user picks.
+    fn create_patch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(revision) = self.selected_revision else {
+            return;
+        };
+        let roots = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path())
+            .collect::<Vec<_>>();
+        let directory = roots
+            .first()
+            .map_or_else(PathBuf::new, |root| root.to_path_buf());
+        let store = self.store.clone();
+        let files = self.history.files.clone();
+        let fs = self.project.read(cx).fs().clone();
+        let path = cx.prompt_for_new_path(&directory, Some("changes.patch"));
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(path) = path
+                .await
+                .ok()
+                .and_then(|chosen| chosen.log_err())
+                .flatten()
+            else {
+                return;
+            };
+            let written = async {
+                let patch = cx
+                    .background_spawn(async move { patch_since(&store, &files, revision, &roots) })
+                    .await?;
+                anyhow::ensure!(!patch.is_empty(), "nothing changed since this version");
+                fs.atomic_write(path.clone(), patch).await?;
+                anyhow::Ok(())
+            }
+            .await;
+            cx.update(|_, cx| match written {
+                Ok(()) => show_notice(format!("Patch saved to {}", path.display()), cx),
+                Err(error) => show_notice(format!("No patch was saved: {error:#}"), cx),
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn selected_revision_position(&self) -> Option<usize> {
@@ -704,7 +935,9 @@ impl LocalHistoryView {
             return self.show_message(problem, cx);
         }
         let Some((path, state)) = self.selected_state() else {
-            let message = if self.history.revisions.is_empty() {
+            let message = if self.history.revisions.is_empty() && self.matching.is_some() {
+                "No version holds the searched text."
+            } else if self.history.revisions.is_empty() {
                 "Nothing is kept here yet. A version is kept at each save, at each change from \
                 outside, and before actions that can lose work."
             } else {
@@ -1130,6 +1363,15 @@ impl LocalHistoryView {
                         )
                     })
                     .child(
+                        Button::new("local-history-patch", "Create Patch\u{2026}")
+                            .for_dialog()
+                            .tab_index(0_isize)
+                            .disabled(!has_revision)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_patch(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("local-history-label", "Put Label\u{2026}")
                             .for_dialog()
                             .tab_index(0_isize)
@@ -1165,6 +1407,7 @@ impl LocalHistoryView {
             .py_1()
             .border_r_1()
             .border_color(border)
+            .child(div().flex_none().px_2().py_1().child(self.filter.clone()))
             .when(count == 0 && self.is_loaded, |list| {
                 list.child(
                     div()
@@ -1275,6 +1518,22 @@ impl LocalHistoryView {
         cx: &mut Context<Self>,
     ) {
         self.select_revision(Some(revision), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_for_test(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter
+            .update(cx, |editor, cx| editor.set_text(query, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_patch_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_patch(window, cx);
     }
 
     #[cfg(test)]

@@ -1100,6 +1100,7 @@ impl AgentSessionsPanel {
 
     pub(crate) fn render_header_menu(&self, cx: &mut Context<Self>) -> PopoverMenu<ContextMenu> {
         let this = cx.weak_entity();
+        let panel_id = cx.entity_id();
         PopoverMenu::new("agent-sessions-menu")
             .trigger_with_tooltip(
                 ToolWindowHeader::button("agent-sessions-menu-button", IconName::Ellipsis)
@@ -1110,28 +1111,30 @@ impl AgentSessionsPanel {
             .anchor(gpui::Anchor::TopRight)
             .menu(move |window, cx| {
                 let this = this.clone();
-                Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                    menu.entry(
-                        "Expand All",
-                        None,
-                        handler(&this, |this, _, cx| this.expand_all(cx)),
-                    )
-                    .entry(
-                        "Collapse All",
-                        None,
-                        handler(&this, |this, _, cx| this.collapse_all(cx)),
-                    )
-                    .entry(
-                        "Mark All as Read",
-                        None,
-                        handler(&this, |this, _, cx| this.mark_all_read(cx)),
-                    )
-                    .separator()
-                    .entry(
-                        "Add Folder…",
-                        None,
-                        handler(&this, |this, window, cx| this.add_folder(window, cx)),
-                    )
+                Some(ContextMenu::build(window, cx, move |menu, window, cx| {
+                    let menu = menu
+                        .entry(
+                            "Expand All",
+                            None,
+                            handler(&this, |this, _, cx| this.expand_all(cx)),
+                        )
+                        .entry(
+                            "Collapse All",
+                            None,
+                            handler(&this, |this, _, cx| this.collapse_all(cx)),
+                        )
+                        .entry(
+                            "Mark All as Read",
+                            None,
+                            handler(&this, |this, _, cx| this.mark_all_read(cx)),
+                        )
+                        .separator()
+                        .entry(
+                            "Add Folder…",
+                            None,
+                            handler(&this, |this, window, cx| this.add_folder(window, cx)),
+                        );
+                    workspace::add_tool_window_entries(menu.separator(), panel_id, window, cx)
                 }))
             })
     }

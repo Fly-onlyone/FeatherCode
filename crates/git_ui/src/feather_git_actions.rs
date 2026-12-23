@@ -5,6 +5,7 @@ use crate::{
     commit_view::CommitView,
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_window::GitWindow,
+    feather_history::HistoryEdits,
     picker_prompt,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -52,12 +53,15 @@ pub struct GitActions {
     pub(crate) workspace: WeakEntity<Workspace>,
     /// What Update Project put into a stash before an operation that stopped.
     pub(crate) saved_changes: HashMap<RepositoryId, SavedChanges>,
+    /// Which commits can be edited, and the rebases that wait.
+    pub(crate) history: Entity<HistoryEdits>,
     /// Set from the first question to the last message, so that a second click does nothing.
     running: Option<&'static str>,
     stopped: Option<StoppedOperation>,
     conflicts_scroll_handle: ScrollHandle,
     reload_stopped_operation: Task<()>,
     _subscription: Subscription,
+    _history_subscription: Subscription,
 }
 
 pub(crate) enum Finished {
@@ -112,15 +116,21 @@ impl GitActions {
             ) => this.reload_stopped_operation(cx),
             _ => {}
         });
+        let history = cx.new(|cx| HistoryEdits::new(git_store, cx));
+        let history_subscription = cx.subscribe(&history, |this, _, event, cx| {
+            this.rebase_finished(event, cx);
+        });
         let mut this = Self {
             project,
             workspace,
+            history,
             running: None,
             saved_changes: HashMap::default(),
             stopped: None,
             conflicts_scroll_handle: ScrollHandle::new(),
             reload_stopped_operation: Task::ready(()),
             _subscription: subscription,
+            _history_subscription: history_subscription,
         };
         this.reload_stopped_operation(cx);
         this
@@ -130,6 +140,17 @@ impl GitActions {
     pub(crate) fn are_available(&self, cx: &App) -> bool {
         let project = self.project.read(cx);
         !project.is_via_collab() && !project.is_read_only(cx)
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Set while a rebase or the like waits for the user.
+    pub(crate) fn waiting_operation_name(&self) -> Option<&'static str> {
+        self.stopped
+            .as_ref()
+            .map(|stopped| operation_name(stopped.kind))
     }
 
     #[cfg(test)]
@@ -1307,7 +1328,7 @@ pub(crate) async fn ask_git(
         .await
 }
 
-async fn stopped_operation(
+pub(crate) async fn stopped_operation(
     repository: &Entity<Repository>,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Option<StoppedOperation>> {
@@ -1467,7 +1488,7 @@ fn describe_stopped(stopped: &StoppedOperation) -> String {
     text
 }
 
-fn count_commits(count: usize) -> String {
+pub(crate) fn count_commits(count: usize) -> String {
     match count {
         1 => "1 commit".into(),
         count => format!("{count} commits"),

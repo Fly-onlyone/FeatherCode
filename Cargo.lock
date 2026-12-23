@@ -4924,6 +4924,8 @@ dependencies = [
  "db",
  "debugger_tools",
  "editor",
+ "feather_debug",
+ "feather_run",
  "feature_flags",
  "file_icons",
  "futures 0.3.34",
@@ -6529,17 +6531,22 @@ name = "feather_bookmarks"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "db",
  "editor",
  "feather_shell",
  "gpui",
  "language",
  "menu",
  "project",
+ "project_panel",
+ "schemars 1.0.4",
+ "serde",
  "serde_json",
  "settings",
  "text",
  "theme",
  "theme_settings",
+ "title_bar",
  "ui",
  "util",
  "workspace",
@@ -6606,6 +6613,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_debug"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dap",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "language",
+ "menu",
+ "project",
+ "serde_json",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_editor"
 version = "0.1.0"
 dependencies = [
@@ -6613,6 +6640,7 @@ dependencies = [
  "clock",
  "collections",
  "editor",
+ "feather_search",
  "fuzzy_nucleo",
  "git",
  "gpui",
@@ -6689,6 +6717,27 @@ dependencies = [
  "smol",
  "theme",
  "theme_settings",
+ "title_bar",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
+name = "feather_hierarchy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editor",
+ "feather_shell",
+ "gpui",
+ "language",
+ "log",
+ "lsp",
+ "menu",
+ "project",
+ "serde_json",
+ "settings",
  "title_bar",
  "ui",
  "util",
@@ -6929,6 +6978,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_notifications"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "db",
+ "fs",
+ "gpui",
+ "menu",
+ "notifications",
+ "project",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "feather_problems"
 version = "0.1.0"
 dependencies = [
@@ -7015,17 +7083,24 @@ name = "feather_search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel 2.5.0",
  "command_palette",
  "command_palette_hooks",
+ "db",
  "editor",
  "file_icons",
  "futures 0.3.34",
  "fuzzy_nucleo",
+ "git",
+ "git_ui",
  "gpui",
  "language",
  "menu",
  "picker",
+ "picker_preview",
  "project",
+ "schemars 1.0.4",
+ "serde",
  "serde_json",
  "settings",
  "terminal_view",
@@ -7184,11 +7259,14 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "picker",
+ "picker_preview",
  "project",
  "serde_json",
  "settings",
  "theme",
  "theme_settings",
+ "title_bar",
  "tree-sitter-python",
  "tree-sitter-typescript",
  "ui",
@@ -7284,6 +7362,33 @@ dependencies = [
  "ui",
  "util",
  "uuid",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "feather_welcome"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "client",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "git",
+ "gpui",
+ "menu",
+ "onboarding",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "ui_input",
+ "util",
+ "which",
  "workspace",
  "zed_actions",
 ]
@@ -14134,6 +14239,7 @@ dependencies = [
 name = "outline"
 version = "0.1.0"
 dependencies = [
+ "db",
  "editor",
  "futures 0.3.34",
  "fuzzy_nucleo",
@@ -15950,10 +16056,12 @@ dependencies = [
  "itertools 0.14.0",
  "language",
  "log",
+ "lsp",
  "markdown",
  "markdown_preview",
  "menu",
  "notifications",
+ "paths",
  "pretty_assertions",
  "project",
  "rayon",
@@ -15968,6 +16076,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "util",
  "workspace",
  "worktree",
@@ -16758,6 +16867,7 @@ dependencies = [
  "fs",
  "futures 0.3.34",
  "fuzzy_nucleo",
+ "git",
  "gpui",
  "gpui_http_client",
  "indoc",
@@ -24739,10 +24849,12 @@ dependencies = [
  "feather_editor",
  "feather_efficiency",
  "feather_find",
+ "feather_hierarchy",
  "feather_http_ui",
  "feather_local_history",
  "feather_material",
  "feather_merge",
+ "feather_notifications",
  "feather_problems",
  "feather_run",
  "feather_run_window",
@@ -24754,6 +24866,7 @@ dependencies = [
  "feather_terminal_agents",
  "feather_todo",
  "feather_vcs",
+ "feather_welcome",
  "feature_flags",
  "feedback",
  "file_finder",

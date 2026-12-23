@@ -1,3 +1,6 @@
+// Feather: the bar and the popup of the background tasks.
+mod feather_processes;
+
 use auto_update::DismissMessage;
 use editor::Editor;
 use extension_host::{ExtensionOperation, ExtensionStore};
@@ -746,8 +749,13 @@ impl Render for ActivityIndicator {
         let activity_indicator = cx.entity().downgrade();
         let truncate_content = content.message.len() > MAX_MESSAGE_LEN;
         let has_click_handler = content.on_click.is_some();
+        // Feather: the bar of a task that says how far it is.
+        let progress_bar = matches!(content.icon, ActivityIcon::LoadingSpinner)
+            .then(|| self.render_progress_bar(cx))
+            .flatten();
 
-        result.child(
+        // Feather: the bar stands beside the message.
+        result.items_center().gap_2().children(progress_bar).child(
             PopoverMenu::new("activity-indicator-popover")
                 .trigger(
                     Button::new("activity-indicator-trigger", {
@@ -784,68 +792,9 @@ impl Render for ActivityIndicator {
                 )
                 .anchor(gpui::Anchor::BottomLeft)
                 .when(!has_click_handler, |this| {
+                    // Feather: every background task, with Cancel where there is one.
                     this.menu(move |window, cx| {
-                        let strong_this = activity_indicator.upgrade()?;
-                        let mut has_cancellable_work = false;
-                        let menu = ContextMenu::build(window, cx, |mut menu, _, cx| {
-                            for work in strong_this.read(cx).pending_language_server_work(cx) {
-                                let activity_indicator = activity_indicator.clone();
-                                let mut title = work
-                                    .progress
-                                    .title
-                                    .clone()
-                                    .unwrap_or(work.progress_token.to_string());
-
-                                if work.progress.is_cancellable {
-                                    has_cancellable_work = true;
-                                    let language_server_id = work.language_server_id;
-                                    let token = work.progress_token.clone();
-                                    let title = SharedString::from(format!("Cancel {title}"));
-                                    menu = menu.custom_entry(
-                                        move |_, _| {
-                                            h_flex()
-                                                .w_full()
-                                                .gap_1()
-                                                .child(
-                                                    Icon::new(IconName::Close)
-                                                        .color(Color::Muted)
-                                                        .size(IconSize::Small),
-                                                )
-                                                .child(Label::new(title.clone()))
-                                                .into_any_element()
-                                        },
-                                        move |_, cx| {
-                                            let token = token.clone();
-                                            activity_indicator
-                                                .update(cx, |activity_indicator, cx| {
-                                                    activity_indicator.project.update(
-                                                        cx,
-                                                        |project, cx| {
-                                                            project.cancel_language_server_work(
-                                                                language_server_id,
-                                                                Some(token),
-                                                                cx,
-                                                            );
-                                                        },
-                                                    );
-                                                    activity_indicator.context_menu_handle.hide(cx);
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                        },
-                                    );
-                                } else {
-                                    if let Some(progress_message) = work.progress.message.as_ref() {
-                                        title.push_str(": ");
-                                        title.push_str(progress_message);
-                                    }
-
-                                    menu = menu.label(title);
-                                }
-                            }
-                            menu
-                        });
-                        has_cancellable_work.then_some(menu)
+                        Self::processes_menu(&activity_indicator, window, cx)
                     })
                 }),
         )

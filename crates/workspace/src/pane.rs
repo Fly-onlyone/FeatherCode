@@ -55,6 +55,9 @@ use util::{
     serde::default_true, truncate_and_remove_front,
 };
 
+// Feather: the entries of the tab menu that JetBrains IDEs have.
+mod feather_tab_menu;
+
 /// A selected entry in e.g. project panel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SelectedEntry {
@@ -3168,10 +3171,6 @@ impl Pane {
                     let close_clean_items_action = CloseCleanItems {
                         close_pinned: false,
                     };
-                    let close_all_items_action = CloseAllItems {
-                        save_intent: None,
-                        close_pinned: false,
-                    };
                     if let Some(pane) = pane.upgrade() {
                         let items = &pane.read(cx).items;
                         let has_multibuffer_items = items
@@ -3262,28 +3261,37 @@ impl Pane {
                                         )
                                         .detach_and_log_err(cx)
                                     })),
-                            ))
-                            .entry(
-                                "Close All",
-                                Some(Box::new(close_all_items_action.clone())),
-                                window.handler_for(&pane, move |pane, window, cx| {
-                                    pane.close_all_items(&close_all_items_action, window, cx)
-                                        .detach_and_log_err(cx)
-                                }),
-                            );
+                            ));
+
+                        // Feather: Close All and what follows it in a JetBrains IDE.
+                        menu = feather_tab_menu::close_all_entries(menu, &pane, window);
 
                         // Feather: JetBrains IDEs offer splitting in the tab's own menu.
                         menu = menu.separator();
-                        for (label, direction, action) in [
+                        for (label, direction, action, mode) in [
                             (
                                 "Split Right",
                                 SplitDirection::Right,
                                 SplitRight::default().boxed_clone(),
+                                SplitMode::ClonePane,
+                            ),
+                            (
+                                "Split and Move Right",
+                                SplitDirection::Right,
+                                SplitAndMoveRight.boxed_clone(),
+                                SplitMode::MovePane,
                             ),
                             (
                                 "Split Down",
                                 SplitDirection::Down,
                                 SplitDown::default().boxed_clone(),
+                                SplitMode::ClonePane,
+                            ),
+                            (
+                                "Split and Move Down",
+                                SplitDirection::Down,
+                                SplitAndMoveDown.boxed_clone(),
+                                SplitMode::MovePane,
                             ),
                         ] {
                             menu = menu.item(ContextMenuItem::Entry(
@@ -3293,11 +3301,14 @@ impl Pane {
                                     .handler(window.handler_for(&pane, move |pane, window, cx| {
                                         if let Some(index) = pane.index_for_item_id(item_id) {
                                             pane.activate_item(index, true, true, window, cx);
-                                            pane.split(direction, SplitMode::ClonePane, window, cx);
+                                            pane.split(direction, mode, window, cx);
                                         }
                                     })),
                             ));
                         }
+                        menu = feather_tab_menu::move_to_opposite_group_entry(
+                            menu, &pane, item_id, window, cx,
+                        );
 
                         let pin_tab_entries = |menu: ContextMenu| {
                             menu.separator().map(|this| {
@@ -3399,35 +3410,14 @@ impl Pane {
                                     )
                                 });
 
+                            // Feather: the submenu of JetBrains IDEs.
+                            menu = feather_tab_menu::copy_path_submenu(
+                                menu.separator(),
+                                &pane,
+                                entry_abs_path,
+                                relative_path,
+                            );
                             menu = menu
-                                .separator()
-                                .when_some(entry_abs_path, |menu, abs_path| {
-                                    menu.entry(
-                                        "Copy Path",
-                                        Some(Box::new(zed_actions::workspace::CopyPath)),
-                                        window.handler_for(&pane, move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                abs_path.to_string_lossy().into_owned(),
-                                            ));
-                                        }),
-                                    )
-                                })
-                                .when_some(relative_path, |menu, relative_path| {
-                                    menu.entry(
-                                        "Copy Relative Path",
-                                        Some(Box::new(zed_actions::workspace::CopyRelativePath)),
-                                        window.handler_for(&pane, move |this, _, cx| {
-                                            let Some(project) = this.project.upgrade() else {
-                                                return;
-                                            };
-                                            let path_style = project
-                                                .update(cx, |project, cx| project.path_style(cx));
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                relative_path.display(path_style).to_string(),
-                                            ));
-                                        }),
-                                    )
-                                })
                                 .when(has_git_repo, |menu| {
                                     menu.separator().when_some(
                                         project_path.clone(),
@@ -3475,24 +3465,16 @@ impl Pane {
                                         },
                                     )
                                 })
-                                .when(is_local, |menu| {
-                                    menu.when_some(reveal_path, |menu, reveal_path| {
-                                        menu.separator().entry(
-                                            ui::utils::reveal_in_file_manager_label(is_remote),
-                                            Some(Box::new(
-                                                zed_actions::editor::RevealInFileManager,
-                                            )),
-                                            window.handler_for(&pane, move |pane, _, cx| {
-                                                if let Some(project) = pane.project.upgrade() {
-                                                    project.update(cx, |project, cx| {
-                                                        project.reveal_path(&reveal_path, cx);
-                                                    });
-                                                } else {
-                                                    cx.reveal_path(&reveal_path);
-                                                }
-                                            }),
-                                        )
-                                    })
+                                .map(|menu| {
+                                    // Feather: "Reveal In" holds the places, as in JetBrains IDEs.
+                                    feather_tab_menu::reveal_in_submenu(
+                                        menu.separator(),
+                                        &pane,
+                                        reveal_path.filter(|_| is_local),
+                                        is_remote,
+                                        visible_in_project_panel
+                                            .then(|| ProjectEntryId::from_proto(entry_id)),
+                                    )
                                 })
                                 .when(has_local_history, |menu| {
                                     let focus = menu_context.clone();
@@ -3514,21 +3496,6 @@ impl Pane {
                                         })
                                 })
                                 .map(pin_tab_entries)
-                                .when(visible_in_project_panel, |menu| {
-                                    menu.entry(
-                                        "Reveal In Project Panel",
-                                        Some(Box::new(RevealInProjectPanel::default())),
-                                        window.handler_for(&pane, move |pane, _, cx| {
-                                            pane.project
-                                                .update(cx, |_, cx| {
-                                                    cx.emit(project::Event::RevealInProjectPanel(
-                                                        ProjectEntryId::from_proto(entry_id),
-                                                    ))
-                                                })
-                                                .ok();
-                                        }),
-                                    )
-                                })
                                 .when_some(parent_abs_path, |menu, parent_abs_path| {
                                     menu.entry(
                                         "Open in Terminal",

@@ -14,7 +14,7 @@ use std::{
 };
 
 use anyhow::Result;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use editor::{Bias, Editor, EditorEvent};
 use feather_shell::{
     FileTree, FocusFilter, PreviewSelectedEntry, empty_state, file_label, file_row, filter_field,
@@ -29,6 +29,7 @@ use language::{Buffer, BufferEvent, Point};
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
 };
+use picker::{MatchLocation, PreviewBackend, PreviewLayout, PreviewUpdate};
 use project::{
     PathChange, Project, ProjectPath, WorktreeId,
     buffer_store::BufferStoreEvent,
@@ -36,8 +37,10 @@ use project::{
     search::SearchResult,
 };
 use settings::{Settings as _, SettingsStore};
-use ui::{HighlightedLabel, ListItem, ToolWindowHeader, ToolWindowTab, WithScrollbar, prelude::*};
-use util::ResultExt as _;
+use ui::{
+    HighlightedLabel, ListItem, ToolWindowHeader, ToolWindowTab, Tooltip, WithScrollbar, prelude::*,
+};
+use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -106,6 +109,18 @@ pub fn init(cx: &mut App) {
 enum Scope {
     Project,
     CurrentFile,
+    /// The files of a scope that is chosen below the tabs.
+    ScopeBased,
+    /// The files with uncommitted changes.
+    Changelist,
+}
+
+/// What "Scope Based" lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ChosenScope {
+    #[default]
+    OpenFiles,
+    Directory,
 }
 
 /// What the running scan is working on.
@@ -132,6 +147,15 @@ pub struct TodoPanel {
     filter_editor: Entity<Editor>,
     tree: FileTree<Option<ProjectPath>>,
     scope: Scope,
+    chosen_scope: ChosenScope,
+    /// The files of the open tabs, read while the workspace can be read.
+    open_files: HashSet<ProjectPath>,
+    group_by_directory: bool,
+    /// The file and the line of each item while they are grouped by directory.
+    grouped: Vec<(ProjectPath, usize)>,
+    preview: Option<Arc<dyn PreviewBackend>>,
+    preview_shown: bool,
+    preview_task: Task<()>,
     active: bool,
     pattern_settings: Vec<TodoPattern>,
     patterns: Arc<Patterns>,
@@ -188,12 +212,28 @@ impl TodoPanel {
                     }
                 }),
                 cx.subscribe(&workspace_entity, |this, workspace, event, cx| {
+                    if matches!(
+                        event,
+                        workspace::Event::ActiveItemChanged
+                            | workspace::Event::ItemAdded { .. }
+                            | workspace::Event::ItemRemoved { .. }
+                    ) {
+                        this.read_open_files(workspace.read(cx), cx);
+                        if this.scope == Scope::ScopeBased {
+                            this.show(cx);
+                        }
+                    }
                     if let workspace::Event::ActiveItemChanged = event {
                         let buffer = active_buffer(workspace.read(cx), cx);
                         this.set_current_buffer(buffer, cx);
                     }
                 }),
                 cx.subscribe(&project, Self::on_project_event),
+                cx.subscribe(&project.read(cx).git_store().clone(), |this, _, _, cx| {
+                    if this.scope == Scope::Changelist {
+                        this.show(cx);
+                    }
+                }),
                 cx.subscribe(&buffer_store, |this, _, event, cx| {
                     if let BufferStoreEvent::BufferAdded(buffer) = event {
                         this.watch_buffer(buffer, cx);
@@ -211,6 +251,13 @@ impl TodoPanel {
                 filter_editor,
                 tree: FileTree::default(),
                 scope: Scope::Project,
+                chosen_scope: ChosenScope::default(),
+                open_files: HashSet::default(),
+                group_by_directory: false,
+                grouped: Vec::new(),
+                preview: None,
+                preview_shown: false,
+                preview_task: Task::ready(()),
                 active: false,
                 patterns: Arc::new(Patterns::new(&pattern_settings)),
                 pattern_settings,
@@ -457,7 +504,7 @@ impl TodoPanel {
             return;
         }
         match self.scope {
-            Scope::Project => self.scan_project(cx),
+            Scope::Project | Scope::ScopeBased | Scope::Changelist => self.scan_project(cx),
             Scope::CurrentFile => self.scan_current_file(cx),
         }
     }
@@ -688,13 +735,6 @@ impl TodoPanel {
             (!items.is_empty()).then_some(items)
         };
         let files: Vec<_> = match self.scope {
-            Scope::Project => self
-                .files
-                .iter()
-                .filter_map(|(path, lines)| {
-                    Some((Some(path.clone()), matching(Some(path), lines)?))
-                })
-                .collect(),
             Scope::CurrentFile => self
                 .current
                 .iter()
@@ -703,14 +743,138 @@ impl TodoPanel {
                     Some((current.path.clone(), items))
                 })
                 .collect(),
+            Scope::Project | Scope::ScopeBased | Scope::Changelist => {
+                let included = self.scope_filter(cx);
+                self.files
+                    .iter()
+                    .filter(|(path, _)| included.as_ref().is_none_or(|included| included(path)))
+                    .filter_map(|(path, lines)| {
+                        Some((Some(path.clone()), matching(Some(path), lines)?))
+                    })
+                    .collect()
+            }
+        };
+        self.grouped.clear();
+        let files = if self.groups_by_directory() {
+            let mut directories: BTreeMap<ProjectPath, Vec<usize>> = BTreeMap::new();
+            for (path, lines) in files {
+                let Some(path) = path else {
+                    continue;
+                };
+                let Some(parent) = path.path.parent() else {
+                    continue;
+                };
+                let directory = ProjectPath {
+                    worktree_id: path.worktree_id,
+                    path: parent.into(),
+                };
+                for line in lines {
+                    directories
+                        .entry(directory.clone())
+                        .or_default()
+                        .push(self.grouped.len());
+                    self.grouped.push((path.clone(), line));
+                }
+            }
+            directories
+                .into_iter()
+                .map(|(directory, items)| (Some(directory), items))
+                .collect()
+        } else {
+            files
         };
         self.tree.set_files(files);
         cx.notify();
     }
 
+    /// Which files of the project the scope lists, `None` for all of them.
+    fn scope_filter(&self, cx: &App) -> Option<Box<dyn Fn(&ProjectPath) -> bool>> {
+        let listed: HashSet<ProjectPath> = match self.scope {
+            Scope::Project | Scope::CurrentFile => return None,
+            Scope::ScopeBased => match self.chosen_scope {
+                ChosenScope::OpenFiles => self.open_files.clone(),
+                ChosenScope::Directory => {
+                    let directory = self
+                        .current
+                        .as_ref()
+                        .and_then(|current| current.path.clone())
+                        .and_then(|path| {
+                            let parent: Arc<RelPath> = path.path.parent()?.into();
+                            Some((path.worktree_id, parent))
+                        });
+                    return Some(Box::new(move |path: &ProjectPath| {
+                        directory.as_ref().is_some_and(|(worktree_id, parent)| {
+                            path.worktree_id == *worktree_id && path.path.starts_with(parent)
+                        })
+                    }));
+                }
+            },
+            Scope::Changelist => self
+                .project
+                .read(cx)
+                .active_repository(cx)
+                .map(|repository| {
+                    let repository = repository.read(cx);
+                    repository
+                        .cached_status()
+                        .filter_map(|entry| {
+                            repository.repo_path_to_project_path(&entry.repo_path, cx)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        Some(Box::new(move |path: &ProjectPath| listed.contains(path)))
+    }
+
+    fn read_open_files(&mut self, workspace: &Workspace, cx: &App) {
+        self.open_files = workspace
+            .items(cx)
+            .filter_map(|item| item.project_path(cx))
+            .collect();
+    }
+
+    fn groups_by_directory(&self) -> bool {
+        self.group_by_directory && self.scope != Scope::CurrentFile
+    }
+
+    /// The file and the line of an item row.
+    fn item(
+        &self,
+        key: &Option<ProjectPath>,
+        item: usize,
+    ) -> Option<(Option<ProjectPath>, &TodoLine)> {
+        if self.groups_by_directory() {
+            let (path, line) = self.grouped.get(item)?;
+            let line = self.files.get(path)?.get(*line)?;
+            Some((Some(path.clone()), line))
+        } else {
+            Some((key.clone(), self.lines(key.as_ref())?.get(item)?))
+        }
+    }
+
+    /// How many items a row of a file or a directory holds.
+    fn item_count_under(&self, key: &Option<ProjectPath>) -> usize {
+        if !self.groups_by_directory() {
+            return self.lines(key.as_ref()).map_or(0, <[TodoLine]>::len);
+        }
+        let Some(directory) = key else {
+            return 0;
+        };
+        self.grouped
+            .iter()
+            .filter(|(path, _)| {
+                path.worktree_id == directory.worktree_id
+                    && path.path.parent() == Some(&*directory.path)
+            })
+            .count()
+    }
+
     fn lines(&self, path: Option<&ProjectPath>) -> Option<&[TodoLine]> {
         match self.scope {
-            Scope::Project => self.files.get(path?).map(Vec::as_slice),
+            Scope::Project | Scope::ScopeBased | Scope::Changelist => {
+                self.files.get(path?).map(Vec::as_slice)
+            }
             Scope::CurrentFile => self
                 .current
                 .as_ref()
@@ -723,14 +887,102 @@ impl TodoPanel {
             return;
         }
         self.scope = scope;
+        if scope == Scope::ScopeBased
+            && let Some(workspace) = self.workspace.upgrade()
+        {
+            self.read_open_files(workspace.read(cx), cx);
+        }
         self.show(cx);
         self.update_results(cx);
+    }
+
+    /// Selects the next or the previous item and shows its place, without leaving the list.
+    fn step_item(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let items = (0..self.tree.len())
+            .filter(|index| matches!(self.tree.row(*index), Some((_, Some(_)))))
+            .collect::<Vec<_>>();
+        let current = self.tree.selected();
+        let next = if forward {
+            items
+                .iter()
+                .find(|index| current.is_none_or(|current| **index > current))
+                .or_else(|| items.first())
+        } else {
+            items
+                .iter()
+                .rev()
+                .find(|index| current.is_none_or(|current| **index < current))
+                .or_else(|| items.last())
+        };
+        if let Some(index) = next.copied() {
+            self.tree.select(index);
+            self.open_row(index, false, window, cx);
+            self.show_preview(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_shown = !self.preview_shown;
+        if self.preview.is_none() {
+            self.preview = Some(picker_preview::editor_preview(
+                self.project.clone(),
+                window,
+                cx,
+            ));
+        }
+        self.show_preview(window, cx);
+        cx.notify();
+    }
+
+    /// Puts the place of the selected item into the preview pane.
+    fn show_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.preview_shown {
+            return;
+        }
+        let Some(preview) = self.preview.clone() else {
+            return;
+        };
+        let selected = self.tree.selected_row().and_then(|(key, item)| {
+            let (path, line) = self.item(key, item?)?;
+            Some((path?, Point::new(line.row, line.column)))
+        });
+        let Some((path, point)) = selected else {
+            preview.clear(cx);
+            return;
+        };
+        let buffer = self
+            .project
+            .update(cx, |project, cx| project.open_buffer(path, cx));
+        self.preview_task = cx.spawn_in(window, async move |this, cx| {
+            let Some(buffer) = buffer.await.log_err() else {
+                return;
+            };
+            this.update_in(cx, |_, window, cx| {
+                let snapshot = buffer.read(cx).snapshot();
+                let start = snapshot.clip_point(point, Bias::Left);
+                let end = Point::new(start.row, snapshot.line_len(start.row));
+                let range = snapshot.point_to_offset(start)..snapshot.point_to_offset(end);
+                let update = PreviewUpdate::from_buffer(
+                    buffer.clone(),
+                    MatchLocation {
+                        anchor_range: snapshot.anchor_before(start)..snapshot.anchor_after(end),
+                        range,
+                    },
+                );
+                preview.update(update, window, cx);
+                cx.notify();
+            })
+            .log_err();
+        });
     }
 
     fn switch_scope(&mut self, _: &SwitchScope, _: &mut Window, cx: &mut Context<Self>) {
         let scope = match self.scope {
             Scope::Project => Scope::CurrentFile,
-            Scope::CurrentFile => Scope::Project,
+            Scope::CurrentFile => Scope::ScopeBased,
+            Scope::ScopeBased => Scope::Changelist,
+            Scope::Changelist => Scope::Project,
         };
         self.set_scope(scope, cx);
     }
@@ -753,12 +1005,12 @@ impl TodoPanel {
             cx.notify();
             return;
         };
-        let Some(line) = self.lines(path.as_ref()).and_then(|lines| lines.get(item)) else {
+        let Some((path, line)) = self.item(&path, item) else {
             return;
         };
         let point = Point::new(line.row, line.column);
         let current_buffer = match self.scope {
-            Scope::Project => None,
+            Scope::Project | Scope::ScopeBased | Scope::Changelist => None,
             Scope::CurrentFile => self
                 .current
                 .as_ref()
@@ -854,23 +1106,27 @@ impl TodoPanel {
         window.focus(&self.filter_editor.focus_handle(cx), cx);
     }
 
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.select_next();
+        self.show_preview(window, cx);
         cx.notify();
     }
 
-    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.select_previous();
+        self.show_preview(window, cx);
         cx.notify();
     }
 
-    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_first(&mut self, _: &SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.select_first();
+        self.show_preview(window, cx);
         cx.notify();
     }
 
-    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_last(&mut self, _: &SelectLast, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.select_last();
+        self.show_preview(window, cx);
         cx.notify();
     }
 
@@ -909,20 +1165,27 @@ impl TodoPanel {
                     index,
                     name,
                     directory,
-                    self.lines(path.as_ref()).map_or(0, <[TodoLine]>::len),
+                    self.item_count_under(path),
                     self.tree.is_expanded(path),
                     selected,
                     cx,
                 )
             }
             Some(item) => {
-                let line = self.lines(path.as_ref())?.get(item)?;
+                let (file, line) = self.item(path, item)?;
+                // Under a directory a row has to say which file it is in.
+                let file_name = file
+                    .filter(|_| self.groups_by_directory())
+                    .and_then(|file| file.path.file_name().map(str::to_string));
                 tree_row(ListItem::new(("tool-window-row", index)), 1, cx)
                     .toggle_state(selected)
                     .child(
                         h_flex()
                             .min_w_0()
                             .gap_2()
+                            .when_some(file_name, |this, file_name| {
+                                this.child(Label::new(file_name).single_line())
+                            })
                             .child(
                                 Label::new((line.row + 1).to_string())
                                     .size(LabelSize::Small)
@@ -944,6 +1207,7 @@ impl TodoPanel {
                 this.tree.select(index);
                 window.focus(&this.focus_handle, cx);
                 this.open_row(index, event.click_count() > 1, window, cx);
+                this.show_preview(window, cx);
                 cx.notify();
             }))
             .into_any_element(),
@@ -958,11 +1222,59 @@ impl TodoPanel {
         };
         let project_tab = tab("todo-project-tab", "Project", Scope::Project);
         let current_file_tab = tab("todo-current-file-tab", "Current File", Scope::CurrentFile);
+        let scope_tab = tab("todo-scope-tab", "Scope Based", Scope::ScopeBased);
+        let changelist_tab = tab(
+            "todo-changelist-tab",
+            "Current Changelist",
+            Scope::Changelist,
+        );
         let filter_is_focused = self.filter_editor.focus_handle(cx).is_focused(window);
+        let chosen_scope = (self.scope == Scope::ScopeBased).then(|| {
+            let (label, other) = match self.chosen_scope {
+                ChosenScope::OpenFiles => ("Open Files", ChosenScope::Directory),
+                ChosenScope::Directory => ("Current Directory", ChosenScope::OpenFiles),
+            };
+            Button::new("todo-chosen-scope", format!("Scope: {label}"))
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.chosen_scope = other;
+                    this.show(cx);
+                }))
+        });
         ToolWindowHeader::new("todo-header")
             .tab(project_tab)
             .tab(current_file_tab)
+            .tab(scope_tab)
+            .tab(changelist_tab)
             .child(filter_field(&self.filter_editor, filter_is_focused, cx))
+            .children(chosen_scope)
+            .action(
+                ToolWindowHeader::button("todo-previous", IconName::ArrowUp)
+                    .tooltip(Tooltip::text("Previous TODO"))
+                    .on_click(cx.listener(|this, _, window, cx| this.step_item(false, window, cx))),
+            )
+            .action(
+                ToolWindowHeader::button("todo-next", IconName::ArrowDown)
+                    .tooltip(Tooltip::text("Next TODO"))
+                    .on_click(cx.listener(|this, _, window, cx| this.step_item(true, window, cx))),
+            )
+            .action(
+                ToolWindowHeader::button("todo-group", IconName::Folder)
+                    .toggle_state(self.group_by_directory)
+                    .tooltip(Tooltip::text("Group by Directory"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.group_by_directory = !this.group_by_directory;
+                        this.show(cx);
+                    })),
+            )
+            .action(
+                ToolWindowHeader::button("todo-preview", IconName::Eye)
+                    .toggle_state(self.preview_shown)
+                    .tooltip(Tooltip::text("Preview Source"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
+            )
+            // Feather: Options and Hide, as every tool window has them.
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn notices(&self) -> Vec<SharedString> {
@@ -980,7 +1292,7 @@ impl TodoPanel {
             notices.push(error.clone());
         }
         let limit_reached = match self.scope {
-            Scope::Project => self.limit_reached,
+            Scope::Project | Scope::ScopeBased | Scope::Changelist => self.limit_reached,
             Scope::CurrentFile => self
                 .current
                 .as_ref()
@@ -1019,6 +1331,8 @@ impl TodoPanel {
             Scope::CurrentFile if self.current.is_none() => "Open a file to see its TODO comments.",
             _ if is_filtered => "No TODO item matches the filter.",
             Scope::Project => "Comments that match a TODO pattern appear here.",
+            Scope::ScopeBased => "No file of this scope has a TODO comment.",
+            Scope::Changelist => "No changed file has a TODO comment.",
             Scope::CurrentFile => "This file has no comment that matches a TODO pattern.",
         }
     }
@@ -1067,6 +1381,18 @@ impl Render for TodoPanel {
                 .into_any_element()
         };
 
+        let preview = self
+            .preview
+            .clone()
+            .filter(|_| self.preview_shown)
+            .map(|preview| {
+                div()
+                    .h(gpui::rems(14.))
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(preview.render(PreviewLayout::Below, cx))
+            });
+
         v_flex()
             .id("todo-panel")
             .size_full()
@@ -1093,6 +1419,7 @@ impl Render for TodoPanel {
                 )
             }))
             .child(content)
+            .children(preview)
     }
 }
 

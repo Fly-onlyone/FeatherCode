@@ -258,6 +258,8 @@ mod tests {
                 to: None,
             }),
             path: Some("src/ä b.rs".into()),
+            first_parent: true,
+            no_merges: true,
         }));
         let received = log_source_from_proto(log_source_to_proto(&log_source)).unwrap();
         assert_eq!(received, log_source);

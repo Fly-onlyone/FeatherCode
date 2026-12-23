@@ -79,6 +79,8 @@ members = [
     "crates/feather_agent_sessions",
     "crates/feather_background",
     "crates/feather_bookmarks",
+    # Feather: the Hierarchy tool window.
+    "crates/feather_hierarchy",
     "crates/feather_database",
     "crates/feather_database_ui",
     "crates/feather_editor",
@@ -92,8 +94,13 @@ members = [
     "crates/feather_local_history",
     "crates/feather_material",
     "crates/feather_merge",
+    # Feather: the Notifications window, the welcome screen and New Project.
+    "crates/feather_notifications",
+    "crates/feather_welcome",
     "crates/feather_run",
     "crates/feather_run_window",
+    # Feather: the windows of the debugger.
+    "crates/feather_debug",
     "crates/feather_search",
     "crates/feather_sessions",
     "crates/feather_shell",
@@ -372,6 +379,8 @@ extensions_ui = { path = "crates/extensions_ui" }
 feather_agent_sessions = { path = "crates/feather_agent_sessions" }
 feather_background = { path = "crates/feather_background" }
 feather_bookmarks = { path = "crates/feather_bookmarks" }
+# Feather: the Hierarchy tool window.
+feather_hierarchy = { path = "crates/feather_hierarchy" }
 feather_database = { path = "crates/feather_database" }
 feather_database_ui = { path = "crates/feather_database_ui" }
 feather_editor = { path = "crates/feather_editor" }
@@ -385,8 +394,13 @@ feather_import = { path = "crates/feather_import" }
 feather_local_history = { path = "crates/feather_local_history" }
 feather_material = { path = "crates/feather_material" }
 feather_merge = { path = "crates/feather_merge" }
+# Feather: the Notifications window, the welcome screen and New Project.
+feather_notifications = { path = "crates/feather_notifications" }
+feather_welcome = { path = "crates/feather_welcome" }
 feather_run = { path = "crates/feather_run" }
 feather_run_window = { path = "crates/feather_run_window" }
+# Feather: the windows of the debugger.
+feather_debug = { path = "crates/feather_debug" }
 feather_search = { path = "crates/feather_search" }
 feather_sessions = { path = "crates/feather_sessions" }
 feather_shell = { path = "crates/feather_shell" }

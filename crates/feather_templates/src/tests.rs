@@ -251,7 +251,8 @@ async fn test_the_new_list(cx: &mut TestAppContext) {
         labels(&workspace, cx),
         [
             "File",
-            "Folder",
+            "Scratch File",
+            "Directory",
             "HTML File",
             "JavaScript File",
             "Markdown Document",

@@ -1,19 +1,26 @@
 use std::{path::Path, sync::Arc};
 
+use editor::{Editor, SelectionEffects, scroll::Autoscroll};
 use file_icons::FileIcons;
-use gpui::{Entity, StyledText, Subscription};
+use gpui::{Anchor, Entity, Focusable as _, Subscription, TaskExt as _, WeakEntity};
 use project::{Project, ProjectPath, WorktreeId};
-use ui::{Metrics, Tooltip, prelude::*};
+use ui::{ContextMenu, Metrics, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     HideStatusItem, StatusItemView, Workspace,
     item::{HighlightedText, ItemEvent, ItemHandle},
 };
 
+/// A popup lists no more entries than this, so that opening one stays quick.
+const POPUP_LIMIT: usize = 300;
+
 /// The status bar item that shows where the cursor is: the project, the folders and the
 /// file of the active item, then the symbols around the cursor.
 pub struct NavigationBar {
     project: Entity<Project>,
+    workspace: WeakEntity<Workspace>,
+    /// The popup that the keyboard opens: the folder of the file.
+    folder_popup: PopoverMenuHandle<ContextMenu>,
     active_item: Option<Box<dyn ItemHandle>>,
     _active_item_events: Option<Subscription>,
     _project_events: Subscription,
@@ -85,6 +92,8 @@ impl NavigationBar {
         });
         Self {
             project,
+            workspace: workspace.weak_handle(),
+            folder_popup: Default::default(),
             active_item: None,
             _active_item_events: None,
             _project_events: project_events,
@@ -102,12 +111,18 @@ impl NavigationBar {
         });
     }
 
+    /// Opens the popup of the folder that holds the file of the active tab.
+    pub(crate) fn open_folder_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_popup.show(window, cx);
+    }
+
     fn render_segment(
         &self,
         index: usize,
         segment: NavigationSegment,
         worktree_id: WorktreeId,
         revealable: bool,
+        opens_by_key: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let NavigationSegment { label, kind } = segment;
@@ -121,31 +136,161 @@ impl NavigationBar {
                             .size(IconSize::Small)
                             .color(Color::Muted)
                     });
-                let project_path = ProjectPath { worktree_id, path };
-                Button::new(("navigation-bar-segment", index), label.text)
+                let button = Button::new(("navigation-bar-segment", index), label.text)
                     .label_size(Metrics::get(cx).bar_label_size())
                     .color(Color::Muted)
                     .start_icon(icon)
                     .tab_index(0isize)
-                    .disabled(!revealable)
-                    .tooltip(Tooltip::text("Reveal in Project Panel"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reveal_in_project_panel(&project_path, cx)
-                    }))
+                    .disabled(!revealable);
+                let project = self.project.clone();
+                let workspace = self.workspace.clone();
+                let editor = self.active_editor(cx);
+                let reveal = cx.weak_entity();
+                PopoverMenu::new(("navigation-bar-popup", index))
+                    .when(opens_by_key, |this| {
+                        this.with_handle(self.folder_popup.clone())
+                    })
+                    .trigger_with_tooltip(
+                        button,
+                        Tooltip::text(if is_file { "Members" } else { "Files" }),
+                    )
+                    .anchor(Anchor::BottomLeft)
+                    .attach(Anchor::TopLeft)
+                    .menu(move |window, cx| {
+                        let project = project.clone();
+                        let workspace = workspace.clone();
+                        let editor = editor.clone();
+                        let reveal = reveal.clone();
+                        let path = path.clone();
+                        Some(ContextMenu::build(window, cx, move |menu, _, cx| {
+                            let project_path = ProjectPath {
+                                worktree_id,
+                                path: path.clone(),
+                            };
+                            let menu = menu
+                                .entry("Reveal in Project Panel", None, move |_, cx| {
+                                    reveal
+                                        .update(cx, |this, cx| {
+                                            this.reveal_in_project_panel(&project_path, cx)
+                                        })
+                                        .log_err();
+                                })
+                                .separator();
+                            match (is_file, editor) {
+                                (true, Some(editor)) => members_menu(menu, &editor, cx),
+                                (true, None) => menu,
+                                (false, _) => {
+                                    folder_menu(menu, &project, &workspace, worktree_id, &path, cx)
+                                }
+                            }
+                        }))
+                    })
                     .into_any_element()
             }
-            SegmentKind::Symbol => div()
-                .px_1()
-                .text_size(Metrics::get(cx).bar_text.rems())
-                .text_color(Color::Muted.color(cx))
-                .child(
-                    // Replacing a newline with a space keeps the highlight ranges valid.
-                    StyledText::new(label.text.replace('\n', " "))
-                        .with_highlights(label.highlights),
+            SegmentKind::Symbol => {
+                let editor = self.active_editor(cx);
+                let button = Button::new(
+                    ("navigation-bar-symbol", index),
+                    label.text.replace('\n', " "),
                 )
-                .into_any_element(),
+                .label_size(Metrics::get(cx).bar_label_size())
+                .color(Color::Muted)
+                .tab_index(0isize)
+                .disabled(editor.is_none());
+                PopoverMenu::new(("navigation-bar-members", index))
+                    .trigger_with_tooltip(button, Tooltip::text("Members"))
+                    .anchor(Anchor::BottomLeft)
+                    .attach(Anchor::TopLeft)
+                    .menu(move |window, cx| {
+                        let editor = editor.clone()?;
+                        Some(ContextMenu::build(window, cx, move |menu, _, cx| {
+                            members_menu(menu, &editor, cx)
+                        }))
+                    })
+                    .into_any_element()
+            }
         }
     }
+
+    fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
+        self.active_item
+            .as_ref()
+            .and_then(|item| item.act_as::<Editor>(cx))
+    }
+}
+
+/// The files and folders of a folder, folders first. A folder opens as a popup of its own.
+fn folder_menu(
+    mut menu: ContextMenu,
+    project: &Entity<Project>,
+    workspace: &WeakEntity<Workspace>,
+    worktree_id: WorktreeId,
+    folder: &RelPath,
+    cx: &App,
+) -> ContextMenu {
+    let Some(worktree) = project.read(cx).worktree_for_id(worktree_id, cx) else {
+        return menu;
+    };
+    let mut entries: Vec<_> = worktree
+        .read(cx)
+        .child_entries(folder)
+        .filter(|entry| !entry.is_ignored)
+        .filter_map(|entry| {
+            let name = entry.path.file_name()?.to_string();
+            Some((entry.is_dir(), name, entry.path.clone()))
+        })
+        .collect();
+    entries.sort_by_key(|(is_dir, name, _)| (!is_dir, name.to_lowercase()));
+    for (is_dir, name, path) in entries.into_iter().take(POPUP_LIMIT) {
+        let workspace = workspace.clone();
+        if is_dir {
+            let project = project.clone();
+            menu = menu.submenu(name, move |menu, _, cx| {
+                folder_menu(menu, &project, &workspace, worktree_id, &path, cx)
+            });
+        } else {
+            menu = menu.entry(name, None, move |window, cx| {
+                let project_path = ProjectPath {
+                    worktree_id,
+                    path: path.clone(),
+                };
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace
+                            .open_path(project_path, None, true, window, cx)
+                            .detach_and_log_err(cx);
+                    })
+                    .log_err();
+            });
+        }
+    }
+    menu
+}
+
+/// The symbols of the file in the editor, indented by their depth.
+fn members_menu(mut menu: ContextMenu, editor: &Entity<Editor>, cx: &App) -> ContextMenu {
+    let outline = editor.read(cx).buffer().read(cx).snapshot(cx).outline(None);
+    let items = outline.map(|outline| outline.items).unwrap_or_default();
+    if items.is_empty() {
+        return menu.label("No members");
+    }
+    for item in items.into_iter().take(POPUP_LIMIT) {
+        let label = format!("{}{}", "    ".repeat(item.depth), item.text);
+        let editor = editor.clone();
+        let start = item.selection_range.start;
+        menu = menu.entry(label, None, move |window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.change_selections(
+                    SelectionEffects::scroll(Autoscroll::center()).unfold(),
+                    window,
+                    cx,
+                    |selections| selections.select_anchor_ranges([start..start]),
+                );
+                window.focus(&editor.focus_handle(cx), cx);
+            });
+        });
+    }
+    menu
 }
 
 impl Render for NavigationBar {
@@ -182,6 +327,12 @@ impl Render for NavigationBar {
             symbols,
         );
 
+        // The last folder before the file, which is the root when the file lies in it.
+        let folder_index = segments
+            .iter()
+            .rposition(|segment| matches!(segment.kind, SegmentKind::Entry { is_file: false, .. }))
+            .unwrap_or(0);
+
         h_flex()
             .min_w_0()
             .overflow_x_hidden()
@@ -196,7 +347,14 @@ impl Render for NavigationBar {
                                 .color(Color::Muted),
                         )
                     })
-                    .child(self.render_segment(index, segment, worktree_id, revealable, cx))
+                    .child(self.render_segment(
+                        index,
+                        segment,
+                        worktree_id,
+                        revealable,
+                        index == folder_index,
+                        cx,
+                    ))
             }))
     }
 }

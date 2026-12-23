@@ -21,6 +21,9 @@ use util::command::Stdio;
 /// More files than this are not compared: their whole text would have to be held in memory.
 pub const MOST_COMPARED_FILES: usize = 2000;
 
+/// What to do when a rebase stops at a commit that the user wants to edit.
+pub const STOPPED_TO_EDIT: &str = "The rebase waits, so that you can edit this commit. Change the files, commit them with \"Amend\", and press Continue.";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GitRequest {
     Run(GitOperation),
@@ -598,6 +601,15 @@ impl GitOperations {
         };
 
         if result.succeeded {
+            // A rebase ends without an error too when it stops at the next commit to edit.
+            if matches!(operation, GitOperation::Continue | GitOperation::Skip)
+                && let Some(operation) = self.stopped_operation().await?
+            {
+                return Ok(OperationOutcome::Stopped {
+                    operation,
+                    message: STOPPED_TO_EDIT.into(),
+                });
+            }
             return Ok(OperationOutcome::Done {
                 message: result.message(),
             });
@@ -1204,7 +1216,14 @@ async fn read_optional(path: &Path) -> Result<Option<String>> {
 
 fn count_todo_lines(todo: &str) -> usize {
     todo.lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter(|line| {
+            let is_no_commit = line.trim().is_empty()
+                || line.starts_with('#')
+                // An interactive rebase also has lines that write a message or stop.
+                || line.starts_with("exec ")
+                || line.trim() == "break";
+            !is_no_commit
+        })
         .count()
 }
 

@@ -115,6 +115,11 @@ fn cargo_target(folder: &str, stem: &str) -> Option<(String, String)> {
     Some((below(parent, "src/bin")?, format!("run --bin {name}")))
 }
 
+/// Whether `file_entries` has something to offer for this file.
+pub fn can_run_file(path: &ProjectPath) -> bool {
+    configuration_of_file(path.path.as_unix_str()).is_some()
+}
+
 /// The entries of the project tree's menu for a file: Run, Debug and Modify Run Configuration. The
 /// menu stays as it is for a file that cannot run.
 pub fn file_entries(

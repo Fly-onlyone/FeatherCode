@@ -4,7 +4,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyView, App, Context, Decorations, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, SharedString, Styled, Subscription, WeakEntity, Window,
+    ParentElement, Render, Role, Styled, Subscription, WeakEntity, Window,
 };
 use settings::{Settings as _, SettingsContent, update_settings_file};
 use std::sync::Arc;
@@ -12,6 +12,10 @@ use theme::CLIENT_SIDE_DECORATION_ROUNDING;
 use ui::{
     ContextMenu, Divider, IconPosition, Indicator, Metrics, Tooltip, prelude::*, right_click_menu,
 };
+
+// Feather: the list of widgets, their order and their drag.
+mod feather_status_widgets;
+pub(crate) use feather_status_widgets::init_widgets;
 
 /// Describes how a status-bar item can be hidden by the user.
 ///
@@ -68,7 +72,8 @@ trait StatusItemViewHandle: Send {
         window: &mut Window,
         cx: &mut App,
     );
-    fn hide_setting(&self, cx: &App) -> Option<HideStatusItem>;
+    // Feather: what the list of widgets calls this one.
+    fn feather_name(&self) -> &'static str;
 }
 
 #[derive(Default)]
@@ -121,8 +126,9 @@ impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar = SidebarStatus::query(&self.multi_workspace, cx);
         let metrics = Metrics::get(cx);
+        let widget_names = self.widget_names(cx);
 
-        h_flex()
+        let bar = h_flex()
             .id("status-bar")
             .track_focus(&self.focus_handle)
             .key_context("StatusBar")
@@ -189,7 +195,15 @@ impl Render for StatusBar {
                     .border_color(cx.theme().colors().status_bar_background),
             })
             .child(self.render_left_tools(&sidebar, cx))
-            .child(self.render_right_tools(&sidebar, cx))
+            .child(self.render_right_tools(&sidebar, cx));
+
+        // Feather: a right click anywhere on the bar lists its widgets, as in JetBrains IDEs.
+        right_click_menu("status-bar-widgets-menu")
+            .trigger(move |_, _, _| bar)
+            .menu(move |window, cx| {
+                feather_status_widgets::widgets_menu(widget_names.clone(), window, cx)
+            })
+            .anchor(Anchor::BottomLeft)
     }
 }
 
@@ -207,9 +221,7 @@ impl StatusBar {
                 sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Left,
                 |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
             )
-            .children(self.left_items.iter().enumerate().map(|(index, item)| {
-                render_hideable_item("status-bar-left", index, item.as_ref(), cx)
-            }))
+            .children(self.render_widgets(false, cx))
     }
 
     fn render_right_tools(
@@ -221,15 +233,7 @@ impl StatusBar {
             .flex_shrink_0()
             .gap(Metrics::get(cx).status_item_inset.rems())
             .overflow_x_hidden()
-            .children(
-                self.right_items
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .map(|(index, item)| {
-                        render_hideable_item("status-bar-right", index, item.as_ref(), cx)
-                    }),
-            )
+            .children(self.render_widgets(true, cx))
             .when(
                 sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Right,
                 |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
@@ -300,29 +304,6 @@ impl StatusBar {
     }
 }
 
-fn render_hideable_item(
-    side: &'static str,
-    index: usize,
-    item: &dyn StatusItemViewHandle,
-    cx: &App,
-) -> impl IntoElement {
-    let view = item.to_any();
-    let Some(hide) = item.hide_setting(cx) else {
-        return view.into_any_element();
-    };
-
-    let menu_id: SharedString = format!("{side}-item-menu-{index}").into();
-    right_click_menu(menu_id)
-        .trigger(move |_is_active, _window, _cx| view)
-        .menu(move |window, cx| {
-            let hide = hide.clone();
-            ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                add_hide_button_entry(menu, hide)
-            })
-        })
-        .into_any_element()
-}
-
 /// Appends a "Hide Button" entry aligned with surrounding toggleable entries.
 pub fn add_hide_button_entry(menu: ContextMenu, hide: HideStatusItem) -> ContextMenu {
     menu.toggleable_entry(
@@ -351,6 +332,9 @@ impl StatusBar {
                 this.update_active_pane_item(window, cx)
             }),
         };
+        // Feather: the widgets that the user hides or moves.
+        cx.observe_global::<feather_status_widgets::StatusWidgets>(|_, cx| cx.notify())
+            .detach();
         this.update_active_pane_item(window, cx);
         this
     }
@@ -454,8 +438,8 @@ impl<T: StatusItemView> StatusItemViewHandle for Entity<T> {
         });
     }
 
-    fn hide_setting(&self, cx: &App) -> Option<HideStatusItem> {
-        self.read(cx).hide_setting(cx)
+    fn feather_name(&self) -> &'static str {
+        std::any::type_name::<T>()
     }
 }
 
