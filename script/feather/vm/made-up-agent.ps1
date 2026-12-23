@@ -9,7 +9,7 @@
 # Every message is written to agent.log with the process id, and a left
 # command's process id to left.pid, both in -Folder.
 # Keep this file ASCII: Windows PowerShell reads a script without a mark as ANSI.
-param([string]$Folder = 'C:\vmtest\agent')
+param([string]$Folder = 'C:\vmtest\made-up-agent')
 $ErrorActionPreference = 'Stop'
 
 $utf8 = New-Object System.Text.UTF8Encoding $false

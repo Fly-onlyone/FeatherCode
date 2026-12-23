@@ -1692,8 +1692,8 @@ try {
 # ---------------------------------------------------------------- T13, closing the window while agents work
 # The guest has no real agent: made-up-agent.ps1 is a custom agent that does
 # what the words of its prompt say, and writes down what it got and sent.
-$script:agentFolder = "C:\vmtest\agent"
-$script:agentLog = "C:\vmtest\agent\agent.log"
+$script:agentFolder = "C:\vmtest\made-up-agent"
+$script:agentLog = "C:\vmtest\made-up-agent\agent.log"
 $script:agentLogStart = 0
 $script:guestPowershell = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
