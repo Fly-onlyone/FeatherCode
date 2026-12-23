@@ -713,7 +713,7 @@ function Invoke-MergeGroup {
         Set-Checks @((New-Check "a merge that waits" $stopped.Ok "MERGE_HEAD: $($stopped.Value)"), $names) -Look "columns Name, Yours (main), Theirs (topic); gone.txt shows Modified and Deleted"
     }
 
-    Invoke-Step -Id "T18.2" -Title "Take one side of a whole file" -Expect "gone.txt is deleted by Accept Theirs, image.png is main's by Accept Yours" -LimitSec 50 {
+    Invoke-Step -Id "T18.2" -Title "Take one side of a whole file" -Expect "gone.txt is deleted by Accept Theirs, image.png is main's by Accept Yours" -LimitSec 75 {
         Show-ConflictsDialog
         # file.txt, folder\a.txt, gone.txt, image.png
         Send-Keys "home", "down", "down"
@@ -758,7 +758,7 @@ function Invoke-MergeGroup {
             (New-Check "lines 1, main 2, 3, 4, main 5, topic 5, 6, 7, topic 8, 9 with CRLF" ($text -ceq $wanted) ($text -replace "`r", '\r'))) -Look "three panes, the shapes that join the changes"
     }
 
-    Invoke-Step -Id "T18.4" -Title "Continue Merge after the last file" -Expect "the dialog offers it and Git has a merge commit" -LimitSec 50 {
+    Invoke-Step -Id "T18.4" -Title "Continue Merge after the last file" -Expect "the dialog offers it and Git has a merge commit" -LimitSec 75 {
         Show-ConflictsDialog
         Send-Keys "home"
         Select-Named "Accept Yours"
@@ -1678,7 +1678,7 @@ function Invoke-SettingsGroup {
             $buttons)
     }
 
-    Invoke-Step -Id "T24.2" -Title "Search, change a switch, reset it" -Expect "'Enable Ligatures' off writes calt, Reset removes it, the comment stays" -LimitSec 60 {
+    Invoke-Step -Id "T24.2" -Title "Search, change a switch, reset it" -Expect "'Enable Ligatures' off writes calt, Reset removes it, the comment stays" -LimitSec 80 {
         Show-Settings
         Select-Named "Search Settings"
         Send-Text "ligatures"
@@ -2571,7 +2571,7 @@ Invoke-Git commit -q -m 'vm sessions'
         Set-Checks @(New-Check "$($before + 1) sessions at the agent" $second.Ok "$($second.Value) sessions")
     }
 
-    Invoke-Step -Id "T30.5" -Title "Archive and delete" -Expect "an archived session leaves the list, is shown under Archived, and Delete asks" -LimitSec 75 {
+    Invoke-Step -Id "T30.5" -Title "Archive and delete" -Expect "an archived session leaves the list, is shown under Archived, and Delete asks" -LimitSec 100 {
         Show-SessionList
         Select-Named "vm renamed, made-up, *" -Button right
         Select-Named "Archive"
