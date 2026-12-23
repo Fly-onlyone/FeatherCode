@@ -147,7 +147,7 @@ async fn test_new_file_from_a_project_template(cx: &mut TestAppContext) {
         template_keys(workspace.project(), worktree_id, cx)
     });
     assert!(keys.contains(&TemplateKey::new("Service", "rs")));
-    assert!(keys.contains(&TemplateKey::new("Rust module", "rs")));
+    assert!(keys.contains(&TemplateKey::new("Rust Module", "rs")));
 
     let start = |cx: &mut VisualTestContext| {
         workspace.update_in(cx, |workspace, window, cx| {
@@ -252,16 +252,16 @@ async fn test_the_new_list(cx: &mut TestAppContext) {
         [
             "File",
             "Folder",
-            "HTML file",
-            "JavaScript file",
-            "Markdown document",
-            "Python script",
-            "Rust module",
-            "Shell script",
-            "TypeScript file",
+            "HTML File",
+            "JavaScript File",
+            "Markdown Document",
+            "Python Script",
+            "Rust Module",
+            "Shell Script",
+            "TypeScript File",
         ]
     );
-    filter(&workspace, "Rust module", cx);
+    filter(&workspace, "Rust Module", cx);
     cx.dispatch_action(menu::Confirm);
     cx.run_until_parked();
     let open = form(&workspace, cx).expect("the name is asked for");

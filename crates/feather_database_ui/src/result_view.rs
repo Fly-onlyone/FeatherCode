@@ -961,7 +961,7 @@ impl ResultView {
         match preview(&target, &changes) {
             Ok(text) => self.open_dialog(
                 ShownValue {
-                    title: "The SQL of the Changes".into(),
+                    title: "SQL Preview".into(),
                     text,
                     note: None,
                     is_json: false,

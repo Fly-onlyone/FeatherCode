@@ -508,6 +508,14 @@ def spread(accents, editor):
     ))
 
 
+def raise_muted(style):
+    """The plugin's quiet text is too faint for whole sentences, as in the description of a dialog."""
+    backgrounds = [style[key] for key in (
+        "editor.background", "background", "panel.background", "elevated_surface.background")]
+    style["text.muted"] = at_least(style["text.muted"], backgrounds, 4.0)
+    style["icon.muted"] = at_least(style["icon.muted"], backgrounds, 3.0)
+
+
 def raise_contrast(style):
     """What a contrast variant owes its name. The plugin only gives it another panel colour."""
     backgrounds = [style["editor.gutter.background"], style["editor.background"]]
@@ -545,6 +553,7 @@ def main():
             style = build(variant, content["colors"], metadata[name], scheme)
             if variant not in HAND_PORTED:
                 make_readable(style)
+            raise_muted(style)
             # A palette whose contrast colour is its background would list one theme twice.
             if style == normal:
                 print(f"skipped {variant}: it looks exactly like {name}")

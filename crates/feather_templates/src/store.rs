@@ -35,13 +35,13 @@ const OLD_ENDING: &str = ".ft";
 const MAX_TEMPLATE_BYTES: u64 = 1024 * 1024;
 
 const BUNDLED: &[(&str, &str, &str)] = &[
-    ("HTML file", "html", HTML_FILE),
-    ("JavaScript file", "js", "#[[$END$]]#\n"),
-    ("Markdown document", "md", "# ${NAME}\n\n#[[$END$]]#\n"),
-    ("Python script", "py", PYTHON_SCRIPT),
-    ("Rust module", "rs", "#[[$END$]]#\n"),
-    ("Shell script", "sh", SHELL_SCRIPT),
-    ("TypeScript file", "ts", "#[[$END$]]#\n"),
+    ("HTML File", "html", HTML_FILE),
+    ("JavaScript File", "js", "#[[$END$]]#\n"),
+    ("Markdown Document", "md", "# ${NAME}\n\n#[[$END$]]#\n"),
+    ("Python Script", "py", PYTHON_SCRIPT),
+    ("Rust Module", "rs", "#[[$END$]]#\n"),
+    ("Shell Script", "sh", SHELL_SCRIPT),
+    ("TypeScript File", "ts", "#[[$END$]]#\n"),
 ];
 
 const HTML_FILE: &str = r#"<!DOCTYPE html>
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn test_file_names_of_templates() {
         for (file_name, name, extension) in [
-            ("Rust module.rs", "Rust module", "rs"),
+            ("Rust Module.rs", "Rust Module", "rs"),
             ("a.b.rs", "a.b", "rs"),
             ("View\u{0F0F}ext\u{0F0F}.blade.php", "View", "blade.php"),
             ("Dockerfile", "Dockerfile", ""),
@@ -737,7 +737,7 @@ mod tests {
                         "<application>\n  <component name=\"ExportableFileTemplateSettings\">\n",
                         "    <default_templates>\n",
                         "      <template name=\"Good.rs\" file-name=\"${NAME}_good\" />\n",
-                        "      <template name=\"Rust module.rs\" enabled=\"false\" />\n",
+                        "      <template name=\"Rust Module.rs\" enabled=\"false\" />\n",
                         "    </default_templates>\n  </component>\n</application>"
                     ),
                 },
@@ -807,7 +807,7 @@ mod tests {
         );
 
         // The settings file that cannot be read is not written over.
-        let key = TemplateKey::new("Rust module", "rs");
+        let key = TemplateKey::new("Rust Module", "rs");
         user.remove(&fs, &key).await.expect_err("refused");
         assert_eq!(
             fs.load(&user.settings_path()).await.expect("still there"),
@@ -820,13 +820,13 @@ mod tests {
         let (fs, user, project) = places(
             json!({
                 "config": { "fileTemplates": {
-                    "Rust module.rs": "user",
+                    "Rust Module.rs": "user",
                     "Own.rs": "user",
                     "Shared.rs": "user",
                 }},
                 "project": { ".idea": { "fileTemplates": {
                     "shared.rs": "project",
-                    "HTML file.html": "project",
+                    "HTML File.html": "project",
                 }}},
             }),
             cx,
@@ -838,15 +838,15 @@ mod tests {
         assert_eq!(
             names(&combined),
             [
-                ("HTML file.html".to_string(), Origin::Project),
-                ("JavaScript file.js".to_string(), Origin::Bundled),
-                ("Markdown document.md".to_string(), Origin::Bundled),
+                ("HTML File.html".to_string(), Origin::Project),
+                ("JavaScript File.js".to_string(), Origin::Bundled),
+                ("Markdown Document.md".to_string(), Origin::Bundled),
                 ("Own.rs".to_string(), Origin::User),
-                ("Python script.py".to_string(), Origin::Bundled),
-                ("Rust module.rs".to_string(), Origin::User),
+                ("Python Script.py".to_string(), Origin::Bundled),
+                ("Rust Module.rs".to_string(), Origin::User),
                 ("shared.rs".to_string(), Origin::Project),
-                ("Shell script.sh".to_string(), Origin::Bundled),
-                ("TypeScript file.ts".to_string(), Origin::Bundled),
+                ("Shell Script.sh".to_string(), Origin::Bundled),
+                ("TypeScript File.ts".to_string(), Origin::Bundled),
             ]
         );
     }
@@ -854,7 +854,7 @@ mod tests {
     #[gpui::test]
     async fn test_removing_and_resetting_a_bundled_template(cx: &mut TestAppContext) {
         let (fs, user, _) = places(json!({}), cx).await;
-        let key = TemplateKey::new("Python script", "py");
+        let key = TemplateKey::new("Python Script", "py");
         let listed = |contents: &FolderContents| {
             user_list(contents)
                 .into_iter()
@@ -877,7 +877,7 @@ mod tests {
         let settings = fs.load(&user.settings_path()).await.expect("written");
         assert!(
             settings.contains(
-                "<template name=\"Python script.py\" reformat=\"true\" \
+                "<template name=\"Python Script.py\" reformat=\"true\" \
                  live-template-enabled=\"false\" enabled=\"false\" />"
             ),
             "{settings}"
