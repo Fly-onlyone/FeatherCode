@@ -52,7 +52,7 @@ use gpui::{
     Window, anchored, deferred, point, px, uniform_list,
 };
 use language::Buffer;
-use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
+use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::{Fs, Project, git_store::Repository};
 use std::{
     ops::Range,
@@ -1295,6 +1295,16 @@ impl CommitPanel {
 
     // Files
 
+    /// Escape in the tree goes back to the editor, as in the other tool windows.
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
+                .log_err();
+        });
+    }
+
     fn open_selected(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected else {
             return;
@@ -1980,10 +1990,13 @@ impl CommitPanel {
         v_flex()
             .id("commit-list")
             .key_context("CommitList")
+            .debug_selector(|| "commit-list".into())
             .track_focus(&self.list_focus_handle)
             .flex_1()
-            .min_h_0()
+            // Some rows stay in a short window, where the message gives way.
+            .min_h(rems(Metrics::get(cx).row_height.rems().0 * 3.))
             .w_full()
+            .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -2505,7 +2518,7 @@ impl CommitPanel {
             .anchor(Anchor::BottomRight);
 
         v_flex()
-            .flex_none()
+            .min_h_0()
             .px(metrics.commit_message_inset_x.rems())
             .py(metrics.commit_message_inset_y.rems())
             .gap(metrics.commit_message_inset_y.rems())
@@ -2513,6 +2526,7 @@ impl CommitPanel {
             .border_color(cx.theme().colors().border)
             .child(
                 h_flex()
+                    .flex_none()
                     .justify_between()
                     .child(
                         h_flex()
@@ -2552,16 +2566,26 @@ impl CommitPanel {
             .child(
                 field_shape(
                     div()
+                        // A grid gives the editor the height of the field, which can be less than
+                        // its text needs. The editor scrolls then.
+                        .grid()
+                        .grid_rows(1)
+                        .grid_cols(1)
+                        .min_h(rems(2.25))
+                        .overflow_hidden()
                         .px(metrics.control_inset.rems())
                         .py(metrics.commit_message_inset_y.rems()),
                     is_focused,
                     cx,
                 )
+                .debug_selector(|| "commit-message".into())
                 .key_context("CommitMessage")
                 .child(self.editor.clone()),
             )
             .child(
                 h_flex()
+                    .debug_selector(|| "commit-buttons".into())
+                    .flex_none()
                     .flex_wrap()
                     .gap(metrics.dialog_button_gap.rems())
                     .child(
@@ -2961,6 +2985,7 @@ impl Render for CommitPanel {
         let has_repository = !self.project.read(cx).repositories(cx).is_empty();
         let base = v_flex()
             .id("commit-panel")
+            .debug_selector(|| "commit-panel".into())
             .key_context("CommitPanel")
             .track_focus(&self.focus_handle)
             .size_full()

@@ -5,7 +5,7 @@ use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
 use pretty_assertions::assert_eq;
 use settings::{KeybindSource, KeymapFile, SettingsStore};
 use std::fs as std_fs;
-use workspace::{AppState, MultiWorkspace};
+use workspace::{AppState, ItemHandle as _, MultiWorkspace};
 
 mod history;
 
@@ -630,6 +630,70 @@ async fn the_list_is_driven_by_the_keyboard(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         assert!(panel.read(cx).editor.focus_handle(cx).is_focused(window));
     });
+}
+
+#[gpui::test]
+async fn test_escape_in_the_tree_goes_back_to_the_editor(cx: &mut TestAppContext) {
+    init_test(cx);
+    let repository = repository_with(&[("a.txt", "one\n")]);
+    let root = repository.path();
+    write(root, "a.txt", "two\n");
+    let (workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    let item = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(root.join("a.txt"), Default::default(), window, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.list_focus_handle.focus(window, cx)
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(item.item_focus_handle(cx).contains_focused(window, cx));
+    });
+}
+
+#[gpui::test]
+async fn test_a_short_window_keeps_the_files_and_the_buttons(cx: &mut TestAppContext) {
+    init_test(cx);
+    let repository = repository_with(&[("a.txt", "one\n")]);
+    let root = repository.path();
+    write(root, "a.txt", "two\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        let message = "A long message\n".repeat(20);
+        panel
+            .editor
+            .update(cx, |editor, cx| editor.set_text(message, window, cx));
+    });
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(340.)));
+    cx.run_until_parked();
+
+    let mut bounds = |selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+    };
+    let window_of_commits = bounds("commit-panel");
+    let buttons = bounds("commit-buttons");
+    assert!(
+        buttons.bottom() <= window_of_commits.bottom(),
+        "{buttons:?} in {window_of_commits:?}"
+    );
+    let list = bounds("commit-list");
+    assert!(list.size.height >= gpui::px(40.), "{list:?}");
+    let message = bounds("commit-message");
+    assert!(message.bottom() <= buttons.top(), "{message:?}");
 }
 
 fn panel_rows(panel: &CommitPanel) -> Vec<(usize, String)> {
