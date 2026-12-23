@@ -22,9 +22,8 @@ use workspace::Pane;
 const COUNT_DELAY: Duration = Duration::from_millis(100);
 
 /// The actions that show the problems of a file, the first that exists. They are built from their
-/// names, so that this crate needs neither crate. The Problems window opens on the current file.
-const PROBLEMS_ACTIONS: [&str; 3] = [
-    "feather_problems::ToggleFile",
+/// names, so that this crate needs neither crate. The Problems window starts on its File tab.
+const PROBLEMS_ACTIONS: [&str; 2] = [
     "feather_problems::ToggleFocus",
     "diagnostics::DeployCurrentFile",
 ];

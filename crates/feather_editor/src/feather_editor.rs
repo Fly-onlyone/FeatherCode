@@ -243,7 +243,14 @@ fn register<A: Action>(
 
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, sync::Arc, time::Duration};
+    use std::{
+        path::PathBuf,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use editor::{
         Editor,
@@ -253,12 +260,14 @@ mod tests {
         },
     };
     use gpui::{
-        AppContext as _, ClipboardItem, Entity, KeyContext, Keystroke, TestAppContext,
-        VisualTestContext,
+        AppContext as _, BorrowAppContext as _, ClipboardItem, Entity, KeyContext, Keystroke,
+        TestAppContext, VisualTestContext,
     };
     use language::{Language, LanguageConfig, LanguageMatcher, Point};
     use markdown::Markdown;
-    use project::{Project, ProjectPath, project_settings::DiagnosticSeverity};
+    use project::{
+        Project, ProjectPath, project_settings::DiagnosticSeverity, search::SearchQuery,
+    };
     use serde_json::json;
     use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore};
     use terminal::{
@@ -267,7 +276,7 @@ mod tests {
     };
     use util::{path, paths::PathStyle, rel_path::rel_path};
     use workspace::{
-        AppState, MultiWorkspace, ToolbarItemLocation, ToolbarItemView as _, Workspace,
+        AppState, MultiWorkspace, SaveIntent, ToolbarItemLocation, ToolbarItemView as _, Workspace,
         notifications::NotificationId,
     };
 
@@ -861,7 +870,7 @@ mod tests {
                 lsp::Position::new(1, column + 1),
             ),
             severity: Some(severity),
-            message: "a problem".to_string(),
+            message: lsp::DiagnosticMessage::String("a problem".to_string()),
             ..Default::default()
         };
         cx.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
@@ -933,27 +942,69 @@ mod tests {
             };
             Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![symbol])))
         });
-        cx.set_request_handler::<lsp::request::References, _, _>(|url, _, _| async move {
-            let location = |line, column| lsp::Location {
-                uri: url.clone(),
-                range: lsp::Range::new(
-                    lsp::Position::new(line, column),
-                    lsp::Position::new(line, column + 4),
-                ),
-            };
-            Ok(Some(vec![location(0, 3), location(2, 4)]))
+        let requests = Arc::new(AtomicUsize::new(0));
+        cx.set_request_handler::<lsp::request::References, _, _>({
+            let requests = requests.clone();
+            move |url, _, _| {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let location = |line, column| lsp::Location {
+                        uri: url.clone(),
+                        range: lsp::Range::new(
+                            lsp::Position::new(line, column),
+                            lsp::Position::new(line, column + 4),
+                        ),
+                    };
+                    Ok(Some(vec![location(0, 3), location(2, 4)]))
+                }
+            }
         });
         cx.set_state("fn used() {}\nfn other() {\n    used();ˇ\n}\n");
+        let scroll_position = |cx: &mut EditorLspTestContext| {
+            cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position())
+        };
+        let before = scroll_position(&mut cx);
+        wait_for_code_vision(&mut cx);
+
+        let usages = cx.update_editor(|editor, _, cx| code_vision::usages_in(editor, cx));
+        // The declaration itself is not a usage.
+        assert_eq!(usages, [Some(1)]);
+        // The line above the declaration leaves the caret and the view where they were.
+        cx.assert_editor_state("fn used() {}\nfn other() {\n    used();ˇ\n}\n");
+        assert_eq!(scroll_position(&mut cx), before);
+
+        let counted = requests.load(Ordering::SeqCst);
+        for row in [1., 0., 1., 0.] {
+            cx.update_editor(|editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., row), window, cx)
+            });
+            wait_for_code_vision(&mut cx);
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), counted);
+
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.code_vision.get_or_insert_default().usages = Some(false);
+                });
+            });
+        });
+        wait_for_code_vision(&mut cx);
+        cx.set_state("fn used() {}\nfn another() {\n    used();ˇ\n}\n");
+        wait_for_code_vision(&mut cx);
+        assert_eq!(requests.load(Ordering::SeqCst), counted);
+        let usages = cx.update_editor(|editor, _, cx| code_vision::usages_in(editor, cx));
+        assert!(usages.iter().all(Option::is_none), "{usages:?}");
+    }
+
+    /// Lets the declarations be found and then those on screen be counted.
+    fn wait_for_code_vision(cx: &mut EditorLspTestContext) {
         for delay in [800, 300] {
             cx.run_until_parked();
             cx.background_executor
                 .advance_clock(Duration::from_millis(delay));
         }
         cx.run_until_parked();
-
-        let usages = cx.update_editor(|editor, _, cx| code_vision::usages_in(editor, cx));
-        // The declaration itself is not a usage.
-        assert_eq!(usages, [Some(1)]);
     }
 
     #[gpui::test]
@@ -1058,6 +1109,47 @@ mod tests {
         open_file("large.rs", &workspace, cx).await;
         let large = active_editor(&workspace, cx);
         assert!(language(&large, cx).is_none());
+
+        // Saving and searching do not need a language.
+        large.update_in(cx, |editor, window, cx| {
+            editor.insert("needle\n", window, cx)
+        });
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.save_active_item(SaveIntent::Save, window, cx)
+            })
+            .await
+            .expect("the large file is saved");
+        let fs = workspace.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        });
+        let saved = fs
+            .load(path!("/root/large.rs").as_ref())
+            .await
+            .expect("the large file is read");
+        assert!(saved.starts_with("needle\n// a line of a large file\n"));
+        let snapshot = large.read_with(cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .map(|buffer| buffer.read(cx).snapshot())
+        });
+        let query = SearchQuery::text(
+            "needle",
+            false,
+            true,
+            false,
+            Default::default(),
+            Default::default(),
+            false,
+            None,
+        )
+        .expect("the query is valid");
+        let found = query
+            .search(&snapshot.expect("the file has one buffer"), None)
+            .await;
+        assert_eq!(found, std::slice::from_ref(&(0..6)));
 
         let notice = cx.new(|_| LargeFileNotice::default());
         let location = notice.update_in(cx, |notice, window, cx| {

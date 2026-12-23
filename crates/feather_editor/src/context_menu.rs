@@ -2,12 +2,12 @@
 //! left out.
 
 use editor::{
-    Editor,
+    Editor, RevealInFileManager,
     actions::{
         Copy, CopyAndTrim, CopyFileLocation, CopyPermalinkToLine, Cut, DiffClipboardWithSelection,
         EvaluateSelectedText, FindAllReferences, Fold, FoldAll, FoldRecursive, GoToDeclaration,
-        GoToDefinition, GoToImplementation, GoToTypeDefinition, Paste, Rename, RevealInFileManager,
-        RunToCursor, SpawnNearestTask, ToggleCodeActions, UnfoldAll, UnfoldLines, UnfoldRecursive,
+        GoToDefinition, GoToImplementation, GoToTypeDefinition, Paste, Rename, RunToCursor,
+        SpawnNearestTask, ToggleCodeActions, UnfoldAll, UnfoldLines, UnfoldRecursive,
     },
     feather_git_menu::{GitMenuTarget, add_git_entries},
 };

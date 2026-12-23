@@ -10,7 +10,7 @@ use gpui::{
 };
 use language::{Buffer, Point};
 use project::CodeAction;
-use ui::{ContextMenu, prelude::*};
+use ui::ContextMenu;
 
 use crate::{
     notice,

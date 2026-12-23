@@ -387,8 +387,7 @@ impl CodeVision {
             cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
                 let settings = *CodeVisionSettings::get_global(cx);
                 if this.settings != settings {
-                    this.settings = settings;
-                    this.refresh(window, cx);
+                    this.apply_settings(settings, window, cx);
                 }
             }),
         ];
@@ -409,6 +408,41 @@ impl CodeVision {
         };
         this.refresh(window, cx);
         this
+    }
+
+    /// A part that was switched off is neither asked for any longer nor left on screen.
+    fn apply_settings(
+        &mut self,
+        settings: CodeVisionSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings = settings;
+        self.visible_task = Task::ready(());
+        if !settings.usages {
+            self.counts_usages = false;
+            self.counted.clear();
+        }
+        if !settings.author {
+            self.names_authors = false;
+            self.blame = None;
+        }
+        let keys = self.shown.keys().cloned().collect::<Vec<_>>();
+        for key in keys {
+            self.show(
+                &key,
+                |summary| {
+                    if !settings.usages {
+                        summary.usages = None;
+                    }
+                    if !settings.author {
+                        summary.author = None;
+                    }
+                },
+                cx,
+            );
+        }
+        self.refresh(window, cx);
     }
 
     /// Asks for the declarations once the text has rested.
