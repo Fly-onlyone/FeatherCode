@@ -9,10 +9,11 @@
 
 <p align="center">A fast, lightweight IDE for every language, with the layout and workflows of JetBrains IDEs.</p>
 
-Feather is in early development and runs on Windows 11 only for now. It is not affiliated with or endorsed by JetBrains.
+Feather runs on 64-bit Windows 11. It is not affiliated with or endorsed by JetBrains.
 
 ## Contents
 
+- [Install](#install)
 - [Features](#features)
 - [Roadmap](#roadmap)
 - [Performance](#performance)
@@ -20,9 +21,13 @@ Feather is in early development and runs on Windows 11 only for now. It is not a
 - [Contributing](#contributing)
 - [Licensing](#licensing)
 
-## Features
+## Install
 
-Available in the current test builds:
+Download `FeatherCode-x86_64.exe` from the [latest release](https://github.com/Fly-onlyone/FeatherCode/releases/latest) and run it. It installs for your user only and needs no administrator. The installer is not code signed yet, so Windows SmartScreen warns about an unknown publisher: choose "More info", then "Run anyway". The release has the SHA-256 checksum, and [Building on Windows](#building-on-windows) shows how to check that the file was built from this repository.
+
+Feather updates itself from later releases. The tray application can go back to an older version.
+
+## Features
 
 - **Every language through language servers.** Highlighting, completion, navigation, diagnostics and formatting come from the Language Server Protocol, so no language needs its own edition of the IDE. Support for twenty more languages, from Java and C# to Vue and Terraform, installs itself when you open a file.
 - **IntelliJ keymap by default.** The shortcuts of the default JetBrains Windows keymap work out of the box; other base keymaps stay selectable.
@@ -49,10 +54,7 @@ Available in the current test builds:
 
 ## Roadmap
 
-Every feature planned for version 1 is built. What is left:
-
-- Signed installers and a stable release channel.
-- A last pass over speed and looks.
+- Code-signed installers.
 
 ## Performance
 

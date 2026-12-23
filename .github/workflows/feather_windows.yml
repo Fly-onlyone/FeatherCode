@@ -2,8 +2,10 @@ name: Feather Windows
 
 on:
   push:
-    # Feather pre-releases only. Upstream tags such as v1.33.0 must start nothing.
+    # Never push the tags of upstream, such as v1.33.0. One that gets here all the same stops at
+    # the check of the version below.
     tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-pre.[0-9]+"
   workflow_dispatch:
 
@@ -199,7 +201,7 @@ jobs:
           ./sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" --wait-for 1500 symbols
 
   publish:
-    name: Publish the pre-release
+    name: Publish the release
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
@@ -231,14 +233,23 @@ jobs:
 
       - name: Write the release notes
         run: |
+          # sort -V puts "~" before the end of a line, so 1.0.0-pre.1 comes before 1.0.0.
           previous=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref' |
             sed 's|refs/tags/||' | { cat; echo "$TAG_NAME"; } |
-            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-pre\.[0-9]+$' | sort -Vu |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-pre\.[0-9]+)?$' |
+            sed 's/-pre\./~pre./' | sort -Vu | sed 's/~pre\./-pre./' |
             grep -B1 -Fx "$TAG_NAME" | head -n 1)
           {
-            echo "Unannounced test build, not code signed."
+            case "$TAG_NAME" in
+              *-pre.*) echo "Unannounced test build, not code signed." ;;
+              *) echo "The installer is not code signed yet, so Windows SmartScreen warns about an unknown publisher: choose \"More info\", then \"Run anyway\"." ;;
+            esac
             echo
-            if [ "$previous" = "$TAG_NAME" ]; then
+            # Notes written by hand come before the list of commits.
+            if gh api "repos/$GH_REPO/contents/release-notes/${TAG_NAME#v}.md?ref=$TAG_NAME" \
+              -H "Accept: application/vnd.github.raw" > written.md 2> /dev/null; then
+              cat written.md
+            elif [ "$previous" = "$TAG_NAME" ]; then
               echo "First test build of Feather for Windows 11. The README lists what it can do."
             else
               gh api --paginate "repos/$GH_REPO/compare/$previous...$TAG_NAME?per_page=100" \
@@ -254,9 +265,11 @@ jobs:
           } > notes.md
           cat notes.md
 
-      - name: Create the pre-release
+      - name: Create the release
         run: |
+          case "$TAG_NAME" in
+            *-pre.*) kind=--prerelease; title="Feather ${TAG_NAME#v} (test build)" ;;
+            *) kind=--latest; title="Feather ${TAG_NAME#v}" ;;
+          esac
           gh release create "$TAG_NAME" "$INSTALLER" "$INSTALLER.sha256" \
-            --verify-tag --prerelease \
-            --title "Feather ${TAG_NAME#v} (test build)" \
-            --notes-file notes.md
+            --verify-tag "$kind" --title "$title" --notes-file notes.md
