@@ -141,7 +141,7 @@ fn short_date(date: OffsetDateTime, now: OffsetDateTime) -> String {
 /// What Feather adds to the state of the graph.
 #[derive(Default)]
 pub(super) struct FeatherGraph {
-    actions: Option<Entity<GitActions>>,
+    pub(super) actions: Option<Entity<GitActions>>,
     is_in_tool_window: bool,
     /// Empty unless several rows are selected. The row whose details the graph knows is in it too.
     rows: Rc<BTreeSet<usize>>,
@@ -545,7 +545,7 @@ impl GitGraph {
     }
 
     /// The rows an action works on, the newest commit first.
-    fn rows_to_act_on(&self) -> Vec<usize> {
+    pub(super) fn rows_to_act_on(&self) -> Vec<usize> {
         if self.feather.rows.is_empty() {
             self.selected_entry_idx.into_iter().collect()
         } else {
@@ -553,13 +553,13 @@ impl GitGraph {
         }
     }
 
-    fn commits_of(&self, rows: &[usize]) -> Vec<Oid> {
+    pub(super) fn commits_of(&self, rows: &[usize]) -> Vec<Oid> {
         rows.iter()
             .filter_map(|row| Some(self.graph_data.commits.get(*row)?.data.sha))
             .collect()
     }
 
-    fn set_selected_rows(&mut self, rows: BTreeSet<usize>, cx: &mut Context<Self>) {
+    pub(super) fn set_selected_rows(&mut self, rows: BTreeSet<usize>, cx: &mut Context<Self>) {
         const DELAY: Duration = Duration::from_millis(150);
 
         let range_end = self.feather.range_end;
@@ -918,7 +918,12 @@ impl GitGraph {
                 .entry("View Changes", Some(super::OpenCommitView.boxed_clone()), {
                     let graph = graph.clone();
                     move |window, cx| {
-                        graph.update(cx, |graph, cx| graph.open_commit_view(row, window, cx));
+                        graph.update(cx, |graph, cx| {
+                            // The rows can be other ones since the menu was opened.
+                            if let Some(row) = graph.row_of(commit) {
+                                graph.open_commit_view(row, window, cx);
+                            }
+                        });
                     }
                 })
                 .entry(

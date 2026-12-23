@@ -742,19 +742,42 @@ impl FeatherGit {
             return Ok(());
         }
         let git = self.git(environment, None);
-        self.write_index(
-            &git,
-            &[
-                "--literal-pathspecs",
-                "checkout",
-                "--quiet",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-                "HEAD",
-            ],
-            Some(&joined_paths(paths)),
-        )
-        .await
+        let checked_out = self
+            .write_index(
+                &git,
+                &[
+                    "--literal-pathspecs",
+                    "checkout",
+                    "--quiet",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                    "HEAD",
+                ],
+                Some(&joined_paths(paths)),
+            )
+            .await;
+        let Err(error) = checked_out else {
+            return Ok(());
+        };
+        // The files are there already when the hook "post-checkout" fails.
+        let are_known = head_entries(&git, paths)
+            .await
+            .log_err()
+            .is_some_and(|entries| {
+                paths
+                    .iter()
+                    .all(|path| entries.contains_key(path.as_unix_str()))
+            });
+        let have_changes = self
+            .tracked_changes(environment)
+            .await
+            .log_err()
+            .is_none_or(|changes| paths.iter().any(|path| changes.paths.contains(path)));
+        if !are_known || have_changes {
+            return Err(error);
+        }
+        log::warn!("Git checked the files out, but reported an error: {error:#}");
+        Ok(())
     }
 
     /// Makes Git's index equal to the last commit for these files.

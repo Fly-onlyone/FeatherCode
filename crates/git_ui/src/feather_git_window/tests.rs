@@ -866,3 +866,35 @@ async fn test_linear_branches_are_collapsed_and_opened_again(cx: &mut TestAppCon
     assert_eq!(listed(cx).len(), 5);
     assert_eq!(selected(cx), Some(commit(4)));
 }
+
+#[gpui::test]
+async fn test_selected_commits_stay_while_a_collapsed_log_loads(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    let graph = test.graph(cx);
+    let selected = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |graph, _| graph.commits_to_act_on_for_test())
+    };
+    graph.update(cx, |graph, cx| {
+        graph.set_linear_branches_collapsed(true, cx)
+    });
+    settle(cx);
+
+    // The third commit is the end of the branch until more of the log is there.
+    for rows in [vec![1], vec![0, 1]] {
+        let expected = match rows.len() {
+            1 => vec![commit(3)],
+            _ => vec![commit(1), commit(3)],
+        };
+        graph.update(cx, |graph, cx| {
+            graph.set_linear_branches_collapsed(false, cx);
+            graph.set_linear_branches_collapsed(true, cx);
+            graph.show_first_commits_for_test(3, rows, cx);
+        });
+        settle(cx);
+        assert_eq!(selected(cx), expected);
+        graph.update(cx, |graph, cx| graph.finish_loading_for_test(cx));
+        settle(cx);
+        assert_eq!(selected(cx), expected);
+    }
+}

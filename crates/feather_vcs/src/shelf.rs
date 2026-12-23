@@ -914,14 +914,33 @@ impl Shelf {
             .filter(|folder| folder.parent() == Some(self.folder.as_path()))
             .context("the list has no folder in the shelf")?;
 
+        let patches_in = |files: &[ShelvedFile]| -> Vec<FilePatch> {
+            files
+                .iter()
+                .filter_map(|file| match file {
+                    ShelvedFile::Text(patch) => Some(patch.clone()),
+                    ShelvedFile::Binary(_) => None,
+                })
+                .collect()
+        };
+        let taken_patches = patches_in(&taken);
+        let text = fs.load(&list.patch_file).await?;
+        let copied_text = patch::without(&text, &patches_in(&rest))?;
+
         // The copy comes first. When something fails after it, the files are there twice.
-        self.write_unshelved_copy(fs, &list.description, &taken)
+        self.write_unshelved_copy(fs, &list.description, &taken, &copied_text)
             .await?;
         let taken_binaries: Vec<PathBuf> = taken
             .iter()
             .filter_map(|file| match file {
                 ShelvedFile::Binary(binary) => binary.content.clone(),
                 ShelvedFile::Text(_) => None,
+            })
+            .filter(|content| {
+                !rest.iter().any(|file| match file {
+                    ShelvedFile::Binary(binary) => binary.content.as_ref() == Some(content),
+                    ShelvedFile::Text(_) => false,
+                })
             })
             .collect();
         self.edit(fs, list, |document| {
@@ -945,13 +964,6 @@ impl Shelf {
             document.remove_elements(&elements)
         })
         .await?;
-        let taken_patches: Vec<FilePatch> = taken
-            .iter()
-            .filter_map(|file| match file {
-                ShelvedFile::Text(patch) => Some(patch.clone()),
-                ShelvedFile::Binary(_) => None,
-            })
-            .collect();
         if !taken_patches.is_empty() {
             let text = patch::without(&fs.load(&list.patch_file).await?, &taken_patches)?;
             fs.atomic_write(list.patch_file.clone(), text)
@@ -980,6 +992,9 @@ impl Shelf {
         fs: &dyn Fs,
         description: &str,
         files: &[ShelvedFile],
+        // Of the files with text, as they were written, because a JetBrains IDE puts more into a patch
+        // than Feather reads.
+        patch_text: &str,
     ) -> Result<()> {
         let (name, folder) = self.free_name(fs, description).await?;
         fs.create_dir(&folder)
@@ -989,14 +1004,9 @@ impl Shelf {
         let result: Result<()> = async {
             let patch_file = folder.join(PATCH_FILE);
             let mut root = self.list_element(&name, description, &patch_file, true);
-            let mut patches = Vec::new();
             for file in files {
-                let binary = match file {
-                    ShelvedFile::Text(patch) => {
-                        patches.push(patch.clone());
-                        continue;
-                    }
-                    ShelvedFile::Binary(binary) => binary,
+                let ShelvedFile::Binary(binary) = file else {
+                    continue;
                 };
                 let mut element = NewElement::new("binary");
                 if let Some(before) = &binary.before {
@@ -1016,8 +1026,7 @@ impl Shelf {
                 }
                 root = root.child(element);
             }
-            fs.write(&patch_file, patch::write(&patches).as_bytes())
-                .await?;
+            fs.write(&patch_file, patch_text.as_bytes()).await?;
             fs.write(
                 &list_file,
                 IdeaDocument::create(&root)?.into_text().as_bytes(),
@@ -1027,8 +1036,17 @@ impl Shelf {
                 .load_list(fs, &list_file)
                 .await?
                 .context("the list of the unshelved files cannot be read")?;
+            let texts = |files: &[ShelvedFile]| -> Vec<ShelvedFile> {
+                files
+                    .iter()
+                    .filter(|file| matches!(file, ShelvedFile::Text(_)))
+                    .cloned()
+                    .collect()
+            };
             ensure!(
-                copy.problem.is_none() && copy.files.len() == files.len(),
+                copy.problem.is_none()
+                    && copy.files.len() == files.len()
+                    && texts(&copy.files) == texts(files),
                 "the list of the unshelved files is not complete"
             );
             Ok(())

@@ -137,7 +137,12 @@ pub struct SetAside {
     list: ShelvedList,
     /// The changelists by the paths of the files.
     changelists: HashMap<String, String>,
+    replaced: ReplacedFiles,
 }
+
+/// What stayed behind of the shelved files that come back as a whole. Nothing but another content
+/// says that such a file has got changes of somebody else, which it would undo.
+type ReplacedFiles = BTreeMap<PathBuf, u64>;
 
 #[derive(Clone, Default)]
 pub struct CommitRequest {
@@ -1458,13 +1463,13 @@ impl Changes {
         cx.spawn(async move |_, _| shelved.await.map(|_| ()))
     }
 
-    /// Like [`Self::shelve`], and gives the new list.
+    /// Like [`Self::shelve`], and gives the new list with what stayed behind.
     fn shelve_list(
         &mut self,
         chosen: Vec<ChosenChanges>,
         description: String,
         cx: &mut Context<Self>,
-    ) -> Task<Result<ShelvedList>> {
+    ) -> Task<Result<(ShelvedList, ReplacedFiles)>> {
         for changes in &chosen {
             if let Some(operation) = self.operations.get(&changes.repository_id) {
                 return Task::ready(Err(anyhow!(
@@ -1498,17 +1503,35 @@ impl Changes {
                 for (repository, files) in taken {
                     take_out(&repository, files, &rest, &fs, &mut cx)
                         .await
-                        .context(
-                            "The changes are on the shelf, but they are also still in the \
-                             working tree",
-                        )?;
+                        .with_context(|| {
+                            format!(
+                                "All of the changes are on the shelf in \"{}\", but not all of them \
+                                 could be taken out of the files",
+                                list.description
+                            )
+                        })?;
+                }
+                let whole_files: Vec<ShelvedFile> = list
+                    .files
+                    .iter()
+                    .filter(|file| matches!(file, ShelvedFile::Binary(_)))
+                    .cloned()
+                    .collect();
+                let mut replaced = ReplacedFiles::default();
+                for path in shelf.paths_of(&whole_files)? {
+                    // A file that cannot be read counts as changed when the list comes back.
+                    if let Some(content) = read_if_exists(fs.as_ref(), &path).await.log_err() {
+                        replaced.insert(path, fingerprint(&content));
+                    } else {
+                        replaced.insert(path, 0);
+                    }
                 }
                 this.update(&mut cx, |this, cx| {
                     for changes in &chosen {
                         this.forget_ticks(changes, cx);
                     }
                 })?;
-                Ok(list)
+                Ok((list, replaced))
             },
             cx,
         )
@@ -1528,21 +1551,28 @@ impl Changes {
         let chosen = self.whole_files(paths);
         let shelved = self.shelve_list(chosen, description, cx);
         cx.spawn(async move |_, _| {
+            let (list, replaced) = shelved.await?;
             Ok(SetAside {
-                list: shelved.await?,
+                list,
                 changelists,
+                replaced,
             })
         })
     }
 
     /// Puts them back into the changelists that they came from.
     pub fn bring_back(&mut self, set_aside: SetAside, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let SetAside { list, changelists } = set_aside;
+        let SetAside {
+            list,
+            changelists,
+            replaced,
+        } = set_aside;
         self.expected.clear();
         self.put_back(
             list.files.clone(),
             move |path| changelists.get(path).cloned(),
             Some(list),
+            replaced,
             true,
             cx,
         )
@@ -1626,6 +1656,7 @@ impl Changes {
             files,
             move |_| target.clone(),
             is_removed.then_some(list),
+            ReplacedFiles::default(),
             true,
             cx,
         )
@@ -1642,7 +1673,14 @@ impl Changes {
         if target.is_some() {
             self.expected.clear();
         }
-        self.put_back(files, move |_| target.clone(), None, false, cx)
+        self.put_back(
+            files,
+            move |_| target.clone(),
+            None,
+            ReplacedFiles::default(),
+            false,
+            cx,
+        )
     }
 
     fn put_back(
@@ -1651,6 +1689,7 @@ impl Changes {
         // The changelist of each file. Without one it goes to the active list.
         target: impl Fn(&str) -> Option<String> + 'static,
         applied_list: Option<ShelvedList>,
+        replaced: ReplacedFiles,
         // A list from the shelf is still there while its conflicts wait. A patch is not, so it is
         // applied as a whole or not at all.
         leaves_conflicts: bool,
@@ -1674,7 +1713,14 @@ impl Changes {
                     )
                 });
                 kept.await;
-                let has_changes = |path: &Path| changed.contains(&key_of(path));
+                let mut changed_since = HashSet::default();
+                for (path, known) in &replaced {
+                    if fingerprint(&read_if_exists(fs.as_ref(), path).await?) != *known {
+                        changed_since.insert(path.clone());
+                    }
+                }
+                let has_changes =
+                    |path: &Path| changed.contains(&key_of(path)) || changed_since.contains(path);
                 let written = match shelf.unshelve(fs.as_ref(), &files, has_changes).await {
                     Ok(written) => written,
                     Err(error) if !leaves_conflicts => return Err(error),
@@ -2106,6 +2152,12 @@ async fn take_out(
         )
     });
     done.await?
+}
+
+fn fingerprint(content: &Option<Vec<u8>>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
 }
 
 async fn read_lists(fs: &dyn Fs, root: &Path, macros: &PathMacros) -> Result<Option<ChangeLists>> {

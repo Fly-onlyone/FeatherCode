@@ -1,7 +1,7 @@
 //! Lets uncommitted changes wait on the shelf while Update Project brings the incoming commits.
 
 use crate::{changes::Changes, commit_panel::CommitPanel};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use git::repository::{RepoPath, TrackedChanges};
 use git_ui::feather_update::{ShelfRestored, ShelvedChanges, UpdateShelf};
 use gpui::{App, AsyncApp, Context, Entity, Task};
@@ -82,8 +82,9 @@ async fn known_changes(
         let is_current = changes.read_with(cx, |changes, _| {
             changes.is_current(id, &tracked.paths, &unchanged)
         });
-        // A partly staged file can be equal to the last commit, and then nothing lists it.
-        if is_current || !tracked.partly_staged.is_empty() {
+        // A partly staged file can be equal to the last commit, and then nothing lists it. It is
+        // refused anyway. Changes only come back when it is known what else has changed.
+        if is_current || (shelved.is_empty() && !tracked.partly_staged.is_empty()) {
             return Ok(tracked);
         }
         cx.background_executor().timer(POLL_INTERVAL).await;
@@ -102,13 +103,20 @@ async fn finish(
             "finish the update",
             Some("Unshelving".into()),
             move |git, environment| async move {
-                if !git.conflicts(&environment).await?.files.is_empty() {
-                    return Ok(ShelfRestored::Conflicts);
+                // The changes are back by now, and an error must not say anything else.
+                let is_staged: Result<bool> = async {
+                    if !git.conflicts(&environment).await?.files.is_empty() {
+                        return Ok(false);
+                    }
+                    git.stage_files(&staged, &environment).await?;
+                    Ok(true)
                 }
-                git.stage_files(&staged, &environment)
-                    .await
-                    .context("The changes are back, but they are not staged any more")?;
-                Ok(ShelfRestored::Restored)
+                .await;
+                Ok(match is_staged {
+                    Ok(true) => ShelfRestored::Restored,
+                    Ok(false) => ShelfRestored::Conflicts,
+                    Err(error) => ShelfRestored::NotStaged(format!("{error:#}")),
+                })
             },
         )
     });

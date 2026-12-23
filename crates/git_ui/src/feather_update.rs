@@ -4,7 +4,9 @@
 
 use crate::{
     commit_view::{CommitView, CommitViewOptions},
-    feather_git_actions::{Finished, GitActions, NOT_TRUSTED, is_restricted, save_unsaved_files},
+    feather_git_actions::{
+        Finished, GitActions, NOT_TRUSTED, is_restricted, save_unsaved_files, stopped_operation,
+    },
     feather_git_window::git_actions,
     git_panel::{GitPanel, feather_commit_window::uses_commit_window},
 };
@@ -12,8 +14,8 @@ use anyhow::{Context as _, Result};
 use collections::HashSet;
 use db::kvp::KeyValueStore;
 use git::repository::{
-    ListedCommit, PreparedUpdate, RepoPath, RestoredChanges, SavedChanges, UpdateMethod,
-    UpdateOutcome,
+    ChangesAreAside, ListedCommit, PreparedUpdate, RepoPath, RestoredChanges, SavedChanges,
+    UpdateMethod, UpdateOutcome,
 };
 use gpui::{
     App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -41,6 +43,7 @@ const STORE_NAMESPACE: &str = "feather_update";
 const METHOD_KEY: &str = "method";
 const PLACE_KEY: &str = "uncommitted changes";
 const SHELF: &str = "shelf";
+const STASH: &str = "stash";
 const SILENT_KEY: &str = "silent";
 const SHELVED_CHANGES: &str = "Uncommitted changes before Update Project";
 
@@ -63,9 +66,11 @@ pub(crate) enum WaitingPlace {
     Shelf,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShelfRestored {
     Restored,
+    /// They are back, but what was staged could not be staged again. Holds the reason.
+    NotStaged(String),
     /// They are in the files with conflicts, and the shelf still has them too.
     Conflicts,
 }
@@ -94,6 +99,9 @@ impl ShelvedChanges {
         let Self { name, restore } = self;
         match cx.update(restore).await {
             Ok(ShelfRestored::Restored) => None,
+            Ok(ShelfRestored::NotStaged(reason)) => Some(format!(
+                "Your uncommitted changes are back, but Git does not have them as staged any more.\n\n{reason}"
+            )),
             Ok(ShelfRestored::Conflicts) => Some(format!(
                 "Your uncommitted changes are back with conflicts. Resolve them in the Commit window. \
                  The list \"{name}\" stays on the shelf until you delete it."
@@ -123,6 +131,78 @@ impl Global for UpdateShelf {}
 pub(crate) enum WaitingChanges {
     Stash(SavedChanges),
     Shelf(ShelvedChanges),
+    /// They were put on the shelf before a restart, and only the Commit window can look there.
+    ShelfBeforeRestart,
+}
+
+impl WaitingChanges {
+    fn place(&self) -> String {
+        match self {
+            Self::Stash(saved) => format!("in the stash \"{}\"", saved.message),
+            Self::Shelf(shelved) => format!("on the shelf in \"{}\"", shelved.name),
+            Self::ShelfBeforeRestart => format!("on the shelf in \"{SHELVED_CHANGES}\""),
+        }
+    }
+
+    /// For changes that nobody brings back any more.
+    fn way_back(&self) -> String {
+        match self {
+            Self::Stash(_) => format!(
+                "Your uncommitted changes are {}. Get them with Git, Uncommitted Changes, Unstash Changes.",
+                self.place()
+            ),
+            Self::Shelf(_) | Self::ShelfBeforeRestart => format!(
+                "Uncommitted changes that you do not find in your files are {}. Get them in the Commit window, Shelf.",
+                self.place()
+            ),
+        }
+    }
+}
+
+fn waiting_key(repository: &Entity<Repository>, cx: &App) -> String {
+    let folder = &repository.read(cx).work_directory_abs_path;
+    format!("waiting {}", folder.display())
+}
+
+/// Keeps where uncommitted changes wait as long as an update is not finished. Without that nobody
+/// would bring them back after the program was closed or has crashed in between.
+async fn remember_waiting(
+    repository: &Entity<Repository>,
+    place: Option<String>,
+    cx: &mut AsyncApp,
+) {
+    let (store, key) = cx.update(|cx| (KeyValueStore::global(cx), waiting_key(repository, cx)));
+    let store = store.scoped(STORE_NAMESPACE);
+    let written = match place {
+        Some(place) => store.write(key, place).await,
+        None => store.delete(key).await,
+    };
+    written.log_err();
+}
+
+/// The uncommitted changes of an update that this window knows nothing about.
+pub(crate) async fn find_waiting(
+    repository: &Entity<Repository>,
+    cx: &mut AsyncApp,
+) -> Option<WaitingChanges> {
+    let place = cx.update(|cx| remembered(&waiting_key(repository, cx), cx))?;
+    if place == SHELF {
+        return Some(WaitingChanges::ShelfBeforeRestart);
+    }
+    let sha = place
+        .strip_prefix(STASH)
+        .map(|sha| sha.trim().to_string())
+        .filter(|sha| !sha.is_empty());
+    let stash = repository.update(cx, |repository, _| {
+        repository.feather_job("find a stash", None, move |git, environment| async move {
+            git.stash_of_update(sha.as_deref(), &environment).await
+        })
+    });
+    let stash = stash.await.ok()?.log_err()?;
+    if stash.is_none() {
+        remember_waiting(repository, None, cx).await;
+    }
+    stash.map(WaitingChanges::Stash)
 }
 
 pub(crate) struct RepositoryUpdate {
@@ -440,9 +520,42 @@ pub(crate) async fn update_repository(
     place: WaitingPlace,
     cx: &mut AsyncWindowContext,
 ) -> Result<RepositoryUpdate> {
-    if place == WaitingPlace::Shelf {
-        return update_with_shelf(actions, repository, method, cx).await;
-    }
+    // An earlier update can still wait, and then this one does nothing.
+    let previous = {
+        let cx: &mut AsyncApp = cx;
+        cx.update(|cx| remembered(&waiting_key(repository, cx), cx))
+    };
+    let name = match place {
+        WaitingPlace::Stash => STASH,
+        WaitingPlace::Shelf => SHELF,
+    };
+    remember_waiting(repository, Some(name.to_string()), cx).await;
+    let update = match place {
+        WaitingPlace::Stash => update_with_stash(actions, repository, method, cx).await,
+        WaitingPlace::Shelf => update_with_shelf(actions, repository, method, cx).await,
+    };
+    let waiting = match &update {
+        Ok(RepositoryUpdate {
+            waiting: Some(_), ..
+        }) => Some(SHELF.to_string()),
+        Ok(RepositoryUpdate {
+            outcome: UpdateOutcome::Stopped {
+                saved: Some(saved), ..
+            },
+            ..
+        }) => Some(format!("{STASH} {}", saved.sha)),
+        _ => previous,
+    };
+    remember_waiting(repository, waiting, cx).await;
+    update
+}
+
+async fn update_with_stash(
+    actions: &WeakEntity<GitActions>,
+    repository: &Entity<Repository>,
+    method: UpdateMethod,
+    cx: &mut AsyncWindowContext,
+) -> Result<RepositoryUpdate> {
     let askpass = actions.update_in(cx, |this, window, cx| {
         this.askpass_delegate("git fetch".into(), window, cx)
     })?;
@@ -529,7 +642,7 @@ async fn update_with_shelf(
             if let Some(shelved) = shelved
                 && let Some(note) = shelved.bring_back(cx).await
             {
-                return Err(anyhow::anyhow!("{error:#}\n\n{note}"));
+                return Err(ChangesAreAside(format!("{error:#}\n\n{note}")).into());
             }
             Err(error)
         }
@@ -540,12 +653,26 @@ async fn update_with_shelf(
 pub(crate) async fn restore_changes(
     repository: &Entity<Repository>,
     saved: WaitingChanges,
-    cx: &mut AsyncWindowContext,
-) -> Result<Option<String>> {
-    let saved = match saved {
-        WaitingChanges::Stash(saved) => saved,
-        WaitingChanges::Shelf(shelved) => return Ok(shelved.bring_back(cx).await),
+    cx: &mut AsyncApp,
+) -> Option<String> {
+    let way_back = saved.way_back();
+    let note = match saved {
+        WaitingChanges::Stash(saved) => match restore_stash(repository, saved, cx).await {
+            Ok(note) => note,
+            Err(error) => Some(format!("{way_back}\n\n{error:#}")),
+        },
+        WaitingChanges::Shelf(shelved) => shelved.bring_back(cx).await,
+        WaitingChanges::ShelfBeforeRestart => Some(way_back),
     };
+    remember_waiting(repository, None, cx).await;
+    note
+}
+
+async fn restore_stash(
+    repository: &Entity<Repository>,
+    saved: SavedChanges,
+    cx: &mut AsyncApp,
+) -> Result<Option<String>> {
     let restore = repository.update(cx, |repository, _| {
         repository.feather_job(
             "feather_restore_changes",
@@ -567,6 +694,11 @@ fn describe_restore(restored: &RestoredChanges) -> Option<String> {
             "Your uncommitted changes are back with conflicts. Resolve them in the editor. A copy stays in the stash \"{}\" until you drop it.",
             saved.message
         )),
+        RestoredChanges::NotStaged { saved, files } => Some(format!(
+            "Your uncommitted changes are back, but nothing is staged any more, because what was staged of these files does not fit the new commits:\n{}\n\nThe staged version is in the stash \"{}\" until you drop it.",
+            files.join("\n"),
+            saved.message
+        )),
         RestoredChanges::Kept { saved, reason } => Some(format!(
             "Your uncommitted changes were not brought back and are in the stash \"{}\". Get them with Git, Uncommitted Changes, Unstash Changes.\n\n{reason}",
             saved.message
@@ -575,6 +707,48 @@ fn describe_restore(restored: &RestoredChanges) -> Option<String> {
 }
 
 impl GitActions {
+    /// Says where the uncommitted changes of an update are that did not end, because the program was
+    /// closed or has crashed. While its merge or rebase still waits, the end of that brings them back.
+    pub(crate) fn look_for_waiting_changes(&mut self, cx: &mut Context<Self>) {
+        if !self.project.read(cx).is_local() {
+            return;
+        }
+        let repositories: Vec<Entity<Repository>> = self
+            .project
+            .read(cx)
+            .repositories(cx)
+            .values()
+            .cloned()
+            .collect();
+        for repository in repositories {
+            let is_new = self.searched_for_waiting.insert(repository.read(cx).id);
+            if !is_new || remembered(&waiting_key(&repository, cx), cx).is_none() {
+                continue;
+            }
+            cx.spawn(async move |this, cx| {
+                let Some(waiting) = find_waiting(&repository, cx).await else {
+                    return;
+                };
+                let stopped = stopped_operation(&repository, cx).await.log_err();
+                if !matches!(stopped, Some(None)) {
+                    return;
+                }
+                let told = this.update(cx, |this, cx| {
+                    this.workspace.update(cx, |workspace, cx| {
+                        workspace.show_error(
+                            format!("Update Project did not end. {}", waiting.way_back()),
+                            cx,
+                        );
+                    })
+                });
+                if matches!(told, Ok(Ok(()))) {
+                    remember_waiting(&repository, None, cx).await;
+                }
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn update_project(
         &mut self,
         method: UpdateMethod,
@@ -679,18 +853,17 @@ impl GitActions {
                         .map(WaitingChanges::Stash)
                         .or(waiting.map(WaitingChanges::Shelf));
                     if let Some(waiting) = waiting {
-                        note.push_str(&match &waiting {
-                            WaitingChanges::Stash(saved) => format!(
-                                " Your uncommitted changes wait in the stash \"{}\" and come back after that.",
-                                saved.message
-                            ),
-                            WaitingChanges::Shelf(shelved) => format!(
-                                " Your uncommitted changes wait on the shelf in \"{}\" and come back after that.",
-                                shelved.name
-                            ),
-                        });
+                        note.push_str(&format!(
+                            " Your uncommitted changes wait {} and come back after that.",
+                            waiting.place()
+                        ));
                         let repository_id = repository.read(cx).id;
-                        self.saved_changes.insert(repository_id, waiting);
+                        if let Some(earlier) = self.saved_changes.insert(repository_id, waiting) {
+                            note.push_str(&format!(
+                                " The changes of an earlier update do not come back by themselves. {}",
+                                earlier.way_back()
+                            ));
+                        }
                     }
                     note.push_str("\n\n");
                     note.push_str(&message);

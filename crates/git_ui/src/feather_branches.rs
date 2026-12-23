@@ -522,7 +522,6 @@ impl GitActions {
         );
     }
 
-    /// Asks for a tag, a hash or anything else that names a commit, and checks it out.
     /// Asks for the branch and the folder of a new worktree. `start` is a branch or a tag, and the
     /// last commit without it.
     pub(crate) fn ask_for_worktree(
@@ -558,9 +557,9 @@ impl GitActions {
             });
         let label = match &start {
             Some(start) => short_reference(start).to_string(),
-            None => current_branch_name(&repository, cx),
+            None => current_branch_name(&repository, cx).to_string(),
         };
-        let name = existing.clone().unwrap_or_default();
+        let name = existing.unwrap_or_default();
         let folder = {
             let root = repository.read(cx).work_directory_abs_path.clone();
             let suffix = label.replace(|character: char| !character.is_alphanumeric(), "-");
@@ -680,6 +679,7 @@ impl GitActions {
         Ok(())
     }
 
+    /// Asks for a tag, a hash or anything else that names a commit, and checks it out.
     pub(crate) fn ask_for_revision(
         &mut self,
         repository: Entity<Repository>,

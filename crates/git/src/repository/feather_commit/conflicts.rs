@@ -462,14 +462,21 @@ impl FeatherGit {
             Ok(ResolveOutcome::Resolved) => Ok(Some(resolved)),
             Ok(ResolveOutcome::WorkingFileChanged) => Ok(None),
             Err(error) => {
-                // The file can be written already while Git still waits for its conflict.
-                if self
-                    .working_file(&file.path)
+                // The file can be written already while Git still waits for its conflict. When it does
+                // not, somebody else has resolved it, perhaps with the same text.
+                let is_reversed = self.has_reversed_sides();
+                let still_waits = unmerged_files(&git, Some(&file.path), is_reversed)
                     .await
                     .log_err()
-                    .flatten()
-                    .as_ref()
-                    == Some(&resolved.content)
+                    .is_some_and(|files| files.first() == Some(file));
+                if still_waits
+                    && self
+                        .working_file(&file.path)
+                        .await
+                        .log_err()
+                        .flatten()
+                        .as_ref()
+                        == Some(&resolved.content)
                 {
                     self.write_previous(&resolved)
                         .await
@@ -690,8 +697,20 @@ impl FeatherGit {
         );
         let mut input = Vec::new();
         let mut unshelved = String::new();
+        refresh_index(&git).await;
         for conflict in conflicts {
             let path = conflict.path.as_unix_str();
+            let changed = async |arguments: &[&str]| -> Result<bool> {
+                let mut arguments = arguments.to_vec();
+                arguments.extend(["--name-only", "-z", "--", path]);
+                Ok(!run(&git, &arguments, None).await?.is_empty())
+            };
+            ensure!(
+                !(changed(&["--literal-pathspecs", "diff-index", "--cached", "HEAD"]).await?
+                    && changed(&["--literal-pathspecs", "diff-files"]).await?),
+                "Only a part of the changes in {path} is staged, and the conflict would replace what \
+                 is staged. Commit or unstage it first."
+            );
             ensure!(
                 self.working_file(&conflict.path).await?.as_ref() == Some(&conflict.yours),
                 "{path} was changed at the same time. Try again."

@@ -18,6 +18,7 @@ pub const PROTECTED_BRANCHES: [&str; 2] = ["main", "master"];
 pub const MOST_LISTED_COMMITS: usize = 1000;
 
 const MOST_SHOWN_DIFF_BYTES: usize = 200_000;
+const STASHED_FOR_UPDATE: &str = "Uncommitted changes before Update Project";
 
 pub fn is_protected_branch(name: &str) -> bool {
     PROTECTED_BRANCHES.contains(&name)
@@ -113,6 +114,12 @@ pub enum RestoredChanges {
     Restored,
     /// They are back with conflicts, and the stash still has them too.
     Conflicts(SavedChanges),
+    /// They are back and not staged any more. What was staged of these files is nowhere but in the
+    /// stash.
+    NotStaged {
+        saved: SavedChanges,
+        files: Vec<String>,
+    },
     /// They are still only in the stash.
     Kept {
         saved: SavedChanges,
@@ -149,9 +156,16 @@ pub struct IncomingChanges {
     pub upstream: String,
     pub commits: Vec<ListedCommit>,
     reference: String,
+    /// Where the tracked branch was when the files in the way were looked up.
+    commit: String,
     branch: String,
     head: String,
 }
+
+/// An error that says where uncommitted changes are now, so the user has to see all of its text.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ChangesAreAside(pub String);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedUpdate {
@@ -227,6 +241,21 @@ impl FeatherGit {
         let ran = self.try_run(environment, arguments).await?;
         ensure!(ran.succeeded, "{}", ran.message());
         Ok(ran.stdout)
+    }
+
+    /// The names that a command prints with `-z`.
+    async fn names_of(
+        &self,
+        environment: &HashMap<String, String>,
+        arguments: &[&str],
+    ) -> Result<BTreeSet<String>> {
+        Ok(self
+            .output_of(environment, arguments)
+            .await?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// `None` when Git has no answer, such as for a setting that is not there.
@@ -590,14 +619,67 @@ impl FeatherGit {
             return Ok(None);
         }
         let before = self.resolve(environment, "refs/stash").await?;
-        self.output_of(environment, &["stash", "push", "--message", &message])
-            .await
-            .context("Your uncommitted changes could not be put into a stash")?;
+        let pushed = self
+            .output_of(environment, &["stash", "push", "--message", &message])
+            .await;
         let after = self.resolve(environment, "refs/stash").await?;
-        match after {
-            Some(sha) if Some(&sha) != before.as_ref() => Ok(Some(SavedChanges { sha, message })),
-            _ => bail!("Git saved nothing, so your uncommitted changes are in the way."),
+        let saved = after
+            .filter(|sha| Some(sha) != before.as_ref())
+            .map(|sha| SavedChanges { sha, message });
+        match (pushed, saved) {
+            (Ok(_), Some(saved)) => Ok(Some(saved)),
+            (Ok(_), None) => {
+                bail!("Git saved nothing, so your uncommitted changes are in the way.")
+            }
+            (Err(error), Some(saved)) => Err(error.context(half_stashed(&saved.message))),
+            (Err(error), None) => {
+                Err(error.context("Your uncommitted changes could not be put into a stash"))
+            }
         }
+    }
+
+    /// What was staged of these files is neither in the last commit nor in the files, so it is lost
+    /// when a stash comes back without its index.
+    async fn partly_staged_in_stash(
+        &self,
+        stash: &str,
+        environment: &HashMap<String, String>,
+    ) -> Result<Vec<String>> {
+        let index = format!("{stash}^2");
+        let changed = async |from: &str, to: &str| {
+            self.names_of(
+                environment,
+                &["diff", "--name-only", "--no-renames", "-z", from, to, "--"],
+            )
+            .await
+        };
+        let staged = changed(&format!("{stash}^1"), &index).await?;
+        let unstaged = changed(&index, stash).await?;
+        Ok(staged.intersection(&unstaged).cloned().collect())
+    }
+
+    /// The stash of an update that did not end: the one with this commit, or else the newest one.
+    pub async fn stash_of_update(
+        &self,
+        sha: Option<&str>,
+        environment: &HashMap<String, String>,
+    ) -> Result<Option<SavedChanges>> {
+        let entries = self
+            .output_of(environment, &["stash", "list", "--format=%H%x1f%gs"])
+            .await?;
+        Ok(entries.lines().find_map(|entry| {
+            let (entry_sha, title) = entry.split_once('\u{1f}')?;
+            // Git writes "On main: " before the message.
+            let (_, message) = title.split_once(": ")?;
+            let is_wanted = match sha {
+                Some(sha) => sha == entry_sha,
+                None => message.starts_with(STASHED_FOR_UPDATE),
+            };
+            is_wanted.then(|| SavedChanges {
+                sha: entry_sha.to_string(),
+                message: message.to_string(),
+            })
+        }))
     }
 
     pub async fn restore_saved_changes(
@@ -627,9 +709,20 @@ impl FeatherGit {
         }
         // Git changes nothing when only the index cannot be brought back as it was.
         if !self.has_tracked_changes(environment).await? {
-            let without_index = self.try_run(environment, &["stash", "pop", &entry]).await?;
+            let files = self.partly_staged_in_stash(&saved.sha, environment).await?;
+            let command = if files.is_empty() { "pop" } else { "apply" };
+            let without_index = self
+                .try_run(environment, &["stash", command, &entry])
+                .await?;
             if without_index.succeeded {
-                return Ok(RestoredChanges::Restored);
+                return Ok(if files.is_empty() {
+                    RestoredChanges::Restored
+                } else {
+                    RestoredChanges::NotStaged {
+                        saved: saved.clone(),
+                        files,
+                    }
+                });
             }
             if self.has_unmerged_files(environment).await? {
                 return Ok(RestoredChanges::Conflicts(saved.clone()));
@@ -659,10 +752,7 @@ impl FeatherGit {
         };
         let saved = self
             .save_changes(
-                format!(
-                    "Uncommitted changes before Update Project ({})",
-                    incoming.branch
-                ),
+                format!("{STASHED_FOR_UPDATE} ({})", incoming.branch),
                 environment,
             )
             .await?;
@@ -701,10 +791,10 @@ impl FeatherGit {
                     Ok(_) => "The update was not made".to_string(),
                     Err(error) => format!("{error:#}"),
                 };
-                bail!(
+                Err(anyhow::Error::new(ChangesAreAside(format!(
                     "{reason}\n\nYour uncommitted changes are in the stash \"{}\".",
                     saved.message
-                )
+                ))))
             }
         }
     }
@@ -778,14 +868,10 @@ impl FeatherGit {
             "Resolve the conflicts first."
         );
 
-        // Git overwrites a file that it ignores without a word. A merge writes what is new on the other
-        // side, and a rebase starts with all of the files there.
-        let compared = match method {
-            UpdateMethod::Merge => format!("HEAD...{upstream}"),
-            UpdateMethod::Rebase => format!("HEAD..{upstream}"),
-        };
-        let new_files = self
-            .output_of(
+        // Git overwrites a file that it ignores without a word, for example one that was taken out of
+        // Git here and changed on the other side.
+        let missing_here = self
+            .names_of(
                 environment,
                 &[
                     "diff",
@@ -793,26 +879,63 @@ impl FeatherGit {
                     "--no-renames",
                     "--diff-filter=A",
                     "-z",
-                    &compared,
+                    &format!("HEAD..{upstream}"),
                     "--",
                 ],
             )
             .await?;
-        let new_files: BTreeSet<String> = new_files
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .map(str::to_string)
-            .collect();
-        self.ensure_no_file_in_the_way(&self.remote_git(environment), &new_files)
+        let written_files: BTreeSet<String> = match method {
+            UpdateMethod::Merge => {
+                let changed_there = self
+                    .names_of(
+                        environment,
+                        &[
+                            "diff",
+                            "--name-only",
+                            "--no-renames",
+                            "-z",
+                            &format!("HEAD...{upstream}"),
+                            "--",
+                        ],
+                    )
+                    .await?;
+                missing_here.intersection(&changed_there).cloned().collect()
+            }
+            // It starts with all files of the other side, and then makes every commit again, also
+            // the files that come and go on the way.
+            UpdateMethod::Rebase => {
+                let own_files = self
+                    .names_of(
+                        environment,
+                        &[
+                            "log",
+                            "--format=",
+                            "--name-only",
+                            "--no-renames",
+                            "-z",
+                            &format!("{upstream}..HEAD"),
+                            "--",
+                        ],
+                    )
+                    .await?;
+                missing_here.union(&own_files).cloned().collect()
+            }
+        };
+        self.ensure_no_file_in_the_way(&self.remote_git(environment), &written_files)
             .await?;
         let head = self
             .resolve(environment, "HEAD")
             .await?
             .context("There is no commit yet.")?;
+        let commit = self
+            .resolve(environment, &upstream)
+            .await?
+            .with_context(|| format!("{upstream_name} is not there any more."))?;
         Ok(PreparedUpdate::Incoming(IncomingChanges {
             upstream: upstream_name,
             commits,
             reference: upstream,
+            commit,
             branch,
             head,
         }))
@@ -832,14 +955,23 @@ impl FeatherGit {
                 && self.current_branch(environment).await?.as_ref() == Some(&incoming.branch),
             "The branch has changed in the meantime. Update again."
         );
+        ensure!(
+            self.resolve(environment, &incoming.reference)
+                .await?
+                .as_ref()
+                == Some(&incoming.commit),
+            "{} has got other commits in the meantime. Update again.",
+            incoming.upstream
+        );
+        // The short name makes the better message, but a tag or a local branch can have it too.
+        let named = self.resolve(environment, &incoming.upstream).await?;
+        let merged = if named.as_ref() == Some(&incoming.commit) {
+            &incoming.upstream
+        } else {
+            &incoming.reference
+        };
         let arguments: [&str; 5] = match method {
-            UpdateMethod::Merge => [
-                "-c",
-                "merge.autoStash=false",
-                "merge",
-                "--no-edit",
-                &incoming.upstream,
-            ],
+            UpdateMethod::Merge => ["-c", "merge.autoStash=false", "merge", "--no-edit", merged],
             UpdateMethod::Rebase => [
                 "-c",
                 "rebase.autoStash=false",
@@ -867,6 +999,16 @@ impl FeatherGit {
             }),
         }
     }
+}
+
+/// Git makes a stash first and takes the changes out of the files then, which fails for a file that
+/// another program holds open. By then other files are without their changes.
+pub(super) fn half_stashed(message: &str) -> ChangesAreAside {
+    ChangesAreAside(format!(
+        "All of your uncommitted changes are in the stash \"{message}\", but Git could not take them \
+         out of every file. Some files are without them now. Close the program that holds the file \
+         open, roll back what is still changed, and then get the changes from the stash"
+    ))
 }
 
 /// A name that starts with a dash would be read as an option.

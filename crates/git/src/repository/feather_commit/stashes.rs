@@ -6,7 +6,7 @@ use super::{
     history::{ensure_no_unmerged_files, unmerged_files},
     joined_paths, records, run,
 };
-use crate::repository::{GitBinary, RepoPath};
+use crate::repository::{GitBinary, RepoPath, feather_remote::half_stashed};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use collections::HashMap;
 use util::ResultExt as _;
@@ -79,7 +79,12 @@ impl FeatherGit {
             let path = RepoPath::new(path)?;
             if *index != b' ' {
                 changes.staged.push(path.clone());
-                if *file != b' ' {
+                // `git rm --cached` leaves the file, and Git does not list it when it is ignored.
+                let is_kept = *index == b'D'
+                    && smol::fs::symlink_metadata(self.working_directory.join(path.as_std_path()))
+                        .await
+                        .is_ok_and(|metadata| !metadata.is_dir());
+                if *file != b' ' || is_kept {
                     changes.partly_staged.push(path.clone());
                 }
             }
@@ -276,12 +281,23 @@ impl FeatherGit {
         if !message.is_empty() {
             arguments.extend(["--message", message]);
         }
-        run(&git, &arguments, None).await?;
-        ensure!(
-            stashes(&git).await?.len() > before.len(),
-            "There are no changes to stash."
-        );
-        Ok(())
+        let pushed = run(&git, &arguments, None).await;
+        let is_there = stashes(&git).await?.len() > before.len();
+        match pushed {
+            Err(error) if is_there => {
+                let name = if message.is_empty() {
+                    "stash@{0}"
+                } else {
+                    message
+                };
+                Err(error.context(half_stashed(name)))
+            }
+            Err(error) => Err(error),
+            Ok(_) => {
+                ensure!(is_there, "There are no changes to stash.");
+                Ok(())
+            }
+        }
     }
 }
 

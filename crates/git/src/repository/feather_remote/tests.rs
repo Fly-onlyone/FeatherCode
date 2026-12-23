@@ -535,3 +535,190 @@ async fn an_update_in_steps_notices_a_branch_that_moved(cx: &mut TestAppContext)
     assert!(matches!(outcome, UpdateOutcome::Updated { .. }));
     assert_eq!(fixture.read("c.txt"), "theirs\n");
 }
+
+/// Lines from 1 to 20 with some of them replaced.
+fn twenty_lines(replaced: &[(usize, &str)]) -> String {
+    (1..=20)
+        .map(|number| {
+            let text = replaced
+                .iter()
+                .find(|(line, _)| *line == number)
+                .map_or_else(|| number.to_string(), |(_, text)| text.to_string());
+            format!("{text}\n")
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn a_file_that_was_taken_out_of_git_is_not_overwritten(cx: &mut TestAppContext) {
+    for method in [UpdateMethod::Merge, UpdateMethod::Rebase] {
+        let fixture = Fixture::new(cx);
+        fixture.run(&["rm", "--quiet", "--cached", "a.txt"]);
+        fixture.write(".gitignore", "a.txt\n");
+        fixture.commit_all("keep a.txt out of Git");
+        fixture.write("a.txt", "my secret\n");
+        fixture.push_from_other("main", "a.txt", "theirs\n", "theirs");
+        let head = fixture.run(&["rev-parse", "HEAD"]);
+
+        let error = fixture.update(method, cx).await.unwrap_err();
+        assert!(error.to_string().contains("a.txt"), "{error}");
+        assert_eq!(fixture.read("a.txt"), "my secret\n");
+        assert_eq!(fixture.run(&["rev-parse", "HEAD"]), head);
+    }
+
+    // A merge has nothing to write when only this side has changed the file.
+    let fixture = Fixture::new(cx);
+    fixture.run(&["rm", "--quiet", "--cached", "a.txt"]);
+    fixture.write(".gitignore", "a.txt\n");
+    fixture.commit_all("keep a.txt out of Git");
+    fixture.write("a.txt", "my secret\n");
+    fixture.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    let outcome = fixture.update(UpdateMethod::Merge, cx).await.unwrap();
+    assert!(
+        matches!(outcome, UpdateOutcome::Updated { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.read("a.txt"), "my secret\n");
+}
+
+#[gpui::test]
+async fn a_rebase_does_not_stop_halfway_at_an_ignored_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.write("local.env", "committed by mistake\n");
+    fixture.commit_all("add local.env");
+    fixture.run(&["rm", "--quiet", "--cached", "local.env"]);
+    fixture.write(".gitignore", "*.env\n");
+    fixture.commit_all("take it out");
+    fixture.push_from_other("main", "c.txt", "theirs\n", "theirs");
+
+    let error = fixture.update(UpdateMethod::Rebase, cx).await.unwrap_err();
+    assert!(error.to_string().contains("local.env"), "{error}");
+    assert_eq!(fixture.git.unfinished_operation(), None);
+    assert_eq!(fixture.read("local.env"), "committed by mistake\n");
+}
+
+#[gpui::test]
+async fn what_was_staged_in_part_stays_in_the_stash(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.write("n.txt", &twenty_lines(&[]));
+    fixture.commit_all("numbers");
+    fixture.run(&["push", "--quiet", "origin", "main"]);
+    fixture.push_from_other("main", "n.txt", &twenty_lines(&[(4, "theirs")]), "theirs");
+    fixture.write("n.txt", &twenty_lines(&[(1, "staged")]));
+    fixture.run(&["add", "n.txt"]);
+    let edited = [(1, "staged"), (20, "edited")];
+    fixture.write("n.txt", &twenty_lines(&edited));
+
+    let outcome = fixture.update(UpdateMethod::Merge, cx).await.unwrap();
+    let UpdateOutcome::Updated { changes, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    let RestoredChanges::NotStaged { saved, files } = changes else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(files, ["n.txt"]);
+    assert_eq!(
+        fixture.read("n.txt"),
+        twenty_lines(&[(1, "staged"), (4, "theirs"), (20, "edited")])
+    );
+    assert_eq!(
+        fixture.run(&["show", &format!("{}^2:n.txt", saved.sha)]),
+        twenty_lines(&[(1, "staged")]).trim_end()
+    );
+    assert!(fixture.run(&["stash", "list"]).contains(&saved.message));
+}
+
+#[gpui::test]
+async fn a_tag_with_the_name_of_the_remote_branch_is_not_merged(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.run(&["tag", "origin/main"]);
+    fixture.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    let outcome = fixture.update(UpdateMethod::Merge, cx).await.unwrap();
+    assert!(
+        matches!(outcome, UpdateOutcome::Updated { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.read("c.txt"), "theirs\n");
+}
+
+#[gpui::test]
+async fn only_the_commits_that_were_looked_at_are_brought(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    let askpass = Fixture::askpass(cx);
+    let prepared = fixture
+        .git
+        .prepare_update(UpdateMethod::Merge, askpass, &fixture.environment)
+        .await
+        .unwrap();
+    let PreparedUpdate::Incoming(incoming) = prepared else {
+        panic!("{prepared:?}");
+    };
+    // Something else fetches a file that is in the way here.
+    fixture.write(".git/info/exclude", "*.env\n");
+    fixture.write("local.env", "my secret\n");
+    fixture.push_from_other("main", "local.env", "theirs\n", "more");
+    fixture.run(&["fetch", "--quiet"]);
+    let error = fixture
+        .git
+        .integrate(UpdateMethod::Merge, &incoming, &fixture.environment)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("other commits"), "{error}");
+    assert_eq!(fixture.read("local.env"), "my secret\n");
+}
+
+/// A program that holds a file open keeps Git from replacing it.
+#[cfg(windows)]
+#[gpui::test]
+async fn the_stash_of_an_update_that_failed_halfway_is_named(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let fixture = Fixture::new(cx);
+    fixture.write("b.txt", "base\n");
+    fixture.commit_all("b");
+    fixture.run(&["push", "--quiet", "origin", "main"]);
+    fixture.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    fixture.write("a.txt", "mine\n");
+    fixture.write("b.txt", "mine\n");
+    const FILE_SHARE_READ: u32 = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(fixture.work().join("b.txt"))
+        .unwrap();
+    let error = fixture.update(UpdateMethod::Merge, cx).await.unwrap_err();
+    drop(held);
+
+    let title = "Uncommitted changes before Update Project (main)";
+    assert!(fixture.run(&["stash", "list"]).contains(title));
+    assert_eq!(fixture.run(&["show", "stash@{0}:a.txt"]), "mine");
+    let error = error.downcast_ref::<ChangesAreAside>().unwrap();
+    assert!(error.to_string().contains(title), "{error}");
+}
+
+#[gpui::test]
+async fn the_changes_of_an_interrupted_update_are_found(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let find = async |sha: Option<&str>| {
+        fixture
+            .git
+            .stash_of_update(sha, &fixture.environment)
+            .await
+            .unwrap()
+    };
+    assert_eq!(find(None).await, None);
+    let message = "Uncommitted changes before Update Project (main)";
+    fixture.write("a.txt", "first\n");
+    fixture.run(&["stash", "push", "--quiet", "--message", message]);
+    let sha = fixture.run(&["rev-parse", "stash@{0}"]);
+    fixture.write("a.txt", "other\n");
+    fixture.run(&["stash", "push", "--quiet", "--message", "something else"]);
+    let expected = Some(SavedChanges {
+        sha: sha.clone(),
+        message: message.to_string(),
+    });
+    assert_eq!(find(None).await, expected);
+    assert_eq!(find(Some(&sha)).await, expected);
+    assert_eq!(find(Some("0000")).await, None);
+}

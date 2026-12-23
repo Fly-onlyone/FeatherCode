@@ -162,6 +162,8 @@ impl GitWindow {
                 window,
                 |this, _, event, window, cx| match event {
                     GitStoreEvent::ActiveRepositoryChanged(_) | GitStoreEvent::RepositoryAdded => {
+                        this.actions
+                            .update(cx, |actions, cx| actions.look_for_waiting_changes(cx));
                         this.open_log(window, cx);
                     }
                     GitStoreEvent::RepositoryRemoved(repository_id) => {
@@ -171,7 +173,11 @@ impl GitWindow {
                     _ => {}
                 },
             );
-        let actions = cx.new(|cx| GitActions::new(project.clone(), workspace.clone(), cx));
+        let actions = cx.new(|cx| {
+            let mut actions = GitActions::new(project.clone(), workspace.clone(), cx);
+            actions.look_for_waiting_changes(cx);
+            actions
+        });
         Self {
             focus_handle: cx.focus_handle(),
             project,

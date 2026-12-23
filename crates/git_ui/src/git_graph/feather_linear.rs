@@ -7,7 +7,7 @@ use git::{Oid, repository::InitialGraphCommitData};
 use gpui::{AnyElement, Context, Entity, ScrollStrategy, actions};
 use project::git_store::{GraphDataResponse, Repository};
 use smallvec::smallvec;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use ui::{Tooltip, prelude::*};
 
 actions!(
@@ -147,6 +147,44 @@ impl GitGraph {
         self.selected_commit_sha
     }
 
+    #[cfg(test)]
+    pub(crate) fn commits_to_act_on_for_test(&self) -> Vec<Oid> {
+        self.commits_of(&self.rows_to_act_on())
+    }
+
+    /// Shows a log whose first commits are loaded, and selects some of its rows.
+    #[cfg(test)]
+    pub(crate) fn show_first_commits_for_test(
+        &mut self,
+        count: usize,
+        rows: impl IntoIterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let repository = self.get_repository(cx).unwrap();
+        let (log_source, log_order) = (self.log_source.clone(), self.log_order);
+        let commits = repository.update(cx, |repository, cx| {
+            repository
+                .graph_data(log_source, log_order, 0..count, cx)
+                .commits
+                .to_vec()
+        });
+        self.clear_selection();
+        self.graph_data.clear();
+        self.feather.forget_rows();
+        self.add_loaded_commits(&commits);
+        let rows: BTreeSet<usize> = rows.into_iter().collect();
+        if let Some(first) = rows.first() {
+            self.select_entry(*first, ScrollStrategy::Nearest, cx);
+        }
+        self.set_selected_rows(rows, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_loading_for_test(&mut self, cx: &mut Context<Self>) {
+        let repository = self.get_repository(cx).unwrap();
+        self.update_collapsed_rows(&repository, None, cx);
+    }
+
     pub(crate) fn has_collapsed_linear_branches(&self) -> bool {
         self.feather.linear.is_collapsed
     }
@@ -163,15 +201,73 @@ impl GitGraph {
         linear.is_collapsed = is_collapsed;
         linear.opened.clear();
         if let Some(repository) = self.get_repository(cx) {
-            self.rebuild_rows(&repository, cx);
+            self.rebuild_rows(&repository, false, cx);
         }
     }
 
     /// Makes the rows anew from the commits that are loaded, and keeps the selected commit. Of a
-    /// commit that is hidden now, the first one of its branch is selected.
-    fn rebuild_rows(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
+    /// commit that is hidden now, the first one of its branch is selected, unless `keeps_selection`.
+    /// That is for rows that change without the user: what they do next is about the commits that they
+    /// have selected or opened the menu of, so all of these stay in the list.
+    fn rebuild_rows(
+        &mut self,
+        repository: &Entity<Repository>,
+        keeps_selection: bool,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.selected_commit_sha;
         let wanted = self.pending_select_sha;
+        let selected_commits = self.commits_of(&self.rows_to_act_on());
+        let commit_of_menu = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| self.graph_data.commits.get(menu.target_entry_index?))
+            .map(|commit| commit.data.sha);
+        self.load_rows(repository, cx);
+        if keeps_selection {
+            let linear = &mut self.feather.linear;
+            let hiding: Vec<Oid> = selected_commits
+                .iter()
+                .copied()
+                .chain(selected)
+                .chain(commit_of_menu)
+                .filter_map(|commit| linear.hidden_in.get(&commit).copied())
+                .collect();
+            if !hiding.is_empty() {
+                linear.opened.extend(hiding);
+                self.load_rows(repository, cx);
+            }
+        }
+        let commit = wanted.or(selected).map(|commit| {
+            let linear = &self.feather.linear;
+            if wanted.is_some() {
+                commit
+            } else {
+                linear.hidden_in.get(&commit).copied().unwrap_or(commit)
+            }
+        });
+        if let Some(row) = commit.and_then(|commit| self.row_of(commit)) {
+            self.select_entry(row, ScrollStrategy::Nearest, cx);
+        } else {
+            self.pending_select_sha = wanted.or(selected);
+        }
+        if keeps_selection && wanted.is_none() && selected_commits.len() > 1 {
+            let rows: Option<BTreeSet<usize>> = selected_commits
+                .iter()
+                .map(|commit| self.row_of(*commit))
+                .collect();
+            if let Some(rows) = rows {
+                self.set_selected_rows(rows, cx);
+            }
+        }
+        let row_of_menu = commit_of_menu.and_then(|commit| self.row_of(commit));
+        if let Some(menu) = &mut self.context_menu {
+            menu.target_entry_index = row_of_menu;
+        }
+        cx.notify();
+    }
+
+    fn load_rows(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
         self.graph_data.clear();
         self.feather.forget_rows();
         self.selected_entry_idx = None;
@@ -189,23 +285,9 @@ impl GitGraph {
                     AllCommitCount::FullyLoaded(self.graph_data.commits.len());
             }
         });
-        let commit = wanted.or(selected).map(|commit| {
-            let linear = &self.feather.linear;
-            if wanted.is_some() {
-                commit
-            } else {
-                linear.hidden_in.get(&commit).copied().unwrap_or(commit)
-            }
-        });
-        if let Some(row) = commit.and_then(|commit| self.row_of(commit)) {
-            self.select_entry(row, ScrollStrategy::Nearest, cx);
-        } else {
-            self.pending_select_sha = wanted.or(selected);
-        }
-        cx.notify();
     }
 
-    fn row_of(&self, commit: Oid) -> Option<usize> {
+    pub(super) fn row_of(&self, commit: Oid) -> Option<usize> {
         let linear = &self.feather.linear;
         if linear.is_collapsed {
             return linear.rows.get(&commit).copied();
@@ -236,7 +318,7 @@ impl GitGraph {
             None => true,
         };
         if is_worth_it {
-            self.rebuild_rows(repository, cx);
+            self.rebuild_rows(repository, true, cx);
             if loaded_count.is_none() && self.pending_select_sha.is_some() {
                 match self.pending_select_sha {
                     Some(commit) if self.feather.linear.hides(commit) => {
@@ -272,7 +354,7 @@ impl GitGraph {
     fn open_linear_branch(&mut self, first: Oid, cx: &mut Context<Self>) {
         self.feather.linear.opened.insert(first);
         if let Some(repository) = self.get_repository(cx) {
-            self.rebuild_rows(&repository, cx);
+            self.rebuild_rows(&repository, true, cx);
         }
     }
 

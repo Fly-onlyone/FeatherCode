@@ -168,3 +168,68 @@ async fn changes_without_a_place_wait_as_conflicts_and_on_the_shelf(cx: &mut Tes
         assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
     });
 }
+
+#[gpui::test]
+async fn every_kind_of_change_survives_an_update(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with_incoming("c.txt", "theirs\n");
+    let root = directory.path();
+    write(root, "renamed.txt", &numbered_lines(20));
+    write(root, "deleted.txt", "gone\n");
+    write(root, "windows.txt", "one\r\ntwo\r\n");
+    run_git(root, &["add", "--all"]);
+    run_git(root, &["commit", "--quiet", "-m", "more files"]);
+
+    run_git(root, &["mv", "renamed.txt", "other.txt"]);
+    std_fs::remove_file(root.join("deleted.txt")).unwrap();
+    write(root, "windows.txt", "one\r\n2\r\nthree\r\n");
+    write(root, "a.txt", "mixed\r\nline breaks\n");
+    write(root, "added.txt", "added\n");
+    run_git(root, &["add", "added.txt"]);
+    write(root, ".git/info/exclude", ".idea/\n*.log\n");
+    write(root, "ignored.log", "stays\n");
+    let status = run_git(root, &["status", "--porcelain"]);
+    // The files are checked out all the same.
+    write(root, ".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n");
+    let (workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel).len() == 6
+    });
+
+    let shelved = shelve(&workspace, cx).unwrap().unwrap();
+    assert_eq!(run_git(root, &["status", "--porcelain"]), "");
+    assert_eq!(read(root, "windows.txt"), "one\r\ntwo\r\n");
+    assert_eq!(read(root, "ignored.log"), "stays\n");
+    run_git(root, &["merge", "--quiet", "--no-edit", "incoming"]);
+    assert_eq!(bring_back(shelved, cx), None);
+
+    assert_eq!(run_git(root, &["status", "--porcelain"]), status);
+    assert_eq!(read(root, "other.txt"), numbered_lines(20));
+    assert!(!root.join("renamed.txt").exists());
+    assert!(!root.join("deleted.txt").exists());
+    assert_eq!(read(root, "windows.txt"), "one\r\n2\r\nthree\r\n");
+    assert_eq!(read(root, "a.txt"), "mixed\r\nline breaks\n");
+    assert_eq!(read(root, "added.txt"), "added\n");
+    assert_eq!(read(root, "c.txt"), "theirs\n");
+}
+
+#[gpui::test]
+async fn a_file_that_comes_back_whole_does_not_undo_an_incoming_change(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with_incoming("a.txt", "theirs\n");
+    let root = directory.path();
+    // No patch can hold these line breaks, so the shelf has the whole file.
+    write(root, "a.txt", "mixed\r\nline breaks\n");
+    let (workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the change", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    let shelved = shelve(&workspace, cx).unwrap().unwrap();
+    run_git(root, &["merge", "--quiet", "incoming"]);
+    let note = bring_back(shelved, cx).unwrap();
+    assert!(note.contains("Before the update"), "{note}");
+    assert_eq!(read(root, "a.txt"), "theirs\n");
+    panel.read_with(cx, |panel, cx| {
+        assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
+    });
+}

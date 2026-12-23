@@ -35,6 +35,8 @@ Press `Ctrl+T`. Choose **Merge** or **Rebase**, and whether your uncommitted cha
 Your uncommitted changes come back afterwards. If the update stops at a conflict, resolve it and press **Continue** in the Git window, or **Abort**. Your changes then come back. If they cannot, Feather says which stash or which entry of the shelf holds them.
 
 * From the shelf, each file goes back to its changelist, and what was staged is staged again. The shelf cannot hold a file that is staged only in part. Use the stash then.
+* A shelved image, or another file that no patch can hold, comes back only when the update has not changed it. Otherwise it stays on the shelf, and Feather says so.
+* If you close Feather while an update waits, **Continue** and **Abort** still bring the changes back from the stash. For changes on the shelf, Feather names the list.
 * If the update would write over a file that Git does not track, also one that it ignores, Feather names the file and changes nothing.
 
 ## Merge, rebase and pull

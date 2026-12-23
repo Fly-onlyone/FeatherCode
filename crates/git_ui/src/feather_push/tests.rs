@@ -385,6 +385,88 @@ async fn test_abort_after_a_conflict_brings_the_changes_back(cx: &mut TestAppCon
     assert_eq!(git(&work, &["stash", "list"]), "");
 }
 
+/// Stops an update at a conflict while an uncommitted change waits in the stash.
+#[track_caller]
+fn stop_update(
+    workspace: &Entity<Workspace>,
+    actions: &Entity<GitActions>,
+    cx: &mut VisualTestContext,
+) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        open_update_project(workspace, window, cx);
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    wait_for(cx, "the conflict", |cx| {
+        actions.read_with(cx, |actions, _| {
+            actions.running().is_none() && actions.stopped_operation().is_some()
+        })
+    });
+}
+
+#[gpui::test]
+async fn test_changes_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let work = repositories.work();
+    repositories.push_from_other("main", "a.txt", "theirs\n", "theirs");
+    write(&work, "a.txt", "mine\n");
+    commit(&work, "mine");
+    write(&work, "b.txt", "uncommitted\n");
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    let actions = actions(&workspace, cx);
+    let forget = |cx: &mut VisualTestContext| {
+        // What a restart leaves of the window.
+        actions.update(cx, |actions, _| {
+            assert!(actions.saved_changes.drain().next().is_some());
+            actions.searched_for_waiting.clear();
+        });
+    };
+
+    stop_update(&workspace, &actions, cx);
+    forget(cx);
+    actions.update_in(cx, |actions, window, cx| {
+        actions.abort_for_test(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Abort");
+    wait_until_idle(&actions, cx);
+    assert_eq!(read(&work, "b.txt"), "uncommitted\n");
+    assert_eq!(git(&work, &["stash", "list"]), "");
+
+    // The merge ends in a terminal, so nobody brings the changes back.
+    stop_update(&workspace, &actions, cx);
+    forget(cx);
+    git(&work, &["merge", "--abort"]);
+    let count = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| workspace.notification_ids().len())
+    };
+    assert_eq!(count(cx), 0);
+    let look = |cx: &mut VisualTestContext| {
+        actions.update(cx, |actions, cx| actions.look_for_waiting_changes(cx));
+    };
+    look(cx);
+    wait_for(cx, "the message", |cx| count(cx) == 1);
+    assert_eq!(read(&work, "b.txt"), "base\n");
+    assert!(git(&work, &["stash", "list"]).contains("before Update Project"));
+}
+
+#[gpui::test]
+async fn test_an_error_that_names_a_stash_is_shown_as_it_is(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    let actions = actions(&workspace, cx);
+    actions.update_in(cx, |actions, window, cx| {
+        let error = git::repository::ChangesAreAside(
+            "Your local changes to the following files would be overwritten by merge:\n\ta.txt\n\n\
+             Your uncommitted changes are in the stash \"before\"."
+                .into(),
+        );
+        actions.report_error("update", error.into(), window, cx);
+    });
+    let (_, detail) = cx.pending_prompt().expect("the user is told");
+    assert!(detail.contains("in the stash \"before\""), "{detail}");
+}
+
 #[gpui::test]
 async fn test_merge_saves_the_editors_first(cx: &mut TestAppContext) {
     let repositories = Repositories::new();

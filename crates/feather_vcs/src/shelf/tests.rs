@@ -684,8 +684,13 @@ async fn unshelved_files_leave_their_list(cx: &mut TestAppContext) {
     assert_eq!(paths(rest), ["b.txt", "c.bin"]);
     assert_eq!(paths(copy), ["a.txt", "d.bin"]);
     assert_eq!(copy.description, "Work");
-    let patch = String::from_utf8(test.get(".idea/shelf/Work/shelved.patch").unwrap()).unwrap();
-    assert_eq!(patch.matches(unknown).count(), 1);
+    for file in [
+        ".idea/shelf/Work/shelved.patch",
+        ".idea/shelf/Work1/shelved.patch",
+    ] {
+        let patch = String::from_utf8(test.get(file).unwrap()).unwrap();
+        assert_eq!(patch.matches(unknown).count(), 1, "{file}");
+    }
 
     // Both can still be unshelved.
     test.put("a.txt", "one\n");
