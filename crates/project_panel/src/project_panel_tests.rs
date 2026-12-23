@@ -14193,6 +14193,14 @@ fn assert_drag_state_cleared(panel: &ProjectPanel) {
 #[gpui::test]
 async fn test_header_over_the_tree(cx: &mut TestAppContext) {
     init_test(cx);
+    // The font size of the product, on which all measures depend.
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        });
+    });
     let (panel, mut cx) = open_panel_with_tree(
         json!({ "src": { "nested": { "main.rs": "" } } }),
         size(px(800.), px(600.)),
