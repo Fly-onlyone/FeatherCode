@@ -4,11 +4,15 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T13 are in feature-groups.ps1. Each installs the app when it
+# The groups T5 to T14 are in feature-groups.ps1. Each installs the app when it
 # is missing and starts it by itself, so each can be chosen alone, as
 # -Only T9. The minutes are estimates for one run, on top of about 3.5 minutes
 # for the restored guest with A1, C1b, E1 and PG1; a group stops starting new
 # steps after its limit and calls the rest inconclusive.
+#   T14  about 8 min, limit 11: a made-up claude (made-up-claude.ps1) in a
+#        terminal of the agent panel: the menu entry, its states, Alt+F4 while it
+#        works, the conversation continued, and the question before an ordinary
+#        command ends.
 #   T13  about 8 min, limit 9: Alt+F4 while a made-up agent (made-up-agent.ps1)
 #        works, asks or has left a command running, the status file and the tray,
 #        the window shown again, and every process gone after a hard end.
@@ -31,7 +35,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #

@@ -1,4 +1,4 @@
-# The groups T5 to T13 of test-feather.ps1, which dot-sources this file. It only
+# The groups T5 to T14 of test-feather.ps1, which dot-sources this file. It only
 # defines functions, so that the parts that need no guest (the test projects,
 # the git download, the archive check) can be run by themselves.
 #
@@ -226,6 +226,8 @@ $script:gitProblem = ""
 $script:gitInstalled = $false
 $script:openProject = ""
 $script:openedProjects = [System.Collections.Generic.List[string]]::new()
+# A folder that a group puts in front of the app's PATH, for its made-up programs.
+$script:guestExtraPath = ""
 
 function Test-Selected {
     param([string]$Id)
@@ -235,7 +237,7 @@ function Test-Selected {
 # Before the guest starts, so that a download that fails is known at once.
 function Initialize-FeatureGroups {
     param([string]$GitZip, [string]$Cache)
-    if (-not (@("T8", "T5", "T9", "T10") | Where-Object { Test-Selected $_ })) { return }
+    if (-not (@("T14", "T8", "T5", "T9", "T10") | Where-Object { Test-Selected $_ })) { return }
     try {
         $script:gitZipPath = if ($GitZip) { (Resolve-Path -LiteralPath $GitZip).Path } else { Get-MinGit -Folder $Cache }
     } catch {
@@ -314,10 +316,11 @@ function Start-Feather {
         return
     }
     Stop-App
+    $folders = @($script:guestExtraPath, $script:guestGit | Where-Object { $_ }) -join ";"
     $code = @'
-$env:Path = '__GIT__;' + $env:Path
+$env:Path = '__FOLDERS__;' + $env:Path
 Start-Process -FilePath '__EXE__' -ArgumentList '"__PROJECT__"'
-'@.Replace('__GIT__', $script:guestGit).Replace('__EXE__', "$($app.Target)\feathercode.exe").Replace('__PROJECT__', $Project)
+'@.Replace('__FOLDERS__', $folders).Replace('__EXE__', "$($app.Target)\feathercode.exe").Replace('__PROJECT__', $Project)
     [void](Invoke-GuestCode -Code $code)
     if (-not (Wait-Until -What "the app's window on the project" -TimeoutSec 60 -IntervalMs 700 { @(Get-AppWindows).Count })) {
         throw "no window of the app 60 s after starting it on $Project"
@@ -434,6 +437,13 @@ function Invoke-Step {
 function Add-Picture {
     param([string]$Name)
     $script:pictures.Add((Shot $Name))
+}
+
+# A picture for the user guide, under a name without the run's number.
+function Add-GuidePicture {
+    param([string]$Name)
+    Save-Screenshot (Join-Path $shots "$Name.png") | Out-Null
+    $script:pictures.Add("$Name.png")
 }
 
 function Set-Verdict {
@@ -1409,6 +1419,7 @@ function Invoke-HttpGroup {
         $sent = $got -join "`n"
         Wait-ScreenSettled -TimeoutSec 4 -What "the response is shown"
         Add-Picture "http-response"
+        Add-GuidePicture "guide-http-client"
         # From the list of requests, Enter goes into the response, where the tabs are.
         Invoke-Palette "feather http: toggle focus"
         Wait-ScreenSettled -TimeoutSec 3 -What "the HTTP Client window has the focus"
@@ -2068,13 +2079,289 @@ Get-CimInstance Win32_Process -Filter "Name='winver.exe'" | ForEach-Object { 'wi
     if ($log) { Set-Content (Join-Path $logs "agent.log") $log -NoNewline }
 }
 
+# ---------------------------------------------------------------- T14, agents in a terminal
+# The guest has no real agent: made-up-claude.ps1, behind a claude.cmd on the
+# PATH, does what Feather sees of Claude Code and writes each step to claude.log.
+$script:claudeFolder = "C:\vmtest\made-up-claude"
+$script:claudeLog = "C:\vmtest\made-up-claude\claude.log"
+$script:claudeCommand = '@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0made-up-claude.ps1" %*'
+$script:claudeLogStart = 0
+
+# The made-up claude's log since the last Skip-ClaudeLines.
+function Get-ClaudeLines {
+    @((Get-GuestText $script:claudeLog) -split "`r?`n" | Where-Object { $_ } | Select-Object -Skip $script:claudeLogStart)
+}
+
+function Skip-ClaudeLines {
+    $script:claudeLogStart = 0
+    $script:claudeLogStart = @(Get-ClaudeLines).Count
+}
+
+function Wait-ClaudeLine {
+    param([string]$Pattern, [double]$Within, [string]$Awaited)
+    $script:claudeLine = $null
+    [void](Wait-Step $Awaited $Within { $script:claudeLine = Get-ClaudeLines | Where-Object { $_ -match $Pattern } | Select-Object -First 1; $script:claudeLine })
+    if (-not $script:claudeLine) { throw "not seen: $Awaited. The made-up claude's log: $((Get-ClaudeLines | Select-Object -Last 5) -join ' / ')" }
+    $script:claudeLine
+}
+
+# What Feather's own program last wrote for the terminal's agent.
+function Get-ReportState {
+    $text = Get-GuestText $script:claudeReport
+    if ($text) { "$(($text | ConvertFrom-Json).state)" }
+}
+
+# The made-up claude's cmd.exe and PowerShell, whoever their parent is.
+function Get-ClaudeProcesses {
+    $code = @'
+Get-CimInstance Win32_Process | Where-Object { "$($_.CommandLine)" -match 'made-up-claude\\(claude\.cmd|made-up-claude\.ps1)' } |
+    ForEach-Object { 'claude={0}|{1}' -f $_.ProcessId, $_.Name }
+'listed'
+'@
+    $output = Invoke-GuestCode -Code $code -InProcess
+    if ($output -notmatch '(?m)^listed') { throw "the guest did not list the made-up claude's processes: $output" }
+    @([regex]::Matches($output, '(?m)^claude=(\d+)\|(.*?)\s*$') | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Groups[1].Value; Name = $_.Groups[2].Value } })
+}
+
+function Invoke-TerminalAgentGroup {
+    $project = "$guestHome\Documents\Feather terminal"
+    $shellProject = "$guestHome\Documents\Feather shell"
+    $tray = "$($app.Target)\tools\feathercode-tray.exe"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $script:claudeSession = $null
+    $script:claudeReport = $null
+    Start-GroupClock 11
+
+    Invoke-Step -Id "T14.0" -Title "The made-up claude on the guest's PATH, a project and the tray program" -Expect "claude.cmd answers in Windows PowerShell; the tray runs; the app opens the project" -LimitSec 180 -Setup {
+        Install-IfMissing
+        if (-not $script:gitProblem) { Install-GuestGit }
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code "Remove-Item '$($script:claudeFolder)' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$($script:claudeFolder)' | Out-Null" -InProcess)
+        Copy-ToGuest -Path (Join-Path $PSScriptRoot "made-up-claude.ps1") -GuestDirectory $script:claudeFolder
+        Set-GuestFile "$($script:claudeFolder)\claude.cmd" "$($script:claudeCommand)`r`n"
+        $code = @'
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+[Environment]::SetEnvironmentVariable('Path', ("$path".TrimEnd(';') + ';__FOLDER__'), 'User')
+'exit' | & '__FOLDER__\claude.cmd'
+'@.Replace('__FOLDER__', $script:claudeFolder)
+        $answer = Invoke-GuestCode -Code $code
+        $script:guestExtraPath = $script:claudeFolder
+        # A repository, so that the New Session dialog has all its fields.
+        $code = @'
+Remove-Item -LiteralPath '__PROJECT__', '__SHELL__' -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force '__PROJECT__', '__SHELL__' | Out-Null
+[IO.File]::WriteAllText('__PROJECT__\notes.md', "# Notes`n`nA made-up project.`n")
+[IO.File]::WriteAllText('__SHELL__\readme.txt', "a shell`n")
+if (Test-Path '__GIT__\git.exe') {
+    Set-Location -LiteralPath '__PROJECT__'
+    & '__GIT__\git.exe' init -q -b main
+    & '__GIT__\git.exe' config user.name 'Vm Tester'
+    & '__GIT__\git.exe' config user.email 'vm@example.invalid'
+    & '__GIT__\git.exe' config core.autocrlf false
+    & '__GIT__\git.exe' config commit.gpgsign false
+    & '__GIT__\git.exe' add -A
+    & '__GIT__\git.exe' commit -q -m 'Initial commit'
+}
+$global:LASTEXITCODE = 0
+'@.Replace('__PROJECT__', $project).Replace('__SHELL__', $shellProject).Replace('__GIT__', $script:guestGit)
+        [void](Invoke-GuestCode -Code $code)
+        # Without a context, so that they work from the terminal and from the session list.
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-m":"agent::ToggleNewThreadMenu","ctrl-alt-shift-j":"multi_workspace::ToggleWorkspaceSidebar"}}]'
+        Set-GuestSettings
+        if (-not (Test-GuestProcess "feathercode-tray")) { Start-GuestExe -Exe $tray }
+        $runs = Wait-Step "the tray process" 15 { Test-GuestProcess "feathercode-tray" }
+        Start-Feather $project
+        $script:stepProject = $project
+        Set-Check ($answer -match 'Made-up claude' -and $runs) "claude.cmd answered: $($answer -match 'Made-up claude'); tray runs: $runs" -Output $answer
+    }
+
+    Invoke-Step -Id "T14.1" -Title "'Claude Code in Terminal' is in the menu and starts the program" -Expect "the entry is listed; the program gets --settings and its SessionStart hook runs" -LimitSec 180 {
+        Open-InApp "$project\notes.md"
+        Invoke-Palette "workspace: close all docks"
+        # The user guide's picture of the dialog, with the list of agents open.
+        Invoke-Palette "feather sessions: new session"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the New Session dialog lists its agents"
+        $agentList = Invoke-NamedControl "Feather Agent" -TimeoutSec 6
+        Wait-ScreenSettled -TimeoutSec 3 -What "the list of agents"
+        Add-GuidePicture "guide-new-session"
+        Send-Keys "esc"
+        if ($agentList) { Send-Keys "esc" }
+        Wait-ScreenSettled -TimeoutSec 3 -What "the dialog closes"
+
+        Skip-ClaudeLines
+        # The panel looks for the agents when it opens.
+        Invoke-Palette "agent: toggle focus"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 3 -What "the agent panel"
+        $listed = $false
+        foreach ($attempt in 1, 2) {
+            Send-Keys "ctrl+alt+shift+m"
+            Wait-ScreenSettled -TimeoutSec 4 -What "the menu for a new thread"
+            $listed = Invoke-NamedControl "Claude Code in Terminal" -NoClick -TimeoutSec 6
+            if ($listed -or $attempt -eq 2) { break }
+            Send-Keys "esc"
+            Wait-ScreenSettled -TimeoutSec 4 -MinSec 3 -What "the menu closes"
+        }
+        Add-Picture "terminal-agent-menu"
+        $route = "UI Automation"
+        if (-not $listed -or -not (Invoke-NamedControl "Claude Code in Terminal")) {
+            # The entry stands before "Add More Agents", the last one.
+            $route = "the keyboard"
+            Send-Keys "end", "up", "enter"
+        }
+        $start = Wait-ClaudeLine ' start arguments=' 30 "the start of the made-up claude"
+        $hook = Wait-ClaudeLine ' hook SessionStart ' 20 "its SessionStart hook"
+        $script:claudeSession = [regex]::Match((Wait-ClaudeLine ' session=' 5 "its session id"), ' session=(\S+)').Groups[1].Value
+        $script:claudeReport = [regex]::Match((Wait-ClaudeLine ' report=' 5 "the path of its report"), ' report=(.*?)\s*$').Groups[1].Value
+        Wait-ScreenSettled -TimeoutSec 4 -What "the terminal is drawn"
+        Add-Picture "terminal-agent-started"
+        $ok = $start -match '--settings \S' -and $hook -match 'hook SessionStart exit=0' -and $script:claudeReport -match '\\terminal_agents\\[0-9a-f-]+\.json$'
+        Set-Check $ok "chosen by $route; entry found by name: $listed; the agent list of New Session opened: $agentList; read the pictures: the entry in the menu, the terminal" -Output "$start`n$hook`nreport: $($script:claudeReport)"
+    }
+
+    Invoke-Step -Id "T14.2" -Title "A turn shows as working, then as done" -Expect "the report says working and then done; the session list says 'Working' and then 'Done'" -LimitSec 90 {
+        if (-not $script:claudeReport) { throw "T14.1 started no agent" }
+        Skip-ClaudeLines
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Text "work 20"
+        Send-Keys "enter"
+        [void](Wait-ClaudeLine ' read work 20$' 10 "the typed line at the made-up claude")
+        $working = Wait-Step "the report says working" 10 { (Get-ReportState) -eq "working" }
+        Send-Keys "ctrl+alt+shift+j"
+        Wait-ScreenSettled -TimeoutSec 3 -MinSec 1 -What "the session list"
+        Add-Picture "terminal-agent-working"
+        [void](Wait-ClaudeLine ' hook Stop ' 40 "the Stop hook")
+        $done = Wait-Step "the report says done" 10 { (Get-ReportState) -eq "done" }
+        Wait-ScreenSettled -TimeoutSec 4 -MinSec 1.5 -What "the session list shows the end"
+        Add-Picture "terminal-agent-done"
+        Send-Keys "ctrl+alt+shift+j"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the session list closes"
+        Set-Check ($working -and $done) "the report said working: $working, then done: $done; read the pictures: 'Working', then 'Done' at the Claude Code entry of the session list" -Output (Get-GuestText $script:claudeReport)
+    }
+
+    Invoke-Step -Id "T14.3" -Title "Alt+F4 while the agent in the terminal works" -Expect "no question and no window; the program runs on and the status file lists it; 60 s after its Stop the IDE and the program are gone; the tray stays" -LimitSec 220 {
+        if (-not $script:claudeReport) { throw "T14.1 started no agent" }
+        Skip-ClaudeLines
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Text "work 40"
+        Send-Keys "enter"
+        [void](Wait-ClaudeLine ' read work 40$' 10 "the typed line at the made-up claude")
+        [void](Wait-Step "the report says working" 10 { (Get-ReportState) -eq "working" })
+        Hold-For 3 -Reason "T14.3: Feather reads the report"
+        $before = @(Get-AppProcesses)
+        $claude = @(Get-ClaudeProcesses)
+        $closed = Close-AgentWindow
+        Add-ToastPicture "terminal-agent-toast-working"
+        $script:status = $null
+        [void](Wait-Step "the status file names an agent" 8 { $script:status = Get-BackgroundStatus; $script:status.agents.Count })
+        $agents = @($script:status.agents | Where-Object { $_ })
+        $alive = @(Get-ClaudeProcesses)
+        $main = @(Get-AppProcesses | Where-Object { $_.Main -and $_.Command -notmatch '--agent-report' })
+        $runsOn = $claude.Count -ge 2 -and @($claude | Where-Object { $alive.Id -notcontains $_.Id }).Count -eq 0
+        $named = $agents.Count -eq 1 -and $agents[0].agent -eq "Claude Code" -and $agents[0].state.kind -eq "working" -and
+        $main.Count -eq 1 -and $script:status.process_id -eq $main[0].Id
+        $statusText = if ($script:status) { $script:status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }
+        $stopped = Wait-ClaudeLine ' hook Stop ' 60 "the Stop hook"
+        $gone = Wait-ProcessesGone $before 100
+        $left = @(Get-ClaudeProcesses)
+        $idle = [int]($gone.At - (Get-LineTime $stopped)).TotalSeconds
+        $trayRuns = Test-GuestProcess "feathercode-tray"
+        Add-Picture "terminal-agent-all-gone"
+        # The idle time is 60 s: an app that went sooner did not wait for it.
+        $ok = $closed -and $runsOn -and $named -and $gone.Left.Count -eq 0 -and $left.Count -eq 0 -and $idle -ge 55 -and $trayRuns
+        Set-Check $ok "no window after Alt+F4: $closed; the program ran on: $runsOn; status file names it as working: $named; gone $idle s after Stop; processes left: $($gone.Left.Count), of the made-up claude: $($left.Count); tray runs: $trayRuns; read the pictures: a notification and no question" `
+            -Output "status: $statusText`nbefore:`n$(Format-Processes $before)`nleft:`n$($gone.Left -join "`n")"
+        # The next step opens the project itself.
+        $script:stepProject = ""
+        $script:openProject = ""
+    }
+
+    Invoke-Step -Id "T14.4" -Title "Open the project again: the conversation continues" -Expect "the terminal starts the program with --resume and the same id" -LimitSec 120 {
+        if (-not $script:claudeSession) { throw "T14.1 started no agent" }
+        $script:stepProject = ""
+        Skip-ClaudeLines
+        $script:openProject = ""
+        Start-Feather $project
+        $script:stepProject = $project
+        $pattern = ' RESUMED '
+        $byItself = Wait-Step "the restored terminal starts the program" 30 { Get-ClaudeLines | Where-Object { $_ -match $pattern } }
+        if (-not $byItself) { Invoke-Palette "agent: toggle focus" }
+        $resumed = Wait-ClaudeLine $pattern 30 "the program started with --resume"
+        $start = Wait-ClaudeLine ' start arguments=' 5 "its arguments"
+        Wait-ScreenSettled -TimeoutSec 6 -MinSec 2 -What "the restored terminal is drawn"
+        Add-Picture "terminal-agent-resumed"
+        $id = [regex]::Escape($script:claudeSession)
+        Set-Check ($start -match "--resume $id(\s|$)" -and $resumed -match "RESUMED $id\s*$") "first id: $($script:claudeSession); started before the panel was asked for: $byItself; read the picture: 'RESUMED' with this id in the terminal" -Output "$start`n$resumed"
+    }
+
+    Invoke-Step -Id "T14.5" -Title "Alt+F4 while a terminal runs a command that is no agent" -Expect "Feather asks; Cancel keeps the window and the command; Close Anyway ends both" -LimitSec 150 {
+        $script:stepProject = ""
+        $script:openProject = ""
+        Start-Feather $shellProject
+        $script:stepProject = $shellProject
+        Send-Keys "alt+f12"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the terminal and its shell"
+        Send-Text "ping -t localhost"
+        Send-Keys "enter"
+        if (-not (Wait-Step "ping runs" 15 { @(Get-AppProcesses | Where-Object { $_.Name -eq "PING.EXE" }).Count })) { throw "ping does not run in the terminal" }
+        $processes = @(Get-AppProcesses)
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Keys "alt+f4"
+        Wait-ScreenSettled -TimeoutSec 5 -MinSec 1 -What "the question"
+        $asked = Invoke-NamedControl "Close Anyway" -NoClick
+        Add-Picture "terminal-close-question"
+        if (-not (Invoke-NamedControl "Cancel")) { Send-Keys "esc" }
+        Wait-ScreenSettled -TimeoutSec 4 -What "the question is gone"
+        $kept = @(Get-AppWindows).Count -ge 1 -and @(Get-AppProcesses | Where-Object { $_.Name -eq "PING.EXE" }).Count -ge 1
+        $ended = $false
+        if ($asked -and $kept) {
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Send-Keys "alt+f4"
+            Wait-ScreenSettled -TimeoutSec 5 -MinSec 1 -What "the question again"
+            if (Invoke-NamedControl "Close Anyway") {
+                $gone = Wait-ProcessesGone $processes 20
+                $ended = $gone.Left.Count -eq 0
+                $script:stepProject = ""
+                $script:openProject = ""
+            }
+        }
+        Add-Picture "terminal-closed-anyway"
+        $observed = "question with 'Close Anyway': $asked; window and ping kept after Cancel: $kept; all ended after Close Anyway: $ended"
+        if (-not $asked -and $kept) {
+            Set-Verdict -Status note -Observed "$observed. The window stayed, but UI Automation gave no button: read the picture for the question"
+        } else {
+            Set-Check ($asked -and $kept -and $ended) $observed
+        }
+    }
+
+    # Also when the steps above were skipped: the other groups expect no claude,
+    # no tray and none of these keys.
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    $code = @'
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+[Environment]::SetEnvironmentVariable('Path', (@($path -split ';' | Where-Object { $_ -and $_ -ne '__FOLDER__' }) -join ';'), 'User')
+Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item '__KEYMAP__' -Force -ErrorAction SilentlyContinue
+'@.Replace('__FOLDER__', $script:claudeFolder).Replace('__KEYMAP__', $keymap)
+    [void](Invoke-GuestCode -Code $code -InProcess)
+    Set-GuestSettings
+    $log = Get-GuestText $script:claudeLog
+    if ($log) { Set-Content (Join-Path $logs "claude.log") $log -NoNewline }
+}
+
 # ---------------------------------------------------------------- the groups
 function Invoke-FeatureGroups {
-    $ran = @("T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
+    $ran = @("T14", "T13", "T11", "T12", "T8", "T5", "T9", "T10", "T7", "T6", "T6.4") | Where-Object { Test-Selected $_ }
     if (-not $ran) { return }
     # The newest groups run first, so that a run that is cut short has them. A
     # group that shares the app of another follows it: T5 T8's, T10 T9's. The
     # tray groups close the app and come last.
+    Test-Case "T14" "Agents in a terminal" "see T14.x" { Invoke-TerminalAgentGroup }
     Test-Case "T13" "Closing the window while agents work" "see T13.x" { Invoke-BackgroundGroup }
     Test-Case "T11" "Databases" "see T11.x" { Invoke-DatabaseGroup }
     Test-Case "T12" "HTTP client" "see T12.x" { Invoke-HttpGroup }
