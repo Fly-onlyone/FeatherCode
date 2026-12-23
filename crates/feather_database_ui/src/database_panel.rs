@@ -368,7 +368,10 @@ impl DatabasePanel {
                 }
             }
         }
-        if objects.tables.is_empty() && objects.routines.is_empty() && objects.sequences.is_empty()
+        if objects.tables.is_empty()
+            && objects.routines.is_empty()
+            && objects.sequences.is_empty()
+            && objects.enums.is_empty()
         {
             let mut row = leaf_row(&key, 2, "Nothing here", String::new(), IconName::Dash);
             row.icon = None;

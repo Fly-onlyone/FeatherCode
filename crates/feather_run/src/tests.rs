@@ -1038,10 +1038,13 @@ async fn test_the_dialog_keeps_edits_while_the_file_changes(cx: &mut TestAppCont
 async fn test_the_dialog_asks_before_it_drops_changes(cx: &mut TestAppContext) {
     let (fixture, cx) = open(json!({ ".idea": { "workspace.xml": WORKSPACE } }), cx).await;
     open_dialog(cx);
-    type_into("Command", "x", &fixture, cx);
-    cx.dispatch_action(menu::Cancel);
-    cx.run_until_parked();
-    assert!(dialog(&fixture, cx).is_some());
+    // What is typed after the first question is a new change, so it is asked about again.
+    for text in ["x", "y"] {
+        type_into("Command", text, &fixture, cx);
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        assert!(dialog(&fixture, cx).is_some());
+    }
     cx.dispatch_action(menu::Cancel);
     cx.run_until_parked();
     assert!(dialog(&fixture, cx).is_none());

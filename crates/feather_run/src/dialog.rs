@@ -41,7 +41,7 @@ enum Origin {
 }
 
 /// One configuration with what the user changed in it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Draft {
     origin: Origin,
     /// As it was when the user came to it.
@@ -164,6 +164,12 @@ struct Form {
     is_outdated: bool,
 }
 
+#[derive(PartialEq)]
+struct UnsavedChanges {
+    drafts: Vec<Draft>,
+    removed: Vec<ConfigurationId>,
+}
+
 pub struct RunConfigurationsDialog {
     focus_handle: FocusHandle,
     list_focus_handle: FocusHandle,
@@ -176,8 +182,8 @@ pub struct RunConfigurationsDialog {
     next_number: usize,
     error: Option<SharedString>,
     is_saving: bool,
-    /// The user was told that closing drops the changes.
-    was_warned: bool,
+    /// The changes of which the user was told that closing drops them.
+    warned_about: Option<UnsavedChanges>,
     list_scroll_handle: ScrollHandle,
     form_scroll_handle: ScrollHandle,
     body_scroll_handle: ScrollHandle,
@@ -219,7 +225,7 @@ impl RunConfigurationsDialog {
             next_number: 1,
             error: None,
             is_saving: false,
-            was_warned: false,
+            warned_about: None,
             list_scroll_handle: ScrollHandle::new(),
             form_scroll_handle: ScrollHandle::new(),
             body_scroll_handle: ScrollHandle::new(),
@@ -406,14 +412,19 @@ impl RunConfigurationsDialog {
         }
     }
 
-    fn has_changes(&mut self, cx: &App) -> bool {
+    fn unsaved_changes(&mut self, cx: &App) -> Option<UnsavedChanges> {
         self.collect(cx);
-        !self.drafts.is_empty()
-            || !self.removed.is_empty()
-            || self
-                .form
-                .as_ref()
-                .is_some_and(|form| form.draft.is_changed())
+        let shown = self.form.as_ref().map(|form| &form.draft);
+        let changes = UnsavedChanges {
+            drafts: self
+                .drafts
+                .iter()
+                .chain(shown.filter(|draft| draft.is_changed()))
+                .cloned()
+                .collect(),
+            removed: self.removed.clone(),
+        };
+        (!changes.drafts.is_empty() || !changes.removed.is_empty()).then_some(changes)
     }
 
     fn store_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -525,7 +536,6 @@ impl RunConfigurationsDialog {
         if let Origin::Stored(id) = form.draft.origin {
             self.removed.push(id);
         }
-        self.was_warned = false;
         self.show_first(window, cx);
         cx.notify();
     }
@@ -581,11 +591,14 @@ impl RunConfigurationsDialog {
         cx.spawn_in(window, async move |this, cx| {
             let mut current = current;
             let mut failed = Vec::new();
+            let mut not_removed = Vec::new();
             let mut errors = Vec::new();
             for id in removed {
-                let removal = store.update(cx, |store, cx| store.apply(Change::Remove { id }, cx));
+                let change = Change::Remove { id: id.clone() };
+                let removal = store.update(cx, |store, cx| store.apply(change, cx));
                 if let Err(error) = removal.await {
                     errors.push(format!("{error:#}"));
+                    not_removed.push(id);
                 }
             }
             for draft in drafts {
@@ -610,6 +623,8 @@ impl RunConfigurationsDialog {
                 }
                 this.drafts = failed;
                 let store = this.store.read(cx);
+                not_removed.retain(|id| store.entry(id).is_some());
+                this.removed = not_removed;
                 for draft in &mut this.drafts {
                     let Origin::Stored(id) = draft.origin.clone() else {
                         continue;
@@ -648,7 +663,6 @@ impl RunConfigurationsDialog {
         if let Some(form) = &mut self.form {
             change(&mut form.draft);
         }
-        self.was_warned = false;
         cx.notify();
     }
 
@@ -1198,10 +1212,11 @@ impl ModalView for RunConfigurationsDialog {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DismissDecision {
-        if self.was_warned || !self.has_changes(cx) {
+        let changes = self.unsaved_changes(cx);
+        if changes.is_none() || changes == self.warned_about {
             return DismissDecision::Dismiss(true);
         }
-        self.was_warned = true;
+        self.warned_about = changes;
         self.error =
             Some("There are changes that are not saved. Cancel again to drop them.".into());
         cx.notify();
