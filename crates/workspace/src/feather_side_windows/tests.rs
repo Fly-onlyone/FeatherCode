@@ -11,6 +11,7 @@ use std::{path::PathBuf, sync::Arc};
 use util::path;
 
 mod closing;
+mod moving;
 
 struct Family {
     app_state: Arc<AppState>,

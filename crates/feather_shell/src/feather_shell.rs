@@ -4,6 +4,7 @@ mod feather_read_only_indicator;
 mod indent_indicator;
 mod main_toolbar;
 mod navigation_bar;
+mod side_title_bar;
 mod stop;
 mod tool_window_stripe;
 mod tool_window_tree;
@@ -17,6 +18,7 @@ pub use feather_read_only_indicator::ReadOnlyIndicator;
 pub use indent_indicator::IndentIndicator;
 pub use main_toolbar::{MainToolbar, NewSessionSlot};
 pub use navigation_bar::NavigationBar;
+use side_title_bar::SideTitleBar;
 pub use stop::Stop;
 pub use tool_window_stripe::{StripeSide, ToolWindowStripe};
 pub use tool_window_tree::{
@@ -33,7 +35,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
         stop::register(workspace);
         workspace.register_action(|workspace, _: &FocusNavigationBar, window, cx| {
             if let Some(navigation_bar) = workspace
@@ -48,6 +50,11 @@ pub fn init(cx: &mut App) {
         });
         // The tool windows are in the main window, and so are the questions about the project.
         if workspace.is_side_window() {
+            if let Some(window) = window {
+                let this = cx.entity();
+                let title_bar = cx.new(|cx| SideTitleBar::new(this, cx));
+                workspace.set_titlebar_item(title_bar.into(), window, cx);
+            }
             return;
         }
         let left_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Left, workspace, cx));

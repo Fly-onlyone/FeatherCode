@@ -31,10 +31,10 @@ use util::ResultExt as _;
 
 pub(super) type WindowPane = (AnyWindowHandle, Entity<Pane>);
 
-struct Tab {
-    window: AnyWindowHandle,
-    pane: Entity<Pane>,
-    item: Box<dyn ItemHandle>,
+pub(super) struct Tab {
+    pub(super) window: AnyWindowHandle,
+    pub(super) pane: Entity<Pane>,
+    pub(super) item: Box<dyn ItemHandle>,
 }
 
 enum Answer {
@@ -315,7 +315,7 @@ async fn save(
     project: &Entity<Project>,
     cx: &mut AsyncApp,
 ) -> Result<bool> {
-    let cx = &mut tab.window.update(cx, |_, window, cx| window.to_async(cx))?;
+    let cx = &mut context_of(tab.window, cx)?;
     let save_intent = match answer {
         // Asks when the file changed on disk since the first question.
         Answer::Save => SaveIntent::SaveAll,
@@ -470,7 +470,7 @@ impl PutAway {
         }
         let others = cx.update(|_, cx| tabs_to_ask_about(others, &kept, cx))?;
         for tab in others {
-            let Some((pane, copy)) = copy_into(main, tab.item.as_ref(), cx).await? else {
+            let Some((pane, copy)) = copy_into(main, tab.item.as_ref(), false, cx).await? else {
                 continue;
             };
             if write_text(main, copy.as_ref(), cx).await {
@@ -516,11 +516,37 @@ async fn write_text(
     }
 }
 
-/// Adds a tab over the same text to a workspace, behind the tab that is shown. `cx` is the window
-/// of that workspace. `None` for a tab that cannot be made twice.
-async fn copy_into(
+pub(super) fn context_of(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<AsyncWindowContext> {
+    window.update(cx, |_, window, cx| window.to_async(cx))
+}
+
+/// Whether a pane has the copy of a tab, or another tab over the same text, and with it everything
+/// that is not saved.
+pub(super) fn holds_text_of(
+    pane: &Entity<Pane>,
+    copy: EntityId,
+    item: &dyn ItemHandle,
+    cx: &App,
+) -> bool {
+    let unsaved = unsaved_buffers(item, cx);
+    if unsaved.is_empty() && item.is_dirty(cx) {
+        return false;
+    }
+    let buffers = item.project_item_model_ids(cx);
+    pane.read(cx).items().any(|shown| {
+        let shown_buffers = shown.project_item_model_ids(cx);
+        let is_same = shown.item_id() == copy
+            || is_file(item, cx) && is_file(shown.as_ref(), cx) && shown_buffers == buffers;
+        is_same && unsaved.iter().all(|buffer| shown_buffers.contains(buffer))
+    })
+}
+
+/// Adds a tab over the same text to a workspace, behind the tab that is shown or in front of it.
+/// `cx` is the window of that workspace. `None` for a tab that cannot be made twice.
+pub(super) async fn copy_into(
     workspace: &Entity<Workspace>,
     item: &dyn ItemHandle,
+    activates: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<(Entity<Pane>, Box<dyn ItemHandle>)>> {
     let copy = cx.update(|window, cx| {
@@ -544,7 +570,15 @@ async fn copy_into(
                 .unwrap_or_else(|| workspace.active_pane.clone())
         };
         pane.update(cx, |pane, cx| {
-            pane.add_item_inner(copy.boxed_clone(), false, false, false, None, window, cx);
+            pane.add_item_inner(
+                copy.boxed_clone(),
+                activates,
+                activates,
+                activates,
+                None,
+                window,
+                cx,
+            );
         });
         Some((pane, copy))
     })
@@ -775,7 +809,7 @@ pub(super) fn bring_texts_back(side_window: SideWindow, cx: &mut App) {
         cx.spawn(async move |cx| {
             let mut cx = main_window.update(cx, |_, window, cx| window.to_async(cx))?;
             for tab in &tabs {
-                if copy_into(&main, tab.item.as_ref(), &mut cx)
+                if copy_into(&main, tab.item.as_ref(), false, &mut cx)
                     .await?
                     .is_none()
                 {

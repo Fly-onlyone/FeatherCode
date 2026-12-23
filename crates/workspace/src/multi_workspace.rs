@@ -363,6 +363,21 @@ pub struct MultiWorkspace {
     previous_focus_handle: Option<FocusHandle>,
 }
 
+/// Feather: the list of projects and sessions is in the main window.
+pub(crate) fn pass_on_actions(cx: &mut App) {
+    feather_side_windows::pass_on::<ToggleWorkspaceSidebar>(cx);
+    feather_side_windows::pass_on::<CloseWorkspaceSidebar>(cx);
+    feather_side_windows::pass_on::<FocusWorkspaceSidebar>(cx);
+    feather_side_windows::pass_on::<NextProject>(cx);
+    feather_side_windows::pass_on::<PreviousProject>(cx);
+    feather_side_windows::pass_on::<MoveProjectUp>(cx);
+    feather_side_windows::pass_on::<MoveProjectDown>(cx);
+    feather_side_windows::pass_on::<MoveProjectToNewWindow>(cx);
+    feather_side_windows::pass_on::<NextThread>(cx);
+    feather_side_windows::pass_on::<PreviousThread>(cx);
+    feather_side_windows::pass_on::<NewThread>(cx);
+}
+
 /// Feather: runs in the main window what a side window does not do for itself.
 pub(crate) fn in_main_window<T: 'static>(
     main_window: Result<WindowHandle<MultiWorkspace>>,

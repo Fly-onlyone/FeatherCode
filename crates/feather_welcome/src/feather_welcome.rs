@@ -62,6 +62,8 @@ impl Global for Installed {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(Installed);
+    // Feather: a side window leaves these to its main window.
+    workspace::feather_side_windows::pass_on::<NewProject>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &NewProject, window, cx| {
             NewProjectDialog::open(workspace, window, cx);

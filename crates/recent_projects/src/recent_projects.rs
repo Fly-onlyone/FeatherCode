@@ -42,7 +42,7 @@ use project::{Worktree, git_store::Repository};
 pub use remote_connections::RemoteSettings;
 pub use remote_servers::RemoteServerProjects;
 use settings::{DefaultOpenBehavior, Settings, WorktreeId};
-use workspace::{OpenPathPromptMode, ProjectGroupKey};
+use workspace::{OpenPathPromptMode, ProjectGroupKey, feather_side_windows::pass_on};
 
 use dev_container::{DevContainerContext, find_devcontainer_configs};
 use ui::{
@@ -215,6 +215,16 @@ pub(crate) fn default_open_in_new_window(cx: &App) -> bool {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window leaves these to its main window.
+    pass_on::<OpenRecent>(cx);
+    pass_on::<OpenRemote>(cx);
+    pass_on::<OpenDevContainer>(cx);
+    #[cfg(target_os = "windows")]
+    {
+        pass_on::<zed_actions::wsl_actions::OpenFolderInWsl>(cx);
+        pass_on::<zed_actions::wsl_actions::OpenWsl>(cx);
+        pass_on::<remote::OpenWslPath>(cx);
+    }
     #[cfg(target_os = "windows")]
     cx.on_action(|open_wsl: &zed_actions::wsl_actions::OpenFolderInWsl, cx| {
         let create_new_window = open_wsl

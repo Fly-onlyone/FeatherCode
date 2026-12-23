@@ -269,6 +269,7 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-`": "feather_settings::QuickSwitchScheme",
+      "shift-f4": "feather_side_window::OpenInNewWindow",
     },
   },
   // The Project window of a JetBrains IDE.

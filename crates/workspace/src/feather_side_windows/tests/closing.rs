@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    CloseAllItems, CloseWindow, ItemId, RemovalIntent, SaveIntent, SerializableItem, WorkspaceId,
+    CloseActiveItem, CloseAllItems, CloseWindow, ItemId, RemovalIntent, SaveIntent,
+    SerializableItem, WorkspaceId,
     feather_hidden_windows::HiddenWindowHooks,
     item::{Item, ItemBufferKind, ItemEvent, SaveOptions},
     prepare_windows_to_quit,
@@ -18,7 +19,7 @@ use project::{ProjectEntryId, ProjectPath};
 use settings::{AutosaveSetting, SettingsStore};
 
 /// A file or an untitled text, which any number of tabs can show.
-struct Text {
+pub(super) struct Text {
     path: Option<ProjectPath>,
     entry_id: Option<ProjectEntryId>,
     content: String,
@@ -229,7 +230,7 @@ impl SerializableItem for TextTab {
 
 /// Which of the two windows.
 #[derive(Clone, Copy, PartialEq)]
-enum Place {
+pub(super) enum Place {
     Main,
     Side,
 }
@@ -262,7 +263,7 @@ impl Family {
     }
 
     /// Tabs over a file that has "old" on disk.
-    fn file(
+    pub(super) fn file(
         &self,
         name: &str,
         content: &str,
@@ -290,7 +291,12 @@ impl Family {
         text
     }
 
-    fn untitled(&self, content: &str, places: &[Place], cx: &mut TestAppContext) -> Entity<Text> {
+    pub(super) fn untitled(
+        &self,
+        content: &str,
+        places: &[Place],
+        cx: &mut TestAppContext,
+    ) -> Entity<Text> {
         let text = cx.update(|cx| {
             cx.new(|_| Text {
                 path: None,
@@ -320,12 +326,12 @@ impl Family {
         cx.run_until_parked();
     }
 
-    fn is_open(&self, place: Place, cx: &TestAppContext) -> bool {
+    pub(super) fn is_open(&self, place: Place, cx: &TestAppContext) -> bool {
         is_open(self.window(place), cx)
     }
 
     /// The texts of the tabs of a window.
-    fn tabs(&self, place: Place, cx: &TestAppContext) -> Vec<String> {
+    pub(super) fn tabs(&self, place: Place, cx: &TestAppContext) -> Vec<String> {
         self.workspace(place).read_with(cx, |workspace, cx| {
             workspace
                 .items_of_type::<TextTab>(cx)
@@ -366,12 +372,12 @@ fn draw_all(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn write(text: &Entity<Text>, content: &str, cx: &mut TestAppContext) {
+pub(super) fn write(text: &Entity<Text>, content: &str, cx: &mut TestAppContext) {
     text.update(cx, |text, _| text.content = content.into());
 }
 
 /// The content, and what the file has.
-fn state(text: &Entity<Text>, cx: &TestAppContext) -> (String, Option<String>) {
+pub(super) fn state(text: &Entity<Text>, cx: &TestAppContext) -> (String, Option<String>) {
     text.read_with(cx, |text, _| (text.content.clone(), text.on_disk.clone()))
 }
 
@@ -476,6 +482,19 @@ fn close_all_tabs(
                     window,
                     cx,
                 )
+            })
+            .detach();
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+pub(super) fn close_tab(family: &Family, place: Place, cx: &mut TestAppContext) {
+    AnyWindowHandle::from(family.window(place))
+        .update(cx, |_, window, cx| {
+            let pane = family.workspace(place).read(cx).active_pane().clone();
+            pane.update(cx, |pane, cx| {
+                pane.close_active_item(&CloseActiveItem::default(), window, cx)
             })
             .detach();
         })

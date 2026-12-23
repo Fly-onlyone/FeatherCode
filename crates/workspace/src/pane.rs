@@ -46,9 +46,9 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, IconButtonShape, IconDecoration,
-    IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition,
-    Tooltip, prelude::*, right_click_menu,
+    ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, DocumentationSide,
+    IconButtonShape, IconDecoration, IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle,
+    Tab, TabBar, TabPosition, Tooltip, prelude::*, right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -3338,6 +3338,9 @@ impl Pane {
                             ));
                         }
                         menu = feather_tab_menu::move_to_opposite_group_entry(
+                            menu, &pane, item_id, window, cx,
+                        );
+                        menu = feather_tab_menu::open_in_new_window_entry(
                             menu, &pane, item_id, window, cx,
                         );
 

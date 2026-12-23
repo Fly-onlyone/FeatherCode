@@ -1075,6 +1075,12 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     status_bar::init_widgets(cx);
     history_manager::init(app_state.fs.clone(), cx);
 
+    // Feather: a side window leaves to its main window what is about projects.
+    feather_side_windows::pass_on::<Open>(cx);
+    feather_side_windows::pass_on::<AddFolderToProject>(cx);
+    feather_side_windows::pass_on::<CloseProject>(cx);
+    multi_workspace::pass_on_actions(cx);
+
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
 
     cx.on_action(|_: &CloseWindow, cx| Workspace::close_global(cx))
@@ -6792,6 +6798,7 @@ impl Workspace {
                 cx.emit(Event::ItemRemoved {
                     item_id: item.item_id(),
                 });
+                self.close_empty_side_window(window, cx);
             }
             pane::Event::Focus => {
                 window.invalidate_character_coordinates();
@@ -7323,7 +7330,12 @@ impl Workspace {
         let project = self.project().read(cx);
         let active_project_path = self.active_item(cx).and_then(|item| item.project_path(cx));
         let settings = WorkspaceSettings::get_global(cx);
-        let template = settings.window_title_format.as_str();
+        // Feather: a side window is about its file, so its name comes first in the taskbar.
+        let template = if self.is_side_window() {
+            "${fileName}${separator}${projectName}"
+        } else {
+            settings.window_title_format.as_str()
+        };
         let separator = settings.window_title_separator.as_str();
         let settings_changed = self.last_window_title_settings.as_ref().is_none_or(
             |(last_template, last_separator)| {
@@ -8834,6 +8846,8 @@ impl Workspace {
                     }
                 },
             ))
+            .on_action(cx.listener(Self::open_in_new_window))
+            .on_action(cx.listener(Self::dock_tabs))
             .on_action(cx.listener(Self::close_inactive_items_and_panes))
             .on_action(cx.listener(Self::close_all_items_and_panes))
             .on_action(cx.listener(Self::close_item_in_all_panes))
@@ -9284,6 +9298,10 @@ impl Workspace {
     ) -> Div {
         for action in self.workspace_actions.iter() {
             div = (action)(div, self, window, cx)
+        }
+        // Feather: these run in the main window.
+        if self.is_side_window() {
+            div = feather_side_windows::capture_passed_on(div, cx);
         }
         div
     }
@@ -13581,10 +13599,10 @@ pub fn with_active_or_new_workspace(
     cx: &mut App,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send + 'static,
 ) {
-    match cx
-        .active_window()
-        .and_then(|w| w.downcast::<MultiWorkspace>())
-    {
+    match feather_side_windows::window_of_passed_on_action(cx).or_else(|| {
+        cx.active_window()
+            .and_then(|w| w.downcast::<MultiWorkspace>())
+    }) {
         Some(multi_workspace) => {
             cx.defer(move |cx| {
                 multi_workspace

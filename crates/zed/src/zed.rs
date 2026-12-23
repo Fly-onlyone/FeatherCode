@@ -6605,6 +6605,7 @@ mod tests {
                 // Feather: Quick Switch Scheme.
                 "feather_settings",
                 "feather_shell",
+                "feather_side_window",
                 "feather_status_bar",
                 "feather_templates",
                 "feather_todo",

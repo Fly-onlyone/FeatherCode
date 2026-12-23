@@ -8,15 +8,24 @@
 //! GPUI takes the window that drew an entity last for its window, and sends its events there.
 
 mod closing;
+mod opening;
+mod passing_on;
 
-use crate::{MultiWorkspace, Pane, Workspace};
+use crate::{MultiWorkspace, Pane, Workspace, project_window_title};
 use closing::{AskingWindow, WindowPane};
 pub(crate) use closing::{
     close, close_side_windows, close_side_windows_of, is_in_another_window, may_close_family,
     may_close_side_window, save_other_windows,
 };
 use collections::HashMap;
-use gpui::{App, Context, Entity, EntityId, Global, WeakEntity, Window, WindowHandle, WindowId};
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, Global, SharedString, WeakEntity, Window,
+    WindowHandle, WindowId,
+};
+pub(crate) use opening::reason_to_stay;
+pub use opening::{DockTabs, OpenInNewWindow};
+pub use passing_on::pass_on;
+pub(crate) use passing_on::{capture_passed_on, window_of_passed_on_action};
 
 struct SideWindow {
     window: WindowHandle<MultiWorkspace>,
@@ -203,6 +212,16 @@ pub fn active_main_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
     window_for_projects(cx.active_window()?.downcast(), cx)
 }
 
+fn build_side_window(
+    main: &Entity<Workspace>,
+    main_window: WindowHandle<MultiWorkspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<MultiWorkspace> {
+    let workspace = cx.new(|cx| Workspace::new_side_window(main, main_window, window, cx));
+    cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
+}
+
 impl Workspace {
     /// A workspace for the root of a new window that shows tabs of `main`.
     pub fn new_side_window(
@@ -249,6 +268,11 @@ impl Workspace {
         self.side_window_of.as_ref().and_then(WeakEntity::upgrade)
     }
 
+    /// What the title bar of a side window says after the name of the file.
+    pub fn side_window_project_name(&self, cx: &App) -> SharedString {
+        project_window_title(self.project.read(cx), cx).into()
+    }
+
     /// The workspace that keeps what is there once for a project, such as its notifications.
     pub(crate) fn main_id(&self) -> EntityId {
         self.side_window_of
@@ -276,8 +300,6 @@ pub fn open_for_test(
     main_window: WindowHandle<MultiWorkspace>,
     cx: &mut gpui::TestAppContext,
 ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
-    use gpui::AppContext as _;
-
     let main = main_window
         .read_with(cx, |main_window, _| main_window.workspace().clone())
         .expect("the main window is open");

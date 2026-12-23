@@ -2,7 +2,7 @@ use anyhow::anyhow;
 use commit_modal::CommitModal;
 use editor::{Editor, actions::DiffClipboardWithSelectionData};
 
-use workspace::{Toast, notifications::NotificationId};
+use workspace::{Toast, feather_side_windows::pass_on, notifications::NotificationId};
 
 mod blame_ui;
 pub mod clone;
@@ -80,6 +80,16 @@ pub use blame_ui::GitBlameStatus;
 pub use conflict_view::MergeConflictIndicator;
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window leaves these to its main window.
+    pass_on::<git::Clone>(cx);
+    pass_on::<git::Init>(cx);
+    pass_on::<zed_actions::git::Branch>(cx);
+    pass_on::<zed_actions::git::Switch>(cx);
+    pass_on::<zed_actions::git::CheckoutBranch>(cx);
+    pass_on::<zed_actions::git::Worktree>(cx);
+    pass_on::<zed_actions::CreateWorktree>(cx);
+    pass_on::<zed_actions::SwitchWorktree>(cx);
+    pass_on::<zed_actions::OpenWorktreeInNewWindow>(cx);
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);
     git_graph::init(cx);
