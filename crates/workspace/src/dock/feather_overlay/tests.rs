@@ -11,7 +11,7 @@ const PROJECT: u8 = 0;
 const STRUCTURE: u8 = 1;
 const TERMINAL: u8 = 2;
 
-/// A panel with a button at the start of its header. `KIND` gives each one a type and a name of
+/// A panel with a button at the start of its header and the usual actions below. `KIND` gives each one a type and a name of
 /// its own.
 struct TestWindow<const KIND: u8> {
     position: DockPosition,
@@ -41,6 +41,7 @@ impl<const KIND: u8> Render for TestWindow<KIND> {
                     .size(px(20.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, _| this.clicks += 1)),
             )
+            .child(crate::tool_window_actions(cx.entity_id(), cx))
     }
 }
 
@@ -613,6 +614,65 @@ async fn test_a_window_stays_on_the_screen_when_its_mode_changes(cx: &mut TestAp
     set_mode("Structure", ToolWindowMode::DockPinned, cx);
     assert_eq!(shown(&workspace, [project, structure], cx), [false, true]);
     assert!(!project_panel.read_with(cx, |panel, _| panel.is_active));
+}
+
+#[gpui::test]
+async fn test_a_mode_from_the_menu_keeps_the_window_open(cx: &mut TestAppContext) {
+    let (workspace, cx) = init(cx).await;
+    let panel = add::<PROJECT>(&workspace, DockPosition::Left, cx);
+    let project = panel.entity_id();
+    focus::<PROJECT>(&workspace, cx);
+    focus_editor(&workspace, cx);
+
+    // View Mode is the first entry. The second round has the menu over an undocked window.
+    for (steps, mode) in [
+        (2, ToolWindowMode::Undock),
+        (3, ToolWindowMode::Float),
+        (2, ToolWindowMode::Undock),
+    ] {
+        let options = cx
+            .debug_bounds("ICON-Ellipsis")
+            .expect("the button Options");
+        cx.simulate_click(options.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(shown(&workspace, [project], cx), [true], "{mode:?}");
+        cx.dispatch_action(menu::SelectFirst);
+        cx.dispatch_action(menu::SelectChild);
+        for _ in 0..steps {
+            cx.dispatch_action(menu::SelectNext);
+        }
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert_eq!(ToolWindowLayout::preferences("Project", cx).mode, mode);
+        });
+        assert_eq!(shown(&workspace, [project], cx), [true], "{mode:?}");
+        workspace.update_in(cx, |_, window, cx| {
+            let focus_handle = panel.read(cx).focus_handle(cx);
+            assert!(focus_handle.contains_focused(window, cx), "{mode:?}");
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_the_size_before_maximize_is_the_saved_one(cx: &mut TestAppContext) {
+    let (workspace, cx) = init(cx).await;
+    add::<PROJECT>(&workspace, DockPosition::Left, cx);
+    focus::<PROJECT>(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.resize_dock(DockPosition::Left, px(420.), window, cx)
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(MaximizeToolWindow);
+    cx.run_until_parked();
+
+    assert!(width_of_left_side(&workspace, cx) > px(1000.));
+    let saved = workspace.read_with(cx, |workspace, cx| {
+        workspace.persisted_panel_size_state("Project", cx)
+    });
+    assert_eq!(saved.and_then(|state| state.size), Some(px(420.)));
 }
 
 #[gpui::test]
