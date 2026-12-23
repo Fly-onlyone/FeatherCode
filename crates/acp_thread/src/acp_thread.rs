@@ -6,6 +6,7 @@ mod connection;
 pub mod content;
 mod diff;
 pub mod elicitation;
+mod feather_running_commands;
 mod mention;
 pub mod notices;
 pub mod prompt_capabilities;

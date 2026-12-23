@@ -103,6 +103,14 @@ pub enum AgentDescriptionFormat {
     Markdown,
 }
 
+/// Feather: a program that an agent started for a command and that still runs, such as a server
+/// that it left behind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningCommand {
+    pub process_id: u32,
+    pub name: SharedString,
+}
+
 pub trait AgentConnection {
     fn agent_id(&self) -> AgentId;
 
@@ -129,6 +137,12 @@ pub trait AgentConnection {
     /// This is independent of session close and may leave retained models alive.
     /// It does not wait for process exit or a complete protocol drain.
     fn shutdown(&self) {}
+
+    /// Feather: the commands that still run below the process of the agent. Its own helpers and
+    /// its tool servers are not among them.
+    fn running_commands(&self, _cx: &App) -> Task<Vec<RunningCommand>> {
+        Task::ready(Vec::new())
+    }
 
     fn new_session(
         self: Rc<Self>,
