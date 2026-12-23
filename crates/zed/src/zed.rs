@@ -860,8 +860,11 @@ fn setup_or_teardown_ai_panel<P: Panel>(
 ) -> Task<anyhow::Result<()>> {
     let disable_ai = SettingsStore::global(cx)
         .get::<DisableAiSettings>(None)
-        .disable_ai
-        || cfg!(test);
+        .disable_ai;
+    // Feather: only the tests of the windows that hide need the panel.
+    #[cfg(test)]
+    let disable_ai =
+        disable_ai || !cx.has_global::<feather_background_windows::AgentPanelInTests>();
     let existing_panel = workspace.panel::<P>(cx);
     match (disable_ai, existing_panel) {
         (false, None) => cx.spawn_in(window, async move |workspace, cx| {

@@ -32,6 +32,13 @@ use workspace::{
 };
 use zed_actions::Quit;
 
+/// A test that sets this gets windows with an agent panel.
+#[cfg(test)]
+pub(crate) struct AgentPanelInTests;
+
+#[cfg(test)]
+impl Global for AgentPanelInTests {}
+
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long an exit waits for agents to end their turns.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);

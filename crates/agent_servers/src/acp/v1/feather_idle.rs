@@ -155,6 +155,7 @@ pub mod test_support {
     struct FakeState {
         resumes: bool,
         loads: bool,
+        offers_options: bool,
         start_error: Option<&'static str>,
         started: usize,
         ended: usize,
@@ -184,7 +185,7 @@ pub mod test_support {
             }])
         }
 
-        fn session(&self) -> Value {
+        fn session(&self, offers_options: bool) -> Value {
             json!({
                 "sessionId": "session-1",
                 "modes": {
@@ -194,7 +195,7 @@ pub mod test_support {
                         { "id": "code", "name": "Code" },
                     ],
                 },
-                "configOptions": self.options(),
+                "configOptions": offers_options.then(|| self.options()),
             })
         }
     }
@@ -219,6 +220,7 @@ pub mod test_support {
                 state: Arc::new(Mutex::new(FakeState {
                     resumes,
                     loads,
+                    offers_options: true,
                     start_error: None,
                     started: 0,
                     ended: 0,
@@ -227,6 +229,12 @@ pub mod test_support {
                 })),
                 commands: Arc::new(Mutex::new(Vec::new())),
             }
+        }
+
+        /// An agent with options hides its modes from the user, because the mode is an option then.
+        pub fn without_options(self) -> Self {
+            self.state().offers_options = false;
+            self
         }
 
         fn state(&self) -> MutexGuard<'_, FakeState> {
@@ -383,7 +391,7 @@ pub mod test_support {
                 }
                 "session/new" | "session/resume" => {
                     settings.knows_session = true;
-                    vec![respond(settings.session())]
+                    vec![respond(settings.session(state.offers_options))]
                 }
                 "session/load" => {
                     settings.knows_session = true;
@@ -395,7 +403,7 @@ pub mod test_support {
                             &format!("Answer to {prompt}"),
                         ));
                     }
-                    answers.push(respond(settings.session()));
+                    answers.push(respond(settings.session(state.offers_options)));
                     answers
                 }
                 "session/set_mode" => {
@@ -558,15 +566,9 @@ mod tests {
         let conversation = Conversation::open(&agent, cx).await;
         let session_id = acp_v2::SessionId::new("session-1");
         let connection = conversation.connection.clone();
-        let modes = cx
-            .update(|cx| connection.session_modes(&session_id, cx))
-            .expect("modes");
         let options = cx
             .update(|cx| connection.session_config_options(&session_id, cx))
             .expect("options");
-        cx.update(|cx| modes.set_mode(acp_v2::SessionConfigValueId::new("code"), cx))
-            .await
-            .expect("the mode changes");
         cx.update(|cx| {
             options.set_config_option(
                 acp_v2::SessionConfigId::new("effort"),
@@ -590,7 +592,6 @@ mod tests {
                 "initialize",
                 "session/resume",
                 "session/set_config_option",
-                "session/set_mode",
                 "session/prompt",
             ]
         );
@@ -603,12 +604,42 @@ mod tests {
                 .is_some_and(|directory| directory.contains("project"))
         );
         assert_eq!(received[2].1["value"], "high");
-        assert_eq!(received[3].1["modeId"], "code");
+        assert!(conversation.text(cx).contains("Answer to second"));
+    }
+
+    #[gpui::test]
+    async fn the_mode_stays_when_the_agent_starts_again(cx: &mut TestAppContext) {
+        let agent = FakeIdleAgent::new(true, true).without_options();
+        let conversation = Conversation::open(&agent, cx).await;
+        let session_id = acp_v2::SessionId::new("session-1");
+        let connection = conversation.connection.clone();
+        let modes = cx
+            .update(|cx| connection.session_modes(&session_id, cx))
+            .expect("modes");
+        cx.update(|cx| modes.set_mode(acp_v2::SessionConfigValueId::new("code"), cx))
+            .await
+            .expect("the mode changes");
+        conversation.send("first", cx).await.expect("an answer");
+        wait(MINUTE * 11, cx);
+        assert_eq!(agent.ended(), 1);
+        agent.take_received();
+
+        conversation.send("second", cx).await.expect("an answer");
+        let received = agent.take_received();
+        assert_eq!(
+            methods(&received),
+            [
+                "initialize",
+                "session/resume",
+                "session/set_mode",
+                "session/prompt",
+            ]
+        );
+        assert_eq!(received[2].1["modeId"], "code");
         assert_eq!(
             modes.current_mode(),
             acp_v2::SessionConfigValueId::new("code")
         );
-        assert!(conversation.text(cx).contains("Answer to second"));
 
         // A selector needs the agent as well, and it ends a second time after that.
         wait(MINUTE * 11, cx);

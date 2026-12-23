@@ -55,6 +55,7 @@ impl Fixture {
         let app_state = crate::zed::tests::init_test(cx);
         let visibility = Rc::new(TestVisibility::default());
         cx.update(|cx| {
+            cx.set_global(AgentPanelInTests);
             crate::zed::init(cx);
             // Without it the test platform shows no toast.
             cx.set_app_identity("feathercode.test", "Feather");
