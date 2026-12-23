@@ -6523,6 +6523,7 @@ mod tests {
                 "encoding_selector",
                 "feather_bookmarks",
                 "feather_database",
+                "feather_debug",
                 "feather_editor",
                 "feather_http",
                 "feather_run",

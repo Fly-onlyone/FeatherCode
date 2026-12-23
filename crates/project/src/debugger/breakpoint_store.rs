@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result};
 pub use breakpoints_in_file::{BreakpointSessionState, BreakpointWithPosition};
 use breakpoints_in_file::{BreakpointsInFile, StatefulBreakpoint};
-use collections::{BTreeMap, HashMap};
+use collections::{BTreeMap, HashMap, HashSet};
 use dap::{StackFrameId, client::SessionId};
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EntityId, EventEmitter, Subscription, Task,
@@ -154,6 +154,9 @@ pub struct BreakpointStore {
     buffer_store: Entity<BufferStore>,
     worktree_store: Entity<WorktreeStore>,
     breakpoints: BTreeMap<Arc<Path>, BreakpointsInFile>,
+    // Feather
+    muted_sessions: HashSet<SessionId>,
+    function_breakpoints: Vec<FunctionBreakpointEntry>,
     downstream_client: Option<(AnyProtoClient, u64)>,
     active_stack_frame: Option<ActiveStackFrame>,
     active_debug_line_pane_id: Option<EntityId>,
@@ -175,6 +178,9 @@ impl BreakpointStore {
             downstream_client: None,
             active_stack_frame: Default::default(),
             active_debug_line_pane_id: None,
+            // Feather
+            muted_sessions: HashSet::default(),
+            function_breakpoints: Vec::new(),
         }
     }
 
@@ -195,6 +201,9 @@ impl BreakpointStore {
             downstream_client: None,
             active_stack_frame: Default::default(),
             active_debug_line_pane_id: None,
+            // Feather
+            muted_sessions: HashSet::default(),
+            function_breakpoints: Vec::new(),
         }
     }
 
@@ -437,6 +446,21 @@ impl BreakpointStore {
         }
 
         match edit_action {
+            // Feather: the Breakpoints dialog and the popup in the gutter change all properties at once.
+            BreakpointEditAction::Set(properties) => {
+                if let Some(existing) = breakpoint_set
+                    .breakpoints
+                    .iter_mut()
+                    .find(|other| breakpoint.position == *other.position())
+                {
+                    existing.bp.bp = properties;
+                } else {
+                    breakpoint.bp = properties;
+                    breakpoint_set
+                        .breakpoints
+                        .push(StatefulBreakpoint::new(breakpoint.clone()));
+                }
+            }
             BreakpointEditAction::Toggle => {
                 let len_before = breakpoint_set.breakpoints.len();
                 breakpoint_set
@@ -456,11 +480,7 @@ impl BreakpointStore {
                     .find(|value| breakpoint == value.bp)
                 {
                     let bp = &mut bp.bp.bp;
-                    if bp.is_enabled() {
-                        bp.state = BreakpointState::Disabled;
-                    } else {
-                        bp.state = BreakpointState::Enabled;
-                    }
+                    bp.state = bp.state.with_enabled(!bp.is_enabled());
                 } else {
                     breakpoint.bp.state = BreakpointState::Disabled;
                     breakpoint_set
@@ -617,6 +637,83 @@ impl BreakpointStore {
         let breakpoint_paths = self.breakpoints.keys().cloned().collect();
         self.breakpoints.clear();
         cx.emit(BreakpointStoreEvent::BreakpointsCleared(breakpoint_paths));
+    }
+
+    /// Feather: whether the session that the user looks at ignores all breakpoints.
+    pub fn is_muted(&self) -> bool {
+        match &self.active_stack_frame {
+            Some(frame) => self.muted_sessions.contains(&frame.session_id),
+            None => !self.muted_sessions.is_empty(),
+        }
+    }
+
+    pub(crate) fn set_muted(&mut self, session_id: SessionId, muted: bool, cx: &mut Context<Self>) {
+        let changed = if muted {
+            self.muted_sessions.insert(session_id)
+        } else {
+            self.muted_sessions.remove(&session_id)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Feather: the breakpoints on the names of functions.
+    pub fn function_breakpoints(&self) -> &[FunctionBreakpointEntry] {
+        &self.function_breakpoints
+    }
+
+    pub fn set_function_breakpoints(
+        &mut self,
+        function_breakpoints: Vec<FunctionBreakpointEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.function_breakpoints == function_breakpoints {
+            return;
+        }
+        self.function_breakpoints = function_breakpoints;
+        cx.emit(BreakpointStoreEvent::FunctionBreakpointsChanged);
+        cx.notify();
+    }
+
+    /// Feather: removes the temporary breakpoints at which the adapter says it has stopped.
+    pub(crate) fn remove_hit_temporary_breakpoints(
+        &mut self,
+        session_id: SessionId,
+        adapter_ids: &[i64],
+        cx: &mut Context<Self>,
+    ) {
+        let hit = self
+            .breakpoints
+            .values()
+            .flat_map(|file| {
+                file.breakpoints.iter().filter_map(move |breakpoint| {
+                    let id = breakpoint.session_state.get(&session_id)?.id;
+                    let is_hit = breakpoint.bp.bp.state.is_temporary()
+                        && adapter_ids
+                            .iter()
+                            .any(|hit| u64::try_from(*hit).ok() == Some(id));
+                    is_hit.then(|| (file.buffer.clone(), breakpoint.bp.clone()))
+                })
+            })
+            .collect::<Vec<_>>();
+        for (buffer, breakpoint) in hit {
+            self.toggle_breakpoint(buffer, breakpoint, BreakpointEditAction::Toggle, cx);
+        }
+    }
+
+    /// Feather: for adapters that do not say which breakpoint they have stopped at.
+    pub(crate) fn remove_temporary_breakpoint_at(
+        &mut self,
+        path: &Path,
+        row: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((buffer, breakpoint)) = self.breakpoint_at_row(path, row, cx)
+            && breakpoint.bp.state.is_temporary()
+        {
+            self.toggle_breakpoint(buffer, breakpoint, BreakpointEditAction::Toggle, cx);
+        }
     }
 
     pub fn breakpoints<'a>(
@@ -909,6 +1006,19 @@ pub enum BreakpointStoreEvent {
     ClearDebugLines,
     BreakpointsUpdated(Arc<Path>, BreakpointUpdatedReason),
     BreakpointsCleared(Vec<Arc<Path>>),
+    /// Feather
+    FunctionBreakpointsChanged,
+}
+
+/// Feather: a breakpoint on the name of a function, for adapters that have them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FunctionBreakpointEntry {
+    pub name: String,
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default)]
+    pub hit_condition: Option<String>,
+    pub enabled: bool,
 }
 
 impl EventEmitter<BreakpointStoreEvent> for BreakpointStore {}
@@ -917,6 +1027,8 @@ type BreakpointMessage = Arc<str>;
 
 #[derive(Clone, Debug)]
 pub enum BreakpointEditAction {
+    /// Feather: replaces the properties, or adds the breakpoint with them.
+    Set(Breakpoint),
     Toggle,
     InvertState,
     EditLogMessage(BreakpointMessage),
@@ -928,17 +1040,41 @@ pub enum BreakpointEditAction {
 pub enum BreakpointState {
     Enabled,
     Disabled,
+    /// Feather: enabled, and removed once the program has stopped at it.
+    Temporary,
+    DisabledTemporary,
 }
 
 impl BreakpointState {
     #[inline]
     pub fn is_enabled(&self) -> bool {
-        matches!(self, BreakpointState::Enabled)
+        matches!(self, BreakpointState::Enabled | BreakpointState::Temporary)
     }
 
     #[inline]
     pub fn is_disabled(&self) -> bool {
-        matches!(self, BreakpointState::Disabled)
+        !self.is_enabled()
+    }
+
+    #[inline]
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            BreakpointState::Temporary | BreakpointState::DisabledTemporary
+        )
+    }
+
+    pub fn new(enabled: bool, temporary: bool) -> Self {
+        match (enabled, temporary) {
+            (true, false) => BreakpointState::Enabled,
+            (false, false) => BreakpointState::Disabled,
+            (true, true) => BreakpointState::Temporary,
+            (false, true) => BreakpointState::DisabledTemporary,
+        }
+    }
+
+    pub fn with_enabled(self, enabled: bool) -> Self {
+        Self::new(enabled, self.is_temporary())
     }
 
     #[inline]
@@ -946,6 +1082,8 @@ impl BreakpointState {
         match self {
             BreakpointState::Enabled => 0,
             BreakpointState::Disabled => 1,
+            BreakpointState::Temporary => 2,
+            BreakpointState::DisabledTemporary => 3,
         }
     }
 }
@@ -986,9 +1124,11 @@ impl Breakpoint {
     ) -> Option<client::proto::Breakpoint> {
         Some(client::proto::Breakpoint {
             position: Some(serialize_text_anchor(position)),
-            state: match self.state {
-                BreakpointState::Enabled => proto::BreakpointState::Enabled.into(),
-                BreakpointState::Disabled => proto::BreakpointState::Disabled.into(),
+            // Feather: the protocol has no temporary breakpoints.
+            state: if self.state.is_enabled() {
+                proto::BreakpointState::Enabled.into()
+            } else {
+                proto::BreakpointState::Disabled.into()
             },
             message: self.message.as_ref().map(|s| String::from(s.as_ref())),
             condition: self.condition.as_ref().map(|s| String::from(s.as_ref())),

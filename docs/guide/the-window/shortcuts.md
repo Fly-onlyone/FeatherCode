@@ -96,7 +96,13 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Debug the selected configuration | `Shift+F9` |
 | Debug what is at the cursor, or the current file | `Ctrl+Shift+F9` |
 | Set or remove a breakpoint | `Ctrl+F8` |
-| Edit a log breakpoint | `Ctrl+Shift+F8` |
+| All breakpoints | `Ctrl+Shift+F8` |
+| Set a breakpoint that goes once hit | `Ctrl+Alt+Shift+F8` |
+| Evaluate an expression | `Alt+F8` |
+| Show the value at the cursor while paused | `Ctrl+Alt+F8` |
+| Choose which call to step into | `Shift+F7` |
+| Show where the program stands | `Alt+F10` |
+| Run to the cursor and ignore breakpoints | `Ctrl+Alt+F9` |
 | Step over | `F8` |
 | Step into | `F7` |
 | Step out | `Shift+F8` |

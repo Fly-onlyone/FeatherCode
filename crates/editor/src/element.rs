@@ -1,3 +1,5 @@
+// Feather: the popup of the editor and the mouse of the debugger.
+mod feather_popup;
 mod header;
 mod mouse;
 
@@ -706,6 +708,8 @@ impl EditorElement {
         register_action(editor, window, Editor::go_to_next_bookmark);
         register_action(editor, window, Editor::go_to_previous_bookmark);
         register_action(editor, window, Editor::toggle_breakpoint);
+        // Feather
+        register_action(editor, window, Editor::toggle_temporary_breakpoint);
         register_action(editor, window, Editor::edit_log_breakpoint);
         register_action(editor, window, Editor::enable_breakpoint);
         register_action(editor, window, Editor::disable_breakpoint);
@@ -4557,7 +4561,8 @@ impl EditorElement {
 
         // Don't show hover popovers when context menu is open to avoid overlap
         let has_context_menu = self.editor.read(cx).mouse_context_menu.is_some();
-        if has_context_menu {
+        // Feather: nor over a popup of the debugger.
+        if has_context_menu || self.editor.read(cx).has_feather_popup() {
             return;
         }
 
@@ -10050,6 +10055,11 @@ impl Element for EditorElement {
                         );
                     }
 
+                    // Feather: "Run to Cursor" beside the line while the program stands still.
+                    if let Some(row) = self.editor.read(cx).run_to_cursor_row {
+                        breakpoints.extend(self.layout_run_to_cursor(&gutter, row, window, cx));
+                    }
+
                     let git_gutter_width = Self::gutter_strip_width(line_height, cx)
                         + gutter_dimensions
                             .git_blame_entries_width
@@ -10128,13 +10138,18 @@ impl Element for EditorElement {
                         self.layout_blame_popover(&snapshot, &hitbox, line_height, window, cx);
                     }
 
-                    let mouse_context_menu = self.layout_mouse_context_menu(
-                        &snapshot,
-                        start_row..end_row,
-                        content_origin,
-                        window,
-                        cx,
-                    );
+                    let mouse_context_menu = self
+                        .layout_mouse_context_menu(
+                            &snapshot,
+                            start_row..end_row,
+                            content_origin,
+                            window,
+                            cx,
+                        )
+                        // Feather: the popup of a breakpoint or of Quick Evaluate.
+                        .or_else(|| {
+                            self.layout_feather_popup(&snapshot, content_origin, window, cx)
+                        });
 
                     window.with_element_namespace("crease_toggles", |window| {
                         self.prepaint_crease_toggles(

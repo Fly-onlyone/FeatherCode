@@ -2019,7 +2019,10 @@ impl Workspace {
                 | BreakpointStoreEvent::BreakpointsCleared(_) => {
                     workspace.serialize_workspace(window, cx);
                 }
-                BreakpointStoreEvent::SetDebugLine | BreakpointStoreEvent::ClearDebugLines => {}
+                BreakpointStoreEvent::SetDebugLine
+                | BreakpointStoreEvent::ClearDebugLines
+                // Feather: `feather_debug` keeps the function breakpoints.
+                | BreakpointStoreEvent::FunctionBreakpointsChanged => {}
             },
         )
         .detach();

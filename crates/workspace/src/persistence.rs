@@ -465,6 +465,9 @@ impl Column for BreakpointStateWrapper<'_> {
         match state {
             0 => Ok((BreakpointState::Enabled.into(), start_index + 1)),
             1 => Ok((BreakpointState::Disabled.into(), start_index + 1)),
+            // Feather: temporary breakpoints.
+            2 => Ok((BreakpointState::Temporary.into(), start_index + 1)),
+            3 => Ok((BreakpointState::DisabledTemporary.into(), start_index + 1)),
             _ => anyhow::bail!("Invalid BreakpointState discriminant {state}"),
         }
     }

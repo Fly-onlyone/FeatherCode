@@ -7656,9 +7656,52 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn debugger_panel_section() -> [SettingsPageItem; 4] {
+    fn debugger_panel_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Debugger Panel"),
+            // Feather: the layout of the Debug window and running to a line.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Debug Window as Panes",
+                description: "Show panes that can be rearranged instead of the \"Threads & Variables\" and \"Console\" tabs.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("debugger.pane_layout"),
+                    pick: |settings_content| {
+                        settings_content.debugger.as_ref()?.pane_layout.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .debugger
+                            .get_or_insert_default()
+                            .pane_layout = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Run to Cursor on Line Number Click",
+                description: "While the program is paused, a click on a line number runs up to that line.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("debugger.run_to_cursor_on_line_number_click"),
+                    pick: |settings_content| {
+                        settings_content
+                            .debugger
+                            .as_ref()?
+                            .run_to_cursor_on_line_number_click
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .debugger
+                            .get_or_insert_default()
+                            .run_to_cursor_on_line_number_click = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Debugger Panel Dock",
                 description: "The dock position of the debug panel.",

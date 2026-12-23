@@ -1033,9 +1033,51 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
         &[target(IN_EDITOR, "editor::ToggleBreakpoint")],
     ),
     entry(
-        "EditBreakpoint",
+        "ViewBreakpoints",
         &["control shift F8"],
-        &[target(IN_EDITOR, "editor::EditLogBreakpoint")],
+        &[target(
+            WORKSPACE_AND_EDITOR,
+            "feather_debug::ViewBreakpoints",
+        )],
+    ),
+    entry(
+        "ToggleTemporaryLineBreakpoint",
+        &["control shift alt F8"],
+        &[target(IN_EDITOR, "editor::ToggleTemporaryBreakpoint")],
+    ),
+    entry(
+        "EvaluateExpression",
+        &["alt F8"],
+        &[target(
+            WORKSPACE_AND_EDITOR,
+            "feather_debug::EvaluateExpression",
+        )],
+    ),
+    entry(
+        "QuickEvaluateExpression",
+        &["control alt F8"],
+        &[target(WORKSPACE_AND_EDITOR, "feather_debug::QuickEvaluate")],
+    ),
+    entry(
+        "ShowExecutionPoint",
+        &["alt F10"],
+        &[target(
+            WORKSPACE_AND_EDITOR,
+            "feather_debug::ShowExecutionPoint",
+        )],
+    ),
+    entry(
+        "SmartStepInto",
+        &["shift F7"],
+        &[target(WORKSPACE_AND_EDITOR, "feather_debug::SmartStepInto")],
+    ),
+    entry(
+        "ForceRunToCursor",
+        &["control alt F9"],
+        &[target(
+            WORKSPACE_AND_EDITOR,
+            "feather_debug::ForceRunToCursor",
+        )],
     ),
     entry(
         "ToggleBookmark",
