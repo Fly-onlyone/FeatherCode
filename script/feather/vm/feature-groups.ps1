@@ -1338,7 +1338,7 @@ function Find-RunButton {
     $left = [math]::Max(0, $Window.Left)
     $top = [math]::Max(0, $Window.Top)
     # Below the tabs and above the first line of the text.
-    for ($y = $top + 62; $y -lt $top + 100; $y++) {
+    for ($y = $top + 80; $y -lt $top + 116; $y++) {
         for ($x = $left + 36; $x -lt $left + 90; $x++) {
             $at = 2 * ($y * $size.Width + $x)
             $value = [int]$bytes[$at] -bor ([int]$bytes[$at + 1] -shl 8)
@@ -1379,7 +1379,7 @@ function Invoke-HttpGroup {
         $places = @()
         $run = Find-RunButton $window
         if ($run) { $places += , @(($run.X + 120), ($run.Y + 6)) }
-        $places += , @(([math]::Max(0, $window.Left) + 170), ([math]::Max(0, $window.Top) + 78))
+        $places += , @(([math]::Max(0, $window.Left) + 170), ([math]::Max(0, $window.Top) + 96))
         $opened = $false
         foreach ($place in $places) {
             $before = Get-ScreenFrame
