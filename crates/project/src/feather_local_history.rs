@@ -178,4 +178,19 @@ mod tests {
             assert!(label_of_git_job(job).is_none(), "{job}");
         }
     }
+
+    #[test]
+    fn test_edits_of_the_history_that_move_files_have_a_label() {
+        for job in [
+            "feather_rebase_history",
+            "feather_rebase_undo",
+            "feather_checkout_stash",
+        ] {
+            assert!(label_of_git_job(job).is_some(), "{job}");
+        }
+        // These only change commits.
+        for job in ["feather_undo_commit", "feather_extract_changes"] {
+            assert!(label_of_git_job(job).is_none(), "{job}");
+        }
+    }
 }

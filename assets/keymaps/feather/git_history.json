@@ -1,0 +1,99 @@
+// Feather: editing commits in the log, the dialogs for it, and the stashes. Loaded for every base
+// keymap.
+[
+  {
+    "context": "GitGraph",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f2": "git_graph::EditCommitMessage",
+    },
+  },
+  {
+    // Ctrl+F stays with the search field of the log, so the other search has the key beside it.
+    "context": "GitWindow",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-l": "git_graph::FocusSearch",
+      "ctrl-g": "git_graph::GoToReference",
+      "ctrl-f5": "git_graph::RefreshLog",
+    },
+  },
+  {
+    // A message has several lines, so Enter starts a new one.
+    "context": "GitMessageDialog > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::Newline",
+      "ctrl-enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+    },
+  },
+  {
+    "context": "GitMessageDialog > GitFileList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "space": "git_graph::ToggleChosenFile",
+    },
+  },
+  {
+    // The letters are those of the buttons, as in a JetBrains IDE.
+    "context": "GitRebaseDialog > GitRebaseList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "shift-up": "git_graph::ExtendSelectionUp",
+      "shift-down": "git_graph::ExtendSelectionDown",
+      "alt-up": "git_graph::MoveCommitsUp",
+      "alt-down": "git_graph::MoveCommitsDown",
+      "alt-p": "git_graph::PickCommits",
+      "alt-e": "git_graph::StopToEdit",
+      "alt-r": "git_graph::RewordCommit",
+      "f2": "git_graph::RewordCommit",
+      "alt-s": "git_graph::SquashIntoPrevious",
+      "alt-f": "git_graph::FixupIntoPrevious",
+      "alt-d": "git_graph::DropSelected",
+      "delete": "git_graph::DropSelected",
+    },
+  },
+  {
+    // Escape leads back to the commits. The message is kept.
+    "context": "GitRebaseDialog > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "editor::Newline",
+      "ctrl-enter": "git_graph::FocusCommits",
+      "escape": "git_graph::FocusCommits",
+    },
+  },
+  {
+    // Tab goes through the fields and buttons. An editor would take it for itself.
+    "context": "GitMessageDialog || GitMessageDialog > Editor || GitRebaseDialog || GitRebaseDialog > Editor || GitStashDialog || GitStashDialog > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "git_graph::FocusNextTabStop",
+      "shift-tab": "git_graph::FocusPreviousTabStop",
+    },
+  },
+  {
+    "context": "GitStashList",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "left": "git::CollapseStash",
+      "right": "git::ExpandStash",
+      "enter": "menu::Confirm",
+      "ctrl-d": "menu::Confirm",
+      "delete": "git::DropStash",
+      "menu": "git::OpenStashMenu",
+      "shift-f10": "git::OpenStashMenu",
+    },
+  },
+]

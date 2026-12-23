@@ -2448,6 +2448,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/templates.json",
         "keymaps/feather/database.json",
         "keymaps/feather/http_client.json",
+        "keymaps/feather/git_history.json",
     ] {
         if let Some(key_bindings) =
             KeymapFile::load_asset(asset_path, Some(KeybindSource::Default), cx).log_err()

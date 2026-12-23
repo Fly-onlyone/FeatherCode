@@ -48,6 +48,11 @@ actions!(
     ]
 );
 
+mod toolbar;
+
+pub(crate) use toolbar::LogViewOptions;
+use toolbar::{GoToReference, RefreshLog};
+
 const PANEL_KEY: &str = "GitWindow";
 const STATE_NAMESPACE: &str = "feather_git_log";
 
@@ -107,6 +112,12 @@ pub(crate) fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The one object that runs Git operations for a workspace, so that they outlive the popups and
+/// dialogs that start them.
+pub(crate) fn git_actions(workspace: &Workspace, cx: &App) -> Option<Entity<GitActions>> {
+    Some(workspace.panel::<GitWindow>(cx)?.read(cx).actions.clone())
 }
 
 /// Shows a log in the tool window. `false` when the workspace has no such window.
@@ -242,11 +253,14 @@ impl GitWindow {
                 window,
                 cx,
             );
-            graph.set_git_actions(self.actions.clone(), true);
+            graph.set_git_actions(self.actions.clone(), true, cx);
+            graph.set_view_options(LogViewOptions::load(cx), cx);
             graph
         });
 
         let subscriptions = vec![
+            // A button of the toolbar depends on the selection.
+            cx.observe(&graph, |_, _, cx| cx.notify()),
             cx.subscribe(&filters, |this, _, _: &LogFilterChanged, cx| {
                 this.apply_filter(cx);
             }),
@@ -381,7 +395,7 @@ impl GitWindow {
                         window,
                         cx,
                     );
-                    graph.set_git_actions(self.actions.clone(), false);
+                    graph.set_git_actions(self.actions.clone(), false, cx);
                     graph
                 });
                 self.histories.push(graph);
@@ -562,6 +576,13 @@ impl GitWindow {
                                         cx,
                                     );
                                 }),
+                        )
+                    })
+                    .when(shows_log, |this| {
+                        this.children(
+                            self.log
+                                .as_ref()
+                                .map(|log| self.render_log_toolbar(log, cx)),
                         )
                     })
                     .when(shows_log && self.log.is_some(), |this| {
@@ -767,6 +788,8 @@ impl Render for GitWindow {
             .bg(cx.theme().colors().panel_background)
             .on_action(cx.listener(Self::toggle_branches))
             .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::refresh_log))
+            .on_action(cx.listener(Self::ask_for_reference))
             .on_action(cx.listener(|this, _: &ActivateNextTab, window, cx| {
                 this.step_tab(1, window, cx);
             }))

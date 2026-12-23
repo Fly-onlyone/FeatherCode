@@ -72,13 +72,14 @@ use workspace::{
 
 mod feather_selection;
 
-use feather_selection::FeatherGraph;
-pub(crate) use feather_selection::handler;
 #[cfg(test)]
 pub(crate) use feather_selection::{
-    CheckOutCommit, CherryPickCommits, CreateBranchHere, ExtendSelectionDown, ExtendSelectionUp,
-    OpenContextMenu, ResetHard, RevertCommits,
+    CheckOutCommit, CreateBranchHere, OpenContextMenu, ResetHard, RevertCommits,
 };
+pub(crate) use feather_selection::{
+    CherryPickCommits, ExtendSelectionDown, ExtendSelectionUp, handler,
+};
+use feather_selection::{FeatherGraph, current_branch_tint};
 
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.5);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
@@ -1579,7 +1580,7 @@ impl GitGraph {
         self.search_state.selected_index = None;
         self.search_state.state.next_state();
         self.context_menu = None;
-        self.feather.clear_selection();
+        self.feather.forget_rows();
         cx.emit(ItemEvent::Edit);
         cx.notify();
     }
@@ -2078,7 +2079,9 @@ impl GitGraph {
                     .layout_as_root(available_space, window, cx)
                     .width,
             )
-        });
+        })
+        // Feather: the view options can leave names out.
+        .min(self.feather.most_named_references(&ref_names));
 
         h_flex()
             .h_full()
@@ -2314,9 +2317,12 @@ impl GitGraph {
                 let is_selected =
                     self.selected_entry_idx == Some(idx) || self.feather.is_selected(idx);
                 let is_matched = self.search_state.matches.contains(&commit.data.sha);
+                // Feather: the view options highlight commits.
+                let highlight = self.feather.highlight(&data);
                 let column_label = |label: SharedString| {
-                    Label::new(label)
-                        .when(!is_selected, |c| c.color(Color::Muted))
+                    let label = Label::new(label).when(!is_selected, |c| c.color(Color::Muted));
+                    highlight
+                        .apply(label, is_selected)
                         .truncate()
                         .into_any_element()
                 };
@@ -3854,6 +3860,10 @@ impl GitGraph {
             .filter(|line| {
                 line.full_interval.start <= viewport_range.end
                     && line.full_interval.end >= viewport_range.start
+                    // Feather: a view option hides the long lines.
+                    && self
+                        .feather
+                        .draws_line(&line.full_interval, &viewport_range)
             })
             .cloned()
             .collect();
@@ -3863,6 +3873,8 @@ impl GitGraph {
         let hovered_entry_idx = self.hovered_entry_idx;
         let selected_entry_idx = self.selected_entry_idx;
         let feather_selection = self.feather.selected_rows();
+        // Feather: a view option highlights the current branch.
+        let current_branch_rows = self.feather.current_branch_rows();
         let context_menu_target_index = self
             .context_menu
             .as_ref()
@@ -3882,6 +3894,7 @@ impl GitGraph {
                     let accent_colors = theme.accents();
                     let background = theme.colors().editor_background;
 
+                    let current_branch_bg = current_branch_tint(cx);
                     // Feather: the Material state layer.
                     let hover_bg = hover_state_layer(gpui::transparent_black(), cx);
                     let selected_bg = if is_focused {
@@ -3898,7 +3911,13 @@ impl GitGraph {
                         let is_context_menu_target =
                             context_menu_target_index == Some(absolute_row_idx);
 
-                        if is_hovered || is_selected || is_context_menu_target {
+                        let is_in_current_branch = current_branch_rows.contains(&absolute_row_idx);
+
+                        if is_hovered
+                            || is_selected
+                            || is_context_menu_target
+                            || is_in_current_branch
+                        {
                             let row_y = bounds.origin.y + visible_row_idx as f32 * row_height
                                 - vertical_scroll_offset;
                             let row_bounds = Bounds::new(
@@ -3911,8 +3930,10 @@ impl GitGraph {
 
                             let bg_color = if is_selected || is_context_menu_target {
                                 selected_bg
-                            } else {
+                            } else if is_hovered {
                                 hover_bg
+                            } else {
+                                current_branch_bg
                             };
                             window.paint_quad(gpui::fill(row_bounds, bg_color));
                         }
@@ -3947,6 +3968,8 @@ impl GitGraph {
                             background.blend(selected_bg)
                         } else if hovered_entry_idx == Some(absolute_row_idx) {
                             background.blend(hover_bg)
+                        } else if current_branch_rows.contains(&absolute_row_idx) {
+                            background.blend(current_branch_bg)
                         } else {
                             background
                         };
@@ -4191,18 +4214,26 @@ impl GitGraph {
         // Background highlight bands for hovered/selected rows, painted first so
         // the labels render on top of them.
         let mut elements = Vec::with_capacity(viewport_range.len());
+        // Feather: a view option highlights the current branch.
+        let current_branch_rows = self.feather.current_branch_rows();
         for absolute_idx in viewport_range.clone() {
             let is_selected = selected_entry_idx == Some(absolute_idx)
                 || self.feather.is_selected(absolute_idx)
                 || context_menu_entry_idx == Some(absolute_idx);
             let is_hovered = hovered_entry_idx == Some(absolute_idx);
-            if !is_selected && !is_hovered {
+            if !is_selected && !is_hovered && !current_branch_rows.contains(&absolute_idx) {
                 continue;
             }
 
             let visible_row_idx = absolute_idx - first_visible_row;
             let top = visible_row_idx as f32 * row_height - vertical_scroll_offset;
-            let bg_color = if is_selected { selected_bg } else { hover_bg };
+            let bg_color = if is_selected {
+                selected_bg
+            } else if is_hovered {
+                hover_bg
+            } else {
+                current_branch_tint(cx)
+            };
 
             elements.push(
                 div()
@@ -4229,6 +4260,7 @@ impl GitGraph {
             let accent_color = accent_colors.color_for_index(commit.color_idx as u32);
             let mut ref_names = commit.data.ref_names.clone();
             Self::prioritize_head_ref(&mut ref_names, &head_branch_name);
+            self.feather.arrange_references(&mut ref_names);
             let head_branch_name = head_branch_name.clone();
             let graph = cx.entity().downgrade();
 
@@ -4621,6 +4653,8 @@ impl GitGraph {
             self.search(query, cx);
         }
         let (commit_count, is_loading) = self.commit_count_and_loading_state(cx);
+        // Feather: a view option highlights the current branch.
+        self.update_current_branch(cx);
 
         let error = self.get_repository(cx).and_then(|repo| {
             repo.read(cx)
@@ -4774,6 +4808,8 @@ impl GitGraph {
                             let row_height = Self::row_height(window, cx);
                             let selected_entry_idx = self.selected_entry_idx;
                             let feather_selection = self.feather.selected_rows();
+                            // Feather: a view option highlights the current branch.
+                            let current_branch_rows = self.feather.current_branch_rows();
                             let hovered_entry_idx = self.hovered_entry_idx;
                             let context_menu_target_index = self
                                 .context_menu
@@ -4834,6 +4870,13 @@ impl GitGraph {
                                         .when(
                                             is_hovered && !is_selected && !is_context_menu_target,
                                             |row| row.bg(hover_bg),
+                                        )
+                                        .when(
+                                            !is_hovered
+                                                && !is_selected
+                                                && !is_context_menu_target
+                                                && current_branch_rows.contains(&index),
+                                            |row| row.bg(current_branch_tint(cx)),
                                         )
                                         .on_hover(move |&is_hovered, _, cx| {
                                             weak_for_hover

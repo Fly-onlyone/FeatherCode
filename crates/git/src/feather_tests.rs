@@ -1314,3 +1314,62 @@ async fn test_changed_files_and_comparison(cx: &mut TestAppContext) {
     assert_eq!(files[1].new_text, None);
     assert_eq!(files[1].old_text.as_deref(), Some("new\n"));
 }
+
+#[gpui::test]
+async fn test_log_without_merged_commits_and_without_merges(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.commit("a.txt", "a\n", "base");
+    repository.git(&["switch", "-c", "side"]);
+    repository.commit("side.txt", "side\n", "side");
+    repository.git(&["switch", "main"]);
+    repository.commit("main.txt", "main\n", "main");
+    repository.git(&["merge", "--no-edit", "-m", "merge side", "side"]);
+
+    let first_parent = LogFilter {
+        first_parent: true,
+        ..LogFilter::default()
+    };
+    assert!(!first_parent.is_empty() && !first_parent.is_simplified());
+    let commits = repository.log_commits(first_parent.clone()).await.unwrap();
+    // A second parent is not in the log, so no line may lead to it.
+    assert!(commits.iter().all(|commit| commit.parents.len() <= 1));
+    assert_eq!(
+        repository.log(first_parent).await.unwrap(),
+        ["merge side", "main", "base"]
+    );
+
+    let no_merges = LogFilter {
+        no_merges: true,
+        ..LogFilter::default()
+    };
+    assert!(no_merges.is_simplified());
+    let mut subjects = repository.log(no_merges).await.unwrap();
+    subjects.sort();
+    assert_eq!(subjects, ["base", "main", "side"]);
+}
+
+#[gpui::test]
+async fn test_a_rebase_that_stops_again_is_not_finished(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.commit("a.txt", "a\n", "base");
+    for name in ["one", "two"] {
+        repository.commit(&format!("{name}.txt"), name, name);
+    }
+    repository.git(&[
+        "-c",
+        "sequence.editor=sed -i s/^pick/edit/",
+        "rebase",
+        "--interactive",
+        "HEAD~2",
+    ]);
+    let outcome = repository.run(GitOperation::Continue).await.unwrap();
+    let OperationOutcome::Stopped { operation, .. } = outcome else {
+        panic!("expected a stop instead of {outcome:?}");
+    };
+    assert_eq!(operation.kind, StoppedOperationKind::Rebase);
+    assert!(operation.conflicted_files.is_empty());
+    assert!(matches!(
+        repository.run(GitOperation::Continue).await.unwrap(),
+        OperationOutcome::Done { .. }
+    ));
+}

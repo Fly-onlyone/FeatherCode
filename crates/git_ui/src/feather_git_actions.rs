@@ -4,10 +4,12 @@
 use crate::{
     commit_view::CommitView,
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
+    feather_history::HistoryEdits,
     picker_prompt,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use askpass::AskPassDelegate;
+use collections::HashSet;
 use git::{
     Oid,
     feather_operations::{
@@ -37,17 +39,20 @@ use workspace::Workspace;
 const MOST_NAMED_FILES: usize = 12;
 
 pub struct GitActions {
-    project: Entity<Project>,
-    workspace: WeakEntity<Workspace>,
+    pub(crate) project: Entity<Project>,
+    pub(crate) workspace: WeakEntity<Workspace>,
+    /// Which commits can be edited, and the rebases that wait.
+    pub(crate) history: Entity<HistoryEdits>,
     /// Set from the first question to the last message, so that a second click does nothing.
     running: Option<&'static str>,
     stopped: Option<StoppedOperation>,
     conflicts_scroll_handle: ScrollHandle,
     reload_stopped_operation: Task<()>,
     _subscription: Subscription,
+    _history_subscription: Subscription,
 }
 
-enum Finished {
+pub(crate) enum Finished {
     Operation {
         outcome: OperationOutcome,
         done: SharedString,
@@ -57,14 +62,17 @@ enum Finished {
 }
 
 impl Finished {
-    fn operation(outcome: OperationOutcome, done: impl Into<SharedString>) -> Result<Self> {
+    pub(crate) fn operation(
+        outcome: OperationOutcome,
+        done: impl Into<SharedString>,
+    ) -> Result<Self> {
         Ok(Self::Operation {
             outcome,
             done: done.into(),
         })
     }
 
-    fn message(done: impl Into<SharedString>) -> Result<Self> {
+    pub(crate) fn message(done: impl Into<SharedString>) -> Result<Self> {
         Self::operation(
             OperationOutcome::Done {
                 message: String::new(),
@@ -96,14 +104,20 @@ impl GitActions {
             ) => this.reload_stopped_operation(cx),
             _ => {}
         });
+        let history = cx.new(|cx| HistoryEdits::new(git_store, cx));
+        let history_subscription = cx.subscribe(&history, |this, _, event, cx| {
+            this.rebase_finished(event, cx);
+        });
         let mut this = Self {
             project,
             workspace,
+            history,
             running: None,
             stopped: None,
             conflicts_scroll_handle: ScrollHandle::new(),
             reload_stopped_operation: Task::ready(()),
             _subscription: subscription,
+            _history_subscription: history_subscription,
         };
         this.reload_stopped_operation(cx);
         this
@@ -113,6 +127,17 @@ impl GitActions {
     pub(crate) fn are_available(&self, cx: &App) -> bool {
         let project = self.project.read(cx);
         !project.is_via_collab() && !project.is_read_only(cx)
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Set while a rebase or the like waits for the user.
+    pub(crate) fn waiting_operation_name(&self) -> Option<&'static str> {
+        self.stopped
+            .as_ref()
+            .map(|stopped| operation_name(stopped.kind))
     }
 
     #[cfg(test)]
@@ -125,7 +150,7 @@ impl GitActions {
         self.stopped.as_ref()
     }
 
-    fn active_repository(&self, cx: &App) -> Option<Entity<Repository>> {
+    pub(crate) fn active_repository(&self, cx: &App) -> Option<Entity<Repository>> {
         self.project.read(cx).active_repository(cx)
     }
 
@@ -152,7 +177,7 @@ impl GitActions {
         });
     }
 
-    fn perform<Flow>(
+    pub(crate) fn perform<Flow>(
         &mut self,
         name: &'static str,
         repository: Entity<Repository>,
@@ -241,7 +266,7 @@ impl GitActions {
         }
     }
 
-    fn report_error(
+    pub(crate) fn report_error(
         &mut self,
         name: &'static str,
         error: anyhow::Error,
@@ -274,7 +299,7 @@ impl GitActions {
         );
     }
 
-    fn explain(
+    pub(crate) fn explain(
         &self,
         level: PromptLevel,
         title: &str,
@@ -289,7 +314,7 @@ impl GitActions {
         .detach();
     }
 
-    fn show_toast(&self, message: SharedString, cx: &mut Context<Self>) {
+    pub(crate) fn show_toast(&self, message: SharedString, cx: &mut Context<Self>) {
         self.workspace
             .update(cx, |workspace, cx| {
                 let toast = StatusToast::new(message, cx, |this, _| {
@@ -1161,7 +1186,7 @@ impl Render for GitActions {
     }
 }
 
-async fn ask_git(
+pub(crate) async fn ask_git(
     repository: &Entity<Repository>,
     request: GitRequest,
     cx: &mut AsyncWindowContext,
@@ -1171,7 +1196,7 @@ async fn ask_git(
         .await
 }
 
-async fn stopped_operation(
+pub(crate) async fn stopped_operation(
     repository: &Entity<Repository>,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Option<StoppedOperation>> {
@@ -1186,7 +1211,7 @@ async fn stopped_operation(
     }
 }
 
-async fn run_operation(
+pub(crate) async fn run_operation(
     repository: &Entity<Repository>,
     operation: GitOperation,
     cx: &mut AsyncWindowContext,
@@ -1198,8 +1223,38 @@ async fn run_operation(
         .await
 }
 
+/// Git works on the files on disk, so the edits of the editors have to be there first.
+pub(crate) async fn save_unsaved_files(
+    project: Entity<Project>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let save = cx.update(|_, cx| {
+        project.update(cx, |project, cx| {
+            let mut buffers = HashSet::default();
+            for buffer in project.opened_buffers(cx) {
+                let state = buffer.read(cx);
+                let Some(file) = state.file() else {
+                    continue;
+                };
+                if !state.is_dirty() || !file.disk_state().exists() {
+                    continue;
+                }
+                // Saving would overwrite what is on disk now.
+                anyhow::ensure!(
+                    !state.has_conflict(),
+                    "{} was changed on disk while it has unsaved changes. Save or reload it first.",
+                    file.full_path(cx).display()
+                );
+                buffers.insert(buffer.clone());
+            }
+            anyhow::Ok(project.save_buffers(buffers, cx))
+        })
+    })??;
+    save.await
+}
+
 /// Whether the user presses `confirm`.
-async fn ask(
+pub(crate) async fn ask(
     title: &str,
     detail: &str,
     confirm: &'static str,
@@ -1301,7 +1356,7 @@ fn describe_stopped(stopped: &StoppedOperation) -> String {
     text
 }
 
-fn count_commits(count: usize) -> String {
+pub(crate) fn count_commits(count: usize) -> String {
     match count {
         1 => "1 commit".into(),
         count => format!("{count} commits"),

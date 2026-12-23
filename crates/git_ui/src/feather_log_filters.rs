@@ -50,6 +50,8 @@ enum Condition {
     Author,
     Dates,
     Path,
+    FirstParent,
+    NoMerges,
 }
 
 impl LogFilterBar {
@@ -146,6 +148,8 @@ impl LogFilterBar {
             Condition::Author => self.update_filter(|filter| filter.author = None, cx),
             Condition::Dates => self.update_filter(|filter| filter.dates = None, cx),
             Condition::Path => self.update_filter(|filter| filter.path = None, cx),
+            Condition::FirstParent => self.update_filter(|filter| filter.first_parent = false, cx),
+            Condition::NoMerges => self.update_filter(|filter| filter.no_merges = false, cx),
         }
     }
 
@@ -174,6 +178,12 @@ impl LogFilterBar {
         }
         if let Some(path) = &self.filter.path {
             conditions.push((Condition::Path, format!("Path: {path}")));
+        }
+        if self.filter.first_parent {
+            conditions.push((Condition::FirstParent, "First parent".to_string()));
+        }
+        if self.filter.no_merges {
+            conditions.push((Condition::NoMerges, "No merges".to_string()));
         }
         conditions
     }

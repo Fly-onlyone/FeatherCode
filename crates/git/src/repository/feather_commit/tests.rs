@@ -4,6 +4,9 @@ use gpui::TestAppContext;
 use pretty_assertions::assert_eq;
 use std::fs;
 
+mod history;
+mod stashes;
+
 struct TestRepository {
     directory: tempfile::TempDir,
     git: FeatherGit,

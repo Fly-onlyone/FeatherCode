@@ -1,7 +1,7 @@
 //! Feather: what the commit window and the shelf need from a repository on this computer.
 
 use super::{LocalRepositoryState, Repository, RepositoryState};
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
 use futures::{channel::oneshot, future::try_join_all};
 use git::repository::{FeatherGit, RepoPath};
@@ -22,18 +22,23 @@ impl Repository {
         R: Send + 'static,
     {
         self.send_job(description, status, move |state, _| async move {
-            let RepositoryState::Local(LocalRepositoryState {
-                backend,
-                environment,
-                ..
-            }) = state
-            else {
-                bail!("This works only in a repository on this computer.");
-            };
-            let git = backend
-                .feather_git()
-                .context("This works only in a repository with a working tree.")?;
+            let (git, environment) = local_git(state)?;
             job(git, environment).await
+        })
+    }
+
+    /// Asks Git something that changes nothing. It does not wait for the jobs.
+    pub fn feather_question<F, Fut, R>(&self, question: F, cx: &Context<Self>) -> Task<Result<R>>
+    where
+        F: FnOnce(FeatherGit, Arc<HashMap<String, String>>) -> Fut + 'static,
+        Fut: Future<Output = Result<R>> + 'static,
+        R: 'static,
+    {
+        let state = self.repository_state.clone();
+        cx.spawn(async move |_, _| {
+            let state = state.await.map_err(|error| anyhow!(error))?;
+            let (git, environment) = local_git(state)?;
+            question(git, environment).await
         })
     }
 
@@ -50,4 +55,19 @@ impl Repository {
             Ok(())
         })
     }
+}
+
+fn local_git(state: RepositoryState) -> Result<(FeatherGit, Arc<HashMap<String, String>>)> {
+    let RepositoryState::Local(LocalRepositoryState {
+        backend,
+        environment,
+        ..
+    }) = state
+    else {
+        bail!("This works only in a repository on this computer.");
+    };
+    let git = backend
+        .feather_git()
+        .context("This works only in a repository with a working tree.")?;
+    Ok((git, environment))
 }

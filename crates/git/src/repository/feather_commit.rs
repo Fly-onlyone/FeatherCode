@@ -16,8 +16,13 @@ use std::{
 use util::{ResultExt as _, command::Stdio};
 use uuid::Uuid;
 
+mod history;
+mod stashes;
 #[cfg(test)]
 mod tests;
+
+pub use history::*;
+pub use stashes::*;
 
 const SUBMODULE_MODE: &str = "160000";
 const REGULAR_FILE_MODE: &str = "100644";

@@ -38,6 +38,8 @@ actions!(
         ShowCommitTab,
         /// Shows the shelved changes.
         ShowShelfTab,
+        /// Shows the stashes.
+        ShowStashTab,
         /// Ticks the selected change, or takes the tick away.
         ToggleTicked,
         /// Opens the selected list or file to show what is in it.

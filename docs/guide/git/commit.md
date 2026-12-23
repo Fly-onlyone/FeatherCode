@@ -53,6 +53,12 @@ What you staged outside Feather stays staged.
 
 To put changes aside, tick them, right-click and choose **Shelve Ticked Changes…**. Open the shelf with `Ctrl+2`, select an entry and press **Unshelve**. `Ctrl+1` goes back to the changes. Shelved changes are kept in `.idea/shelf`, unless your project names another folder.
 
+## Stash
+
+Press `Ctrl+3` for the stashes of Git. Open one to see its files, and press `Enter` for the difference. **Pop** brings the changes back and deletes the stash, **Apply** keeps it, and **Unstash As…** puts them on a new branch. **Drop** and **Clear** ask first. If a stash conflicts with your files, it is kept.
+
+**Stash Changes…** makes a new stash. You can keep the index and include files that Git does not know yet.
+
 ## Use the simple Git panel
 
 Set `"git_panel": { "commit_window": false }` to replace the Commit window with a panel that works with staging. A project on another computer always uses that panel.
