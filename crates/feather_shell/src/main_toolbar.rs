@@ -336,7 +336,7 @@ impl Render for MainToolbar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, TestAppContext, point};
     use util::path;
     use workspace::MultiWorkspace;
 
@@ -406,6 +406,32 @@ mod tests {
             "<component name=\"ProjectRunConfigurationManager\">\
              <configuration name=\"{name}\" type=\"{type_id}\" /></component>"
         )
+    }
+
+    #[gpui::test]
+    async fn test_a_click_on_the_title_bar_keeps_the_focus(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let title_bar = cx.new(|cx| title_bar::PlatformTitleBar::new("title-bar", cx));
+            workspace.set_titlebar_item(title_bar.into(), window, cx);
+        });
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update_in(cx, |pane, window, cx| {
+            window.focus(&pane.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_click(point(px(400.), px(8.)), Modifiers::none());
+        cx.run_until_parked();
+        pane.update_in(cx, |pane, window, cx| {
+            assert!(pane.focus_handle(cx).contains_focused(window, cx));
+        });
     }
 
     #[gpui::test]

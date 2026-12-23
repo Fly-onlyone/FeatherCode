@@ -255,8 +255,11 @@ impl Render for PlatformTitleBar {
                 )
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, _ev, _window, _cx| {
+                    cx.listener(move |this, _ev, window, _cx| {
                         this.should_move = true;
+                        // Feather: the region around the bar would take the focus, and what the
+                        // user types next would be lost.
+                        window.prevent_default();
                     }),
                 )
                 .on_mouse_move(cx.listener(move |this, _ev, window, _| {
