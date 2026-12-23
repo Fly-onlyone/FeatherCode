@@ -29,6 +29,7 @@ mod feather_bracket_scope;
 // Feather: opens a component of `.idea/feather.xml`.
 mod feather_component;
 mod feather_indent_backgrounds;
+mod feather_live_templates;
 mod feather_review;
 mod feather_run_marks;
 mod fold;
@@ -5426,6 +5427,10 @@ impl Editor {
             return;
         }
         if self.read_only(cx) {
+            return;
+        }
+        // Feather: an abbreviation before the cursor expands.
+        if feather_live_templates::expand_on_tab(self, window, cx) {
             return;
         }
         let snapshot = self.display_snapshot(cx);

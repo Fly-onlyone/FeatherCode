@@ -42,6 +42,22 @@ impl Snippet {
     }
 }
 
+/// Feather: `body` with each leading tab as one level of indentation. The editor inserts a tab of
+/// a snippet as it is, also in a file that is indented with spaces.
+pub fn feather_indented(body: &str, hard_tabs: bool, tab_size: u32) -> String {
+    if hard_tabs {
+        return body.to_string();
+    }
+    let unit = " ".repeat(tab_size as usize);
+    body.split('\n')
+        .map(|line| {
+            let rest = line.trim_start_matches('\t');
+            format!("{}{rest}", unit.repeat(line.len() - rest.len()))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn parse_snippet<'a>(
     mut source: &'a str,
     nested: bool,

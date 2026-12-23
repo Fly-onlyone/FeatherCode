@@ -1,13 +1,15 @@
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
 use fs::{Fs, RemoveOptions};
 use futures::{FutureExt as _, channel::oneshot, future::LocalBoxFuture};
-use gpui::{AsyncApp, Entity, ReadGlobal as _, WeakEntity};
+use gpui::{AsyncApp, Entity, ReadGlobal as _, ScrollHandle, WeakEntity};
 use project::{Project, ProjectPath, Worktree, feather_file};
 use settings::{SettingsFileWriteObserver, SettingsStore};
 use ui::{TreeViewItem, prelude::*};
@@ -27,13 +29,7 @@ struct Category {
 const CATEGORIES: &[Category] = &[
     Category {
         title: "Appearance & Behavior",
-        pages: &[
-            "Appearance",
-            "General",
-            "Window & Layout",
-            "Panels",
-            "Network",
-        ],
+        pages: &["Appearance", "Tool Windows", "System Settings"],
         is_page: false,
     },
     Category {
@@ -43,7 +39,19 @@ const CATEGORIES: &[Category] = &[
     },
     Category {
         title: "Editor",
-        pages: &["Editor", "File Templates", "Search & Files"],
+        pages: &[
+            "General",
+            "Editor Appearance",
+            "Editor Tabs",
+            "Font",
+            "Color Scheme",
+            "Code Style",
+            "Inspections",
+            "File and Code Templates",
+            "Live Templates",
+            "File Types",
+            "Inlay Hints",
+        ],
         is_page: false,
     },
     Category {
@@ -73,6 +81,35 @@ const CATEGORIES: &[Category] = &[
     },
 ];
 
+/// The pages that stand under "General" in the tree, with the names they have there. A page title
+/// is unique, so these cannot carry the short name themselves.
+const GENERAL_SUB_PAGES: &[(&str, &str)] = &[
+    ("Editor Appearance", "Appearance"),
+    ("Editor Tabs", "Editor Tabs"),
+];
+
+fn sub_page_label(page_title: &str) -> Option<&'static str> {
+    GENERAL_SUB_PAGES
+        .iter()
+        .find_map(|(title, label)| (*title == page_title).then_some(*label))
+}
+
+/// The names that lead to a page in the tree.
+pub(crate) fn page_crumbs(page_title: &'static str) -> Vec<&'static str> {
+    let Some(category) = category_position(page_title)
+        .and_then(|(category_index, _)| CATEGORIES.get(category_index))
+    else {
+        return vec![page_title];
+    };
+    if category.is_page {
+        return vec![category.title];
+    }
+    match sub_page_label(page_title) {
+        Some(label) => vec![category.title, "General", label],
+        None => vec![category.title, page_title],
+    }
+}
+
 fn category_position(page_title: &str) -> Option<(usize, usize)> {
     CATEGORIES
         .iter()
@@ -90,6 +127,9 @@ pub(crate) fn arrange_pages(mut pages: Vec<SettingsPage>) -> Vec<SettingsPage> {
 }
 
 pub(crate) fn page_label(page_title: &'static str) -> &'static str {
+    if let Some(label) = sub_page_label(page_title) {
+        return label;
+    }
     category_position(page_title)
         .and_then(|(category_index, _)| CATEGORIES.get(category_index))
         .filter(|category| category.is_page)
@@ -101,47 +141,48 @@ pub(crate) enum NavRow {
     Entry(usize),
 }
 
-#[derive(Debug)]
-struct FileWrites {
+#[derive(Debug, Clone)]
+pub(crate) struct FileWrites {
     /// `None` when the file did not exist.
-    original: Option<String>,
-    written: String,
-    edited_elsewhere: bool,
+    pub(crate) original: Option<String>,
+    /// `None` when the dialog removed the file.
+    pub(crate) written: Option<String>,
+    pub(crate) edited_elsewhere: bool,
 }
 
 #[derive(Debug, PartialEq)]
-enum Restoration {
+pub(crate) enum Restoration {
     Unneeded,
     Keep,
     Revert(Option<String>),
 }
 
 impl FileWrites {
-    fn new(previous: Option<&str>, new_text: &str) -> Self {
+    fn new(previous: Option<&str>, new_text: Option<&str>) -> Self {
         Self {
             original: previous.map(ToOwned::to_owned),
-            written: new_text.to_owned(),
+            written: new_text.map(ToOwned::to_owned),
             edited_elsewhere: false,
         }
     }
 
-    fn record(&mut self, previous: Option<&str>, new_text: &str, by_dialog: bool) {
-        if previous != Some(self.written.as_str()) {
+    fn record(&mut self, previous: Option<&str>, new_text: Option<&str>, by_dialog: bool) {
+        if previous != self.written.as_deref() {
             self.edited_elsewhere = true;
         }
         if by_dialog {
-            new_text.clone_into(&mut self.written);
+            self.written = new_text.map(ToOwned::to_owned);
         }
     }
 
-    fn is_changed(&self) -> bool {
-        self.original.as_deref() != Some(self.written.as_str())
+    pub(crate) fn is_changed(&self) -> bool {
+        self.original != self.written
     }
 
-    fn restoration(&self, current: Option<&str>) -> Restoration {
+    pub(crate) fn restoration(&self, current: Option<&str>) -> Restoration {
         if !self.is_changed() || current == self.original.as_deref() {
             Restoration::Unneeded
-        } else if self.edited_elsewhere || current != Some(self.written.as_str()) {
+        } else if self.edited_elsewhere || current != self.written.as_deref() {
             Restoration::Keep
         } else {
             Restoration::Revert(self.original.clone())
@@ -160,6 +201,8 @@ struct ProjectFileWrites {
 struct WriteLog {
     user: Option<FileWrites>,
     projects: HashMap<ProjectPath, ProjectFileWrites>,
+    /// The other files that pages of the dialog write: the keymap, snippets, themes, templates.
+    files: BTreeMap<PathBuf, FileWrites>,
 }
 
 /// What was written to each settings file since the window opened or since the last Apply.
@@ -179,8 +222,8 @@ impl SettingsWrites {
     fn record_user(&self, previous: Option<&str>, new_text: &str, by_dialog: bool) {
         let mut log = self.0.borrow_mut();
         match &mut log.user {
-            Some(file) => file.record(previous, new_text, by_dialog),
-            None if by_dialog => log.user = Some(FileWrites::new(previous, new_text)),
+            Some(file) => file.record(previous, Some(new_text), by_dialog),
+            None if by_dialog => log.user = Some(FileWrites::new(previous, Some(new_text))),
             None => {}
         }
     }
@@ -190,12 +233,12 @@ impl SettingsWrites {
         match log.projects.get_mut(&write.project_path) {
             Some(existing) => existing
                 .file
-                .record(write.previous_text, write.new_text, true),
+                .record(write.previous_text, Some(write.new_text), true),
             None => {
                 log.projects.insert(
                     write.project_path,
                     ProjectFileWrites {
-                        file: FileWrites::new(write.previous_text, write.new_text),
+                        file: FileWrites::new(write.previous_text, Some(write.new_text)),
                         created_directory: write.created_directory,
                         project: write.project,
                         worktree: write.worktree,
@@ -205,11 +248,67 @@ impl SettingsWrites {
         }
     }
 
-    fn has_changes(&self) -> bool {
+    pub(crate) fn record_file(&self, path: &Path, previous: Option<&str>, new_text: Option<&str>) {
+        if previous == new_text {
+            return;
+        }
+        let mut log = self.0.borrow_mut();
+        match log.files.get_mut(path) {
+            Some(file) => file.record(previous, new_text, true),
+            None => {
+                log.files
+                    .insert(path.to_path_buf(), FileWrites::new(previous, new_text));
+            }
+        }
+    }
+
+    pub(crate) fn has_changes(&self) -> bool {
         let log = self.0.borrow();
         log.user.as_ref().is_some_and(FileWrites::is_changed)
             || log.projects.values().any(|write| write.file.is_changed())
+            || log.files.values().any(FileWrites::is_changed)
     }
+
+    pub(crate) fn user(&self) -> Option<FileWrites> {
+        self.0.borrow().user.clone()
+    }
+
+    /// The text of the user settings file after a part of this dialog's changes was taken back.
+    pub(crate) fn set_user_written(&self, text: String) {
+        if let Some(user) = &mut self.0.borrow_mut().user {
+            user.written = Some(text);
+        }
+    }
+
+    pub(crate) fn project(&self, project_path: &ProjectPath) -> Option<ProjectWritten> {
+        let log = self.0.borrow();
+        let write = log.projects.get(project_path)?;
+        Some(ProjectWritten {
+            file: write.file.clone(),
+            project: write.project.clone(),
+            worktree: write.worktree.clone(),
+        })
+    }
+
+    pub(crate) fn changed_files(&self) -> Vec<(PathBuf, FileWrites)> {
+        self.0
+            .borrow()
+            .files
+            .iter()
+            .filter(|(_, file)| file.is_changed())
+            .map(|(path, file)| (path.clone(), file.clone()))
+            .collect()
+    }
+
+    pub(crate) fn forget_file(&self, path: &Path) {
+        self.0.borrow_mut().files.remove(path);
+    }
+}
+
+pub(crate) struct ProjectWritten {
+    pub(crate) file: FileWrites,
+    pub(crate) project: WeakEntity<Project>,
+    pub(crate) worktree: WeakEntity<Worktree>,
 }
 
 #[derive(Default)]
@@ -218,6 +317,14 @@ pub(crate) struct DialogState {
     collapsed_categories: HashSet<usize>,
     notice: Option<SharedString>,
     restoring: bool,
+    /// The pages that were shown, for the arrows of the banner.
+    pub(crate) history: Vec<usize>,
+    pub(crate) history_position: usize,
+    /// Counts up when files were put back, so that the views that read them start again.
+    pub(crate) generation: usize,
+    pub(crate) view_scroll: ScrollHandle,
+    /// The items that the search matched, by page.
+    pub(crate) matches: Vec<Vec<bool>>,
 }
 
 impl DialogState {
@@ -245,6 +352,10 @@ impl DialogState {
         )));
     }
 
+    pub(crate) fn is_restoring(&self) -> bool {
+        self.restoring
+    }
+
     pub(crate) fn hides_page(&self, page_title: &str) -> bool {
         category_position(page_title)
             .is_some_and(|(category_index, _)| self.collapsed_categories.contains(&category_index))
@@ -257,7 +368,7 @@ impl DialogState {
     }
 }
 
-fn after_user_writes<T: 'static>(
+pub(crate) fn after_user_writes<T: 'static>(
     cx: &App,
     job: impl 'static + FnOnce(AsyncApp) -> LocalBoxFuture<'static, T>,
 ) -> oneshot::Receiver<T> {
@@ -273,7 +384,7 @@ fn after_user_writes<T: 'static>(
     receiver
 }
 
-fn after_project_writes<T: 'static>(
+pub(crate) fn after_project_writes<T: 'static>(
     cx: &mut App,
     job: impl 'static + FnOnce(AsyncApp) -> LocalBoxFuture<'static, T>,
 ) -> oneshot::Receiver<T> {
@@ -335,6 +446,64 @@ async fn restore_user_file(writes: SettingsWrites, cx: AsyncApp) -> Result<Optio
         })
     });
     Ok(None)
+}
+
+/// Returns the reason when a file was left as it is.
+pub(crate) async fn restore_file(
+    path: &Path,
+    file: &FileWrites,
+    fs: &Arc<dyn Fs>,
+) -> Result<Option<String>> {
+    let current = if fs.is_file(path).await {
+        Some(fs.load(path).await?)
+    } else {
+        None
+    };
+    match file.restoration(current.as_deref()) {
+        Restoration::Unneeded => {}
+        Restoration::Keep => {
+            return Ok(Some(format!(
+                "{} changed outside this dialog, so it was kept as it is.",
+                path.display()
+            )));
+        }
+        Restoration::Revert(Some(original)) => {
+            if let Some(parent) = path.parent() {
+                fs.create_dir(parent).await?;
+            }
+            fs.atomic_write(path.to_path_buf(), original).await?;
+        }
+        Restoration::Revert(None) => {
+            fs.remove_file(
+                path,
+                RemoveOptions {
+                    recursive: false,
+                    ignore_if_not_exists: true,
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(None)
+}
+
+async fn restore_other_files(writes: SettingsWrites, cx: &AsyncApp) -> Vec<String> {
+    let files = std::mem::take(&mut writes.0.borrow_mut().files);
+    let fs = cx.update(|cx| <dyn Fs>::global(cx));
+    let mut problems = Vec::new();
+    let templates = feather_templates::store::TemplateFolder::user().templates_directory();
+    let templates_changed = files.keys().any(|path| path.starts_with(&templates));
+    for (path, file) in files {
+        match restore_file(&path, &file, &fs).await {
+            Ok(kept) => problems.extend(kept),
+            Err(error) => problems.push(format!("Could not restore {}: {error:#}", path.display())),
+        }
+    }
+    // The menus of New hold the templates.
+    if templates_changed {
+        cx.update(|cx| feather_templates::refresh_user_templates(fs.clone(), cx).detach());
+    }
+    problems
 }
 
 async fn restore_project_files(writes: SettingsWrites, cx: &mut AsyncApp) -> Vec<String> {
@@ -462,7 +631,7 @@ impl SettingsWindow {
                 && self
                     .pages
                     .iter()
-                    .zip(&self.filter_table)
+                    .zip(self.hit_table())
                     .any(|(page, filter)| {
                         category.pages.contains(&page.title)
                             && (filter.is_empty() || filter.contains(&true))
@@ -530,8 +699,13 @@ impl SettingsWindow {
             .and_then(|page| category_position(page.title))
             .and_then(|(category_index, _)| CATEGORIES.get(category_index))
             .is_some_and(|category| !category.is_page);
+        let under_general = self
+            .pages
+            .get(page_index)
+            .is_some_and(|page| sub_page_label(page.title).is_some());
         div()
             .when(under_heading, |this| this.pl_3())
+            .when(under_general, |this| this.pl_6())
             .child(row)
             .into_any_element()
     }
@@ -554,7 +728,14 @@ impl SettingsWindow {
         self.dialog.notice = None;
         let user = after_user_writes(cx, {
             let writes = self.dialog.writes.clone();
-            move |_| async move { writes.0.borrow_mut().user = None }.boxed_local()
+            move |_| {
+                async move {
+                    let mut log = writes.0.borrow_mut();
+                    log.user = None;
+                    log.files.clear();
+                }
+                .boxed_local()
+            }
         });
         let projects = after_project_writes(cx, {
             let writes = self.dialog.writes.clone();
@@ -580,6 +761,10 @@ impl SettingsWindow {
             let writes = self.dialog.writes.clone();
             move |cx| restore_user_file(writes, cx).boxed_local()
         });
+        let files = after_user_writes(cx, {
+            let writes = self.dialog.writes.clone();
+            move |cx| async move { restore_other_files(writes, &cx).await }.boxed_local()
+        });
         let projects = after_project_writes(cx, {
             let writes = self.dialog.writes.clone();
             move |mut cx| async move { restore_project_files(writes, &mut cx).await }.boxed_local()
@@ -595,6 +780,10 @@ impl SettingsWindow {
                 Err(error) => {
                     problems.push(format!("Could not restore the user settings file: {error}"))
                 }
+            }
+            match files.await {
+                Ok(file_problems) => problems.extend(file_problems),
+                Err(error) => problems.push(format!("Could not restore the other files: {error}")),
             }
             match projects.await {
                 Ok(project_problems) => problems.extend(project_problems),
@@ -753,7 +942,7 @@ mod tests {
             register_settings(cx);
             let app_state = AppState::test(cx);
             AppState::set_global(app_state, cx);
-            let mut pages = page_data::settings_data(cx)
+            let mut pages = crate::feather_pages::regroup(page_data::settings_data(cx))
                 .iter()
                 .map(|page| page.title)
                 .collect::<Vec<_>>();

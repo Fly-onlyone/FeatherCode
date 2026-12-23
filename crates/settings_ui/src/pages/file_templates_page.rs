@@ -16,7 +16,11 @@ use ui::prelude::*;
 use ui_input::InputField;
 use util::ResultExt as _;
 
-use crate::{SettingsUiFile, SettingsWindow, all_projects};
+use crate::{
+    SettingsUiFile, SettingsWindow, all_projects,
+    feather_pages::{record_template_changes, template_files},
+    settings_dialog::SettingsWrites,
+};
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 const NEW_NAME: &str = "Unnamed";
@@ -56,9 +60,12 @@ pub(crate) fn render_file_templates_page(
     let app_state = workspace::AppState::global(cx);
     let fs = app_state.fs.clone();
     let languages = app_state.languages.clone();
+    let writes = settings_window.dialog.writes.clone();
+    // A new one after Reset, which puts files back.
+    let key = SharedString::from(format!("{id}-{}", settings_window.dialog.generation));
     window
-        .use_keyed_state(id, cx, move |window, cx| {
-            FileTemplatesPage::new(folder, fs, languages, window, cx)
+        .use_keyed_state(key, cx, move |window, cx| {
+            FileTemplatesPage::new(folder, fs, languages, writes, window, cx)
         })
         .into_any_element()
 }
@@ -83,7 +90,22 @@ impl Change {
     }
 }
 
+/// Applies a change and remembers the files it changed, for Cancel.
+async fn apply_change(
+    change: Change,
+    folder: &TemplateFolder,
+    fs: &Arc<dyn Fs>,
+    writes: &SettingsWrites,
+) -> anyhow::Result<()> {
+    let before = template_files(fs, folder).await;
+    let result = change.apply(folder, fs).await;
+    let after = template_files(fs, folder).await;
+    record_template_changes(writes, &before, &after);
+    result
+}
+
 struct FileTemplatesPage {
+    writes: SettingsWrites,
     folder: TemplateFolder,
     fs: Arc<dyn Fs>,
     languages: Arc<LanguageRegistry>,
@@ -110,6 +132,7 @@ impl FileTemplatesPage {
         folder: TemplateFolder,
         fs: Arc<dyn Fs>,
         languages: Arc<LanguageRegistry>,
+        writes: SettingsWrites,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -130,10 +153,13 @@ impl FileTemplatesPage {
             let unsaved = this.unsaved(cx);
             let folder = this.folder.clone();
             let fs = this.fs.clone();
+            let writes = this.writes.clone();
             cx.spawn(async move |_| {
                 previous.await;
                 if let Some((key, text)) = unsaved {
-                    folder.save(&fs, &key, &text).await.log_err();
+                    apply_change(Change::Save(key, text), &folder, &fs, &writes)
+                        .await
+                        .log_err();
                 }
             })
             .detach();
@@ -141,6 +167,7 @@ impl FileTemplatesPage {
         .detach();
 
         let mut this = Self {
+            writes,
             folder,
             fs,
             languages,
@@ -257,9 +284,10 @@ impl FileTemplatesPage {
         let previous = std::mem::replace(&mut self.write, Task::ready(()));
         let folder = self.folder.clone();
         let fs = self.fs.clone();
+        let writes = self.writes.clone();
         self.write = cx.spawn(async move |this, cx| {
             previous.await;
-            let result = Change::Save(key, text).apply(&folder, &fs).await;
+            let result = apply_change(Change::Save(key, text), &folder, &fs, &writes).await;
             let contents = folder.load(&fs).await;
             this.update(cx, |this, cx| {
                 this.error = result.err().map(|error| format!("{error:#}").into());
@@ -288,9 +316,10 @@ impl FileTemplatesPage {
         let previous = std::mem::replace(&mut self.write, Task::ready(()));
         let folder = self.folder.clone();
         let fs = self.fs.clone();
+        let writes = self.writes.clone();
         self.write = cx.spawn_in(window, async move |this, cx| {
             previous.await;
-            let result = change.apply(&folder, &fs).await;
+            let result = apply_change(change, &folder, &fs, &writes).await;
             let contents = folder.load(&fs).await;
             this.update_in(cx, |this, window, cx| {
                 this.show(contents, cx);

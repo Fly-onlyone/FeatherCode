@@ -147,6 +147,7 @@ const CODE_EDITING: &[&str] = &[
     "lsp/*/enable_lsp_tasks",
     "lsp/*/fetch",
     "diagnostics",
+    "live_templates",
     "global_lsp_settings",
     "modeline_lines",
     "cursor_blink",

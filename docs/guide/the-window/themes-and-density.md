@@ -26,6 +26,16 @@ To follow the Windows light or dark mode, set the mode to `system`:
 }
 ```
 
+## Color schemes
+
+A color scheme is a theme. In Settings, open **Editor**, **Color Scheme**. Choose a scheme and change the colors of the text, the language elements and version control. A preview shows them.
+
+Your changes are kept in your settings file, under `theme_overrides`. The theme itself stays as it is. **Restore Defaults** removes your changes. **Duplicate** makes a theme file of your own.
+
+## Quick Switch Scheme
+
+Press ``Ctrl+` `` to change the color scheme, the light or dark mode, the keymap, the indentation or the density without opening Settings. The terminal stays on `Alt+F12`.
+
 ## Accent color
 
 To change the accent of any theme, set `accent_color`:
@@ -46,6 +56,8 @@ To change the accent of any theme, set `accent_color`:
 | `ui_font_size` | `16` |
 
 To zoom the code for now, press `Ctrl+=` or `Ctrl+-`. Press `Ctrl+0` to reset.
+
+Ligatures are under **Editor**, **Font** in Settings, with a preview.
 
 ## Density
 

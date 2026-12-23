@@ -1,5 +1,13 @@
 mod components;
 // Feather: project settings in `.idea/feather.xml`.
+// Feather: the pages of the dialog that upstream does not have.
+mod feather_code_style;
+mod feather_color_scheme;
+mod feather_inspections;
+mod feather_keymap;
+mod feather_live_templates;
+mod feather_pages;
+pub mod feather_quick_switch;
 mod idea_settings;
 mod page_data;
 pub mod pages;
@@ -99,6 +107,10 @@ actions!(
         FocusPreviousFile,
         /// Opens an editor for the current file
         OpenCurrentFile,
+        /// Feather: shows the page that was shown before.
+        NavigateBack,
+        /// Feather: shows the page that Back left.
+        NavigateForward,
         /// Focuses the previous root navigation entry.
         FocusPreviousRootNavEntry,
         /// Focuses the next root navigation entry.
@@ -456,6 +468,7 @@ struct SettingsFieldMetadata {
 }
 
 pub fn init(cx: &mut App) {
+    feather_quick_switch::init(cx);
     init_renderers(cx);
     let queue = ProjectSettingsUpdateQueue::new(cx);
     cx.set_global(queue);
@@ -1506,6 +1519,8 @@ fn render_settings_item_layout(
     // Each control names and describes itself (via the setting title and
     // description), so adding a group with the same label here would make
     // screen readers announce the setting name twice.
+    // Feather: a value that `.editorconfig` sets says so.
+    let editorconfig_note = settings_window.editorconfig_note(json_path, cx);
     h_flex()
         .id(title)
         .min_w_0()
@@ -1537,6 +1552,13 @@ fn render_settings_item_layout(
                             this.child(
                                 Label::new(format!("\u{2014}  Modified in {modified_in}"))
                                     .color(Color::Muted)
+                                    .size(LabelSize::Small),
+                            )
+                        })
+                        .when_some(editorconfig_note, |this, note| {
+                            this.child(
+                                Label::new(format!("\u{2014}  {note}"))
+                                    .color(Color::Warning)
                                     .size(LabelSize::Small),
                             )
                         }),
@@ -2276,7 +2298,8 @@ impl SettingsWindow {
     fn visible_navbar_entries(&self) -> impl Iterator<Item = (usize, &NavBarEntry)> {
         let mut index = 0;
         let entries = &self.navbar_entries;
-        let search_matches = &self.filter_table;
+        // Feather: after a search every option stays on its page, so the tree asks for the hits.
+        let search_matches = self.hit_table();
         let has_query = self.has_query;
         let pages = &self.pages;
         let dialog = &self.dialog;
@@ -2408,6 +2431,8 @@ impl SettingsWindow {
         }
         self.has_query = true;
         self.filter_matches_to_file();
+        // Feather: the matches are marked, and the other options stay where they are.
+        self.keep_search_matches();
         let query_lower = query.to_lowercase();
         let query_words: Vec<&str> = query_lower.split_whitespace().collect();
         self.open_best_matching_nav_page(&query_words);
@@ -2503,6 +2528,8 @@ impl SettingsWindow {
             .iter()
             .map(|page| vec![true; page.items.len()])
             .collect::<Vec<_>>();
+        // Feather: matches of other pages mean nothing any more.
+        self.dialog.matches.clear();
     }
 
     fn build_search_index(&mut self) {
@@ -2650,7 +2677,9 @@ impl SettingsWindow {
     fn build_ui(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         if self.pages.is_empty() {
             // Feather: pages follow the category tree.
-            self.pages = settings_dialog::arrange_pages(page_data::settings_data(cx));
+            self.pages = settings_dialog::arrange_pages(feather_pages::regroup(
+                page_data::settings_data(cx),
+            ));
             self.build_navbar(cx);
             self.setup_navbar_focus_subscriptions(window, cx);
             self.build_content_handles(window, cx);
@@ -2838,7 +2867,17 @@ impl SettingsWindow {
                 }
                 _ => false,
             })
-            .map(|(position, _)| position);
+            .map(|(position, _)| position)
+            // Feather: without a matching section, the first matching option is shown.
+            .or_else(|| {
+                let page_index = self.current_page_index();
+                self.visible_page_items()
+                    .position(|(item_index, item)| {
+                        !matches!(item, SettingsPageItem::SectionHeader(_))
+                            && self.search_match(page_index, item_index) == Some(true)
+                    })
+                    .map(|position| position.saturating_sub(1))
+            });
         if let Some(position) = position {
             self.list_state.scroll_to(gpui::ListOffset {
                 item_ix: position + 1,
@@ -3677,29 +3716,8 @@ impl SettingsWindow {
                 .into_any_element()
         };
 
-        h_flex()
-            .min_w_0()
-            .gap_1()
-            .overflow_x_hidden()
-            .child(scope_element)
-            .child(Label::new("/").color(Color::Muted))
-            .children(
-                itertools::intersperse(
-                    std::iter::once(self.current_page().title.into()).chain(
-                        self.sub_page_stack
-                            .iter()
-                            .enumerate()
-                            .flat_map(|(index, page)| {
-                                (index == 0)
-                                    .then(|| page.section_header.clone())
-                                    .into_iter()
-                                    .chain(std::iter::once(page.link.title.clone()))
-                            }),
-                    ),
-                    "/".into(),
-                )
-                .map(|item| Label::new(item).color(Color::Muted)),
-            )
+        // Feather: the path of the page is in the banner, which leaves the scope here.
+        h_flex().min_w_0().overflow_x_hidden().child(scope_element)
     }
 
     fn render_no_results(&self, cx: &App) -> impl IntoElement {
@@ -3737,8 +3755,8 @@ impl SettingsWindow {
             .aria_label("Settings Content")
             .size_full();
 
-        let has_active_search = !self.search_bar.read(cx).is_empty(cx);
-        let has_no_results = self.visible_page_items().next().is_none() && has_active_search;
+        // Feather: the options that do not match stay on the page.
+        let has_no_results = self.has_no_search_results();
 
         if has_no_results {
             page_content = page_content.child(self.render_no_results(cx))
@@ -3791,18 +3809,25 @@ impl SettingsWindow {
                     [actual_item_index]
                     .focus_handle(cx);
 
+                // Feather: a search marks the matches.
+                let matched = settings_window.search_match(current_page_index, actual_item_index);
+                let is_header = matches!(item, SettingsPageItem::SectionHeader(_));
+                let element = item.render(
+                    settings_window,
+                    actual_item_index,
+                    bottom_border,
+                    extra_bottom_padding,
+                    window,
+                    cx,
+                );
+
                 v_flex()
                     .id(("settings-page-item", actual_item_index))
                     .track_focus(&item_focus_handle)
                     .w_full()
                     .min_w_0()
-                    .child(item.render(
-                        settings_window,
-                        actual_item_index,
-                        bottom_border,
-                        extra_bottom_padding,
-                        window,
-                        cx,
+                    .child(feather_pages::mark_search_result(
+                        matched, is_header, element, cx,
                     ))
                     .into_any_element()
             });
@@ -3970,21 +3995,8 @@ impl SettingsWindow {
                 .w_full()
                 .min_w_0()
                 .justify_between()
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .ml_neg_1p5()
-                        .gap_1()
-                        .child(
-                            IconButton::new("back-btn", IconName::ArrowLeft)
-                                .icon_size(IconSize::Small)
-                                .shape(IconButtonShape::Square)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pop_sub_page(window, cx);
-                                })),
-                        )
-                        .child(self.render_sub_page_breadcrumbs(window, cx)),
-                )
+                // Feather: Back and the path are in the banner.
+                .child(self.render_sub_page_breadcrumbs(window, cx))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -4041,11 +4053,17 @@ impl SettingsWindow {
         } else {
             page_header = self.render_files_header(window, cx).into_any_element();
 
-            page_content = self
-                .render_current_page_items(window, cx)
-                .into_any_element();
+            // Feather: some pages draw their own content.
+            page_content = match self.current_page_view() {
+                Some(view) => self.render_view_page(view, window, cx),
+                None => self
+                    .render_current_page_items(window, cx)
+                    .into_any_element(),
+            };
         }
 
+        // Feather: breadcrumb, Back, Forward and Reset.
+        let banner = self.render_banner(cx);
         let current_sub_page = self.sub_page_stack.last();
 
         let mut warning_banner = gpui::Empty.into_any_element();
@@ -4278,6 +4296,7 @@ impl SettingsWindow {
                 v_flex()
                     .px_8()
                     .gap_2()
+                    .child(banner)
                     .child(page_header)
                     .child(warning_banner)
                     .child(restricted_banner),
@@ -4791,6 +4810,12 @@ impl Render for SettingsWindow {
                         .track_focus(&self.focus_handle)
                         .on_action(cx.listener(|this, _: &OpenCurrentFile, window, cx| {
                             this.open_current_settings_file(window, cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                            this.navigate_back(window, cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+                            this.navigate_forward(window, cx);
                         }))
                         .on_action(|_: &Minimize, window, _cx| {
                             window.minimize_window();

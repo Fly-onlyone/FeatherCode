@@ -447,6 +447,9 @@ pub struct SettingsContent {
     /// The Bookmarks tool window.
     pub bookmarks_panel: Option<BookmarksPanelSettingsContent>,
 
+    /// The live templates that come with the program, and postfix completion.
+    pub live_templates: Option<LiveTemplatesSettingsContent>,
+
     /// The database tools: the Database and the Database Results tool windows.
     pub database: Option<DatabaseSettingsContent>,
 
@@ -1731,6 +1734,24 @@ pub struct HttpClientSettingsContent {
     ///
     /// Default: 1024
     pub formatting_limit: Option<u64>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct LiveTemplatesSettingsContent {
+    /// Whether to offer the templates that come with the program.
+    ///
+    /// Default: true
+    pub bundled: Option<bool>,
+    /// Bundled templates that are not offered, each as its group and its abbreviation, such as
+    /// `rust/fori`.
+    ///
+    /// Default: []
+    pub disabled: Option<Vec<String>>,
+    /// Whether to offer `.if`, `.for`, `.let` and their like after an expression.
+    ///
+    /// Default: true
+    pub postfix_completion: Option<bool>,
 }
 
 #[with_fallible_options]

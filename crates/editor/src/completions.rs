@@ -555,6 +555,14 @@ impl Editor {
             }))
         };
 
+        // Feather: `.if`, `.for` and their like after an expression.
+        let postfix_completions = match (&provider, self.project()) {
+            (Some(provider), Some(project)) if provider.show_snippets() => {
+                feather_live_templates::postfix_completions(project, &buffer, buffer_position, cx)
+            }
+            _ => Vec::new(),
+        };
+
         let snippet_sort_order = EditorSettings::get_global(cx).snippet_sort_order;
 
         let id = post_inc(&mut self.next_completion_id);
@@ -620,6 +628,7 @@ impl Editor {
                     .into_iter()
                     .flat_map(|response| response.completions),
             );
+            completions.extend(postfix_completions);
 
             let menu = if completions.is_empty() {
                 None
@@ -1188,6 +1197,12 @@ fn snippet_completions(
 
     let snapshot = buffer.read(cx).text_snapshot();
     let executor = cx.background_executor().clone();
+    // Feather: leading tabs of a snippet are the indentation of the file.
+    let (hard_tabs, tab_size) = {
+        let buffer_snapshot = buffer.read(cx).snapshot();
+        let settings = buffer_snapshot.settings_at(buffer_anchor, cx);
+        (settings.hard_tabs, settings.tab_size.get())
+    };
 
     cx.background_spawn(async move {
         let is_word_char = |c| classifier.is_word(c);
@@ -1321,6 +1336,7 @@ fn snippet_completions(
                 let ((snippet_index, prefix_index), matching_prefix, _snippet_word_count) =
                     sorted_snippet_candidates[string_match.candidate_id];
                 let snippet = &snippets[snippet_index];
+                let body = snippet.indented_body(hard_tabs, tab_size);
                 let start = buffer_offset - buffer_window_len;
                 let start = snapshot.anchor_before(start);
                 let range = start..buffer_anchor;
@@ -1331,7 +1347,7 @@ fn snippet_completions(
                 };
                 Completion {
                     replace_range: range,
-                    new_text: snippet.body.clone(),
+                    new_text: body.clone(),
                     source: CompletionSource::Lsp {
                         insert_range: None,
                         server_id: LanguageServerId(usize::MAX),
@@ -1348,7 +1364,7 @@ fn snippet_completions(
                             insert_text_format: Some(InsertTextFormat::SNIPPET),
                             text_edit: Some(lsp::CompletionTextEdit::InsertAndReplace(
                                 lsp::InsertReplaceEdit {
-                                    new_text: snippet.body.clone(),
+                                    new_text: body,
                                     insert: lsp_range,
                                     replace: lsp_range,
                                 },

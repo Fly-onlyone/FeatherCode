@@ -13857,9 +13857,25 @@ impl LspStore {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         anyhow::ensure!(self.mode.is_local(), "called update_diagnostics on remote");
+        // Feather: Settings > Editor > Inspections switches a server or a source off.
+        let hidden = ProjectSettings::get_global(cx)
+            .diagnostics
+            .hidden_sources
+            .clone();
         let updates = lsp_diagnostics
             .into_iter()
-            .filter_map(|update| {
+            .filter_map(|mut update| {
+                if !hidden.is_empty() {
+                    let server = self
+                        .language_server_adapter_for_id(update.server_id)
+                        .map(|adapter| adapter.name.0.to_string());
+                    update.diagnostics.diagnostics.retain(|diagnostic| {
+                        !hidden.iter().any(|name| {
+                            server.as_ref() == Some(name)
+                                || diagnostic.source.as_ref() == Some(name)
+                        })
+                    });
+                }
                 let abs_path = update.diagnostics.uri.to_file_path().ok()?;
                 Some(DocumentDiagnosticsUpdate {
                     diagnostics: self.lsp_to_document_diagnostics(

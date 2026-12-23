@@ -90,4 +90,23 @@
       "ctrl-shift-x": "feather_sessions::AddReviewComment",
     },
   },
+  {
+    // The arrows of the banner of the settings dialog.
+    "context": "SettingsWindow",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-left": "settings_editor::NavigateBack",
+      "alt-right": "settings_editor::NavigateForward",
+    },
+  },
+  {
+    // The tree of actions on the Keymap page.
+    "context": "FeatherKeymap",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "menu::SelectParent",
+      "right": "menu::SelectChild",
+      "delete": "keymap_editor::DeleteBinding",
+    },
+  },
 ]

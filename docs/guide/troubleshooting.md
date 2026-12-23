@@ -19,7 +19,7 @@ Check these in order:
 
 ## A shortcut does nothing
 
-* Check that the base keymap is **JetBrains**. Open **Feather**, **Settings**, **Open Keymap**.
+* Check that the base keymap is **JetBrains**. Press `Ctrl+Alt+S` and open **Keymap**.
 * The place you are in can use the key for something else.
 * Another program can take the key before Feather does.
 * Not every JetBrains action exists. See [Keyboard shortcuts](the-window/shortcuts.md).

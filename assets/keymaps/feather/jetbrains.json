@@ -134,4 +134,12 @@
       "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",
     },
   },
+  {
+    // Quick Switch Scheme. The default keymap opens the terminal with this chord, which keeps Alt+F12.
+    "context": "Workspace",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-`": "feather_settings::QuickSwitchScheme",
+    },
+  },
 ]

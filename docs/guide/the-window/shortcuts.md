@@ -4,7 +4,7 @@ description: The shortcuts of the default JetBrains keymap, grouped by task.
 
 # Keyboard shortcuts
 
-These shortcuts work with the default base keymap, **JetBrains**. To change the base keymap or a single shortcut, open the menu button at the top left, then **Feather**, **Settings**, **Open Keymap**.
+These shortcuts work with the default base keymap, **JetBrains**. To change the base keymap or a single shortcut, press `Ctrl+Alt+S` and open **Keymap**.
 
 Some shortcuts mean something else inside a tool window, such as the Commit window or a database console.
 
@@ -132,4 +132,13 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Close the tab | `Ctrl+F4` |
 | Reopen a closed tab | `Ctrl+Shift+T` |
 | Settings | `Ctrl+Alt+S` |
+| Quick Switch Scheme | ``Ctrl+` `` |
 | Project settings | `Ctrl+Alt+Shift+S` |
+
+## Change the shortcuts
+
+The **Keymap** page shows all actions in a tree by category. Search by name, or select the keyboard icon and press a shortcut.
+
+Select an action, then **Add Keyboard Shortcut**, or right-click it. When other actions have the shortcut already, Feather names them and asks: **Remove** takes it from them, **Keep** leaves them. **Reset Shortcuts** gives an action its shortcuts of the keymap back. Only your changes are written to `keymap.json`, and your comments stay.
+
+The list at the top chooses the keymap. **Duplicate** makes a copy of your own, which you can rename or delete. **Restore Defaults** removes your changes. Mouse shortcuts cannot be set.

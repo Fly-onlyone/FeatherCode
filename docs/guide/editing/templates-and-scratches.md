@@ -1,5 +1,5 @@
 ---
-description: Create files from templates, and keep loose code in scratch files.
+description: Create files from templates, insert live templates, and keep loose code in scratch files.
 ---
 
 # File templates and scratch files
@@ -15,9 +15,17 @@ Templates use the variables of JetBrains templates, such as `${NAME}`, `${DATE}`
 ## Make your own
 
 * To save the open file as a template, open the menu button at the top left, then **File**, **Save File as Template…**.
-* To edit templates, open Settings with `Ctrl+Alt+S` and go to **File Templates**.
+* To edit templates, open Settings with `Ctrl+Alt+S` and go to **Editor**, **File and Code Templates**.
 
 Your templates are in `%APPDATA%\FeatherCode\fileTemplates`.
+
+## Live templates
+
+Type an abbreviation, such as `fori`, `main` or `test`, and press `Tab`. The templates are also in the completion list and in the list of `Ctrl+J`. Feather comes with templates for Rust, Python, JavaScript, TypeScript, Go and HTML.
+
+After an expression, type a dot and a name: `done.if`, `items.for`, `value.let`, `ready.not`, `result.dbg`. This works for Rust, Python, JavaScript, TypeScript and Go.
+
+To add, change or switch off templates, open Settings and go to **Editor**, **Live Templates**. Your templates are in `%APPDATA%\FeatherCode\snippets`. A template of yours with the same abbreviation replaces a bundled one.
 
 ## Scratch files
 
