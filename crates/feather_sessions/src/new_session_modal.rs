@@ -15,7 +15,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
-use zed_actions::feather_sessions::NewSession as OpenNewSession;
+use zed_actions::feather_sessions::{NewSession as StartNewSession, NewSessionInWorktree};
 
 use crate::{
     names::{branch_for_task, branch_problem, folder_for_branch},
@@ -31,29 +31,37 @@ const WIDTH_REMS: f32 = 40.;
 const MAX_NAMES: usize = 6;
 
 pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(|workspace, _: &OpenNewSession, window, cx| {
-        let project_info = load_project(workspace, cx);
-        let agents = agents(workspace, cx);
-        let panel = workspace.panel::<AgentPanel>(cx);
-        let selected_agent = panel
-            .as_ref()
-            .map(|panel| panel.read(cx).selected_agent(cx));
-        let terminal_agents = match panel {
-            Some(panel) => panel.update(cx, |panel, cx| panel.look_for_terminal_agents(cx)),
-            None => Task::ready(Vec::new()),
-        };
-        let handle = cx.weak_entity();
-        workspace.toggle_modal(window, cx, |window, cx| {
-            NewSessionModal::new(
-                handle,
-                project_info,
-                agents,
-                terminal_agents,
-                selected_agent,
-                window,
-                cx,
-            )
-        });
+    workspace.register_action(|workspace, _: &NewSessionInWorktree, window, cx| {
+        open_dialog(workspace, window, cx);
+    });
+    // Until a session can start at once, this asks in the dialog as well.
+    workspace.register_action(|workspace, _: &StartNewSession, window, cx| {
+        open_dialog(workspace, window, cx);
+    });
+}
+
+fn open_dialog(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let project_info = load_project(workspace, cx);
+    let agents = agents(workspace, cx);
+    let panel = workspace.panel::<AgentPanel>(cx);
+    let selected_agent = panel
+        .as_ref()
+        .map(|panel| panel.read(cx).selected_agent(cx));
+    let terminal_agents = match panel {
+        Some(panel) => panel.update(cx, |panel, cx| panel.look_for_terminal_agents(cx)),
+        None => Task::ready(Vec::new()),
+    };
+    let handle = cx.weak_entity();
+    workspace.toggle_modal(window, cx, |window, cx| {
+        NewSessionModal::new(
+            handle,
+            project_info,
+            agents,
+            terminal_agents,
+            selected_agent,
+            window,
+            cx,
+        )
     });
 }
 

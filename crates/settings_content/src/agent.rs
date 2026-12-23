@@ -276,6 +276,10 @@ pub struct AgentSettingsContent {
     ///
     /// Default: [".env*"]
     pub session_copy_files: Option<Vec<String>>,
+    /// Ready-made choices for new agent sessions, which the New Session menus list by name.
+    ///
+    /// Default: []
+    pub session_presets: Option<Vec<AgentSessionPresetContent>>,
     /// Settings for the threads sidebar.
     pub threads_sidebar: Option<ThreadsSidebarSettingsContent>,
     /// Default fixed width in pixels when the agent panel is docked to the left or right and
@@ -639,6 +643,30 @@ impl AgentSettingsContent {
         write_paths.retain(|existing| !existing.canonical_or_requested().starts_with(&canonical));
         write_paths.push(granted);
     }
+}
+
+/// Feather: how a new agent session starts. What is left out is what the agent itself chooses.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct AgentSessionPresetContent {
+    /// The name in the New Session menus. It is different for each preset.
+    pub name: String,
+    /// The id of the agent, as in `agent_servers`, or of an agent that runs in a terminal, such
+    /// as "claude" or "codex".
+    pub agent: String,
+    /// Whether the agent runs in a terminal and not in the chat view.
+    ///
+    /// Default: false
+    pub in_terminal: Option<bool>,
+    /// The model, by the name that the agent uses.
+    pub model: Option<String>,
+    /// How much the model thinks, by the name that the agent uses.
+    pub effort: Option<String>,
+    /// The mode, such as one that plans or one that edits without a question, by the name that
+    /// the agent uses.
+    pub mode: Option<String>,
+    /// The text that a new session begins with. It is put into the input and not sent.
+    pub text: Option<String>,
 }
 
 #[with_fallible_options]

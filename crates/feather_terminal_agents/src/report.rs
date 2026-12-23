@@ -32,13 +32,16 @@ pub enum ReportedState {
     Ended,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentReport {
     pub state: ReportedState,
     /// The conversation that a later start can continue.
     pub conversation: Option<String>,
     /// Nanoseconds since 1970. Two reports with the same state are still two events.
     pub time: u64,
+    /// What the agent says the conversation has cost so far. Feather never calculates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
 }
 
 /// Claude Code and Codex use the same names.
@@ -123,6 +126,7 @@ impl AgentReport {
             state,
             conversation,
             time,
+            total_cost_usd: previous.and_then(|report| report.total_cost_usd),
         }))
     }
 
@@ -204,6 +208,7 @@ mod tests {
             state,
             conversation: None,
             time: 1,
+            total_cost_usd: None,
         });
         next(event, previous.as_ref()).map(|report| report.state)
     }
@@ -353,6 +358,7 @@ mod tests {
                 state: ReportedState::Working,
                 conversation: Some("one".into()),
                 time: 2,
+                total_cost_usd: None,
             }
         );
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);

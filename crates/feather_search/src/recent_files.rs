@@ -267,7 +267,7 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
         .flat_map(|dock| {
             dock.read(cx)
                 .panels()
-                .filter(|panel| panel.enabled(cx))
+                .filter(|panel| panel.enabled(cx) && !panel.shown_in_tabs(cx))
                 .filter_map(|panel| {
                     Some(Entry {
                         name: panel.icon_tooltip(window, cx)?.into(),

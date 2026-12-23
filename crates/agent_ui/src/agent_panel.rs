@@ -37,12 +37,17 @@ use zed_actions::{
 
 mod feather_agent_terminals;
 mod feather_background;
+#[path = "feather_session_tab.rs"]
+mod feather_session_tab;
 mod feather_sessions;
 
 pub use feather_agent_terminals::TerminalAgentState;
 pub(crate) use feather_agent_terminals::remove_old_reports;
 use feather_agent_terminals::{TerminalAgentEntries, TerminalAgents};
 pub use feather_background::PanelSession;
+pub use feather_session_tab::{
+    AgentSessionTab, SessionProject, SessionTabHeader, load_project, open_session,
+};
 pub use feather_sessions::{SessionConversation, TextDelivery};
 
 use crate::ExpandMessageEditor;
@@ -5241,7 +5246,8 @@ impl Panel for AgentPanel {
     }
 
     fn activation_priority(&self) -> u32 {
-        0
+        // Feather: the list of agent sessions has the place at the top.
+        14
     }
 
     fn enabled(&self, cx: &App) -> bool {
@@ -6063,7 +6069,7 @@ impl AgentPanel {
                         // Feather: a session has a worktree and a branch of its own.
                         .action(
                             "New Session…",
-                            Box::new(zed_actions::feather_sessions::NewSession),
+                            Box::new(zed_actions::feather_sessions::NewSessionInWorktree),
                         )
                         .separator()
                         .item(

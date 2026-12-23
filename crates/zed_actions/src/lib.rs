@@ -254,8 +254,10 @@ pub mod feather_sessions {
     actions!(
         feather_sessions,
         [
-            /// Starts an agent session with a worktree and a branch of its own.
+            /// Starts an agent session.
             NewSession,
+            /// Starts an agent session with a worktree and a branch of its own.
+            NewSessionInWorktree,
             /// Shows what the session changed since it began.
             ReviewSession,
             /// Adds a review comment to the selected lines of a diff.
@@ -264,6 +266,32 @@ pub mod feather_sessions {
             BringSessionBack,
             /// Removes the session's worktree and, if wanted, its branch.
             RemoveSession,
+        ]
+    );
+}
+
+// Feather: the tool window with the agent sessions of all projects. The actions are here because
+// the keymaps and other crates name them, and the crate of the window builds on those.
+pub mod feather_agent_sessions {
+    use gpui::actions;
+
+    actions!(
+        feather_agent_sessions,
+        [
+            /// Focuses the Agent Sessions tool window, or hides it when it has the focus.
+            ToggleFocus,
+            /// Renames the selected session.
+            RenameSelected,
+            /// Pins the selected session to the top of the list, or unpins it.
+            TogglePinned,
+            /// Marks the selected session as unread, or as read.
+            ToggleUnread,
+            /// Archives the selected session, or brings it back.
+            ToggleArchived,
+            /// Deletes the selected session.
+            DeleteSelected,
+            /// Copies the id of the selected session.
+            CopySessionId,
         ]
     );
 }

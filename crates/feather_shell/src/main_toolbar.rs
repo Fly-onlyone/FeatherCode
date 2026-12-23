@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use feather_run::{ConfigurationList, RunStore};
-use gpui::{Action, Anchor, AnyView, Entity, Focusable as _, Subscription, WeakEntity};
+use gpui::{Action, Anchor, AnyView, Entity, Focusable as _, Global, Subscription, WeakEntity};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use terminal::{TaskStatus, Terminal};
@@ -21,6 +21,12 @@ pub struct MainToolbar {
     run_store: Entity<RunStore>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Draws the button that starts an agent session. Set by the crate of the sessions, so that this
+/// one knows nothing about agents.
+pub struct NewSessionSlot(pub fn(WeakEntity<Workspace>, &mut Window, &mut App) -> AnyElement);
+
+impl Global for NewSessionSlot {}
 
 type ToolbarCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -263,7 +269,7 @@ impl MainToolbar {
 }
 
 impl Render for MainToolbar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !TitleBarSettings::get_global(cx).show_main_toolbar {
             return div();
         }
@@ -277,6 +283,8 @@ impl Render for MainToolbar {
         } = self.run_target(cx);
         let search = self.dispatching(search_everywhere_action);
         let open_settings = self.dispatching(settings_action);
+        let draw_new_session = cx.try_global::<NewSessionSlot>().map(|slot| slot.0);
+        let new_session = draw_new_session.map(|draw| draw(self.workspace.clone(), window, cx));
 
         h_flex()
             .debug_selector(|| "main-toolbar".into())
@@ -311,6 +319,7 @@ impl Render for MainToolbar {
                         .on_click(move |_, window, cx| stop(window, cx)),
                 )
             })
+            .children(new_session)
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
                     .for_main_toolbar(cx)

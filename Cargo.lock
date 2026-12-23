@@ -6473,6 +6473,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
+name = "feather_agent_sessions"
+version = "0.1.0"
+dependencies = [
+ "acp_thread",
+ "agent",
+ "agent-client-protocol",
+ "agent_servers",
+ "agent_settings",
+ "agent_ui",
+ "anyhow",
+ "chrono",
+ "collections",
+ "db",
+ "editor",
+ "feather_sessions",
+ "feather_shell",
+ "feather_terminal_agents",
+ "fs",
+ "futures 0.3.34",
+ "git_ui_core",
+ "gpui",
+ "language_model",
+ "log",
+ "menu",
+ "notifications",
+ "project",
+ "remote",
+ "serde",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_background"
 version = "0.1.0"
 dependencies = [
@@ -6876,22 +6915,30 @@ dependencies = [
 name = "feather_sessions"
 version = "0.1.0"
 dependencies = [
+ "acp_thread",
  "agent",
+ "agent-client-protocol",
+ "agent_settings",
  "agent_ui",
  "anyhow",
  "collections",
+ "db",
  "editor",
+ "feather_shell",
  "feather_terminal_agents",
  "fs",
+ "futures 0.3.34",
  "git",
  "git_ui",
  "git_ui_core",
  "globset",
  "gpui",
  "language_model",
+ "log",
  "menu",
  "notifications",
  "project",
+ "serde",
  "serde_json",
  "settings",
  "smol",
@@ -18298,6 +18345,7 @@ dependencies = [
  "feather_import",
  "feather_sync",
  "feather_templates",
+ "feather_terminal_agents",
  "feature_flags",
  "fs",
  "futures 0.3.34",
@@ -24548,6 +24596,7 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
+ "feather_agent_sessions",
  "feather_background",
  "feather_bookmarks",
  "feather_database_ui",

@@ -3,11 +3,15 @@
 //! report, and continues their conversations.
 
 use super::{feather_background::PanelSessionSource, *};
-use crate::{ThreadWork, terminal_thread_metadata_store::AgentInTerminal};
+use crate::{
+    ThreadWork,
+    feather_session_store::{CostSource, SessionStore, StoredCost},
+    terminal_thread_metadata_store::AgentInTerminal,
+};
 use agent_servers::TerminalCommands;
 use feather_terminal_agents::{
-    AgentReport, ReportedState, TerminalAgent, candidates, command_line, is_below,
-    is_conversation_id, program_extensions,
+    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, candidates, command_line,
+    is_below, is_conversation_id, program_extensions,
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
@@ -97,6 +101,7 @@ pub(super) struct AgentTerminalRequest {
     pub terminal_id: TerminalId,
     pub agent: &'static TerminalAgent,
     pub conversation: Option<String>,
+    pub options: TerminalAgentOptions,
     pub working_directory: Option<PathBuf>,
     pub custom_title: Option<SharedString>,
     pub initial_title: Option<SharedString>,
@@ -232,6 +237,7 @@ async fn prepare_launch(
     file_id: Uuid,
     agent: &TerminalAgent,
     conversation: Option<&str>,
+    options: &TerminalAgentOptions,
     program: &Path,
     shell: ShellKind,
 ) -> Result<Launch> {
@@ -241,7 +247,8 @@ async fn prepare_launch(
     if let Some(settings) = agent.settings(&reporter)? {
         fs.atomic_write(settings_path.clone(), settings).await?;
     }
-    let arguments = agent.arguments(conversation, &settings_path)?;
+    let mut arguments = agent.option_arguments(options)?;
+    arguments.extend(agent.arguments(conversation, &settings_path)?);
     Ok(Launch {
         command: Some(command_line(shell, program, &arguments)?),
         variables: agent
@@ -364,6 +371,7 @@ impl AgentPanel {
             terminal_id: TerminalId::new(),
             agent,
             conversation: None,
+            options: TerminalAgentOptions::default(),
             working_directory: self.terminal_working_directory(workspace, cx),
             custom_title: None,
             initial_title: Some(agent.name_in_terminal().into()),
@@ -402,6 +410,7 @@ impl AgentPanel {
                 .as_ref()
                 .filter(|conversation| is_conversation_id(conversation))
                 .map(ToString::to_string),
+            options: TerminalAgentOptions::default(),
             working_directory: self.terminal_restore_working_directory(metadata, workspace, cx),
             custom_title: metadata.custom_title.clone(),
             initial_title: Self::terminal_restore_initial_title(metadata),
@@ -440,6 +449,7 @@ impl AgentPanel {
         let fs = self.fs.clone();
         let store = KeyValueStore::global(cx);
         let conversation = request.conversation.clone();
+        let options = request.options.clone();
         let launch = cx.background_spawn(async move {
             if let Some(old_reports) = old_reports {
                 old_reports.await;
@@ -461,6 +471,7 @@ impl AgentPanel {
                         file_id,
                         agent,
                         conversation.as_deref(),
+                        &options,
                         &program,
                         shell,
                     )
@@ -725,6 +736,15 @@ impl AgentPanel {
         }
         if is_new_conversation {
             self.persist_terminal_metadata(terminal_id, cx);
+        }
+        if let Some(total) = report
+            .total_cost_usd
+            .and_then(|total| StoredCost::from_amount(total, "USD".into(), CostSource::Agent))
+            && let Some(store) = SessionStore::try_global(cx)
+        {
+            store.update(cx, |store, cx| {
+                store.report_total_cost(SessionConversation::Terminal(terminal_id), total, cx);
+            });
         }
         let message = match report.state {
             ReportedState::Waiting if previous != state => Some("Waiting for your answer"),
@@ -1150,6 +1170,7 @@ impl AgentPanel {
             state,
             conversation: Some("conversation-1".to_string()),
             time,
+            total_cost_usd: None,
         };
         self.apply_report(terminal_id, report, window, cx);
     }

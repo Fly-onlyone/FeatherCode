@@ -133,6 +133,14 @@ pub struct TerminalAgent {
     kind: Kind,
 }
 
+/// What a preset chooses for an agent in a terminal. The agent knows the names, not Feather.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalAgentOptions {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+}
+
 impl TerminalAgent {
     pub fn all() -> &'static [TerminalAgent] {
         &AGENTS
@@ -229,6 +237,16 @@ impl TerminalAgent {
                 .unwrap_or_default(),
             Kind::OnlyStarts => Vec::new(),
         })
+    }
+
+    /// The arguments for what a preset chooses. They come before those of `arguments`.
+    pub fn option_arguments(&self, options: &TerminalAgentOptions) -> Result<Vec<String>> {
+        ensure!(
+            *options == TerminalAgentOptions::default(),
+            "Feather cannot choose the model, the effort or the mode of {} in a terminal yet.",
+            self.name
+        );
+        Ok(Vec::new())
     }
 
     /// The variables that the hooks of the agent inherit from the terminal.
@@ -412,6 +430,16 @@ mod tests {
             agent("codex").arguments(None, Path::new("other")).unwrap()[1],
             *hooks
         );
+    }
+
+    #[test]
+    fn test_an_agent_without_chosen_options_starts_as_before() {
+        for agent in TerminalAgent::all() {
+            let arguments = agent
+                .option_arguments(&TerminalAgentOptions::default())
+                .unwrap();
+            assert!(arguments.is_empty());
+        }
     }
 
     #[test]

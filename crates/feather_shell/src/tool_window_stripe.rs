@@ -174,6 +174,7 @@ fn dock_buttons(dock: &Entity<Dock>, window: &Window, cx: &App) -> Vec<ToolWindo
 
     let dock = dock.read(cx);
     dock.panels()
+        .filter(|panel| !panel.shown_in_tabs(cx))
         .filter_map(|panel| {
             let icon = panel.icon(window, cx)?;
             let Some(title) = panel.icon_tooltip(window, cx) else {

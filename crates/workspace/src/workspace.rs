@@ -3,6 +3,7 @@ pub mod dock;
 pub mod feather_close_questions;
 mod feather_empty_pane;
 pub mod feather_hidden_windows;
+mod feather_session_tabs;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -33,6 +34,7 @@ pub mod workspace_error;
 mod workspace_settings;
 
 pub use dock::Panel;
+pub use feather_session_tabs::{SessionTabs, session_tabs_enabled};
 pub use multi_workspace::{
     CloseWorkspaceSidebar, DraggedSidebar, FocusWorkspaceSidebar, MoveProjectDown,
     MoveProjectToNewWindow, MoveProjectUp, MultiWorkspace, MultiWorkspaceEvent, NewThread,
@@ -1786,6 +1788,10 @@ pub struct Workspace {
     restoring_workspace: Rc<Cell<bool>>,
     restoring_from: Rc<RefCell<Option<SerializedWorkspace>>>,
     keeps_saved_state_while_restoring: bool,
+    /// Feather: shows what this workspace opens while it is not on the screen itself.
+    presenter: Option<WeakEntity<Workspace>>,
+    /// Feather: the saved editors of a project in the background, which open when it is shown.
+    postponed_items: Option<PendingWorkspaceItems>,
 }
 
 impl EventEmitter<Event> for Workspace {}
@@ -1830,6 +1836,9 @@ pub enum OpenMode {
     /// Add to the window's multi workspace and activate it.
     #[default]
     Activate,
+    /// Feather: load for an agent session of another project. The project is not open for the
+    /// user, keeps its saved layout, and opens its editors when it is activated.
+    Background,
 }
 
 impl Workspace {
@@ -2313,6 +2322,8 @@ impl Workspace {
             restoring_workspace: Rc::new(Cell::new(false)),
             restoring_from: Rc::default(),
             keeps_saved_state_while_restoring: false,
+            presenter: None,
+            postponed_items: None,
         }
     }
 
@@ -2343,6 +2354,10 @@ impl Workspace {
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
         cx.spawn(async move |cx| {
+            anyhow::ensure!(
+                open_mode != OpenMode::Background || requesting_window.is_some(),
+                "A project in the background needs a window."
+            );
             let mut paths_to_open = Vec::with_capacity(abs_paths.len());
             for path in abs_paths.into_iter() {
                 if let Some(canonical) = app_state.fs.canonicalize(&path).await.ok() {
@@ -2438,6 +2453,7 @@ impl Workspace {
 
                 let (workspace, opening_items) =
                     window.update(cx, |multi_workspace, window, cx| {
+                        let previous_focus = window.focused(cx);
                         let workspace = cx.new(|cx| {
                             let mut workspace = Workspace::new(
                                 Some(workspace_id),
@@ -2448,6 +2464,9 @@ impl Workspace {
                             );
 
                             workspace.centered_layout = centered_layout;
+                            if open_mode == OpenMode::Background {
+                                workspace.keeps_saved_state_while_restoring = true;
+                            }
 
                             // Call init callback to add items before window renders
                             if let Some(init) = init {
@@ -2469,6 +2488,15 @@ impl Workspace {
                             }
                             OpenMode::Add => {
                                 multi_workspace.add(workspace.clone(), &*window, cx);
+                            }
+                            OpenMode::Background => {
+                                multi_workspace.hold_in_background(workspace.clone(), window, cx);
+                                // A new workspace takes the focus, and again when the observers
+                                // of new workspaces run, which is before this.
+                                window.defer(cx, move |window, cx| match previous_focus {
+                                    Some(previous_focus) => window.focus(&previous_focus, cx),
+                                    None => window.blur(cx),
+                                });
                             }
                             OpenMode::NewWindow => {
                                 unreachable!()
@@ -2533,12 +2561,19 @@ impl Workspace {
             if let Some(wsl_path) = wsl_path {
                 workspace.update(cx, |workspace, cx| workspace.notify_wsl_path(wsl_path, cx));
             }
-            let opened_items = window
-                .update(cx, |_, window, cx| {
-                    workspace.update(cx, |_, cx| opening_items.open(window, cx))
-                })?
-                .await
-                .unwrap_or_default();
+            let opened_items = if open_mode == OpenMode::Background {
+                workspace.update(cx, |workspace, _| {
+                    workspace.postponed_items = Some(opening_items);
+                });
+                Vec::new()
+            } else {
+                window
+                    .update(cx, |_, window, cx| {
+                        workspace.update(cx, |_, cx| opening_items.open(window, cx))
+                    })?
+                    .await
+                    .unwrap_or_default()
+            };
 
             if all_paths_resolved
                 && !opened_items.is_empty()
@@ -5007,6 +5042,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<T>> {
+        // Feather: an agent session is a tab of the editor area.
+        if let Some(panel) = self.show_panel_in_tab::<T>(true, window, cx) {
+            return Some(panel);
+        }
         let panel = self.focus_or_unfocus_panel::<T>(window, cx, &mut |_, _, _| true)?;
         panel.to_any().downcast().ok()
     }
@@ -5020,6 +5059,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Feather: there is no dock to go back from.
+        if self.show_panel_in_tab::<T>(true, window, cx).is_some() {
+            return true;
+        }
         let mut did_focus_panel = false;
         self.focus_or_unfocus_panel::<T>(window, cx, &mut |panel, window, cx| {
             did_focus_panel = !panel.panel_focus_handle(cx).contains_focused(window, cx);
@@ -5056,6 +5099,15 @@ impl Workspace {
         let mut panel = None;
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_proto_id(panel_id) {
+                // Feather: the dock cannot show a panel whose content is in tabs.
+                if dock
+                    .read(cx)
+                    .panels()
+                    .nth(panel_index)
+                    .is_some_and(|panel| panel.shown_in_tabs(cx))
+                {
+                    break;
+                }
                 panel = dock.update(cx, |dock, cx| {
                     dock.activate_panel(panel_index, window, cx);
                     dock.set_open(true, window, cx);
@@ -5121,6 +5173,10 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: an agent session is a tab of the editor area.
+        if self.show_panel_in_tab::<T>(false, window, cx).is_some() {
+            return;
+        }
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_type::<T>() {
                 dock.update(cx, |dock, cx| {
@@ -5134,6 +5190,11 @@ impl Workspace {
     /// Open the panel of the given type, dismissing any zoomed items that
     /// would obscure it (e.g. a zoomed terminal).
     pub fn reveal_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a zoomed tool window hides the editor area with the tab.
+        if self.show_panel_in_tab::<T>(false, window, cx).is_some() {
+            self.dismiss_zoomed_items_to_reveal(None, window, cx);
+            return;
+        }
         let dock_position = self.all_docks().iter().find_map(|dock| {
             let dock = dock.read(cx);
             dock.panel_index_for_type::<T>().map(|_| dock.position())
@@ -5145,7 +5206,11 @@ impl Workspace {
     pub fn close_panel<T: Panel>(&self, window: &mut Window, cx: &mut Context<Self>) {
         for dock in self.all_docks().iter() {
             dock.update(cx, |dock, cx| {
-                if dock.panel::<T>().is_some() {
+                // Feather: the dock shows another panel when tabs show what this one holds.
+                if dock
+                    .panel::<T>()
+                    .is_some_and(|panel| !PanelHandle::shown_in_tabs(&panel, cx))
+                {
                     dock.set_open(false, window, cx)
                 }
             })
@@ -11197,8 +11262,11 @@ pub async fn apply_restored_multiworkspace_state(
 
     if *sidebar_open {
         window_handle
-            .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.restore_open_sidebar(cx);
+            .update(cx, |multi_workspace, window, cx| {
+                // Feather: the list of sessions replaces the sidebar.
+                if !feather_session_tabs::show_list_for_sidebar(window, cx) {
+                    multi_workspace.restore_open_sidebar(cx);
+                }
             })
             .ok();
     }

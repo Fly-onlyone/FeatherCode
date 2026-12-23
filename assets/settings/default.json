@@ -1320,6 +1320,12 @@
     // A pattern without a slash is compared with the name of a file in any folder, a pattern
     // with a slash with its path. Folders are not copied, and links are not followed.
     "session_copy_files": [".env*"],
+    // Feather: ready-made choices for new agent sessions, which the New Session menus list by name.
+    // Only `name` and `agent` are needed. An agent that runs in a terminal has `in_terminal` set,
+    // and the names of `model`, `effort` and `mode` are those of the agent. For example:
+    //   { "name": "Plan first", "agent": "claude", "in_terminal": true, "mode": "plan" }
+    // Presets are not synced, because a mode is a permission.
+    "session_presets": [],
     // Settings for the sidebar holding the agent panel and the list of agent threads.
     "threads_sidebar": {
       // Where to position the Threads Sidebar. Can be 'left' or 'right'.

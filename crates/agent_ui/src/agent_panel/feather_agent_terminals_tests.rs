@@ -339,6 +339,7 @@ async fn test_the_task_waits_until_the_agent_says_it_is_ready(cx: &mut TestAppCo
             .update_in(cx, |panel, window, cx| {
                 panel.start_session_terminal(
                     agent,
+                    Default::default(),
                     "Fix it".into(),
                     "Fix the bug".into(),
                     PathBuf::from("/project"),

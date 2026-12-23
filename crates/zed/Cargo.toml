@@ -111,6 +111,7 @@ env_logger = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
 extensions_ui.workspace = true
+feather_agent_sessions.workspace = true
 feather_background.workspace = true
 feather_bookmarks.workspace = true
 feather_database_ui.workspace = true

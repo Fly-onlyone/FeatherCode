@@ -1,3 +1,4 @@
+use crate::feather_session_tabs::session_tabs_enabled;
 use crate::focus_follows_mouse::FocusFollowsMouse as _;
 use crate::persistence::model::DockData;
 use crate::status_bar::HideStatusItem;
@@ -98,6 +99,15 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn hide_button_setting(&self, _: &App) -> Option<HideStatusItem> {
         None
     }
+    /// Feather: whether tabs of the editor area show what the panel holds. The panel stays in its
+    /// dock, where its users find it, and has no button and never opens the dock. This only
+    /// counts while `session_tabs_enabled`.
+    fn shown_in_tabs(&self, _: &App) -> bool {
+        false
+    }
+    /// Feather: opens the tab of what the panel shows. Called in place of opening the dock, when
+    /// neither the panel nor its workspace is being updated.
+    fn show_in_tab(&mut self, _focus: bool, _: &mut Window, _: &mut Context<Self>) {}
 }
 
 pub trait PanelHandle: Send + Sync {
@@ -130,6 +140,8 @@ pub trait PanelHandle: Send + Sync {
     fn activation_priority(&self, cx: &App) -> u32;
     fn enabled(&self, cx: &App) -> bool;
     fn hide_button_setting(&self, cx: &App) -> Option<HideStatusItem>;
+    /// See `Panel::shown_in_tabs`. False while sessions have no tabs, whatever the panel says.
+    fn shown_in_tabs(&self, cx: &App) -> bool;
     fn move_to_next_position(&self, window: &mut Window, cx: &mut App) {
         let current_position = self.position(window, cx);
         let next_position = [
@@ -261,6 +273,10 @@ where
 
     fn hide_button_setting(&self, cx: &App) -> Option<HideStatusItem> {
         self.read(cx).hide_button_setting(cx)
+    }
+
+    fn shown_in_tabs(&self, cx: &App) -> bool {
+        session_tabs_enabled(cx) && self.read(cx).shown_in_tabs(cx)
     }
 }
 
@@ -542,7 +558,7 @@ impl Dock {
     pub fn first_enabled_panel_idx(&mut self, cx: &mut Context<Self>) -> anyhow::Result<usize> {
         self.panel_entries
             .iter()
-            .position(|entry| entry.panel.enabled(cx))
+            .position(|entry| entry.panel.enabled(cx) && !entry.panel.shown_in_tabs(cx))
             .with_context(|| {
                 format!(
                     "Couldn't find any enabled panel for the {} dock.",
@@ -573,6 +589,8 @@ impl Dock {
     }
 
     fn set_open_internal(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a dock that has nothing to show would open empty.
+        let open = open && !self.has_only_panels_shown_in_tabs(cx);
         if open != self.is_open {
             self.is_open = open;
             if let Some(active_panel) = self.active_panel_entry() {
@@ -581,6 +599,15 @@ impl Dock {
 
             cx.notify();
         }
+    }
+
+    fn has_only_panels_shown_in_tabs(&self, cx: &App) -> bool {
+        self.active_panel_index.is_none()
+            && !self.panel_entries.is_empty()
+            && self
+                .panel_entries
+                .iter()
+                .all(|entry| entry.panel.shown_in_tabs(cx))
     }
 
     pub fn set_panel_zoomed(
@@ -749,7 +776,13 @@ impl Dock {
                             .ok();
                     }
                     PanelEvent::Activate => {
-                        if let Some(ix) = this
+                        // Feather: the panel asks for its tab.
+                        if PanelHandle::shown_in_tabs(panel, cx) {
+                            let panel = panel.clone();
+                            window.defer(cx, move |window, cx| {
+                                panel.update(cx, |panel, cx| panel.show_in_tab(true, window, cx));
+                            });
+                        } else if let Some(ix) = this
                             .panel_entries
                             .iter()
                             .position(|entry| entry.panel.panel_id() == Entity::entity_id(panel))
@@ -806,7 +839,7 @@ impl Dock {
 
         self.replay_pending_serialized_state(window, cx);
 
-        if panel.read(cx).starts_open(window, cx) {
+        if panel.read(cx).starts_open(window, cx) && !PanelHandle::shown_in_tabs(&panel, cx) {
             self.activate_panel_internal(index, window, cx);
             self.set_open_internal(true, window, cx);
         }
@@ -868,6 +901,16 @@ impl Dock {
             .filter(|_| serialized.visible)
             && let Some(idx) = self.panel_index_for_persistent_name(active_panel, cx)
         {
+            // Feather: a layout that was saved before sessions had tabs. The dock was open for
+            // this panel, so it stays closed now.
+            if self
+                .panel_entries
+                .get(idx)
+                .is_some_and(|entry| entry.panel.shown_in_tabs(cx))
+            {
+                self.set_open_internal(false, window, cx);
+                return;
+            }
             self.activate_panel_internal(idx, window, cx);
         }
         if serialized.zoom
@@ -933,6 +976,14 @@ impl Dock {
         cx: &mut Context<Self>,
     ) {
         if Some(panel_ix) != self.active_panel_index {
+            // Feather: the dock never shows what is in tabs.
+            if self
+                .panel_entries
+                .get(panel_ix)
+                .is_some_and(|entry| entry.panel.shown_in_tabs(cx))
+            {
+                return;
+            }
             if let Some(active_panel) = self.active_panel_entry() {
                 active_panel.panel.set_active(false, window, cx);
             }
@@ -1408,6 +1459,8 @@ impl Render for PanelButtons {
             .panel_entries
             .iter()
             .enumerate()
+            // Feather: such a panel has no button.
+            .filter(|(_, entry)| !entry.panel.shown_in_tabs(cx))
             .filter_map(|(i, entry)| {
                 let icon = entry.panel.icon(window, cx)?;
                 let icon_tooltip = entry
@@ -1624,6 +1677,9 @@ pub mod test {
         pub flexible: bool,
         pub activation_priority: u32,
         pub pane: Option<Entity<Pane>>,
+        pub shown_in_tabs: bool,
+        /// The values of `focus` given to [`Self::show_in_tab`].
+        pub tab_requests: Vec<bool>,
     }
     actions!(test_only, [ToggleTestPanel]);
 
@@ -1642,6 +1698,8 @@ pub mod test {
                 flexible: false,
                 activation_priority,
                 pane: None,
+                shown_in_tabs: false,
+                tab_requests: Vec::new(),
             }
         }
 
@@ -1766,6 +1824,14 @@ pub mod test {
 
         fn pane(&self) -> Option<Entity<Pane>> {
             self.pane.clone()
+        }
+
+        fn shown_in_tabs(&self, _: &App) -> bool {
+            self.shown_in_tabs
+        }
+
+        fn show_in_tab(&mut self, focus: bool, _: &mut Window, _: &mut Context<Self>) {
+            self.tab_requests.push(focus);
         }
     }
 

@@ -12,7 +12,7 @@ use project::Project;
 use tempfile::TempDir;
 use util::command::new_command;
 use workspace::{MultiWorkspace, Workspace};
-use zed_actions::feather_sessions::NewSession as OpenNewSession;
+use zed_actions::feather_sessions::NewSessionInWorktree;
 
 use crate::{
     new_session_modal::NewSessionModal,
@@ -268,7 +268,7 @@ async fn test_the_dialog_names_the_branch_after_the_task(cx: &mut TestAppContext
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.focus_handle(cx).focus(window, cx);
     });
-    cx.dispatch_action(OpenNewSession);
+    cx.dispatch_action(NewSessionInWorktree);
     let dialog = workspace
         .read_with(cx, |workspace, cx| {
             workspace.active_modal::<NewSessionModal>(cx)

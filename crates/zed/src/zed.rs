@@ -805,6 +805,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone())
         });
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
+        // Feather: the list of agent sessions.
+        let agent_sessions =
+            feather_agent_sessions::add_panel(workspace_handle.clone(), cx.clone());
 
         async fn add_panel_when_ready(
             panel_task: impl Future<Output = anyhow::Result<Entity<impl workspace::Panel>>> + 'static,
@@ -838,6 +841,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             })),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
+            agent_sessions.map(|result| result.log_err()),
         );
 
         workspace_handle.update(cx, |workspace, cx| {
@@ -6516,6 +6520,7 @@ mod tests {
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
+                "feather_agent_sessions",
                 "feather_bookmarks",
                 "feather_database",
                 "feather_editor",

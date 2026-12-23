@@ -1,7 +1,7 @@
 //! Feather: starts agent sessions, puts text into them, and shows the toasts of terminal sessions.
 
 use super::{feather_agent_terminals::AgentTerminalRequest, *};
-use feather_terminal_agents::TerminalAgent;
+use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use futures::StreamExt as _;
 use terminal::Terminal;
 
@@ -76,10 +76,12 @@ impl AgentPanel {
     }
 
     /// Starts a terminal for an agent that runs in one: this agent, or the one that the user's
-    /// setting starts. The task goes into the agent's input as soon as it takes text.
+    /// setting starts. The task goes into the agent's input as soon as it takes text. The options
+    /// count only for an agent that is named.
     pub fn start_session_terminal(
         &mut self,
         agent: Option<&'static TerminalAgent>,
+        options: TerminalAgentOptions,
         title: SharedString,
         task: String,
         working_directory: PathBuf,
@@ -99,6 +101,7 @@ impl AgentPanel {
                     terminal_id,
                     agent,
                     conversation: None,
+                    options,
                     working_directory: Some(working_directory),
                     custom_title: Some(title),
                     initial_title: None,
@@ -721,6 +724,7 @@ pub(super) mod tests {
             .update_in(cx, |panel, window, cx| {
                 panel.start_session_terminal(
                     None,
+                    TerminalAgentOptions::default(),
                     "Fix it".into(),
                     "Fix the bug".into(),
                     PathBuf::from("/project"),

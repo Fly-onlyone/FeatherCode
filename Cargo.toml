@@ -76,6 +76,7 @@ members = [
     "crates/extension_host",
     "crates/extension_suggest",
     "crates/extensions_ui",
+    "crates/feather_agent_sessions",
     "crates/feather_background",
     "crates/feather_bookmarks",
     "crates/feather_database",
@@ -363,6 +364,7 @@ eval_utils = { path = "crates/eval_utils" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
 extensions_ui = { path = "crates/extensions_ui" }
+feather_agent_sessions = { path = "crates/feather_agent_sessions" }
 feather_background = { path = "crates/feather_background" }
 feather_bookmarks = { path = "crates/feather_bookmarks" }
 feather_database = { path = "crates/feather_database" }

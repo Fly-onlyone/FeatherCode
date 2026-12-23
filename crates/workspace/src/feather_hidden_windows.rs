@@ -190,6 +190,10 @@ pub fn window_of_project(
 pub fn return_to_session(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Result<()> {
     window.update(cx, |multi_workspace, window, cx| {
         for workspace in multi_workspace.workspaces() {
+            // It was in no session before the window hid.
+            if multi_workspace.is_in_background(workspace) {
+                continue;
+            }
             workspace.update(cx, |workspace, cx| workspace.return_to_session(window, cx));
         }
     })

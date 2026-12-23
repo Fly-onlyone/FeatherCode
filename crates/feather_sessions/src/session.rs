@@ -7,7 +7,7 @@ use std::{
 
 use agent_ui::{Agent, AgentPanel, SessionConversation};
 use anyhow::{Context as _, Result, anyhow, ensure};
-use feather_terminal_agents::TerminalAgent;
+use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use fs::Fs;
 use git_ui_core::{
     feather_session_records::{SessionRecord, SessionRepository, save_session, session_at},
@@ -392,11 +392,18 @@ fn start_conversation(
                 window,
                 cx,
             )),
-            SessionAgent::Terminal => {
-                panel.start_session_terminal(None, title, request.task.clone(), folder, window, cx)
-            }
+            SessionAgent::Terminal => panel.start_session_terminal(
+                None,
+                TerminalAgentOptions::default(),
+                title,
+                request.task.clone(),
+                folder,
+                window,
+                cx,
+            ),
             SessionAgent::AgentInTerminal(agent) => panel.start_session_terminal(
                 Some(*agent),
+                TerminalAgentOptions::default(),
                 title,
                 request.task.clone(),
                 folder,

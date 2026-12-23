@@ -1,5 +1,5 @@
 use crate::{
-    ItemHandle, MultiWorkspace, Pane, SidebarSide, ToggleWorkspaceSidebar,
+    ItemHandle, MultiWorkspace, Pane, SidebarSide, ToggleWorkspaceSidebar, session_tabs_enabled,
     sidebar_side_context_menu,
 };
 use gpui::{
@@ -240,6 +240,12 @@ impl StatusBar {
         let on_right = sidebar.side == SidebarSide::Right;
         let has_notifications = sidebar.has_notifications;
         let indicator_border = cx.theme().colors().status_bar_background;
+        // Feather: the button opens the list of sessions, which has a name of its own.
+        let (label, tooltip) = if session_tabs_enabled(cx) {
+            ("Open Agent Sessions", "Agent Sessions")
+        } else {
+            ("Open threads sidebar", "Open Threads Sidebar")
+        };
 
         let toggle = sidebar_side_context_menu("sidebar-status-toggle-menu", cx)
             .anchor(if on_right {
@@ -263,14 +269,12 @@ impl StatusBar {
                 )
                 .icon_size(IconSize::Small)
                 .tab_index(0isize)
-                .aria_label("Open threads sidebar")
+                .aria_label(label)
                 .when(has_notifications, |this| {
                     this.indicator(Indicator::dot().color(Color::Accent))
                         .indicator_border_color(Some(indicator_border))
                 })
-                .tooltip(move |_, cx| {
-                    Tooltip::for_action("Open Threads Sidebar", &ToggleWorkspaceSidebar, cx)
-                })
+                .tooltip(move |_, cx| Tooltip::for_action(tooltip, &ToggleWorkspaceSidebar, cx))
                 .on_click(move |_, window, cx| {
                     if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
                         multi_workspace.update(cx, |multi_workspace, cx| {

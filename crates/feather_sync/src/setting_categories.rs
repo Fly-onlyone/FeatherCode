@@ -548,6 +548,8 @@ pub const STAYING_SETTINGS: &[(&str, &[&str])] = &[
         &[
             "agent/tool_permissions",
             "agent/sandbox_permissions",
+            // A preset holds the mode of the agent, and with it what the agent may do.
+            "agent/session_presets",
             "granted_extension_capabilities",
             "experimental/permissions",
             "session/trust_all_worktrees",

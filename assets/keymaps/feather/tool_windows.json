@@ -1,5 +1,5 @@
-// Feather: the keys inside the TODO, Bookmarks and Project tool windows, loaded for every base
-// keymap. The arrows and Enter are those of a menu.
+// Feather: the keys inside the TODO, Bookmarks, Project and Agent Sessions tool windows, loaded for
+// every base keymap. The arrows and Enter are those of a menu.
 [
   {
     "context": "ProjectPanel && not_editing",
@@ -38,6 +38,24 @@
       "shift-f6": "feather_bookmarks::EditDescription",
       "delete": "feather_bookmarks::RemoveSelected",
       "backspace": "feather_bookmarks::RemoveSelected",
+    },
+  },
+  {
+    "context": "AgentSessionsPanel",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-f": "feather_tool_window::FocusFilter",
+    },
+  },
+  {
+    "context": "AgentSessionsPanel && not_editing",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-insert": "feather_sessions::NewSession",
+      "f2": "feather_agent_sessions::RenameSelected",
+      "shift-f6": "feather_agent_sessions::RenameSelected",
+      "delete": "feather_agent_sessions::DeleteSelected",
+      "backspace": "feather_agent_sessions::DeleteSelected",
     },
   },
 ]

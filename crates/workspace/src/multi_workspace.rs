@@ -25,11 +25,13 @@ use ui::{ContextMenu, right_click_menu};
 
 const SIDEBAR_RESIZE_HANDLE_SIZE: Pixels = px(6.0);
 
+use crate::feather_session_tabs::ask_list;
 use crate::open_remote_project_with_existing_connection;
 use crate::{
     CloseIntent, CloseWindow, DockPosition, Event as WorkspaceEvent, Item, ModalView, OpenMode,
     OpenOptions, OpenVisible, Panel, Workspace, WorkspaceId,
     client_side_decorations_with_rounded_corners, persistence::model::MultiWorkspaceState,
+    session_tabs_enabled,
 };
 
 actions!(
@@ -487,6 +489,14 @@ impl MultiWorkspace {
         if !self.multi_workspace_enabled(cx) {
             return;
         }
+        // Feather: the list of sessions replaces the sidebar.
+        if ask_list(
+            |tabs, window, cx| (tabs.toggle_list)(window, cx),
+            window,
+            cx,
+        ) {
+            return;
+        }
 
         if self.sidebar_open() {
             self.close_sidebar(window, cx);
@@ -512,6 +522,10 @@ impl MultiWorkspace {
 
     pub fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.multi_workspace_enabled(cx) {
+            return;
+        }
+        // Feather: the list of sessions replaces the sidebar.
+        if ask_list(|tabs, window, cx| (tabs.focus_list)(window, cx), window, cx) {
             return;
         }
 
@@ -556,6 +570,12 @@ impl MultiWorkspace {
     }
 
     fn apply_open_sidebar(&mut self, cx: &mut Context<Self>) {
+        // Feather: the list of sessions replaces the sidebar. Its callers also rely on the
+        // project of the window staying in it.
+        if session_tabs_enabled(cx) {
+            self.retain_active_workspace(cx);
+            return;
+        }
         self.sidebar_open = true;
         self.retain_active_workspace(cx);
         let sidebar_focus_handle = self.sidebar.as_ref().map(|s| s.focus_handle(cx));
@@ -852,6 +872,46 @@ impl MultiWorkspace {
         cx.emit(MultiWorkspaceEvent::WorkspaceAdded(
             self.held[index].workspace.clone(),
         ));
+    }
+
+    /// Feather: keeps a workspace alive for the agent session of another project, without opening
+    /// that project for the user: it is in no project group, and the next start does not restore
+    /// it. `activate` makes it a workspace like the others. Emits `WorkspaceAdded` only then.
+    pub fn hold_in_background(
+        &mut self,
+        workspace: Entity<Workspace>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.held_index(&workspace).is_some() {
+            return;
+        }
+        let presenter = self.workspace().downgrade();
+        self.hold(workspace.clone(), window, cx);
+        workspace.update(cx, |workspace, _| workspace.enter_background(presenter));
+        cx.notify();
+    }
+
+    /// Feather: whether the workspace is held only for its agent sessions.
+    pub fn is_in_background(&self, workspace: &Entity<Workspace>) -> bool {
+        self.held
+            .iter()
+            .any(|held| held.workspace == *workspace && !held.pinned && held.activated_at.is_none())
+    }
+
+    /// Feather: lets go of a workspace in the background, without a question. The caller makes
+    /// sure that nothing in it is unsaved or at work. Returns false for every other workspace.
+    pub fn unload_background(
+        &mut self,
+        workspace: &Entity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_in_background(workspace) {
+            return false;
+        }
+        self.detach_workspace(workspace, cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn activate_provisional_workspace(
@@ -1449,6 +1509,7 @@ impl MultiWorkspace {
         let old_active_workspace = self.workspace().clone();
         let old_active_was_retained = self.active_workspace_is_retained();
         let should_retain_workspaces = self.multi_workspace_enabled(cx);
+        let was_in_background = self.is_in_background(&workspace);
 
         if should_retain_workspaces && !old_active_was_retained {
             let key = old_active_workspace.read(cx).project_group_key(cx);
@@ -1484,6 +1545,21 @@ impl MultiWorkspace {
         // workspace (which is now the chrome owner per `owns_window_chrome`).
         workspace.update(cx, |workspace, cx| {
             workspace.refresh_window_state(window, cx);
+            if was_in_background {
+                workspace.leave_background(window, cx);
+            }
+        });
+        // Feather: later, because the caller can be updating one of them.
+        let presenter = workspace.downgrade();
+        let others = self
+            .workspaces()
+            .filter(|other| **other != workspace)
+            .cloned()
+            .collect::<Vec<_>>();
+        cx.defer(move |cx| {
+            for other in others {
+                other.update(cx, |other, _| other.presenter_changed(&presenter));
+            }
         });
 
         cx.emit(MultiWorkspaceEvent::ActiveWorkspaceChanged { source_workspace });
@@ -2310,6 +2386,15 @@ impl Render for MultiWorkspace {
                     ))
                     .on_action(cx.listener(
                         |this: &mut Self, action: &ToggleThreadSwitcher, window, cx| {
+                            // Feather: the list of sessions replaces the sidebar.
+                            let forward = !action.select_last;
+                            if ask_list(
+                                move |tabs, window, cx| (tabs.step)(forward, window, cx),
+                                window,
+                                cx,
+                            ) {
+                                return;
+                            }
                             if let Some(sidebar) = &this.sidebar {
                                 sidebar.toggle_thread_switcher(action.select_last, window, cx);
                             }
@@ -2347,12 +2432,24 @@ impl Render for MultiWorkspace {
                         }),
                     )
                     .on_action(cx.listener(|this: &mut Self, _: &NextThread, window, cx| {
+                        // Feather: the list of sessions replaces the sidebar.
+                        if ask_list(|tabs, window, cx| (tabs.step)(true, window, cx), window, cx) {
+                            return;
+                        }
                         if let Some(sidebar) = &this.sidebar {
                             sidebar.cycle_thread(true, window, cx);
                         }
                     }))
                     .on_action(
                         cx.listener(|this: &mut Self, _: &PreviousThread, window, cx| {
+                            // Feather: the list of sessions replaces the sidebar.
+                            if ask_list(
+                                |tabs, window, cx| (tabs.step)(false, window, cx),
+                                window,
+                                cx,
+                            ) {
+                                return;
+                            }
                             if let Some(sidebar) = &this.sidebar {
                                 sidebar.cycle_thread(false, window, cx);
                             }

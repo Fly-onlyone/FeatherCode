@@ -40,6 +40,7 @@ fs.workspace = true
 feather_sync.workspace = true
 feather_import.workspace = true
 feather_templates.workspace = true
+feather_terminal_agents.workspace = true
 feature_flags.workspace = true
 futures.workspace = true
 fuzzy.workspace = true

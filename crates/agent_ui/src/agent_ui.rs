@@ -13,6 +13,7 @@ mod diagnostics;
 pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
+pub mod feather_session_store;
 mod inline_assistant;
 mod inline_prompt_editor;
 mod mention_set;
@@ -73,10 +74,14 @@ use workspace::Workspace;
 use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, PanelSession, SessionConversation,
-    TerminalAgentState, TerminalId, TextDelivery, ThreadTitleRegenerationResult,
+    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, AgentSessionTab, PanelSession,
+    SessionConversation, SessionProject, SessionTabHeader, TerminalAgentState, TerminalId,
+    TextDelivery, ThreadTitleRegenerationResult, load_project, open_session,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
+pub use crate::feather_session_store::{
+    CostSource, LineCounts, SessionExtras, SessionGroupId, SessionStore, StoredCost,
+};
 pub use crate::inline_assistant::InlineAssistant;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
@@ -692,6 +697,7 @@ pub fn init(
     context_server_configuration::init(language_registry, fs.clone(), cx);
     thread_metadata_store::init(cx);
     terminal_thread_metadata_store::init(cx);
+    feather_session_store::init(cx);
 
     inline_assistant::init(fs.clone(), prompt_builder.clone(), cx);
     terminal_inline_assistant::init(fs.clone(), prompt_builder, cx);

@@ -1,0 +1,442 @@
+//! Feather: agent sessions are tabs of the editor area, and a tool window lists them. The crate of
+//! that window sets [`SessionTabs`], and without it everything here is off and the agent panel
+//! stays in its dock. A session can belong to a project of the window that is not on the screen.
+//! The workspace of such a project is held in the background.
+
+use crate::{Panel, Workspace};
+use gpui::{App, Context, Entity, Global, TaskExt as _, WeakEntity, Window};
+
+/// What the list of sessions does in place of the threads sidebar.
+#[derive(Clone, Copy)]
+pub struct SessionTabs {
+    /// Shows and focuses the list, or hides it.
+    pub toggle_list: fn(&mut Window, &mut App),
+    /// Moves the focus into the list, or back to where it was.
+    pub focus_list: fn(&mut Window, &mut App),
+    /// Opens the next or the previous session of the list.
+    pub step: fn(forward: bool, &mut Window, &mut App),
+}
+
+impl Global for SessionTabs {}
+
+pub fn session_tabs_enabled(cx: &App) -> bool {
+    cx.has_global::<SessionTabs>()
+}
+
+/// Calls the list after the updates that run now, because it may update the same entities. Returns
+/// false when there is none.
+pub(crate) fn ask_list(
+    request: impl FnOnce(SessionTabs, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(tabs) = cx.try_global::<SessionTabs>().copied() else {
+        return false;
+    };
+    window.defer(cx, move |window, cx| request(tabs, window, cx));
+    true
+}
+
+/// Shows the list where an earlier version had left the threads sidebar open. The focus stays.
+pub(crate) fn show_list_for_sidebar(window: &mut Window, cx: &mut App) -> bool {
+    ask_list(
+        |tabs, window, cx| {
+            let focused = window.focused(cx);
+            (tabs.focus_list)(window, cx);
+            if let Some(focused) = focused {
+                window.focus(&focused, cx);
+            }
+        },
+        window,
+        cx,
+    )
+}
+
+impl Workspace {
+    /// Sets the workspace that shows what this one opens while it is not on the screen itself.
+    pub fn set_presenter(&mut self, presenter: Option<WeakEntity<Workspace>>) {
+        self.presenter = presenter;
+    }
+
+    /// The workspace on the screen while this one is not, if it has a presenter.
+    pub fn presenter(&self) -> Option<Entity<Workspace>> {
+        if self.owns_window_chrome() {
+            return None;
+        }
+        self.presenter.as_ref()?.upgrade()
+    }
+
+    /// The window shows another workspace from now on. A workspace without a presenter stays so.
+    pub(crate) fn presenter_changed(&mut self, presenter: &WeakEntity<Workspace>) {
+        if self.presenter.is_some() {
+            self.presenter = Some(presenter.clone());
+        }
+    }
+
+    /// Asks the panel for its tab when tabs show what it holds. The panel gets the request after
+    /// the running updates, so a caller that loads a session into it first is served right.
+    pub(crate) fn show_panel_in_tab<T: Panel>(
+        &self,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<T>> {
+        if !session_tabs_enabled(cx) {
+            return None;
+        }
+        let panel = self
+            .panel::<T>(cx)
+            .filter(|panel| panel.read(cx).shown_in_tabs(cx))?;
+        window.defer(cx, {
+            let panel = panel.clone();
+            move |window, cx| {
+                panel.update(cx, |panel, cx| panel.show_in_tab(focus, window, cx));
+            }
+        });
+        Some(panel)
+    }
+
+    pub(crate) fn enter_background(&mut self, presenter: WeakEntity<Workspace>) {
+        // The next start does not restore a project that the user never opened.
+        self.session_id.take();
+        self.set_presenter(Some(presenter));
+    }
+
+    /// The user opened the project, so it gets its editors and belongs to the session.
+    pub(crate) fn leave_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session_id = Some(self.app_state.session.read(cx).id().to_owned());
+        if let Some(items) = self.postponed_items.take() {
+            items.open(window, cx).detach_and_log_err(cx);
+        }
+        self.serialize_workspace(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AppState, DockData, DockPosition, DockStructure, MultiWorkspace, OpenMode, PathList,
+        SerializedWorkspaceLocation, WorkspaceDb,
+        dock::{PanelEvent, test::TestPanel},
+        persistence::model::{SerializedPane, SerializedPaneGroup, SerializedWorkspace},
+        tests::init_test,
+    };
+    use gpui::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
+    use project::Project;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+    use util::{path, paths::PathStyle};
+
+    #[derive(Default)]
+    struct Requests(Vec<&'static str>);
+
+    impl Global for Requests {}
+
+    fn enable_session_tabs(cx: &mut App) {
+        cx.set_global(SessionTabs {
+            toggle_list: |_, cx| cx.default_global::<Requests>().0.push("toggle"),
+            focus_list: |_, cx| cx.default_global::<Requests>().0.push("focus"),
+            step: |forward, _, cx| {
+                let name = if forward { "next" } else { "previous" };
+                cx.default_global::<Requests>().0.push(name);
+            },
+        });
+    }
+
+    async fn open_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<MultiWorkspace>,
+        Entity<Workspace>,
+        &mut VisualTestContext,
+    ) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/shown"), json!({ "file.txt": "" }))
+            .await;
+        let project = Project::test(fs, [Path::new(path!("/shown"))], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        (multi_workspace, workspace, cx)
+    }
+
+    fn add_panel_with_tabs(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<TestPanel> {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel {
+                shown_in_tabs: true,
+                ..TestPanel::new(DockPosition::Right, 14, cx)
+            });
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        })
+    }
+
+    fn saved_layout() -> DockData {
+        DockData {
+            visible: true,
+            active_panel: Some("TestPanel".to_string()),
+            zoom: false,
+        }
+    }
+
+    fn right_dock_is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, cx| workspace.right_dock.read(cx).is_open())
+    }
+
+    #[gpui::test]
+    async fn test_a_panel_shown_in_tabs_never_opens_its_dock(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(enable_session_tabs);
+        let (_, workspace, cx) = open_window(cx).await;
+        let panel = add_panel_with_tabs(&workspace, cx);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TestPanel>(window, cx);
+            assert_eq!(
+                workspace.focus_panel::<TestPanel>(window, cx).as_ref(),
+                Some(&panel)
+            );
+            assert!(workspace.toggle_panel_focus::<TestPanel>(window, cx));
+            workspace.reveal_panel::<TestPanel>(window, cx);
+            assert!(
+                panel.read(cx).tab_requests.is_empty(),
+                "the panel is asked while its workspace is being updated"
+            );
+        });
+        cx.run_until_parked();
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::Activate));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.tab_requests, [false, true, true, false, true]);
+            assert!(panel.activation_history.is_empty());
+        });
+        assert!(!right_dock_is_open(&workspace, cx));
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Right, window, cx);
+        });
+        assert!(!right_dock_is_open(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn test_without_session_tabs_the_panel_opens_its_dock(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (multi_workspace, workspace, cx) = open_window(cx).await;
+        let panel = add_panel_with_tabs(&workspace, cx);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<TestPanel>(window, cx);
+            assert!(panel.read(cx).focus_handle(cx).is_focused(window));
+        });
+        assert!(right_dock_is_open(&workspace, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(!workspace.toggle_panel_focus::<TestPanel>(window, cx));
+            workspace.close_panel::<TestPanel>(window, cx);
+        });
+        assert!(!right_dock_is_open(&workspace, cx));
+        panel.read_with(cx, |panel, _| assert!(panel.tab_requests.is_empty()));
+
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.toggle_sidebar(window, cx);
+            assert!(multi_workspace.sidebar_open());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_an_old_layout_does_not_bring_back_an_empty_dock(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(enable_session_tabs);
+        for panel_is_first in [true, false] {
+            let (_, workspace, cx) = open_window(cx).await;
+            if panel_is_first {
+                add_panel_with_tabs(&workspace, cx);
+            }
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.right_dock.update(cx, |dock, cx| {
+                    dock.restore_serialized_state(saved_layout(), window, cx);
+                });
+            });
+            if !panel_is_first {
+                add_panel_with_tabs(&workspace, cx);
+            }
+            assert!(!right_dock_is_open(&workspace, cx));
+        }
+    }
+
+    #[gpui::test]
+    async fn test_an_old_layout_is_restored_without_session_tabs(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_, workspace, cx) = open_window(cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.right_dock.update(cx, |dock, cx| {
+                dock.restore_serialized_state(saved_layout(), window, cx);
+            });
+        });
+        let panel = add_panel_with_tabs(&workspace, cx);
+        assert!(right_dock_is_open(&workspace, cx));
+        panel.read_with(cx, |panel, _| assert!(panel.active));
+    }
+
+    #[gpui::test]
+    async fn test_the_list_of_sessions_replaces_the_sidebar(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(enable_session_tabs);
+        let (multi_workspace, _, cx) = open_window(cx).await;
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.toggle_sidebar(window, cx);
+            multi_workspace.focus_sidebar(window, cx);
+            multi_workspace.open_sidebar(cx);
+            assert!(!multi_workspace.sidebar_open());
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(cx.global::<Requests>().0, ["toggle", "focus"]));
+    }
+
+    #[gpui::test]
+    async fn test_a_project_in_the_background_is_no_open_project(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (multi_workspace, shown, cx) = open_window(cx).await;
+        let project = shown.read_with(cx, |workspace, _| workspace.project().clone());
+        let other_project = Project::test(
+            project.read_with(cx, |project, _| project.fs().clone()),
+            [],
+            cx,
+        )
+        .await;
+        let hidden = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_new(other_project, window, cx));
+            multi_workspace.hold_in_background(workspace.clone(), window, cx);
+            workspace
+        });
+        cx.run_until_parked();
+        multi_workspace.read_with(cx, |multi_workspace, cx| {
+            assert_eq!(multi_workspace.workspace(), &shown);
+            assert!(multi_workspace.is_in_background(&hidden));
+            assert!(!multi_workspace.is_in_background(&shown));
+            assert!(!multi_workspace.is_workspace_retained(&hidden));
+            assert!(multi_workspace.project_group_keys().is_empty());
+            assert_eq!(hidden.read(cx).session_id(), None);
+            assert_eq!(hidden.read(cx).presenter().as_ref(), Some(&shown));
+            assert_eq!(shown.read(cx).presenter(), None);
+        });
+
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(hidden.clone(), None, window, cx);
+        });
+        cx.run_until_parked();
+        multi_workspace.update(cx, |multi_workspace, cx| {
+            assert!(!multi_workspace.is_in_background(&hidden));
+            assert!(multi_workspace.is_workspace_retained(&hidden));
+            assert!(hidden.read(cx).session_id().is_some());
+            assert_eq!(hidden.read(cx).presenter(), None);
+            assert!(!multi_workspace.unload_background(&hidden, cx));
+        });
+
+        // Its dialogs follow the window to the project that is shown next.
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(shown.clone(), None, window, cx);
+        });
+        cx.run_until_parked();
+        hidden.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.presenter().as_ref(), Some(&shown));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_only_a_project_in_the_background_is_unloaded(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (multi_workspace, shown, cx) = open_window(cx).await;
+        let project = shown.read_with(cx, |workspace, _| workspace.project().clone());
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            assert!(!multi_workspace.unload_background(&shown, cx));
+            let hidden = cx.new(|cx| Workspace::test_new(project, window, cx));
+            multi_workspace.hold_in_background(hidden.clone(), window, cx);
+            assert_eq!(multi_workspace.workspaces().count(), 2);
+            assert!(multi_workspace.unload_background(&hidden, cx));
+            assert_eq!(multi_workspace.workspaces().count(), 1);
+            assert!(!multi_workspace.unload_background(&hidden, cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_project_loads_in_the_background_without_its_editors(cx: &mut TestAppContext) {
+        init_test(cx);
+        let app_state = cx.update(AppState::test);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/hidden"), json!({ "file.txt": "" }))
+            .await;
+        let (multi_workspace, shown, cx) = open_window(cx).await;
+        let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let saved_docks = DockStructure {
+            right: saved_layout(),
+            ..DockStructure::default()
+        };
+        db.save_workspace(SerializedWorkspace {
+            id: workspace_id,
+            paths: PathList::new(&[path!("/hidden")]),
+            identity_paths: None,
+            location: SerializedWorkspaceLocation::Local,
+            center_group: SerializedPaneGroup::Pane(SerializedPane::new(Vec::new(), true, 0)),
+            window_bounds: Default::default(),
+            display: Default::default(),
+            docks: saved_docks.clone(),
+            centered_layout: false,
+            bookmarks: Default::default(),
+            breakpoints: Default::default(),
+            session_id: None,
+            window_id: None,
+            user_toolchains: Default::default(),
+            recent_navigation_history: Default::default(),
+            path_style: PathStyle::local(),
+        })
+        .await;
+
+        let opening = cx.update(|window, cx| {
+            Workspace::new_local(
+                vec![PathBuf::from(path!("/hidden"))],
+                app_state,
+                window.window_handle().downcast::<MultiWorkspace>(),
+                None,
+                None,
+                OpenMode::Background,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let hidden = opening.await.unwrap().workspace;
+        cx.run_until_parked();
+
+        hidden.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.database_id(), Some(workspace_id));
+            assert!(workspace.postponed_items.is_some());
+        });
+        shown.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.focus_handle(cx).contains_focused(window, cx));
+        });
+        // Whatever the background project saves meanwhile, its layout stays.
+        hidden
+            .update_in(cx, |workspace, window, cx| {
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+        let docks = db.workspace_for_id(workspace_id).unwrap().docks;
+        assert_eq!(docks, saved_docks);
+
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(hidden.clone(), None, window, cx);
+        });
+        cx.run_until_parked();
+        hidden.read_with(cx, |workspace, _| {
+            assert!(workspace.postponed_items.is_none());
+            assert!(!workspace.is_restoring());
+        });
+    }
+}

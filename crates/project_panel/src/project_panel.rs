@@ -8463,7 +8463,8 @@ impl Panel for ProjectPanel {
     }
 
     fn activation_priority(&self) -> u32 {
-        1
+        // Feather: first, and the list of agent sessions has the second place.
+        0
     }
 
     fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {

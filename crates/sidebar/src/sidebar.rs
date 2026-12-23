@@ -3025,7 +3025,7 @@ impl Sidebar {
                                 })
                                 .log_err();
                                 window.dispatch_action(
-                                    Box::new(zed_actions::feather_sessions::NewSession),
+                                    Box::new(zed_actions::feather_sessions::NewSessionInWorktree),
                                     cx,
                                 );
                             });

@@ -12,7 +12,7 @@ use title_bar::TitleBar;
 use workspace::Workspace;
 
 pub use indent_indicator::IndentIndicator;
-pub use main_toolbar::MainToolbar;
+pub use main_toolbar::{MainToolbar, NewSessionSlot};
 pub use navigation_bar::NavigationBar;
 pub use tool_window_stripe::{StripeSide, ToolWindowStripe};
 pub use tool_window_tree::{
