@@ -1,5 +1,7 @@
 //! Feather: the Debug window with its two tabs, and what the debugger adds to the breakpoints.
 
+#![expect(clippy::result_large_err)]
+
 use std::sync::{Arc, Mutex};
 
 use crate::{
