@@ -51,7 +51,6 @@ actions!(
 mod toolbar;
 
 pub(crate) use toolbar::LogViewOptions;
-use toolbar::{GoToReference, RefreshLog};
 
 const PANEL_KEY: &str = "GitWindow";
 const STATE_NAMESPACE: &str = "feather_git_log";

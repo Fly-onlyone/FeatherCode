@@ -1,4 +1,5 @@
 use super::*;
+use pretty_assertions::assert_eq;
 
 impl TestRepository {
     /// `main` with a commit for each file, and the first `pushed` of them on a remote branch.

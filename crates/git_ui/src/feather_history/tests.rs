@@ -9,6 +9,7 @@ use crate::{
 use ::fs::RealFs;
 use gpui::{TestAppContext, VisualTestContext};
 use pretty_assertions::assert_eq;
+use project::trusted_worktrees::{self, DbTrustedPaths, PathTrust, TrustedWorktrees};
 use settings::{KeybindSource, KeymapFile};
 use std::{fs, path::Path};
 use workspace::{AppState, MultiWorkspace, Workspace};
@@ -160,6 +161,7 @@ pub(crate) async fn open<'a>(
     cx.update(|cx| {
         let app_state = AppState::test(cx);
         cx.set_global(db::AppDatabase::test_new());
+        trusted_worktrees::init(DbTrustedPaths::default(), cx);
         workspace::init(app_state, cx);
         language_model::init(cx);
         editor::init(cx);
@@ -173,10 +175,24 @@ pub(crate) async fn open<'a>(
             .expect("every key of the dialogs loads"),
         );
     });
-    let project = Project::test(RealFs::new(None, cx.executor()), [root], cx).await;
+    let project =
+        Project::test_with_worktree_trust(RealFs::new(None, cx.executor()), [root], cx).await;
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;
+    // Feather changes commits only where the user trusts the project.
+    cx.update(|cx| {
+        let worktree_store = project.read(cx).worktree_store();
+        let paths = worktree_store
+            .read(cx)
+            .worktrees()
+            .map(|worktree| PathTrust::Worktree(worktree.read(cx).id()))
+            .collect();
+        let trusted_worktrees = TrustedWorktrees::try_get_global(cx).unwrap();
+        trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+            trusted_worktrees.trust(&worktree_store, paths, cx);
+        });
+    });
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace =
@@ -185,11 +201,12 @@ pub(crate) async fn open<'a>(
         let git_window = cx.new(|cx| GitWindow::new(workspace, window, cx));
         workspace.add_panel(git_window, window, cx);
     });
-    wait_for(cx, "the branch", |cx| {
+    wait_for(cx, "the trusted branch", |cx| {
         project.read_with(cx, |project, cx| {
-            project
-                .active_repository(cx)
-                .is_some_and(|repository| repository.read(cx).branch.is_some())
+            project.active_repository(cx).is_some_and(|repository| {
+                let repository = repository.read(cx);
+                repository.branch.is_some() && repository.is_trusted()
+            })
         })
     });
     (OpenProject { project, workspace }, cx)

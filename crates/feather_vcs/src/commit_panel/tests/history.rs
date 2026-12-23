@@ -1,4 +1,5 @@
 use super::*;
+use pretty_assertions::assert_eq;
 use zed_actions::feather_history::{KeepUndoneCommit, WriteCommitMessage};
 
 #[gpui::test]
