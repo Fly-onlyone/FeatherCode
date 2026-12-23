@@ -90,6 +90,8 @@ const CONTENT_GROUP_TAB_INDEX: isize = 5;
 const SIDEBAR_WIDTH: Pixels = px(256.);
 const CONTENT_MIN_WIDTH: Pixels = px(400.);
 
+pub use zed_actions::settings_editor::{NavigateBack, NavigateForward};
+
 actions!(
     settings_editor,
     [
@@ -107,10 +109,6 @@ actions!(
         FocusPreviousFile,
         /// Opens an editor for the current file
         OpenCurrentFile,
-        /// Feather: shows the page that was shown before.
-        NavigateBack,
-        /// Feather: shows the page that Back left.
-        NavigateForward,
         /// Focuses the previous root navigation entry.
         FocusPreviousRootNavEntry,
         /// Focuses the next root navigation entry.

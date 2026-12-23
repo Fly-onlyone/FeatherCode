@@ -64,6 +64,9 @@ use crate::{
 const NO_ACTION_ARGUMENTS_TEXT: SharedString = SharedString::new_static("<no arguments>");
 const COLS: usize = 6;
 
+// Feather: declared there for the Feather keymap.
+pub use zed_actions::keymap_editor::DeleteBinding;
+
 actions!(
     keymap_editor,
     [
@@ -73,8 +76,6 @@ actions!(
         CreateBinding,
         /// Creates a new key binding from scratch, prompting for the action.
         OpenCreateKeybindingModal,
-        /// Deletes the selected key binding.
-        DeleteBinding,
         /// Copies the action name to clipboard.
         CopyAction,
         /// Copies the context predicate to clipboard.

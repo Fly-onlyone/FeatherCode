@@ -162,6 +162,11 @@ pub fn test_settings() -> &'static str {
             }),
             &mut value,
         );
+        // Feather: the completion tests of the editor count the entries of the menu.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({ "live_templates": { "postfix_completion": false } }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });
