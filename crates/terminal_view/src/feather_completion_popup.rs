@@ -70,6 +70,8 @@ pub(crate) struct CommandCompletion {
     expected: Option<(String, Instant)>,
     /// The start of the word for which the list was closed.
     hidden_word: Option<usize>,
+    /// The pastes of the shell when the list started to follow the line.
+    pastes: u64,
     search: Option<Task<()>>,
     scroll_handle: UniformListScrollHandle,
 }
@@ -100,10 +102,27 @@ impl TerminalView {
             && TerminalSettings::get_global(cx).completion
     }
 
+    fn pastes(&self, cx: &App) -> u64 {
+        self.terminal
+            .read(cx)
+            .shell_session()
+            .map_or(0, |session| session.pastes())
+    }
+
+    /// Pasted text reaches the line without passing the popup, so what it expects and what it shows
+    /// say nothing about the line anymore.
+    fn was_pasted_into(&self, cx: &App) -> bool {
+        self.pastes(cx) != self.completion.pastes
+    }
+
     /// Letters go to the shell, which will show them.
     pub(crate) fn note_typed_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !self.can_complete(cx) {
             return;
+        }
+        if self.was_pasted_into(cx) {
+            self.close_completions(cx);
+            self.completion.pastes = self.pastes(cx);
         }
         let now = cx.background_executor().now();
         // Without a letter before this one nobody looked at the line yet.
@@ -156,6 +175,11 @@ impl TerminalView {
     /// The shell wrote something, perhaps the last letter.
     pub(crate) fn refresh_completions(&mut self, cx: &mut Context<Self>) {
         if !self.completion.follows && !self.completion.is_asked_for {
+            return;
+        }
+        // Enter is meant for the line after a paste, so no list comes by itself.
+        if self.was_pasted_into(cx) {
+            self.close_completions(cx);
             return;
         }
         let line = self
@@ -287,6 +311,7 @@ impl TerminalView {
             .as_ref()
             .is_none_or(|(_, typed_at)| now.duration_since(*typed_at) > LONGEST_ECHO);
         is_shown_by_shell
+            && !self.was_pasted_into(cx)
             && self.completion.shown.as_ref().is_some_and(|shown| {
                 self.terminal
                     .read(cx)
@@ -356,6 +381,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         if self.can_complete(cx) && self.terminal.read(cx).command_line().is_some() {
+            self.completion.pastes = self.pastes(cx);
             self.completion.is_asked_for = true;
             self.refresh_completions(cx);
         } else {
@@ -794,6 +820,41 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(&terminal, cx), "git stash\r");
         assert!(shown(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    async fn test_enter_runs_what_was_pasted_or_sent(cx: &mut TestAppContext) {
+        let (view, terminal, cx) = open(cx).await;
+        type_letters(&terminal, "git st", cx);
+        assert_eq!(shown(&view, cx), ["stash", "status"]);
+        sent(&terminal, cx);
+        // The shell has not shown the pasted text yet, and the list still belongs to the old line.
+        terminal.update(cx, |terminal, _| terminal.paste("ash drop"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(&terminal, cx), "ash drop\r");
+        output(
+            &terminal,
+            &format!("ash drop\r\n\x1b]133;C;aid=test\x07{PROMPT}"),
+            cx,
+        );
+
+        type_letters(&terminal, "git st", cx);
+        assert_eq!(shown(&view, cx), ["stash", "status"]);
+        sent(&terminal, cx);
+        terminal.update(cx, |terminal, _| terminal.paste("ash"));
+        output(&terminal, "ash", cx);
+        assert!(shown(&view, cx).is_empty(), "no list comes after a paste");
+
+        type_letters(&terminal, " po", cx);
+        assert_eq!(shown(&view, cx), ["pop"], "typing brings it back");
+        sent(&terminal, cx);
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(crate::SendText("p".into())), cx);
+        });
+        cx.run_until_parked();
+        assert!(shown(&view, cx).is_empty());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(&terminal, cx), "p\r");
     }
 
     #[gpui::test]

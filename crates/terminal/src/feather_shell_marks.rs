@@ -151,6 +151,7 @@ pub struct ShellSession {
     search_path: Arc<Vec<PathBuf>>,
     /// The latest one first.
     history: Arc<Vec<String>>,
+    pastes: u64,
     #[cfg(any(test, feature = "test-support"))]
     reader: crate::alacritty::OutputReader,
 }
@@ -186,6 +187,7 @@ impl ShellSession {
             folder: None,
             search_path: Arc::default(),
             history: Arc::default(),
+            pastes: 0,
             #[cfg(any(test, feature = "test-support"))]
             reader: crate::alacritty::OutputReader::new(Some("test".to_string())),
         }
@@ -193,6 +195,15 @@ impl ShellSession {
 
     pub fn shell(&self) -> CommandShell {
         self.shell
+    }
+
+    /// How often something was pasted into the shell.
+    pub fn pastes(&self) -> u64 {
+        self.pastes
+    }
+
+    pub(crate) fn note_paste(&mut self) {
+        self.pastes += 1;
     }
 
     /// The folder of Git for Windows, when this is its Bash.

@@ -230,6 +230,11 @@ pub(crate) fn parse(line: &str, shell: CommandShell) -> Option<ParsedLine> {
     })
 }
 
+/// PowerShell takes the typographic marks for quotes as well, so a name with one of them could end
+/// its own quotes and have the rest of it run.
+const POWER_SHELL_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+const POWER_SHELL_DOUBLE_QUOTES: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
+
 /// What a word becomes in the line, and how many characters before its end the cursor belongs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WrittenWord {
@@ -253,8 +258,12 @@ pub(crate) fn written(
     };
     if let Some(quote) = current.quote {
         let escaped = match (shell, quote) {
-            (CommandShell::PowerShell, '\'') => value.replace('\'', "''"),
-            (CommandShell::PowerShell, _) => escaped(value, &['`', '"', '$'], '`'),
+            (CommandShell::PowerShell, '\'') => with_quotes_doubled(value),
+            (CommandShell::PowerShell, _) => {
+                let mut special = vec!['`', '$'];
+                special.extend(POWER_SHELL_DOUBLE_QUOTES);
+                escaped(value, &special, '`')
+            }
             // Bash knows no way to write this one between them.
             (CommandShell::Bash, '\'') => value.replace('\'', r"'\''"),
             (CommandShell::Bash, _) => escaped(value, &['\\', '"', '$', '`'], '\\'),
@@ -272,7 +281,10 @@ pub(crate) fn written(
                 character,
                 '\'' | '"' | '`' | '$' | '&' | '|' | ';' | '(' | ')' | '<' | '>' | '{' | '}'
             )
-            || shell == CommandShell::PowerShell && character == ','
+            || shell == CommandShell::PowerShell
+                && (character == ','
+                    || POWER_SHELL_SINGLE_QUOTES.contains(&character)
+                    || POWER_SHELL_DOUBLE_QUOTES.contains(&character))
             || shell == CommandShell::Bash
                 && matches!(character, '\\' | '*' | '?' | '[' | ']' | '!' | '#')
     };
@@ -284,7 +296,7 @@ pub(crate) fn written(
         CommandShell::PowerShell => {
             let call = if is_command { "& " } else { "" };
             WrittenWord {
-                text: format!("{call}'{}'", value.replace('\'', "''")),
+                text: format!("{call}'{}'", with_quotes_doubled(value)),
                 cells_back: usize::from(is_folder),
             }
         }
@@ -299,6 +311,18 @@ pub(crate) fn written(
             plain(text)
         }
     }
+}
+
+/// Inside single quotes PowerShell reads two of them as one.
+fn with_quotes_doubled(value: &str) -> String {
+    let mut text = String::new();
+    for character in value.chars() {
+        if POWER_SHELL_SINGLE_QUOTES.contains(&character) {
+            text.push(character);
+        }
+        text.push(character);
+    }
+    text
 }
 
 fn escaped(value: &str, special: &[char], escape: char) -> String {
@@ -437,6 +461,24 @@ mod tests {
             ("a b\\", "cd 'a", PowerShell, plain("'a b\\")),
             ("a $b.txt", "cat \"a", PowerShell, plain("\"a `$b.txt\"")),
             ("@scope", "npm i @", PowerShell, plain("'@scope'")),
+            (
+                "a\u{2019};b.txt",
+                "cat a",
+                PowerShell,
+                plain("'a\u{2019}\u{2019};b.txt'"),
+            ),
+            (
+                "a\u{2018}b.txt",
+                "cat 'a",
+                PowerShell,
+                plain("'a\u{2018}\u{2018}b.txt'"),
+            ),
+            (
+                "a\u{201d};b.txt",
+                "cat \"a",
+                PowerShell,
+                plain("\"a`\u{201d};b.txt\""),
+            ),
             ("Program Files/", "cd p", Bash, plain("Program\\ Files/")),
             ("it's.txt", "cat i", Bash, plain("it\\'s.txt")),
             ("a b.txt", "cat \"a", Bash, plain("\"a b.txt\"")),

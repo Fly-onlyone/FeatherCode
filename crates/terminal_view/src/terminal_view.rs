@@ -1152,6 +1152,8 @@ impl TerminalView {
         if self.read_only {
             return;
         }
+        // Feather: the list of completions would belong to the line without this text.
+        self.close_completions(cx);
         self.clear_bell(cx);
         self.blink_manager.update(cx, BlinkManager::pause_blinking);
         self.terminal.update(cx, |term, _| {

@@ -516,7 +516,7 @@ impl Finder<'_> {
         let has_commands = !current.commands.is_empty();
         if has_commands && !has_argument && !has_separator {
             let mut commands: Vec<(&String, &Tool)> = current.commands.iter().collect();
-            commands.sort_by(|(left, _), (right, _)| left.cmp(right));
+            commands.sort_by_key(|(name, _)| *name);
             for (name, command) in commands {
                 self.add(SuggestionKind::Subcommand, name, &command.about);
             }

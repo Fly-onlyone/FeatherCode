@@ -2601,6 +2601,10 @@ impl Terminal {
 
     ///Paste text into the terminal
     pub fn paste(&mut self, text: &str) {
+        // Feather: the completion of commands did not see what this adds to the line.
+        if let Some(session) = &mut self.shell_session {
+            session.note_paste();
+        }
         let paste_text = if self.last_content.mode.contains(Modes::BRACKETED_PASTE) {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {

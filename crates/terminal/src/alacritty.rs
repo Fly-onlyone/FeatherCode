@@ -46,6 +46,7 @@ use crate::{
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use feather_notifications::OutputReader;
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
