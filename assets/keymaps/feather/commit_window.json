@@ -6,6 +6,7 @@
     "bindings": {
       "ctrl-1": "feather_vcs::ShowCommitTab",
       "ctrl-2": "feather_vcs::ShowShelfTab",
+      "ctrl-3": "feather_vcs::ShowStashTab",
       "ctrl-enter": "feather_vcs::Commit",
       "ctrl-alt-k": "feather_vcs::CommitAndPush",
       "alt-m": "feather_vcs::ToggleAmend",

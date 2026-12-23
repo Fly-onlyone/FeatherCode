@@ -83,6 +83,12 @@ To put changes aside, right-click them and choose **Shelve Changes…**. `Ctrl+S
 
 The button **Patches** in the toolbar creates a patch from the selected changes and applies a patch from a file or from the clipboard. Feather lists the files first. When one part of a patch has no place, nothing is changed.
 
+## Stash
+
+Press `Ctrl+3` for the stashes of Git. Open one to see its files, and press `Enter` for the difference. **Pop** brings the changes back and deletes the stash, **Apply** keeps it, and **Unstash As…** puts them on a new branch. **Drop** and **Clear** ask first. If a stash conflicts with your files, it is kept.
+
+**Stash Changes…** makes a new stash. You can keep the index and include files that Git does not know yet.
+
 ## Use the simple Git panel
 
 Set `"git_panel": { "commit_window": false }` to replace the Commit window with a panel that works with staging. A project on another computer always uses that panel.

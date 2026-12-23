@@ -2479,6 +2479,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/database.json",
         "keymaps/feather/http_client.json",
         "keymaps/feather/editor.json",
+        "keymaps/feather/git_history.json",
         "keymaps/feather/merge.json",
     ] {
         if let Some(key_bindings) =
