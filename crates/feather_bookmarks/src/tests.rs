@@ -268,3 +268,76 @@ async fn test_opening_a_bookmark(cx: &mut TestAppContext) {
         assert_eq!(selection.head(), Point::new(2, 0));
     });
 }
+
+#[gpui::test]
+async fn test_mnemonics_are_set_jumped_to_and_not_overwritten_unasked(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    let open = |test: &mut TestPanel<'_>, path: &str, row: u32| {
+        let project_path = test.project.read_with(test.cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("a worktree");
+            ProjectPath {
+                worktree_id: worktree.read(cx).id(),
+                path: rel_path(path).into(),
+            }
+        });
+        let task = test.workspace.update_in(test.cx, |workspace, window, cx| {
+            workspace.open_path(project_path, None, true, window, cx)
+        });
+        task.detach();
+        test.cx.run_until_parked();
+        let editor = test.workspace.read_with(test.cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an active editor")
+        });
+        editor.update_in(test.cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_point(Point::new(row, 0), window, cx);
+        });
+    };
+    let place = |test: &mut TestPanel<'_>| {
+        let editor = test.workspace.read_with(test.cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an active editor")
+        });
+        editor.update(test.cx, |editor, cx| {
+            let row = editor
+                .selections
+                .newest::<Point>(&editor.display_snapshot(cx))
+                .head()
+                .row;
+            (editor.title(cx).to_string(), row)
+        })
+    };
+
+    open(&mut test, "b.txt", 2);
+    test.dispatch(ToggleMnemonic("1".into()));
+    open(&mut test, "a.txt", 1);
+    test.dispatch(GoToMnemonic("1".into()));
+    assert_eq!(place(&mut test), ("b.txt".to_string(), 2));
+
+    open(&mut test, "a.txt", 1);
+    test.dispatch(ToggleMnemonic("1".into()));
+    test.cx.simulate_prompt_answer("Cancel");
+    test.settle();
+    open(&mut test, "b.txt", 0);
+    test.dispatch(GoToMnemonic("1".into()));
+    assert_eq!(place(&mut test), ("b.txt".to_string(), 2));
+
+    // On its own line the chord removes the bookmark.
+    test.dispatch(ToggleMnemonic("1".into()));
+    open(&mut test, "a.txt", 0);
+    test.dispatch(GoToMnemonic("1".into()));
+    assert_eq!(place(&mut test), ("a.txt".to_string(), 0));
+}
+
+#[gpui::test]
+async fn test_marks_do_not_keep_a_closed_project(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    cx.update(|cx| crate::marks::Marks::of(&project, cx));
+    let closed = project.downgrade();
+    drop(project);
+    cx.run_until_parked();
+    assert!(closed.upgrade().is_none());
+}

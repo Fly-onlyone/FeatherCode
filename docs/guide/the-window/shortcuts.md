@@ -31,10 +31,13 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Start or end of the code block (with `Shift` to select) | `Ctrl+[`, `Ctrl+]` |
 | Find usages | `Alt+F7` |
 | Show usages at the caret | `Ctrl+Alt+F7` |
+| Type hierarchy | `Ctrl+H` |
 | Call hierarchy | `Ctrl+Alt+H` |
+| Method hierarchy | `Ctrl+Shift+H` |
 | Next or previous problem | `F2`, `Shift+F2` |
 | Set or remove a bookmark | `F11` |
-| Bookmark with a description | `Ctrl+F11` |
+| Choose a bookmark mnemonic | `Ctrl+F11` |
+| Set or go to a numbered bookmark | `Ctrl+Shift+0`-`9`, `Ctrl+0`-`9` |
 | Show bookmarks | `Shift+F11` |
 
 ## Search

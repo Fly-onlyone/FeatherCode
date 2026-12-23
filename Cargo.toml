@@ -79,6 +79,8 @@ members = [
     "crates/feather_agent_sessions",
     "crates/feather_background",
     "crates/feather_bookmarks",
+    # Feather: the Hierarchy tool window.
+    "crates/feather_hierarchy",
     "crates/feather_database",
     "crates/feather_database_ui",
     "crates/feather_editor",
@@ -377,6 +379,8 @@ extensions_ui = { path = "crates/extensions_ui" }
 feather_agent_sessions = { path = "crates/feather_agent_sessions" }
 feather_background = { path = "crates/feather_background" }
 feather_bookmarks = { path = "crates/feather_bookmarks" }
+# Feather: the Hierarchy tool window.
+feather_hierarchy = { path = "crates/feather_hierarchy" }
 feather_database = { path = "crates/feather_database" }
 feather_database_ui = { path = "crates/feather_database_ui" }
 feather_editor = { path = "crates/feather_editor" }

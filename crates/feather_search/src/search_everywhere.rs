@@ -1,6 +1,7 @@
-//! One popup that searches classes, files, symbols, actions and text.
+//! One popup that searches classes, files, symbols, actions, text and Git.
 
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -8,39 +9,55 @@ use std::{
     time::Duration,
 };
 
+use db::kvp::KeyValueStore;
 use editor::{Editor, SelectionEffects, scroll::Autoscroll};
 use futures::StreamExt as _;
 use fuzzy_nucleo::StringMatch;
+use git_ui::commit_view::{CommitView, CommitViewOptions};
 use gpui::{
-    App, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Render,
-    Task, WeakEntity, Window, rems,
+    Action, App, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    Global, PromptLevel, Render, Task, WeakEntity, Window, rems,
 };
-use language::{Anchor, Bias, Buffer};
-use picker::{Picker, PickerDelegate};
+use language::{Anchor, Bias, Buffer, ToOffset as _};
+use picker::{MatchLocation, Picker, PickerDelegate, PreviewBackend, PreviewLayout, PreviewUpdate};
 use project::{
     Project, ProjectPath, SearchResults, Symbol, WorktreeId,
     lsp_store::SymbolLocation,
     search::{SearchQuery, SearchResult},
 };
 use settings::Settings as _;
-use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, Metrics, prelude::*};
+use ui::{
+    Checkbox, ContextMenu, HighlightedLabel, IconPosition, KeyBinding, ListItem, ListItemSpacing,
+    Metrics, PopoverMenu, Switch, Tooltip, prelude::*,
+};
 use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
-use workspace::{ModalView, Workspace, WorkspaceSettings, notifications::NotifyTaskExt as _};
+use workspace::{
+    DeploySearch, ModalView, Workspace, WorkspaceSettings, notifications::NotifyTaskExt as _,
+};
 
 use crate::{
-    SelectNextTab, SelectPreviousTab, ToggleSearchEverywhere,
+    SelectNextTab, SelectPreviousTab, ToggleNonProjectItems, ToggleSearchEverywhere,
     sources::{
-        Command, FileResult, SymbolMatch, TextMatch, available_commands, match_command_names,
-        recent_files, search_files, search_symbols, text_matches,
+        Command, CommandKind, FileResult, GitHit, SymbolMatch, TextMatch, available_commands,
+        file_type, match_command_names, project_file_types, recent_files, search_files, search_git,
+        search_symbols, text_matches,
     },
 };
 
 const WIDTH_REMS: f32 = 44.;
+const PREVIEW_HEIGHT_REMS: f32 = 16.;
 const MAX_SECTION_RESULTS_IN_ALL: usize = 8;
 const MIN_TEXT_QUERY_CHARS: usize = 2;
 const MAX_TEXT_MATCHES: usize = 200;
 const TEXT_RESULTS_BATCH_SIZE: usize = 64;
 const TEXT_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+const PREVIEW_KEY: &str = "feather_search_everywhere_preview";
+
+/// The file types that the filter leaves out, kept while the program runs.
+#[derive(Default)]
+struct HiddenFileTypes(HashSet<String>);
+
+impl Global for HiddenFileTypes {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -50,16 +67,18 @@ pub(crate) enum Tab {
     Symbols,
     Actions,
     Text,
+    Git,
 }
 
 impl Tab {
-    const ORDER: [Tab; 6] = [
+    const ORDER: [Tab; 7] = [
         Tab::All,
         Tab::Classes,
         Tab::Files,
         Tab::Symbols,
         Tab::Actions,
         Tab::Text,
+        Tab::Git,
     ];
 
     fn label(self) -> &'static str {
@@ -70,6 +89,7 @@ impl Tab {
             Tab::Symbols => "Symbols",
             Tab::Actions => "Actions",
             Tab::Text => "Text",
+            Tab::Git => "Git",
         }
     }
 
@@ -86,6 +106,7 @@ impl Tab {
             Tab::Symbols => &[Section::Symbols],
             Tab::Actions => &[Section::Actions],
             Tab::Text => &[Section::Text],
+            Tab::Git => &[Section::Git],
         }
     }
 
@@ -110,6 +131,7 @@ pub(crate) enum Section {
     Symbols,
     Actions,
     Text,
+    Git,
 }
 
 impl Section {
@@ -120,6 +142,7 @@ impl Section {
             Section::Symbols => "Symbols",
             Section::Actions => "Actions",
             Section::Text => "Text",
+            Section::Git => "Git",
         }
     }
 }
@@ -144,6 +167,7 @@ enum ResultKey {
     },
     Action(usize),
     Text(EntityId, Anchor),
+    Git(GitHit),
 }
 
 /// The results of one source, tagged with the query they answer. Older results stay on screen
@@ -161,6 +185,8 @@ impl<T> Results<T> {
 
 pub(crate) struct SearchEverywhere {
     pub picker: Entity<Picker<SearchEverywhereDelegate>>,
+    file_types: Vec<String>,
+    _file_types_task: Task<()>,
 }
 
 impl ModalView for SearchEverywhere {}
@@ -181,8 +207,9 @@ pub(crate) fn register(workspace: &mut Workspace) {
 
 impl SearchEverywhere {
     fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        if workspace.active_modal::<Self>(cx).is_some() {
-            workspace.hide_modal(window, cx);
+        // Shift Shift a second time widens the search, as in IntelliJ.
+        if let Some(search_everywhere) = workspace.active_modal::<Self>(cx) {
+            search_everywhere.update(cx, |this, cx| this.toggle_non_project(window, cx));
             return;
         }
         if workspace.has_active_modal(window, cx) && !workspace.hide_modal(window, cx) {
@@ -200,8 +227,27 @@ impl SearchEverywhere {
             .map(|project_path| project_path.path);
         let project = workspace.project().clone();
         let weak_workspace = workspace.weak_handle();
+        let preview_shown = KeyValueStore::global(cx)
+            .read_kvp(PREVIEW_KEY)
+            .log_err()
+            .flatten()
+            .is_some_and(|value| value == "1");
+        let hidden_types = cx
+            .try_global::<HiddenFileTypes>()
+            .map(|hidden| hidden.0.clone())
+            .unwrap_or_default();
 
         workspace.toggle_modal(window, cx, move |window, cx| {
+            let preview = picker_preview::editor_preview(project.clone(), window, cx);
+            let file_types = project_file_types(&project, cx);
+            let file_types_task = cx.spawn(async move |this, cx| {
+                let file_types = file_types.await;
+                this.update(cx, |this: &mut SearchEverywhere, cx| {
+                    this.file_types = file_types;
+                    cx.notify();
+                })
+                .log_err();
+            });
             let delegate = SearchEverywhereDelegate {
                 search_everywhere: cx.entity().downgrade(),
                 workspace: weak_workspace,
@@ -210,13 +256,19 @@ impl SearchEverywhere {
                 recent_files,
                 current_path,
                 commands,
+                switched: HashMap::new(),
                 tab: Tab::All,
                 query: String::new(),
                 generation: 0,
+                include_non_project: false,
+                hidden_types,
+                preview,
+                preview_shown,
                 symbols: Results::new(Vec::new(), 0),
                 files: Results::new(Vec::new(), 0),
                 actions: Results::new(Vec::new(), 0),
                 text: Results::new(Vec::new(), 0),
+                git: Results::new(Vec::new(), 0),
                 rows: Vec::new(),
                 selected_index: 0,
                 selection_chosen: false,
@@ -232,18 +284,85 @@ impl SearchEverywhere {
                     .reopenable(false, cx)
                     .show_scrollbar(true)
             });
-            SearchEverywhere { picker }
+            SearchEverywhere {
+                picker,
+                file_types: Vec::new(),
+                _file_types_task: file_types_task,
+            }
         });
     }
 
-    pub(crate) fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker.update(cx, |picker, cx| {
-            picker.delegate.tab = tab;
             picker.refresh_placeholder(window, cx);
             picker.refresh(window, cx);
             picker.focus(window, cx);
         });
         cx.notify();
+    }
+
+    pub(crate) fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker
+            .update(cx, |picker, _| picker.delegate.tab = tab);
+        self.refresh(window, cx);
+    }
+
+    fn toggle_non_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, _| {
+            picker.delegate.include_non_project = !picker.delegate.include_non_project;
+        });
+        self.refresh(window, cx);
+    }
+
+    fn toggle_file_type(&mut self, file_type: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden_types = self.picker.update(cx, |picker, _| {
+            let hidden_types = &mut picker.delegate.hidden_types;
+            if !hidden_types.remove(file_type) {
+                hidden_types.insert(file_type.to_string());
+            }
+            hidden_types.clone()
+        });
+        cx.set_global(HiddenFileTypes(hidden_types));
+        // The menu keeps the focus while types are checked and unchecked.
+        self.picker
+            .update(cx, |picker, cx| picker.refresh(window, cx));
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.picker.update(cx, |picker, cx| {
+            picker.delegate.preview_shown = !picker.delegate.preview_shown;
+            picker.delegate.update_preview(window, cx);
+            picker.focus(window, cx);
+            picker.delegate.preview_shown
+        });
+        let store = KeyValueStore::global(cx);
+        db::write_and_log(cx, move || async move {
+            let value = if shown { "1" } else { "0" };
+            store
+                .write_kvp(PREVIEW_KEY.to_string(), value.to_string())
+                .await
+        });
+        cx.notify();
+    }
+
+    fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let delegate = &self.picker.read(cx).delegate;
+        let query = delegate.query.clone();
+        let previous_focus_handle = delegate.previous_focus_handle.clone();
+        // The Find tool window takes the query where it offers to; a search tab does otherwise.
+        let data = serde_json::json!({ "query": query.clone() });
+        let action = cx
+            .build_action("feather_find::FindText", Some(data))
+            .unwrap_or_else(|_| -> Box<dyn Action> {
+                Box::new(DeploySearch {
+                    query: Some(query),
+                    ..Default::default()
+                })
+            });
+        window.focus(&previous_focus_handle, cx);
+        cx.emit(DismissEvent);
+        window.dispatch_action(action, cx);
     }
 
     fn select_next_tab(&mut self, _: &SelectNextTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -260,11 +379,67 @@ impl SearchEverywhere {
         let tab = self.picker.read(cx).delegate.tab.neighbor(false);
         self.set_tab(tab, window, cx);
     }
+
+    fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let filtered = !self.picker.read(cx).delegate.hidden_types.is_empty();
+        PopoverMenu::new("feather-search-filter")
+            .trigger_with_tooltip(
+                IconButton::new("feather-search-filter-button", IconName::Filter)
+                    .icon_size(IconSize::Small)
+                    .toggle_state(filtered),
+                Tooltip::text("Filter by File Type"),
+            )
+            .menu(move |window, cx| {
+                let this = this.clone();
+                Some(ContextMenu::build_persistent(
+                    window,
+                    cx,
+                    move |mut menu, _, cx| {
+                        let Some(search_everywhere) = this.upgrade() else {
+                            return menu;
+                        };
+                        let search_everywhere = search_everywhere.read(cx);
+                        let hidden_types = &search_everywhere.picker.read(cx).delegate.hidden_types;
+                        for file_type in &search_everywhere.file_types {
+                            let label = if file_type.is_empty() {
+                                "Without extension".to_string()
+                            } else {
+                                format!("*.{file_type}")
+                            };
+                            let shown = !hidden_types.contains(file_type);
+                            let this = this.clone();
+                            let file_type = file_type.clone();
+                            menu = menu.toggleable_entry(
+                                label,
+                                shown,
+                                IconPosition::Start,
+                                None,
+                                move |window, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.toggle_file_type(&file_type, window, cx)
+                                    })
+                                    .log_err();
+                                },
+                            );
+                        }
+                        menu
+                    },
+                ))
+            })
+    }
 }
 
 impl Render for SearchEverywhere {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected_tab = self.picker.read(cx).delegate.tab;
+        let (selected_tab, include_non_project, preview) = {
+            let delegate = &self.picker.read(cx).delegate;
+            (
+                delegate.tab,
+                delegate.include_non_project,
+                delegate.preview_shown.then(|| delegate.preview.clone()),
+            )
+        };
         let metrics = Metrics::get(cx);
         let tab_bar = h_flex()
             .h(metrics.search_tab_height.rems())
@@ -279,6 +454,52 @@ impl Render for SearchEverywhere {
                         this.set_tab(tab, window, cx);
                     }))
             }));
+        let options = h_flex()
+            .px(metrics.popup_inset.doubled().rems())
+            .py_0p5()
+            .gap(metrics.action_gap.rems())
+            .justify_between()
+            .child(
+                Checkbox::new("feather-non-project-items", include_non_project.into())
+                    .label("Include non-project items")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_non_project(window, cx);
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap(metrics.action_gap.rems())
+                    .child(self.render_filter(cx))
+                    .child(
+                        IconButton::new("feather-search-preview", IconName::Eye)
+                            .icon_size(IconSize::Small)
+                            .toggle_state(preview.is_some())
+                            .tooltip(Tooltip::text("Preview"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_preview(window, cx);
+                            })),
+                    )
+                    .when(matches!(selected_tab, Tab::All | Tab::Text), |this| {
+                        this.child(
+                            IconButton::new("feather-search-to-find", IconName::ArrowUpRight)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Open in Find Window"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_in_find_window(window, cx);
+                                })),
+                        )
+                    }),
+            );
+        let preview = preview.map(|preview| {
+            div()
+                .relative()
+                .h(rems(PREVIEW_HEIGHT_REMS))
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(preview.render(PreviewLayout::Below, cx))
+                // The query keeps the focus, so the preview takes no clicks.
+                .child(div().absolute().inset_0().occlude())
+        });
 
         v_flex()
             .key_context("FeatherSearchEverywhere")
@@ -286,8 +507,13 @@ impl Render for SearchEverywhere {
             .elevation_3(cx)
             .on_action(cx.listener(Self::select_next_tab))
             .on_action(cx.listener(Self::select_previous_tab))
+            .on_action(cx.listener(|this, _: &ToggleNonProjectItems, window, cx| {
+                this.toggle_non_project(window, cx)
+            }))
             .child(tab_bar)
+            .child(options)
             .child(self.picker.clone())
+            .children(preview)
     }
 }
 
@@ -299,13 +525,20 @@ pub(crate) struct SearchEverywhereDelegate {
     recent_files: Vec<FileResult>,
     current_path: Option<Arc<RelPath>>,
     pub commands: Vec<Command>,
+    /// The switches flipped in this popup, which the settings file may not show yet.
+    switched: HashMap<&'static str, bool>,
     pub tab: Tab,
     query: String,
     generation: usize,
+    pub include_non_project: bool,
+    pub hidden_types: HashSet<String>,
+    preview: Arc<dyn PreviewBackend>,
+    preview_shown: bool,
     symbols: Results<SymbolMatch>,
     pub files: Results<FileResult>,
     pub actions: Results<StringMatch>,
     pub text: Results<TextMatch>,
+    pub git: Results<GitHit>,
     pub rows: Vec<Row>,
     selected_index: usize,
     /// Whether the user moved the selection since the query changed.
@@ -324,6 +557,7 @@ impl SearchEverywhereDelegate {
             Section::Files => self.files.generation,
             Section::Actions => self.actions.generation,
             Section::Text => self.text.generation,
+            Section::Git => self.git.generation,
         }
     }
 
@@ -332,6 +566,19 @@ impl SearchEverywhereDelegate {
             .sections()
             .iter()
             .any(|section| self.section_generation(*section) != self.generation)
+    }
+
+    fn shows_symbol(&self, symbol_match: &SymbolMatch) -> bool {
+        let file_name = match &symbol_match.symbol.path {
+            SymbolLocation::InProject(project_path) => project_path.path.file_name(),
+            SymbolLocation::OutsideProject { abs_path, .. } => {
+                if !self.include_non_project {
+                    return false;
+                }
+                abs_path.file_name().and_then(|name| name.to_str())
+            }
+        };
+        file_name.is_none_or(|name| !self.hidden_types.contains(&file_type(name)))
     }
 
     fn rebuild_rows(&mut self) {
@@ -344,28 +591,34 @@ impl SearchEverywhereDelegate {
         let mut rows = Vec::new();
         for &section in self.tab.sections() {
             let indices: Vec<usize> = match section {
-                Section::Classes => self
+                Section::Classes | Section::Symbols => self
                     .symbols
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(_, symbol_match)| symbol_match.is_class())
+                    .filter(|(_, symbol_match)| {
+                        // Next to the Classes section, the classes are not repeated.
+                        let in_section = match section {
+                            Section::Classes => symbol_match.is_class(),
+                            _ => !(show_headers && symbol_match.is_class()),
+                        };
+                        in_section && self.shows_symbol(symbol_match)
+                    })
                     .map(|(index, _)| index)
                     .take(limit)
                     .collect(),
-                // Next to the Classes section, the classes are not repeated.
-                Section::Symbols => self
-                    .symbols
+                Section::Files => self
+                    .files
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(_, symbol_match)| !(show_headers && symbol_match.is_class()))
+                    .filter(|(_, file)| !self.hidden_types.contains(&file_type(&file.name)))
                     .map(|(index, _)| index)
                     .take(limit)
                     .collect(),
-                Section::Files => (0..self.files.items.len().min(limit)).collect(),
                 Section::Actions => (0..self.actions.items.len().min(limit)).collect(),
                 Section::Text => (0..self.text.items.len().min(limit)).collect(),
+                Section::Git => (0..self.git.items.len().min(limit)).collect(),
             };
             if indices.is_empty() {
                 continue;
@@ -402,6 +655,7 @@ impl SearchEverywhereDelegate {
                 let text_match = self.text.items.get(index)?;
                 ResultKey::Text(text_match.buffer.entity_id(), text_match.range.start)
             }
+            Section::Git => ResultKey::Git(self.git.items.get(index)?.clone()),
         };
         Some((section, key))
     }
@@ -414,6 +668,50 @@ impl SearchEverywhereDelegate {
         self.rows
             .iter()
             .position(|row| matches!(row, Row::Result(..)))
+    }
+
+    fn preview_of(&self, row: Row, cx: &App) -> Option<PreviewUpdate> {
+        let Row::Result(section, index) = row else {
+            return None;
+        };
+        match section {
+            Section::Classes | Section::Symbols => Some(PreviewUpdate::from_symbol(
+                self.symbols.items.get(index)?.symbol.clone(),
+            )),
+            Section::Files => {
+                let project_path = &self.files.items.get(index)?.project_path;
+                let abs_path = self.project.read(cx).absolute_path(project_path, cx)?;
+                Some(PreviewUpdate::from_path(abs_path))
+            }
+            Section::Text => {
+                let text_match = self.text.items.get(index)?;
+                let buffer = text_match.buffer.read(cx);
+                let range = text_match.range.start.to_offset(buffer)
+                    ..text_match.range.end.to_offset(buffer);
+                Some(PreviewUpdate::from_buffer(
+                    text_match.buffer.clone(),
+                    MatchLocation {
+                        anchor_range: text_match.range.clone(),
+                        range,
+                    },
+                ))
+            }
+            Section::Actions | Section::Git => None,
+        }
+    }
+
+    fn update_preview(&self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if !self.preview_shown {
+            return;
+        }
+        let update = self
+            .rows
+            .get(self.selected_index)
+            .and_then(|row| self.preview_of(*row, cx));
+        match update {
+            Some(update) => self.preview.update(update, window, cx),
+            None => self.preview.clear(cx),
+        }
     }
 
     fn open_symbol(
@@ -458,6 +756,51 @@ impl SearchEverywhereDelegate {
                 task.detach_and_notify_err(weak_workspace, window, cx);
             })
             .log_err();
+    }
+
+    fn open_git_hit(&self, hit: GitHit, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(repository) = self.project.read(cx).active_repository(cx) else {
+            return;
+        };
+        match hit {
+            GitHit::Branch { is_head: true, .. } => {}
+            GitHit::Branch { name, .. } => {
+                let answer = window.prompt(
+                    PromptLevel::Info,
+                    &format!("Check out branch '{name}'?"),
+                    None,
+                    &["Check Out", "Cancel"],
+                    cx,
+                );
+                let workspace = self.workspace.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        if answer.await? != 0 {
+                            return anyhow::Ok(());
+                        }
+                        let changed = repository.update(cx, |repository, _| {
+                            repository.change_branch(name.to_string())
+                        });
+                        changed.await??;
+                        anyhow::Ok(())
+                    })
+                    .detach_and_notify_err(workspace, window, cx);
+            }
+            GitHit::Commit { sha, .. } => {
+                let repository = repository.downgrade();
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    CommitView::open(
+                        sha.to_string(),
+                        repository,
+                        workspace,
+                        CommitViewOptions::default(),
+                        window,
+                        cx,
+                    );
+                });
+            }
+        }
     }
 
     fn dismiss(&self, cx: &mut Context<Picker<Self>>) {
@@ -576,7 +919,10 @@ fn receive(
             picker.set_selected_index(index, None, true, window, cx);
             picker.delegate.selection_chosen = selection_chosen;
         }
-        None => picker.delegate.selected_index = 0,
+        None => {
+            picker.delegate.selected_index = 0;
+            picker.delegate.update_preview(window, cx);
+        }
     }
     if let Some(secondary) = picker.delegate.pending_confirm.take() {
         picker.delegate.confirm(secondary, window, cx);
@@ -599,6 +945,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
             Tab::Symbols => "Search symbols",
             Tab::Actions => "Search actions",
             Tab::Text => "Search in files",
+            Tab::Git => "Search branches and commits",
         }
         .into()
     }
@@ -625,11 +972,18 @@ impl PickerDelegate for SearchEverywhereDelegate {
     fn set_selected_index(
         &mut self,
         index: usize,
-        _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
     ) {
         self.selected_index = index;
         self.selection_chosen = true;
+        self.update_preview(window, cx);
+        // The preview is drawn by the popup around the picker.
+        if self.preview_shown {
+            self.search_everywhere
+                .update(cx, |_, cx| cx.notify())
+                .log_err();
+        }
     }
 
     fn can_select(
@@ -695,6 +1049,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 &self.project,
                 query.clone(),
                 self.current_path.clone(),
+                self.include_non_project,
                 self.cancel_flag.clone(),
                 cx,
             );
@@ -743,6 +1098,23 @@ impl PickerDelegate for SearchEverywhereDelegate {
             self.actions = Results::new(Vec::new(), generation);
         }
 
+        if sections.contains(&Section::Git) {
+            let task = search_git(&self.project, query.clone(), self.cancel_flag.clone(), cx);
+            self.search_tasks
+                .push(cx.spawn_in(window, async move |picker, cx| {
+                    let hits = task.await;
+                    picker
+                        .update_in(cx, |picker, window, cx| {
+                            receive(picker, generation, window, cx, |delegate| {
+                                delegate.git = Results::new(hits, generation);
+                            });
+                        })
+                        .log_err();
+                }));
+        } else {
+            self.git = Results::new(Vec::new(), generation);
+        }
+
         let wants_text =
             sections.contains(&Section::Text) && query.chars().count() >= MIN_TEXT_QUERY_CHARS;
         let search_query = wants_text.then(|| {
@@ -750,7 +1122,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 &query,
                 false,
                 false,
-                false,
+                self.include_non_project,
                 PathMatcher::default(),
                 PathMatcher::default(),
                 false,
@@ -760,6 +1132,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         match search_query {
             Some(Ok(search_query)) => {
                 let project = self.project.clone();
+                let hidden_types = self.hidden_types.clone();
                 self.search_tasks
                     .push(cx.spawn_in(window, async move |picker, cx| {
                         cx.background_executor().timer(TEXT_SEARCH_DEBOUNCE).await;
@@ -776,12 +1149,15 @@ impl PickerDelegate for SearchEverywhereDelegate {
                             let mut found = Vec::new();
                             for result in batch {
                                 if let SearchResult::Buffer { buffer, ranges } = result {
-                                    let matches = text_matches(
+                                    let mut matches = text_matches(
                                         &buffer,
                                         &ranges,
                                         MAX_TEXT_MATCHES - total,
                                         cx,
                                     );
+                                    matches.retain(|text_match| {
+                                        !hidden_types.contains(&file_type(&text_match.file_name))
+                                    });
                                     total += matches.len();
                                     found.extend(matches);
                                 }
@@ -863,10 +1239,29 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 else {
                     return;
                 };
-                let action = command.action.boxed_clone();
-                window.focus(&self.previous_focus_handle, cx);
-                self.dismiss(cx);
-                window.dispatch_action(action, cx);
+                match &command.kind {
+                    CommandKind::Action(action) => {
+                        let action = action.boxed_clone();
+                        window.focus(&self.previous_focus_handle, cx);
+                        self.dismiss(cx);
+                        window.dispatch_action(action, cx);
+                    }
+                    // The popup stays open, so that the new state can be seen.
+                    CommandKind::Switch(switch) => {
+                        let value = !self
+                            .switched
+                            .get(switch.name)
+                            .copied()
+                            .unwrap_or_else(|| (switch.read)(cx));
+                        self.switched.insert(switch.name, value);
+                        let write = switch.write;
+                        let fs = self.project.read(cx).fs().clone();
+                        settings::update_settings_file(fs, cx, move |content, _| {
+                            write(content, value)
+                        });
+                        cx.notify();
+                    }
+                }
             }
             Section::Text => {
                 let Some(text_match) = self.text.items.get(index) else {
@@ -880,6 +1275,14 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     })
                     .log_err();
                 self.dismiss(cx);
+            }
+            Section::Git => {
+                let Some(hit) = self.git.items.get(index).cloned() else {
+                    return;
+                };
+                window.focus(&self.previous_focus_handle, cx);
+                self.dismiss(cx);
+                self.open_git_hit(hit, window, cx);
             }
         }
     }
@@ -960,17 +1363,30 @@ impl PickerDelegate for SearchEverywhereDelegate {
             Row::Result(Section::Actions, result) => {
                 let string_match = self.actions.items.get(result)?;
                 let command = self.commands.get(string_match.candidate_id)?;
-                item.toggle_state(selected)
-                    .start_slot(Icon::new(IconName::ToolHammer).color(Color::Muted))
+                let item = item
+                    .toggle_state(selected)
                     .child(content.justify_between().child(HighlightedLabel::new(
                         command.name.clone(),
                         string_match.positions.clone(),
-                    )))
-                    .end_slot(KeyBinding::for_action_in(
-                        &*command.action,
-                        &self.previous_focus_handle,
-                        cx,
-                    ))
+                    )));
+                match &command.kind {
+                    CommandKind::Action(action) => item
+                        .start_slot(Icon::new(IconName::ToolHammer).color(Color::Muted))
+                        .end_slot(KeyBinding::for_action_in(
+                            &**action,
+                            &self.previous_focus_handle,
+                            cx,
+                        )),
+                    CommandKind::Switch(switch) => {
+                        let on = self
+                            .switched
+                            .get(switch.name)
+                            .copied()
+                            .unwrap_or_else(|| (switch.read)(cx));
+                        item.start_slot(Icon::new(IconName::Settings).color(Color::Muted))
+                            .end_slot(Switch::new(("feather-switch", index), on.into()))
+                    }
+                }
             }
             Row::Result(Section::Text, result) => {
                 let text_match = self.text.items.get(result)?;
@@ -989,6 +1405,26 @@ impl PickerDelegate for SearchEverywhereDelegate {
                             )
                             .child(detail(location.into())),
                     )
+            }
+            Row::Result(Section::Git, result) => {
+                let item = item.toggle_state(selected);
+                match self.git.items.get(result)? {
+                    GitHit::Branch { name, is_head } => item
+                        .start_slot(Icon::new(IconName::GitBranch).color(Color::Muted))
+                        .child(
+                            content
+                                .child(Label::new(name.clone()))
+                                .when(*is_head, |this| this.child(detail("current".into()))),
+                        ),
+                    GitHit::Commit { sha, subject } => item
+                        .start_slot(Icon::new(IconName::GitCommit).color(Color::Muted))
+                        .child(
+                            content
+                                .justify_between()
+                                .child(Label::new(subject.clone()).truncate())
+                                .child(detail(sha.chars().take(8).collect::<String>().into())),
+                        ),
+                }
             }
         };
         Some(item)

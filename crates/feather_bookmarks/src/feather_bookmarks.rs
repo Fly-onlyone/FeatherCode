@@ -1,11 +1,12 @@
 //! The Bookmarks tool window: the bookmarks of the project by file, with their descriptions.
 
 mod bookmarks_panel_settings;
+mod marks;
 #[cfg(test)]
 mod tests;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     time::Duration,
 };
@@ -29,6 +30,8 @@ use project::{
     Project, ProjectPath,
     bookmark_store::{BookmarkStore, BookmarkStoreEvent, ProjectBookmark},
 };
+use schemars::JsonSchema;
+use serde::Deserialize;
 use settings::{Settings as _, SettingsStore};
 use text::{Anchor, Point};
 use ui::{
@@ -41,7 +44,10 @@ use workspace::{
     notifications::NotifyTaskExt as _,
 };
 
-use crate::bookmarks_panel_settings::BookmarksPanelSettings;
+use crate::{
+    bookmarks_panel_settings::BookmarksPanelSettings,
+    marks::{Marks, MarksChanged},
+};
 
 actions!(
     feather_bookmarks,
@@ -52,8 +58,20 @@ actions!(
         EditDescription,
         /// Removes the selected bookmark, or all bookmarks of the selected file.
         RemoveSelected,
+        /// Chooses a digit or a letter for the bookmark of the line, file or folder.
+        ChooseMnemonic,
     ]
 );
+
+/// Sets the bookmark with this mnemonic here, or removes it when it is here already.
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = feather_bookmarks)]
+pub struct ToggleMnemonic(pub String);
+
+/// Goes to the bookmark that has this mnemonic.
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = feather_bookmarks)]
+pub struct GoToMnemonic(pub String);
 
 const PANEL_KEY: &str = "BookmarksPanel";
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -65,6 +83,19 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if !workspace.toggle_panel_focus::<BookmarksPanel>(window, cx) {
                 workspace.close_panel::<BookmarksPanel>(window, cx);
+            }
+        });
+        workspace.register_action(|workspace, _: &ChooseMnemonic, window, cx| {
+            marks::choose_mnemonic(workspace, window, cx);
+        });
+        workspace.register_action(|workspace, action: &ToggleMnemonic, window, cx| {
+            if let Some(mnemonic) = action.0.chars().next() {
+                marks::toggle_mnemonic(workspace, mnemonic.to_ascii_uppercase(), window, cx);
+            }
+        });
+        workspace.register_action(|workspace, action: &GoToMnemonic, window, cx| {
+            if let Some(mnemonic) = action.0.chars().next() {
+                marks::go_to_mnemonic(workspace, mnemonic.to_ascii_uppercase(), window, cx);
             }
         });
     })
@@ -94,6 +125,9 @@ pub struct BookmarksPanel {
     filter_editor: Entity<Editor>,
     tree: FileTree<ProjectPath>,
     files: BTreeMap<ProjectPath, Vec<BookmarkRow>>,
+    marks: Entity<Marks>,
+    /// The files and folders that are bookmarked themselves, with their absolute paths.
+    marked_paths: HashMap<ProjectPath, std::path::PathBuf>,
     /// The bookmarked files that could not be opened.
     missing_files: usize,
     is_loaded: bool,
@@ -131,15 +165,22 @@ impl BookmarksPanel {
                 editor
             });
             let bookmark_store = project.read(cx).bookmark_store();
+            let marks = Marks::of(&project, cx);
             let subscriptions = vec![
+                cx.subscribe(&marks, |this: &mut Self, _, _: &MarksChanged, cx| {
+                    this.refresh(cx);
+                }),
                 cx.subscribe(&filter_editor, |this: &mut Self, _, event, cx| {
                     if let EditorEvent::BufferEdited = event {
                         this.show(cx);
                     }
                 }),
-                cx.subscribe(&bookmark_store, |this, _, _: &BookmarkStoreEvent, cx| {
-                    this.refresh(cx);
-                }),
+                cx.subscribe(
+                    &bookmark_store,
+                    |this: &mut Self, _, _: &BookmarkStoreEvent, cx| {
+                        this.refresh(cx);
+                    },
+                ),
                 cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
             ];
 
@@ -150,6 +191,8 @@ impl BookmarksPanel {
                 filter_editor,
                 tree: FileTree::default(),
                 files: BTreeMap::new(),
+                marks,
+                marked_paths: HashMap::new(),
                 missing_files: 0,
                 is_loaded: false,
                 load_error: None,
@@ -170,6 +213,8 @@ impl BookmarksPanel {
             return;
         }
         let store = self.project.read(cx).bookmark_store();
+        // Loads the marks, should the project have had no folder before.
+        Marks::of(&self.project, cx);
         self.refresh_task = cx.spawn(async move |this, cx| {
             let bookmarks = BookmarkStore::all_bookmarks(&store, cx).await;
             this.update(cx, |this, cx| match bookmarks {
@@ -257,6 +302,21 @@ impl BookmarksPanel {
             .keys()
             .filter(|path| !shown_paths.contains(*path))
             .count();
+        let project = self.project.read(cx);
+        let marked_paths = self
+            .marks
+            .read(cx)
+            .paths(cx)
+            .into_iter()
+            .filter_map(|mark| {
+                let path = project.project_path_for_absolute_path(&mark.path, cx)?;
+                Some((path, mark.path))
+            })
+            .collect::<HashMap<_, _>>();
+        for path in marked_paths.keys() {
+            files.entry(path.clone()).or_default();
+        }
+        self.marked_paths = marked_paths;
         self.files = files;
         self.is_loaded = true;
         self.load_error = None;
@@ -282,7 +342,9 @@ impl BookmarksPanel {
                     })
                     .map(|(index, _)| index)
                     .collect::<Vec<_>>();
-                (!items.is_empty()).then(|| (path.clone(), items))
+                let listed =
+                    !items.is_empty() || (self.marked_paths.contains_key(path) && path_matches);
+                listed.then(|| (path.clone(), items))
             })
             .collect();
         self.tree.set_files(files);
@@ -308,7 +370,23 @@ impl BookmarksPanel {
         };
         if item.is_none() {
             let path = path.clone();
-            self.tree.toggle(&path);
+            let marked = self.marked_paths.get(&path).cloned();
+            let has_lines = self.files.get(&path).is_some_and(|rows| !rows.is_empty());
+            match marked {
+                Some(marked) if !has_lines => {
+                    if focus_editor {
+                        let workspace = self.workspace.clone();
+                        window.defer(cx, move |window, cx| {
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    marks::go_to(workspace, marked, None, window, cx)
+                                })
+                                .log_err();
+                        });
+                    }
+                }
+                _ => self.tree.toggle(&path),
+            }
             cx.notify();
             return;
         }
@@ -380,6 +458,16 @@ impl BookmarksPanel {
         let Some(bookmarks) = self.files.get(path) else {
             return;
         };
+        let marked = self.marked_paths.get(path).cloned();
+        if item.is_none()
+            && bookmarks.is_empty()
+            && let Some(marked) = marked.clone()
+        {
+            self.marks.update(cx, |marks, cx| {
+                marks.remove(&marks::MarkTarget::Path(marked), cx)
+            });
+            return;
+        }
         if let Some(item) = item {
             if let Some(bookmark) = bookmarks.get(item) {
                 let target = (bookmark.buffer.clone(), bookmark.anchor);
@@ -403,8 +491,15 @@ impl BookmarksPanel {
         );
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
-                this.update(cx, |this, cx| this.remove_bookmarks(targets, cx))
-                    .log_err();
+                this.update(cx, |this, cx| {
+                    this.remove_bookmarks(targets, cx);
+                    if let Some(marked) = marked {
+                        this.marks.update(cx, |marks, cx| {
+                            marks.remove(&marks::MarkTarget::Path(marked), cx)
+                        });
+                    }
+                })
+                .log_err();
             }
         })
         .detach();
@@ -533,6 +628,14 @@ impl BookmarksPanel {
         let row = match item {
             None => {
                 let (name, directory) = file_label(self.project.read(cx), path, cx);
+                let mnemonic = self
+                    .marked_paths
+                    .get(path)
+                    .and_then(|marked| self.marks.read(cx).mnemonic_at(marked, None, cx));
+                let name = match mnemonic {
+                    Some(mnemonic) => format!("[{mnemonic}] {name}").into(),
+                    None => name,
+                };
                 file_row(
                     index,
                     name,
@@ -555,6 +658,12 @@ impl BookmarksPanel {
             }
             Some(item) => {
                 let bookmark = bookmarks.get(item)?;
+                let mnemonic =
+                    BookmarkStore::abs_path_from_buffer(&bookmark.buffer, cx).and_then(|marked| {
+                        self.marks
+                            .read(cx)
+                            .mnemonic_at(&marked, Some(bookmark.row), cx)
+                    });
                 let editor = self
                     .editing
                     .as_ref()
@@ -592,6 +701,18 @@ impl BookmarksPanel {
                             .w_full()
                             .min_w_0()
                             .gap_2()
+                            .when_some(mnemonic, |this, mnemonic| {
+                                this.child(
+                                    div()
+                                        .px_1()
+                                        .border_1()
+                                        .rounded_sm()
+                                        .border_color(cx.theme().colors().border)
+                                        .child(
+                                            Label::new(mnemonic.to_string()).size(LabelSize::Small),
+                                        ),
+                                )
+                            })
                             .child(
                                 Label::new((bookmark.row + 1).to_string())
                                     .size(LabelSize::Small)

@@ -7361,6 +7361,96 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn hierarchy_panel_section() -> [SettingsPageItem; 5] {
+        [
+            SettingsPageItem::SectionHeader("Hierarchy"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Button",
+                description: "Show the Hierarchy button once a hierarchy was built.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.button"),
+                    pick: |settings_content| {
+                        settings_content.hierarchy_panel.as_ref()?.button.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Dock",
+                description: "Where to dock the Hierarchy tool window: right or bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.dock"),
+                    pick: |settings_content| {
+                        settings_content.hierarchy_panel.as_ref()?.dock.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Default Width",
+                description: "Default width of the Hierarchy tool window in pixels when docked to the right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.default_width"),
+                    pick: |settings_content| {
+                        settings_content
+                            .hierarchy_panel
+                            .as_ref()?
+                            .default_width
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hierarchy Default Height",
+                description: "Default height of the Hierarchy tool window in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("hierarchy_panel.default_height"),
+                    pick: |settings_content| {
+                        settings_content
+                            .hierarchy_panel
+                            .as_ref()?
+                            .default_height
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .hierarchy_panel
+                            .get_or_insert_default()
+                            .default_height = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn git_panel_section() -> [SettingsPageItem; 21] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
@@ -8171,6 +8261,7 @@ fn panels_page() -> SettingsPage {
             outline_panel_section(),
             todo_section(),
             bookmarks_panel_section(),
+            hierarchy_panel_section(),
             database_section(),
             http_client_section(),
             git_panel_section(),
