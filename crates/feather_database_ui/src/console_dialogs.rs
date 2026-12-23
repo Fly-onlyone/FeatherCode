@@ -21,6 +21,8 @@ pub struct ParameterDialog {
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     on_run: Option<OnRun>,
+    /// What the button that takes the values says.
+    verb: &'static str,
 }
 
 impl ParameterDialog {
@@ -28,6 +30,7 @@ impl ParameterDialog {
     pub fn open(
         workspace: &mut Workspace,
         parameters: Vec<(String, String)>,
+        verb: &'static str,
         on_run: impl FnOnce(Vec<(String, String)>, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -51,6 +54,7 @@ impl ParameterDialog {
                 focus_handle: cx.focus_handle(),
                 scroll_handle: ScrollHandle::new(),
                 on_run: Some(Box::new(on_run)),
+                verb,
             }
         });
     }
@@ -138,7 +142,7 @@ impl Render for ParameterDialog {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        Button::new("run-with-parameters", "Execute")
+                        Button::new("run-with-parameters", self.verb)
                             .for_dialog()
                             .style(ButtonStyle::Filled)
                             .tab_index(0isize)

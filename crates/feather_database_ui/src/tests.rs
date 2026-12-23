@@ -6,12 +6,14 @@ use crate::{
     console::{self, Console, console_of},
     console_dialogs::{HistoryDialog, ParameterDialog},
     console_toolbar::ConsoleToolbar,
+    copy_dialog::CopyDialog,
     data_source_dialog::{DataSourceDialog, TextField},
     database_panel::{Group, NodeKey},
+    diagram_view::DiagramView,
     password_prompt::PasswordPrompt,
     result_grid::CellStyle,
     result_view::{Cell, ResultView},
-    store::{DatabaseStore, NOT_TRUSTED, SourceId},
+    store::{DatabaseStore, NOT_TRUSTED, SourceId, TreeView},
     value_dialog::ValueDialog,
 };
 use collections::HashMap;
@@ -1510,4 +1512,189 @@ async fn test_a_bound_file_completes_the_names_of_the_schema(cx: &mut TestAppCon
     for name in ["id", "name", "note"] {
         assert!(names.contains(&name.to_string()), "{names:?}");
     }
+}
+
+#[gpui::test]
+async fn test_explain_analyse_of_sqlite_runs_nothing(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let (editor, _console) = fixture.open_console("DELETE FROM customers", cx).await;
+    editor.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ExplainAnalyse);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(fixture.count("customers"), 3);
+}
+
+#[gpui::test]
+async fn test_the_rows_are_read_again_at_an_interval_without_losing_changes(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let view = fixture.open_table("customers", cx);
+    let interval = Duration::from_secs(5);
+    view.update_in(cx, |view, window, cx| {
+        view.set_update_interval(Some(interval), window, cx)
+    });
+    fixture
+        .database()
+        .execute_batch("UPDATE customers SET name = 'Dora' WHERE id = 1")
+        .unwrap();
+    cx.executor().advance_clock(interval);
+    wait_until(cx, "the rows are read again", |cx| {
+        texts(&view, 1, cx) == ["Dora", "Bob", "Cleo"]
+    });
+    fixture.wait_for_rows(&view, cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.add_row(&crate::AddRow, window, cx)
+    });
+    cx.run_until_parked();
+    fixture
+        .database()
+        .execute_batch("UPDATE customers SET name = 'Emil' WHERE id = 1")
+        .unwrap();
+    cx.executor().advance_clock(interval);
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.has_changes()));
+    assert_eq!(texts(&view, 1, cx), ["Dora", "Bob", "Cleo"]);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.update_interval()),
+        Some(interval)
+    );
+}
+
+#[gpui::test]
+async fn test_the_tree_lists_without_folders_and_filters_kinds(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let flat = TreeView {
+        groups_by_kind: false,
+        hidden: ["views".to_string()].into(),
+        ..TreeView::default()
+    };
+    fixture
+        .store
+        .update(cx, |store, cx| store.set_tree_view(&flat, cx));
+    cx.run_until_parked();
+    let labels = fixture.labels(cx);
+    assert!(
+        labels.iter().any(|label| label.trim() == "customers"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.trim_start().starts_with("tables") || label.trim() == "names"),
+        "{labels:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_table_is_copied_after_a_preview_and_never_half(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let shop = fixture.shop(cx);
+    let open_dialog = |cx: &mut VisualTestContext| {
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            CopyDialog::open(
+                workspace,
+                fixture.store.clone(),
+                shop.clone(),
+                "main".to_string(),
+                "customers".to_string(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        fixture
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.active_modal::<CopyDialog>(cx))
+            .expect("the dialog is open")
+    };
+    let preview = |dialog: &Entity<CopyDialog>, cx: &mut VisualTestContext| {
+        dialog.update_in(cx, |dialog, window, cx| dialog.preview(window, cx));
+        wait_until(cx, "the preview is there", |cx| {
+            dialog.read_with(cx, |dialog, _| !dialog.is_working())
+        });
+    };
+
+    let dialog = open_dialog(cx);
+    preview(&dialog, cx);
+    let text = dialog
+        .read_with(cx, |dialog, _| dialog.preview_text())
+        .expect("the statements are shown");
+    assert!(
+        text.contains("CREATE TABLE") && text.contains("INSERT INTO"),
+        "{text}"
+    );
+    let exists: i64 = fixture
+        .database()
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'customers_copy'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(exists, 0, "a preview changes nothing");
+    dialog.update_in(cx, |dialog, window, cx| dialog.copy(window, cx));
+    wait_until(cx, "the dialog is closed", |cx| {
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<CopyDialog>(cx).is_none()
+        })
+    });
+    assert_eq!(fixture.count("customers_copy"), 3);
+
+    // The third row is refused, and the two before it must not stay.
+    fixture
+        .database()
+        .execute_batch("CREATE TABLE picky (id INTEGER, name TEXT CHECK (name <> 'Cleo'))")
+        .unwrap();
+    let dialog = open_dialog(cx);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.set_name("picky", window, cx)
+    });
+    cx.run_until_parked();
+    preview(&dialog, cx);
+    dialog.update_in(cx, |dialog, window, cx| dialog.copy(window, cx));
+    wait_until(cx, "the copy failed", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            !dialog.is_working() && dialog.error().is_some()
+        })
+    });
+    assert_eq!(fixture.count("picky"), 0);
+}
+
+#[gpui::test]
+async fn test_a_diagram_is_drawn_and_saved_as_svg(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let shop = fixture.shop(cx);
+    fixture.select_in_tree(NodeKey::Schema(shop, "main".to_string()), cx);
+    cx.dispatch_action(crate::ShowDiagram);
+    cx.run_until_parked();
+    let diagram = fixture
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_item(cx)?.downcast::<DiagramView>()
+        })
+        .expect("the diagram is a tab");
+    wait_until(cx, "the tables are drawn", |cx| {
+        diagram.read_with(cx, |diagram, _| diagram.diagram().tables.len() == 2)
+    });
+    diagram.update(cx, |diagram, cx| diagram.move_table(0, 400., 300., cx));
+    let path = fixture.directory.path().join("shop.svg");
+    diagram.update(cx, |diagram, cx| diagram.write_svg(path.clone(), cx));
+    wait_until(cx, "the picture is written", |_| {
+        std::fs::read_to_string(&path).is_ok_and(|svg| svg.ends_with("</svg>\n"))
+    });
+    let svg = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        svg.contains("customers") && svg.contains("x=\"400\""),
+        "{svg}"
+    );
 }

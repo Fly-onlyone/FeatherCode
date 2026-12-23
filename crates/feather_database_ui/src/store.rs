@@ -31,7 +31,7 @@ use project::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -88,6 +88,27 @@ pub enum ShownSchemas {
     Chosen(Vec<String>),
 }
 
+/// How the tree of the Database window lists the objects of a schema.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeView {
+    /// Tables, views and the rest in folders of their own.
+    pub groups_by_kind: bool,
+    pub shows_empty_groups: bool,
+    /// The names of the kinds that are not listed.
+    pub hidden: BTreeSet<String>,
+}
+
+impl Default for TreeView {
+    fn default() -> Self {
+        Self {
+            groups_by_kind: true,
+            shows_empty_groups: false,
+            hidden: BTreeSet::new(),
+        }
+    }
+}
+
 /// What this computer remembers about a data source. It is not part of the project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceOptions {
@@ -117,6 +138,8 @@ struct LocalState {
     /// The last value of each parameter, by its name.
     #[serde(default)]
     parameters: BTreeMap<String, String>,
+    #[serde(default)]
+    tree_view: TreeView,
 }
 
 struct Root {
@@ -1098,6 +1121,21 @@ impl DatabaseStore {
         self.change_local(id.worktree_id, cx, |local| {
             local.options.insert(key, options);
         });
+    }
+
+    pub fn tree_view(&self, worktree_id: WorktreeId) -> TreeView {
+        self.local(worktree_id)
+            .map(|local| local.tree_view.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lists the tree of every folder like this from now on.
+    pub fn set_tree_view(&mut self, view: &TreeView, cx: &mut Context<Self>) {
+        let folders: Vec<WorktreeId> = self.roots.iter().map(|root| root.worktree_id).collect();
+        for worktree_id in folders {
+            self.change_local(worktree_id, cx, |local| local.tree_view = view.clone());
+        }
+        cx.notify();
     }
 
     /// The statements that ran, the newest first.

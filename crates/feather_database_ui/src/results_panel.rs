@@ -17,13 +17,14 @@ use anyhow::Result;
 use collections::HashSet;
 use editor::{Editor, RunMarkState};
 use feather_database::{
-    Bound, DatabaseError, Engine, ErrorKind, ExecutionEvent, ExportFormat, Limit, PlanNode,
-    RunOptions, TransactionState, export_to_file, read_plan,
+    Bound, DatabaseError, Engine, ErrorKind, ExecutionEvent, ExportFormat, Limit, PlanNode, Row,
+    RunOptions, StatementKind, TransactionMode, TransactionState, analyze_statement, classify,
+    export_to_file, read_analysis, read_plan,
 };
 use gpui::{
     Action, AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, Pixels, PromptLevel, Render, ScrollHandle, SharedString, Subscription,
-    WeakEntity, Window,
+    Task, WeakEntity, Window,
 };
 use language::{Bias, Buffer, ToOffset as _, ToPoint as _};
 use project::Project;
@@ -52,6 +53,96 @@ const SHOWN_STATEMENT_LENGTH: usize = 200;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 /// More steps than any plan has.
 const MOST_PLAN_ROWS: usize = 10_000;
+/// How much of a statement the question before an analysis shows.
+const SHOWN_ANALYSED_LENGTH: usize = 2_000;
+
+/// The rows of a plan. `None` when the user did not want the statement to run.
+async fn ask_for_plan(
+    session: &Entity<Session>,
+    explain: String,
+    is_confirmed: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<Vec<Row>>, DatabaseError> {
+    let options = RunOptions {
+        max_rows: MOST_PLAN_ROWS,
+        max_cell_bytes: usize::MAX,
+        is_confirmed,
+        ..RunOptions::default()
+    };
+    let mut rows = Vec::new();
+    let mut failure = None;
+    let end = session::run(
+        session,
+        vec![explain],
+        options,
+        |event, _| match event {
+            ExecutionEvent::Rows { rows: new, .. } => rows.extend(new),
+            ExecutionEvent::StatementFailed { error, .. } => failure = Some(error),
+            _ => {}
+        },
+        cx,
+    )
+    .await;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(match end? {
+        RunEnd::Finished => Some(rows),
+        RunEnd::Declined => None,
+    })
+}
+
+/// Runs a statement for Explain Analyse, with the engine that answered. One that changes data is
+/// shown first, and a read-only data source refuses it.
+async fn run_analysis(
+    store: &Entity<DatabaseStore>,
+    session: &Entity<Session>,
+    statement: &str,
+    original: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<(Engine, Vec<Row>)>, DatabaseError> {
+    // The server says which engine it is and which version, and so which statement it takes.
+    let (server, is_read_only) = session::with_connection(
+        session,
+        |connection| Task::ready(Ok((connection.server().clone(), connection.is_read_only()))),
+        cx,
+    )
+    .await?;
+    let explain = analyze_statement(&server, statement)
+        .map_err(|message| DatabaseError::new(ErrorKind::Unsupported, message))?;
+    let changes_data = classify(statement, server.engine).kind != StatementKind::Read;
+    if changes_data {
+        if is_read_only {
+            return Err(DatabaseError::new(
+                ErrorKind::ReadOnly,
+                "This data source is read-only, and Explain Analyse would run a statement that changes data.",
+            ));
+        }
+        let consequence = match session.read_with(cx, |session, _| session.mode()) {
+            TransactionMode::Automatic => "The change is committed at once.",
+            TransactionMode::Manual => {
+                "The change stays in the open transaction until you commit or roll back."
+            }
+        };
+        let shown: String = explain.chars().take(SHOWN_ANALYSED_LENGTH).collect();
+        let detail = format!(
+            "Explain Analyse runs the statement, and it changes data. {consequence}\n\n{shown}"
+        );
+        let answer = cx.prompt(
+            PromptLevel::Warning,
+            "Run this statement to analyse it?",
+            Some(&detail),
+            &["Execute", "Cancel"],
+        );
+        if answer.await != Ok(0) {
+            return Ok(None);
+        }
+    }
+    let source = session.read_with(cx, |session, _| session.source.clone());
+    store.update(cx, |store, cx| store.add_history(&source, original, cx));
+    let rows = ask_for_plan(session, explain, changes_data, cx).await?;
+    Ok(rows.map(|rows| (server.engine, rows)))
+}
 
 /// One statement of a console, and where it starts.
 #[derive(Clone)]
@@ -752,51 +843,80 @@ impl ResultsPanel {
         let label = session.read(cx).label.clone();
         let title: SharedString = one_line(&statement, SHOWN_STATEMENT_LENGTH).into();
         cx.spawn_in(window, async move |this, cx| {
-            let options = RunOptions {
-                max_rows: MOST_PLAN_ROWS,
-                max_cell_bytes: usize::MAX,
-                ..RunOptions::default()
+            let rows = match ask_for_plan(&session, explain, false, cx).await {
+                Ok(Some(rows)) => Ok(rows),
+                // The user did not want it to run.
+                Ok(None) => return,
+                Err(error) => Err(error),
             };
-            let mut rows = Vec::new();
-            let mut failure = None;
-            let result = session::run(
-                &session,
-                vec![explain],
-                options,
-                |event, _| match event {
-                    ExecutionEvent::Rows { rows: new, .. } => rows.extend(new),
-                    ExecutionEvent::StatementFailed { error, .. } => failure = Some(error),
-                    _ => {}
-                },
-                cx,
-            )
-            .await;
             update_in(&this, cx, |this, window, cx| {
-                if let Some(error) = failure.or(result.err()) {
-                    this.show_error(label, &error, window, cx);
-                    return;
-                }
-                match read_plan(engine, &rows) {
-                    Ok(nodes) => {
-                        this.plan = Some(Plan {
-                            title,
-                            nodes,
-                            closed: HashSet::default(),
-                        });
-                        this.activate(None, window, cx);
-                        this.shows_plan = true;
-                        cx.notify();
-                    }
-                    Err(message) => this.show_error(
-                        label,
-                        &DatabaseError::new(ErrorKind::Statement, message),
-                        window,
-                        cx,
-                    ),
-                }
+                let nodes = rows.and_then(|rows| {
+                    read_plan(engine, &rows)
+                        .map_err(|message| DatabaseError::new(ErrorKind::Statement, message))
+                });
+                this.show_plan(title, label, nodes, window, cx);
             });
         })
         .detach();
+    }
+
+    /// Runs a statement, after a question when it changes data, and shows how it went as a tree.
+    /// `statement` goes to the server, `original` is how the console has it.
+    pub fn analyse(
+        &mut self,
+        session: Entity<Session>,
+        statement: String,
+        original: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = session.read(cx).label.clone();
+        let title: SharedString =
+            format!("Analysed: {}", one_line(&original, SHOWN_STATEMENT_LENGTH)).into();
+        let store = self.store.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = run_analysis(&store, &session, &statement, &original, cx).await;
+            let (engine, rows) = match answer {
+                Ok(Some(answer)) => answer,
+                // The user did not want it to run.
+                Ok(None) => return,
+                Err(error) => {
+                    update_in(&this, cx, |this, window, cx| {
+                        this.show_error(label, &error, window, cx)
+                    });
+                    return;
+                }
+            };
+            update_in(&this, cx, |this, window, cx| {
+                let nodes = read_analysis(engine, &rows)
+                    .map_err(|message| DatabaseError::new(ErrorKind::Statement, message));
+                this.show_plan(title, label, nodes, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_plan(
+        &mut self,
+        title: SharedString,
+        label: SharedString,
+        nodes: Result<Vec<PlanNode>, DatabaseError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match nodes {
+            Ok(nodes) => {
+                self.plan = Some(Plan {
+                    title,
+                    nodes,
+                    closed: HashSet::default(),
+                });
+                self.activate(None, window, cx);
+                self.shows_plan = true;
+                cx.notify();
+            }
+            Err(error) => self.show_error(label, &error, window, cx),
+        }
     }
 
     /// The steps of the plan that are on the screen, with their depth and their place among all.

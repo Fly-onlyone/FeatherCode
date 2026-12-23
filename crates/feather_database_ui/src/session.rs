@@ -7,7 +7,7 @@ use crate::{
 };
 use feather_database::{
     CancelHandle, Connection, Danger, DatabaseError, EditTarget, Editability, ErrorKind,
-    ExecutionEvent, ResultColumn, RowChange, RunOptions, SubmitError, SubmittedRow,
+    ExecutionEvent, ResultColumn, RowChange, RunOptions, ServerInfo, SubmitError, SubmittedRow,
     TransactionMode, TransactionState, Unconfirmed,
 };
 use futures::{FutureExt as _, channel::oneshot};
@@ -77,6 +77,11 @@ impl Session {
 
     pub fn is_connected(&self) -> bool {
         self.connection.is_some()
+    }
+
+    /// What answered, once the session is connected.
+    pub fn server(&self) -> Option<&ServerInfo> {
+        self.connection.as_ref().map(Connection::server)
     }
 
     pub fn is_busy(&self) -> bool {

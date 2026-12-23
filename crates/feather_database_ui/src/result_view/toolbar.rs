@@ -1,21 +1,22 @@
 //! The bars over a result: its actions and pages, the WHERE and ORDER BY fields, and what went
 //! wrong.
 
-use super::{Cell, ResultView, ViewMode, views::TextFormat};
+use super::{Cell, ResultOrigin, ResultView, ViewMode, views::TextFormat};
 use crate::{
-    AddRow, CancelStatement, DeleteRows, Export, FindInResult, FirstPage, GoToDdl, LastPage,
-    NextPage, PreviewChanges, PreviousPage, Refresh, RevertChanges, SubmitChanges,
-    ToggleRecordView, ToggleTranspose, result_grid::CellText,
+    AddRow, CancelStatement, DeleteRows, Export, FindInResult, FirstPage, GoToDdl, ImportCsv,
+    LastPage, NextPage, PreviewChanges, PreviousPage, Refresh, RevertChanges, SubmitChanges,
+    ToggleRecordView, ToggleTranspose, import_dialog, result_grid::CellText, schema_changes,
 };
 use anyhow::Result;
 use editor::{CompletionContext, CompletionProvider, Editor};
 use feather_database::{CellValue, Editability, Engine, Limit, TransactionMode, TransactionState};
 use gpui::{
-    Action, Anchor, AnyElement, App, Context, Entity, Focusable as _, Task, WeakEntity, Window,
+    Action, Anchor, AnyElement, App, Context, Entity, Focusable as _, SharedString, Task,
+    WeakEntity, Window,
 };
 use language::{Buffer, CodeLabel, ToOffset as _};
 use project::{Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use ui::{
     Banner, ContextMenu, Divider, Metrics, PopoverMenu, Severity, ToolWindowHeader, Tooltip,
     field_shape, prelude::*,
@@ -23,6 +24,17 @@ use ui::{
 use util::ResultExt as _;
 
 const PAGE_SIZES: [usize; 5] = [10, 100, 250, 500, 1000];
+/// The seconds that the menu of the update interval offers.
+const UPDATE_INTERVALS: [u64; 5] = [5, 10, 30, 60, 300];
+
+fn interval_name(interval: Duration) -> String {
+    let seconds = interval.as_secs();
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else {
+        format!("{} min", seconds / 60)
+    }
+}
 
 /// One of the two fields of the line with the conditions, which completes the names of the columns.
 pub(super) fn condition_editor(
@@ -206,6 +218,75 @@ impl ResultView {
         }))
     }
 
+    fn interval_menu(
+        view: &WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<ContextMenu>> {
+        let current = view.upgrade()?.read(cx).update_interval;
+        let view = view.clone();
+        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+            menu = menu.header("Update Interval");
+            let choices = std::iter::once(None).chain(
+                UPDATE_INTERVALS
+                    .into_iter()
+                    .map(|seconds| Some(Duration::from_secs(seconds))),
+            );
+            for choice in choices {
+                let view = view.clone();
+                menu = menu.toggleable_entry(
+                    choice.map_or_else(|| "Off".to_string(), interval_name),
+                    choice == current,
+                    IconPosition::Start,
+                    None,
+                    move |window, cx| {
+                        view.update(cx, |this, cx| this.set_update_interval(choice, window, cx))
+                            .log_err();
+                    },
+                );
+            }
+            menu
+        }))
+    }
+
+    pub(super) fn import_csv(
+        &mut self,
+        _: &ImportCsv,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ResultOrigin::Table {
+            schema: Some(schema),
+            name,
+            ..
+        } = &self.origin
+        else {
+            return;
+        };
+        let (schema, name) = (schema.clone(), name.clone());
+        let source = self.session.read(cx).source.clone();
+        if let Err(reason) = schema_changes::writable(&self.store, &source, cx) {
+            return self.show_notice(reason, cx);
+        }
+        let import = import_dialog::open_import(
+            self.workspace.clone(),
+            self.store.clone(),
+            source,
+            schema,
+            name,
+            window,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(message) = import.await {
+                // The tab was closed when this fails.
+                this.update(cx, |this, cx| this.show_notice(message, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     fn view_menu(
         view: &WeakEntity<Self>,
         window: &mut Window,
@@ -381,6 +462,29 @@ impl ResultView {
                 Box::new(Refresh),
                 can_run_again && !is_busy,
             ))
+            .when(can_run_again, |this| {
+                let intervals = cx.weak_entity();
+                let current = self.update_interval;
+                this.child(
+                    PopoverMenu::new("result-update-interval")
+                        .trigger_with_tooltip(
+                            Button::new(
+                                "result-update-interval-button",
+                                current.map_or_else(
+                                    || SharedString::from("Update: Off"),
+                                    |interval| {
+                                        format!("Update: {}", interval_name(interval)).into()
+                                    },
+                                ),
+                            )
+                            .label_size(LabelSize::Small)
+                            .tab_index(0isize),
+                            Tooltip::text("Update Interval"),
+                        )
+                        .anchor(Anchor::TopLeft)
+                        .menu(move |window, cx| Self::interval_menu(&intervals, window, cx)),
+                )
+            })
             .when(is_busy, |this| {
                 this.child(button(
                     "cancel-result",
@@ -534,6 +638,18 @@ impl ResultView {
                 Box::new(Export),
                 can_run_again && !is_busy,
             ))
+            .when(
+                is_editable && matches!(self.origin, ResultOrigin::Table { .. }),
+                |this| {
+                    this.child(button(
+                        "import-into-table",
+                        IconName::ArrowDown,
+                        "Import Data from CSV…",
+                        Box::new(ImportCsv),
+                        !is_busy,
+                    ))
+                },
+            )
             .when(!can_run_again, |this| {
                 this.child(
                     Label::new(self.status_text())
