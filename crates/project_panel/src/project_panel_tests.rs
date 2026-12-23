@@ -4251,7 +4251,8 @@ async fn test_collapse_selected_entry_scrolls_into_view(cx: &mut TestAppContext)
                 "f.rs": "",
             }
         }),
-        size(px(800.), px(160.)),
+        // Feather: 41 of the height are the header over the tree.
+        size(px(800.), px(201.)),
         cx,
     )
     .await;
@@ -4381,7 +4382,8 @@ async fn test_collapse_opened_file_scrolls_to_parent(cx: &mut TestAppContext) {
                 "h.rs": "",
             }
         }),
-        size(px(800.), px(160.)),
+        // Feather: 41 of the height are the header over the tree.
+        size(px(800.), px(201.)),
         cx,
     )
     .await;
@@ -4483,8 +4485,8 @@ async fn test_collapse_selected_entry_does_not_scroll_visible_parent(cx: &mut Te
                 "f.rs": "",
             }
         }),
-        // Feather: the rows are lower, and the tree has to scroll.
-        size(px(800.), px(140.)),
+        // Feather: the rows are lower, and the tree has to scroll. 41 are the header over it.
+        size(px(800.), px(181.)),
         cx,
     )
     .await;
@@ -14186,6 +14188,61 @@ fn assert_drag_state_cleared(panel: &ProjectPanel) {
     assert!(panel.hover_scroll_task.is_none());
     assert!(panel.hover_expand_task.is_none());
     assert_eq!(panel.previous_drag_position, None);
+}
+
+#[gpui::test]
+async fn test_header_over_the_tree(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (panel, mut cx) = open_panel_with_tree(
+        json!({ "src": { "nested": { "main.rs": "" } } }),
+        size(px(800.), px(600.)),
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    toggle_expand_dir(&panel, "root/src", cx);
+    toggle_expand_dir(&panel, "root/src/nested", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        window.focus(&panel.focus_handle, cx);
+    });
+    cx.run_until_parked();
+    assert!(find_project_entry_row(&panel, "main.rs", cx));
+
+    let header = cx
+        .debug_bounds("project-panel-header")
+        .expect("the header is drawn");
+    assert_eq!(header.size.height, px(41.));
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.scroll_handle.viewport().top(), header.bottom());
+    });
+
+    let collapse_all = cx
+        .debug_bounds("ICON-ListCollapse")
+        .expect("the actions are shown while the tool window has the focus")
+        .center();
+    cx.simulate_click(collapse_all, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!find_project_entry_row(&panel, "main.rs", cx));
+    assert!(!find_project_entry_row(&panel, "nested", cx));
+    assert!(find_project_entry_row(&panel, "src", cx));
+
+    // Enter and Delete on a button of the header must not reach the files of the tree.
+    cx.dispatch_action(FocusHeader);
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.header_focus_handle.contains_focused(window, cx));
+        assert!(!panel.focus_handle.contains_focused(window, cx));
+    });
+}
+
+fn find_project_entry_row(
+    panel: &Entity<ProjectPanel>,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> bool {
+    visible_entries_as_strings(panel, 0..20, cx)
+        .iter()
+        .any(|row| row.split_whitespace().any(|word| word == name))
 }
 
 async fn open_panel_with_tree(

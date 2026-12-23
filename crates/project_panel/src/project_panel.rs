@@ -1,3 +1,5 @@
+// Feather: the header of the tool window.
+mod feather_header;
 // Feather: "New" with the file templates.
 mod feather_new;
 pub mod project_panel_settings;
@@ -63,9 +65,9 @@ use svg_preview::svg_preview_view::SvgPreviewView;
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
-    IndentGuideLayout, Indicator, KeyBinding, ListItem, Metrics, ProjectEmptyState, ScrollAxes,
-    ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, focus_ring_color,
-    hover_state_layer, prelude::*, pressed_state_layer,
+    IndentGuideLayout, Indicator, KeyBinding, ListItem, Metrics, PopoverMenuHandle,
+    ProjectEmptyState, ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip,
+    WithScrollbar, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::{
     ResultExt, TryFutureExt,
@@ -146,6 +148,9 @@ pub struct ProjectPanel {
     project: Entity<Project>,
     fs: Arc<dyn Fs>,
     focus_handle: FocusHandle,
+    // Feather: the header is outside of the tree's key context, whose Enter and Delete act on files.
+    header_focus_handle: FocusHandle,
+    options_menu_handle: PopoverMenuHandle<ContextMenu>,
     scroll_handle: UniformListScrollHandle,
     // An update loop that keeps incrementing/decrementing scroll offset while there is a dragged entry that's
     // hovered over the start/end of a list.
@@ -468,6 +473,8 @@ actions!(
         OpenContextMenu,
         /// Opens an SVG preview for the selected file.
         OpenSvgPreview,
+        /// Moves the focus to the actions in the header of the project panel.
+        FocusHeader,
     ]
 );
 
@@ -903,6 +910,8 @@ impl ProjectPanel {
                 hover_scroll_task: None,
                 fs: workspace.app_state().fs.clone(),
                 focus_handle,
+                header_focus_handle: cx.focus_handle(),
+                options_menu_handle: PopoverMenuHandle::default(),
                 rendered_entries_len: 0,
                 folded_directory_drag_target: None,
                 drag_target_entry: None,
@@ -7636,8 +7645,26 @@ fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -
     item_width
 }
 
+// Feather: `render` puts the header over the tree, so that the tree keeps its own bounds for
+// scrolling and for drag and drop.
 impl Render for ProjectPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .group(feather_header::WINDOW_GROUP)
+            .size_full()
+            .child(self.render_header(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_tree(window, cx)),
+            )
+    }
+}
+
+impl ProjectPanel {
+    fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         if !cx.has_active_drag() {
             self.clear_drag_state(cx);
         }
@@ -7809,6 +7836,7 @@ impl Render for ProjectPanel {
                 .on_action(cx.listener(Self::remove_from_project))
                 .on_action(cx.listener(Self::compare_marked_files))
                 .on_action(cx.listener(Self::open_context_menu))
+                .on_action(cx.listener(Self::focus_header))
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))
                         .on_action(cx.listener(Self::new_directory))

@@ -1,0 +1,326 @@
+//! The header of the Project tool window, with the actions of the one in a JetBrains IDE.
+
+use std::sync::Arc;
+
+use fs::Fs;
+use gpui::{
+    Action, Anchor, App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Window,
+};
+use project::ProjectEntryId;
+use settings::{
+    ProjectPanelSettingsContent, ProjectPanelSortMode, ProjectPanelSortOrder, Settings as _,
+    update_settings_file,
+};
+use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
+use util::ResultExt as _;
+use workspace::{CloseActiveDock, RevealInProjectPanel};
+
+use crate::{
+    CollapseAllEntries, ExpandSelectedEntryAndChildren, FocusHeader, ProjectPanel,
+    ToggleHideGitIgnore, ToggleHideHidden, project_panel_settings::ProjectPanelSettings,
+};
+
+/// The group of the whole tool window: the actions show while the pointer is over it.
+pub(crate) const WINDOW_GROUP: &str = "project-tool-window";
+
+const SORT_MODES: [(ProjectPanelSortMode, &str); 3] = [
+    (ProjectPanelSortMode::DirectoriesFirst, "Folders First"),
+    (ProjectPanelSortMode::FilesFirst, "Files First"),
+    (ProjectPanelSortMode::Mixed, "Folders and Files Mixed"),
+];
+
+const SORT_ORDERS: [(ProjectPanelSortOrder, &str); 5] = [
+    (ProjectPanelSortOrder::Default, "Name"),
+    (ProjectPanelSortOrder::Upper, "Name, Uppercase First"),
+    (ProjectPanelSortOrder::Lower, "Name, Lowercase First"),
+    (ProjectPanelSortOrder::Unicode, "Name, Unicode Order"),
+    (ProjectPanelSortOrder::Extension, "Extension"),
+];
+
+fn update_panel_settings(
+    fs: Arc<dyn Fs>,
+    cx: &App,
+    update: impl FnOnce(&mut ProjectPanelSettingsContent) + Send + 'static,
+) {
+    update_settings_file(fs, cx, move |settings, _| {
+        update(settings.project_panel.get_or_insert_default())
+    });
+}
+
+fn options_menu(
+    fs: Arc<dyn Fs>,
+    focus_handle: gpui::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let settings = *ProjectPanelSettings::get_global(cx);
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let toggle = |menu: ContextMenu,
+                      label: &'static str,
+                      is_on: bool,
+                      action: Option<Box<dyn Action>>,
+                      write: fn(&mut ProjectPanelSettingsContent, bool)| {
+            let fs = fs.clone();
+            menu.toggleable_entry(label, is_on, IconPosition::Start, action, move |_, cx| {
+                update_panel_settings(fs.clone(), cx, move |settings| write(settings, !is_on));
+            })
+        };
+
+        let menu = menu.context(focus_handle);
+        let menu = toggle(
+            menu,
+            "Always Select Opened File",
+            settings.auto_reveal_entries,
+            None,
+            |settings, is_on| settings.auto_reveal_entries = Some(is_on),
+        )
+        .separator();
+        let menu = toggle(
+            menu,
+            "Hide Ignored Files",
+            settings.hide_gitignore,
+            Some(ToggleHideGitIgnore.boxed_clone()),
+            |settings, is_on| settings.hide_gitignore = Some(is_on),
+        );
+        let menu = toggle(
+            menu,
+            "Hide Hidden Files",
+            settings.hide_hidden,
+            Some(ToggleHideHidden.boxed_clone()),
+            |settings, is_on| settings.hide_hidden = Some(is_on),
+        )
+        .separator();
+
+        let mode_fs = fs.clone();
+        let order_fs = fs.clone();
+        menu.submenu("Folders and Files", move |mut menu, _, _| {
+            for (mode, label) in SORT_MODES {
+                let fs = mode_fs.clone();
+                menu = menu.toggleable_entry(
+                    label,
+                    settings.sort_mode == mode,
+                    IconPosition::Start,
+                    None,
+                    move |_, cx| {
+                        update_panel_settings(fs.clone(), cx, move |settings| {
+                            settings.sort_mode = Some(mode)
+                        });
+                    },
+                );
+            }
+            menu
+        })
+        .submenu("Sort By", move |mut menu, _, _| {
+            for (order, label) in SORT_ORDERS {
+                let fs = order_fs.clone();
+                menu = menu.toggleable_entry(
+                    label,
+                    settings.sort_order == order,
+                    IconPosition::Start,
+                    None,
+                    move |_, cx| {
+                        update_panel_settings(fs.clone(), cx, move |settings| {
+                            settings.sort_order = Some(order)
+                        });
+                    },
+                );
+            }
+            menu
+        })
+    })
+}
+
+impl ProjectPanel {
+    /// The entry of the file in the active tab, when the tree can show it.
+    fn opened_entry(&self, cx: &App) -> Option<ProjectEntryId> {
+        let project = self.project.read(cx);
+        let entry_id = project.active_entry()?;
+        project
+            .worktree_for_entry(entry_id, cx)?
+            .read(cx)
+            .is_visible()
+            .then_some(entry_id)
+    }
+
+    fn select_opened_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry_id) = self.opened_entry(cx) else {
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        self.reveal_entry(self.project.clone(), entry_id, false, window, cx)
+            .log_err();
+    }
+
+    fn hide_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The workspace closes the dock that has the focus.
+        window.focus(&self.focus_handle, cx);
+        window.dispatch_action(CloseActiveDock.boxed_clone(), cx);
+    }
+
+    pub(crate) fn focus_header(
+        &mut self,
+        _: &FocusHeader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.header_focus_handle, cx);
+        self.move_header_focus(true, window, cx);
+        if self.header_focus_handle.is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    /// Moves to the next or the previous action, and stays where it is at the ends.
+    fn move_header_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = window.focused(cx);
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        let is_in_header = window
+            .focused(cx)
+            .is_some_and(|handle| self.header_focus_handle.contains(&handle, window));
+        if !is_in_header && let Some(previous) = previous {
+            window.focus(&previous, cx);
+        }
+    }
+
+    fn header_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.options_menu_handle.is_deployed() {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        match event.keystroke.key.as_str() {
+            "tab" if modifiers.shift => self.move_header_focus(false, window, cx),
+            _ if modifiers.modified() => return,
+            "right" => self.move_header_focus(true, window, cx),
+            "left" => self.move_header_focus(false, window, cx),
+            "tab" | "down" | "escape" => window.focus(&self.focus_handle, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub(crate) fn render_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let shows_actions = self.focus_handle.contains_focused(window, cx)
+            || self.header_focus_handle.contains_focused(window, cx)
+            || self.options_menu_handle.is_deployed()
+            || self.context_menu.is_some();
+        let has_entries = !self.state.visible_entries.is_empty();
+        let focus_handle = self.focus_handle.clone();
+        let button = |id: &'static str,
+                      icon: IconName,
+                      label: &'static str,
+                      action: Box<dyn Action>,
+                      is_enabled: bool| {
+            let focus_handle = focus_handle.clone();
+            ToolWindowHeader::button(id, icon)
+                .aria_label(label)
+                .tab_index(0isize)
+                .disabled(!is_enabled)
+                .tooltip(move |_, cx| Tooltip::for_action_in(label, &*action, &focus_handle, cx))
+        };
+
+        let actions = h_flex()
+            .flex_none()
+            .gap(Metrics::get(cx).action_gap.rems())
+            .when(!shows_actions, |this| this.visible_on_hover(WINDOW_GROUP))
+            .child(
+                button(
+                    "select-opened-file",
+                    IconName::Crosshair,
+                    "Select Opened File",
+                    RevealInProjectPanel::default().boxed_clone(),
+                    self.opened_entry(cx).is_some(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.select_opened_file(window, cx))),
+            )
+            .child(
+                button(
+                    "expand-selected",
+                    IconName::ExpandVertical,
+                    "Expand Selected",
+                    ExpandSelectedEntryAndChildren.boxed_clone(),
+                    has_entries && self.selection.is_some(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.expand_selected_entry_and_children(
+                        &ExpandSelectedEntryAndChildren,
+                        window,
+                        cx,
+                    )
+                })),
+            )
+            .child(
+                button(
+                    "collapse-all",
+                    IconName::ListCollapse,
+                    "Collapse All",
+                    CollapseAllEntries.boxed_clone(),
+                    has_entries,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.collapse_all_entries(&CollapseAllEntries, window, cx)
+                })),
+            )
+            .child(
+                PopoverMenu::new("project-options-menu")
+                    .with_handle(self.options_menu_handle.clone())
+                    .trigger_with_tooltip(
+                        ToolWindowHeader::button("project-options", IconName::Settings)
+                            .aria_label("Options")
+                            .tab_index(0isize),
+                        Tooltip::text("Options"),
+                    )
+                    .anchor(Anchor::TopRight)
+                    .menu({
+                        let fs = self.fs.clone();
+                        let focus_handle = self.focus_handle.clone();
+                        move |window, cx| {
+                            Some(options_menu(fs.clone(), focus_handle.clone(), window, cx))
+                        }
+                    }),
+            )
+            .child(
+                button(
+                    "hide-project",
+                    IconName::Dash,
+                    "Hide",
+                    CloseActiveDock.boxed_clone(),
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.hide_window(window, cx))),
+            );
+
+        div()
+            .debug_selector(|| "project-panel-header".into())
+            .flex_none()
+            .w_full()
+            .track_focus(&self.header_focus_handle)
+            .tab_group()
+            .on_key_down(cx.listener(Self::header_key_down))
+            // A click on the header makes the tool window the active one.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    window.prevent_default();
+                }),
+            )
+            .child(
+                ToolWindowHeader::new("project-panel-header")
+                    .title("Project")
+                    .action(actions),
+            )
+    }
+}
