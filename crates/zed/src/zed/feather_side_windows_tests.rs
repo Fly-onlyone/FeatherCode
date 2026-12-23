@@ -2,7 +2,7 @@
 
 use super::tests::init_test;
 use editor::Editor;
-use gpui::{Entity, TestAppContext, WindowHandle};
+use gpui::{AnyWindowHandle, Entity, TestAppContext, WindowHandle};
 use project_panel::ProjectPanel;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
@@ -12,6 +12,7 @@ use workspace::{
 };
 
 struct Family {
+    app_state: Arc<AppState>,
     main_window: WindowHandle<MultiWorkspace>,
     main: Entity<Workspace>,
     side_window: WindowHandle<MultiWorkspace>,
@@ -39,7 +40,7 @@ impl Family {
             .update(|cx| {
                 workspace::open_paths(
                     &paths,
-                    app_state,
+                    app_state.clone(),
                     OpenOptions {
                         open_mode: OpenMode::NewWindow,
                         ..OpenOptions::default()
@@ -56,12 +57,69 @@ impl Family {
             .unwrap();
         let (side_window, side) = open_for_test(main_window, cx);
         Self {
+            app_state,
             main_window,
             main,
             side_window,
             side,
         }
     }
+}
+
+impl Family {
+    async fn open_file(
+        &self,
+        window: WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        path: &str,
+        cx: &mut TestAppContext,
+    ) -> Entity<Editor> {
+        let opened = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+                })
+            })
+            .unwrap();
+        let editor = opened.await.unwrap().downcast::<Editor>().unwrap();
+        cx.run_until_parked();
+        editor
+    }
+
+    async fn on_disk(&self, path: &str) -> String {
+        self.app_state.fs.load(path.as_ref()).await.unwrap()
+    }
+}
+
+fn type_in(
+    window: WindowHandle<MultiWorkspace>,
+    editor: &Entity<Editor>,
+    text: &str,
+    cx: &mut TestAppContext,
+) {
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn text(editor: &Entity<Editor>, cx: &TestAppContext) -> String {
+    editor.read_with(cx, |editor, cx| editor.text(cx))
+}
+
+fn is_dirty(editor: &Entity<Editor>, cx: &TestAppContext) -> bool {
+    editor.read_with(cx, |editor, cx| editor.buffer().read(cx).is_dirty(cx))
+}
+
+fn close(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+    window
+        .update(cx, |root, window, cx| {
+            root.close_window(&CloseWindow, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -103,23 +161,8 @@ async fn a_side_window_has_tabs_and_no_tool_windows(cx: &mut TestAppContext) {
 
     // Files open there, and its panes have the toolbar and the search bar of an editor.
     let editor = family
-        .side_window
-        .update(cx, |_, window, cx| {
-            family.side.update(cx, |side, cx| {
-                side.open_abs_path(
-                    PathBuf::from(path!("/shop/a.txt")),
-                    OpenOptions::default(),
-                    window,
-                    cx,
-                )
-            })
-        })
-        .unwrap()
-        .await
-        .unwrap()
-        .downcast::<Editor>()
-        .unwrap();
-    cx.run_until_parked();
+        .open_file(family.side_window, &family.side, path!("/shop/a.txt"), cx)
+        .await;
     editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "a"));
     family.side.read_with(cx, |side, cx| {
         assert_eq!(side.items(cx).count(), 1);
@@ -137,20 +180,8 @@ async fn a_deleted_file_closes_in_the_main_window_after_a_side_window_closed(
 ) {
     let family = Family::new(cx).await;
     family
-        .main_window
-        .update(cx, |_, window, cx| {
-            family.main.update(cx, |main, cx| {
-                main.open_abs_path(
-                    PathBuf::from(path!("/shop/a.txt")),
-                    OpenOptions::default(),
-                    window,
-                    cx,
-                )
-            })
-        })
-        .unwrap()
-        .await
-        .unwrap();
+        .open_file(family.main_window, &family.main, path!("/shop/a.txt"), cx)
+        .await;
     family
         .side_window
         .update(cx, |_, window, _| window.remove_window())
@@ -168,4 +199,122 @@ async fn a_deleted_file_closes_in_the_main_window_after_a_side_window_closed(
     family
         .main
         .read_with(cx, |main, cx| assert_eq!(main.items(cx).count(), 0));
+}
+
+#[gpui::test]
+async fn both_windows_edit_one_text(cx: &mut TestAppContext) {
+    let family = Family::new(cx).await;
+    let in_main = family
+        .open_file(family.main_window, &family.main, path!("/shop/a.txt"), cx)
+        .await;
+    let in_side = family
+        .open_file(family.side_window, &family.side, path!("/shop/a.txt"), cx)
+        .await;
+    assert_ne!(in_main, in_side);
+    type_in(family.side_window, &in_side, "new", cx);
+    assert_eq!(text(&in_main, cx), "new");
+
+    close(family.side_window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(text(&in_main, cx), "new");
+    assert!(is_dirty(&in_main, cx));
+    assert_eq!(family.on_disk(path!("/shop/a.txt")).await, "a");
+}
+
+#[gpui::test]
+async fn a_side_window_saves_or_discards_its_file(cx: &mut TestAppContext) {
+    let family = Family::new(cx).await;
+    let saved = family
+        .open_file(family.side_window, &family.side, path!("/shop/a.txt"), cx)
+        .await;
+    type_in(family.side_window, &saved, "new", cx);
+    close(family.side_window, cx);
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(family.on_disk(path!("/shop/a.txt")).await, "new");
+
+    let (side_window, side) = open_for_test(family.main_window, cx);
+    let discarded = family
+        .open_file(side_window, &side, path!("/shop/b.txt"), cx)
+        .await;
+    type_in(side_window, &discarded, "new", cx);
+    close(side_window, cx);
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(family.on_disk(path!("/shop/b.txt")).await, "b");
+    let reopened = family
+        .open_file(family.main_window, &family.main, path!("/shop/b.txt"), cx)
+        .await;
+    assert_eq!(text(&reopened, cx), "b");
+}
+
+#[gpui::test]
+async fn a_file_that_changed_on_disk_is_not_overwritten_without_a_question(
+    cx: &mut TestAppContext,
+) {
+    let family = Family::new(cx).await;
+    let editor = family
+        .open_file(family.side_window, &family.side, path!("/shop/a.txt"), cx)
+        .await;
+    type_in(family.side_window, &editor, "mine", cx);
+    family
+        .app_state
+        .fs
+        .as_fake()
+        .insert_file(path!("/shop/a.txt"), b"theirs".to_vec())
+        .await;
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "mine");
+
+    close(family.side_window, cx);
+    let (message, file) = cx.pending_prompt().unwrap();
+    assert!(message.contains("changed on disk"));
+    assert_eq!(file, "a.txt");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    assert_eq!(text(&editor, cx), "mine");
+    assert_eq!(family.on_disk(path!("/shop/a.txt")).await, "theirs");
+
+    close(family.side_window, cx);
+    cx.simulate_prompt_answer("Overwrite");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(family.on_disk(path!("/shop/a.txt")).await, "mine");
+}
+
+#[gpui::test]
+async fn the_next_start_brings_back_what_only_a_side_window_showed(cx: &mut TestAppContext) {
+    let family = Family::new(cx).await;
+    let in_main = family
+        .open_file(family.main_window, &family.main, path!("/shop/a.txt"), cx)
+        .await;
+    type_in(family.main_window, &in_main, "of main", cx);
+    let in_side = family
+        .open_file(family.side_window, &family.side, path!("/shop/b.txt"), cx)
+        .await;
+    type_in(family.side_window, &in_side, "of side", cx);
+
+    close(family.main_window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+    assert_eq!(family.on_disk(path!("/shop/b.txt")).await, "b");
+    drop((in_main, in_side));
+
+    let again = Family::open(family.app_state.clone(), cx).await;
+    let mut texts = again.main.read_with(cx, |main, cx| {
+        main.items_of_type::<Editor>(cx)
+            .map(|editor| {
+                (
+                    editor.read(cx).text(cx),
+                    editor.read(cx).buffer().read(cx).is_dirty(cx),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    texts.sort();
+    assert_eq!(texts, [("of main".to_string(), true), ("of side".to_string(), true)]);
 }

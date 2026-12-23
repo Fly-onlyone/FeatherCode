@@ -2096,6 +2096,7 @@ impl Workspace {
         window.focus(&center_pane.focus_handle(cx), cx);
 
         cx.emit(Event::PaneAdded(center_pane.clone()));
+        feather_side_windows::publish_panes(cx.entity_id(), std::slice::from_ref(&center_pane), cx);
 
         let any_window_handle = window.window_handle();
         app_state.workspace_store.update(cx, |store, _| {
@@ -3986,6 +3987,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
+        // Feather: a side window closes its tabs, and the project stays open.
+        if self.is_side_window() {
+            let this = cx.entity();
+            return cx.spawn_in(window, async move |_, cx| {
+                feather_side_windows::may_close_side_window(&this, cx).await
+            });
+        }
         let active_call = self.active_global_call();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -4092,11 +4100,20 @@ impl Workspace {
                             .is_some()
                     })
                     .unwrap_or(false);
-            // Feather: closing writes the files, not only the copy that restores them.
-            this.update_in(cx, |this, window, cx| this.save_automatically(window, cx))?
-                .await;
-            let save_result = this
-                .update_in(cx, |this, window, cx| {
+            // Feather: with side windows, all questions about their texts and those of this window
+            // come before anything is saved or discarded.
+            let family = this.read_with(cx, |this, cx| {
+                let this = this.weak_self.clone();
+                feather_side_windows::has_side_windows(this.entity_id(), cx).then_some(this)
+            })?;
+            let save_result = if let Some(this) = family.and_then(|this| this.upgrade()) {
+                feather_side_windows::may_close_family(&this, allow_hot_exit_serialization, cx)
+                    .await
+            } else {
+                // Feather: closing writes the files, not only the copy that restores them.
+                this.update_in(cx, |this, window, cx| this.save_automatically(window, cx))?
+                    .await;
+                this.update_in(cx, |this, window, cx| {
                     this.save_all_internal(
                         SaveIntent::Close,
                         allow_hot_exit_serialization,
@@ -4104,7 +4121,8 @@ impl Workspace {
                         cx,
                     )
                 })?
-                .await;
+                .await
+            };
 
             // If we're not quitting, but closing, we remove the workspace from
             // the current session.
@@ -4154,6 +4172,12 @@ impl Workspace {
                 ));
             }
         }
+        // Files that only another window of the project shows are read as well.
+        saves.extend(feather_side_windows::save_other_windows(
+            cx.entity_id(),
+            &self.project,
+            cx,
+        ));
         cx.spawn(async move |_, _| {
             for save in saves {
                 // What could not be written stays unsaved, and its tab says so.
@@ -5372,6 +5396,7 @@ impl Workspace {
         cx.subscribe_in(&pane, window, Self::handle_pane_event)
             .detach();
         self.panes.push(pane.clone());
+        feather_side_windows::publish_panes(cx.entity_id(), &self.panes, cx);
 
         window.focus(&pane.focus_handle(cx), cx);
 
@@ -8252,6 +8277,7 @@ impl Workspace {
     ) {
         let removing_active_pane = self.active_pane() == pane;
         self.panes.retain(|p| p != pane);
+        feather_side_windows::publish_panes(cx.entity_id(), &self.panes, cx);
         if let Some(focus_on) = focus_on {
             if removing_active_pane {
                 self.set_active_pane(focus_on, window, cx);

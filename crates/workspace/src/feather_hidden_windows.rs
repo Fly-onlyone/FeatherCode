@@ -109,6 +109,10 @@ pub fn show(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
 
 /// Closes a window that was prepared for it: the window goes away, or hides while its agents work.
 pub async fn close(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
+    // Its side windows go first. The user can have typed in one after all questions were answered.
+    if !feather_side_windows::close_side_windows(window, cx).await {
+        return cx.update(|cx| return_to_session(window, cx));
+    }
     let keep_alive = cx.update(|cx| {
         let hook = cx.try_global::<HiddenWindows>()?.hooks.keep_alive;
         Some(hook(window, cx))

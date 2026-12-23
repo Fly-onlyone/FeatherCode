@@ -1,7 +1,7 @@
 use crate::{
     CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
     OpenTerminal, OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom,
-    Workspace, WorkspaceItemBuilder, ZoomIn, ZoomOut,
+    Workspace, WorkspaceItemBuilder, ZoomIn, ZoomOut, feather_side_windows,
     focus_follows_mouse::FocusFollowsMouse as _,
     invalid_item_view::InvalidItemView,
     item::{
@@ -1929,7 +1929,13 @@ impl Pane {
             let other_project_item_ids = open_item.project_item_model_ids(cx);
             dirty_project_item_ids.retain(|id| !other_project_item_ids.contains(id));
         }
+        // Feather: or in another window of the project.
         dirty_project_item_ids.is_empty()
+            || feather_side_windows::is_in_another_window(
+                item,
+                workspace.weak_handle().entity_id(),
+                cx,
+            )
     }
 
     pub(super) fn file_names_for_prompt(
@@ -1995,8 +2001,8 @@ impl Pane {
             if !crate::feather_close_questions::may_close_items(&items_to_close, cx).await {
                 return Ok(());
             }
-            let dirty_items = workspace.update(cx, |workspace, cx| {
-                items_to_close
+            let (dirty_items, items_in_other_windows) = workspace.update(cx, |workspace, cx| {
+                let dirty_items = items_to_close
                     .iter()
                     .filter(|item| {
                         item.is_dirty(cx)
@@ -2006,7 +2012,22 @@ impl Pane {
                                 && item.workspace_settings(cx).autosave.should_save_on_close())
                     })
                     .map(|item| item.boxed_clone())
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                // Feather: nobody is asked about what another window still shows.
+                let workspace_id = workspace.weak_handle().entity_id();
+                let items_in_other_windows = items_to_close
+                    .iter()
+                    .filter(|item| {
+                        save_intent == SaveIntent::Close
+                            && feather_side_windows::is_in_another_window(
+                                item.as_ref(),
+                                workspace_id,
+                                cx,
+                            )
+                    })
+                    .map(|item| item.item_id())
+                    .collect::<HashSet<_>>();
+                (dirty_items, items_in_other_windows)
             })?;
 
             if save_intent == SaveIntent::Close && dirty_items.len() > 1 {
@@ -2031,6 +2052,13 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
+                // Feather: so the answer for all files is not about them, also when the other
+                // window closed in the meantime.
+                let save_intent = if items_in_other_windows.contains(&item_to_close.item_id()) {
+                    SaveIntent::Close
+                } else {
+                    save_intent
+                };
                 if save_intent == SaveIntent::Close {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
@@ -2260,15 +2288,18 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        const CONFLICT_MESSAGE: &str = "This file has changed on disk since you started editing it. Do you want to overwrite it?";
-
-        const DELETED_MESSAGE: &str = "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
-
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
+        // Feather: reading the file again would take the text away from the other window.
+        let is_in_another_window = |cx: &mut AsyncWindowContext| {
+            cx.update(|_window, cx| {
+                let workspace = pane.read(cx).workspace.entity_id();
+                feather_side_windows::is_in_another_window(item, workspace, cx)
+            })
+        };
         if save_intent == SaveIntent::Skip {
             let is_saveable_singleton = cx.update(|_window, cx| {
                 item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
-            })?;
+            })? && !is_in_another_window(cx)?;
             if is_saveable_singleton {
                 pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
                     .await
@@ -2443,7 +2474,7 @@ impl Pane {
                                     }
                                 })
                                 .log_err();
-                                if can_save && is_singleton {
+                                if can_save && is_singleton && !is_in_another_window(cx)? {
                                     pane.update_in(cx, |_, window, cx| {
                                         item.reload(project.clone(), window, cx)
                                     })?
@@ -5205,7 +5236,14 @@ impl NavHistoryState {
     }
 }
 
-fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) -> String {
+// Feather: also asked by `feather_side_windows`, before it saves the first of several files.
+pub(crate) const CONFLICT_MESSAGE: &str =
+    "This file has changed on disk since you started editing it. Do you want to overwrite it?";
+
+pub(crate) const DELETED_MESSAGE: &str =
+    "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
+
+pub(crate) fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) -> String {
     let path = buffer_path.as_ref().and_then(|p| {
         let path = p.path.display(path_style);
         if path.is_empty() { None } else { Some(path) }

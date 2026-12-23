@@ -673,6 +673,16 @@ impl MultiWorkspace {
             log::error!("cannot close a window whose root is not a MultiWorkspace");
             return;
         };
+        // Feather: it closes its tabs, and the project stays open.
+        if self.is_side_window(cx) {
+            cx.spawn(async move |_, cx| {
+                feather_side_windows::close(window_handle, cx)
+                    .await
+                    .map(|_| ())
+            })
+            .detach_and_log_err(cx);
+            return;
+        }
         cx.spawn(async move |_, cx| {
             if !crate::prepare_window_to_close(window_handle, CloseIntent::CloseWindow, cx)
                 .await
@@ -1701,6 +1711,7 @@ impl MultiWorkspace {
             );
             self.held.remove(index);
         }
+        feather_side_windows::main_was_detached(workspace.entity_id(), cx);
         cx.emit(MultiWorkspaceEvent::WorkspaceRemoved(workspace.entity_id()));
         workspace.update(cx, |workspace, _cx| {
             workspace.session_id.take();
@@ -2115,6 +2126,10 @@ impl MultiWorkspace {
                     return Ok(false);
                 }
             }
+            // Feather: the side windows of a project close before it.
+            if !feather_side_windows::close_side_windows_of(&workspaces, cx).await {
+                return Ok(false);
+            }
 
             // Edit phase: one synchronous update. Delete the rows, then pick
             // the replacement from the rows that actually remain.
@@ -2283,7 +2298,12 @@ impl MultiWorkspace {
                         .update_in(cx, |workspace, window, cx| {
                             workspace.prepare_to_close(CloseIntent::ReplaceWindow, window, cx)
                         })?
-                        .await?;
+                        .await?
+                        && feather_side_windows::close_side_windows_of(
+                            std::slice::from_ref(empty_workspace),
+                            cx,
+                        )
+                        .await;
                     if !should_continue {
                         return Ok(empty_workspace.clone());
                     }
@@ -2349,7 +2369,12 @@ impl MultiWorkspace {
                     .update_in(cx, |workspace, window, cx| {
                         workspace.prepare_to_close(crate::CloseIntent::ReplaceWindow, window, cx)
                     })?
-                    .await?;
+                    .await?
+                    && feather_side_windows::close_side_windows_of(
+                        std::slice::from_ref(&workspace),
+                        cx,
+                    )
+                    .await;
                 if should_continue {
                     workspace
                         .update_in(cx, |workspace, window, cx| {

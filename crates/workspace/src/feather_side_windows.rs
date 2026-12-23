@@ -7,47 +7,163 @@
 //! be in the middle of an update. Do not read an entity of another window while a window draws:
 //! GPUI takes the window that drew an entity last for its window, and sends its events there.
 
-use crate::{MultiWorkspace, Workspace};
-use gpui::{App, Context, Entity, Global, WeakEntity, Window, WindowHandle, WindowId};
+mod closing;
+
+use crate::{MultiWorkspace, Pane, Workspace};
+use closing::{AskingWindow, WindowPane};
+pub(crate) use closing::{
+    close, close_side_windows, close_side_windows_of, is_in_another_window, may_close_family,
+    may_close_side_window, save_other_windows,
+};
+use collections::HashMap;
+use gpui::{App, Context, Entity, EntityId, Global, WeakEntity, Window, WindowHandle, WindowId};
 
 struct SideWindow {
     window: WindowHandle<MultiWorkspace>,
-    /// `None` when it closed before its side window.
+    workspace: WeakEntity<Workspace>,
+    main: WeakEntity<Workspace>,
+    /// `None` when it closed, or let go of its workspace, before this side window closed.
     main_window: Option<WindowHandle<MultiWorkspace>>,
 }
 
 #[derive(Default)]
-struct SideWindows(Vec<SideWindow>);
+struct SideWindows {
+    windows: Vec<SideWindow>,
+    /// The panes of every workspace, which each workspace writes itself.
+    panes: HashMap<EntityId, Vec<WeakEntity<Pane>>>,
+    asking: HashMap<EntityId, AskingWindow>,
+}
 
 impl Global for SideWindows {}
 
 impl SideWindows {
-    fn find(window: WindowId, cx: &App) -> Option<&SideWindow> {
-        cx.try_global::<Self>()?
-            .0
-            .iter()
-            .find(|side_window| side_window.window.window_id() == window)
-    }
-
-    fn add(side_window: SideWindow, cx: &mut App) {
+    fn state(cx: &mut App) -> &mut Self {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
             cx.on_window_closed(Self::window_was_closed).detach();
         }
-        cx.global_mut::<Self>().0.push(side_window);
+        cx.global_mut::<Self>()
+    }
+
+    fn windows(cx: &App) -> &[SideWindow] {
+        cx.try_global::<Self>()
+            .map(|state| state.windows.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn find(window: WindowId, cx: &App) -> Option<&SideWindow> {
+        Self::windows(cx)
+            .iter()
+            .find(|side_window| side_window.window.window_id() == window)
+    }
+
+    fn windows_where(
+        matches: impl Fn(&SideWindow) -> bool,
+        cx: &App,
+    ) -> Vec<WindowHandle<MultiWorkspace>> {
+        Self::windows(cx)
+            .iter()
+            .filter(|side_window| matches(side_window))
+            .map(|side_window| side_window.window)
+            .collect()
+    }
+
+    fn forget(window: WindowId, cx: &mut App) -> Option<SideWindow> {
+        let windows = &mut Self::state(cx).windows;
+        let index = windows
+            .iter()
+            .position(|side_window| side_window.window.window_id() == window)?;
+        Some(windows.remove(index))
+    }
+
+    fn panes_of(workspace: EntityId, cx: &App) -> Vec<Entity<Pane>> {
+        cx.try_global::<Self>()
+            .and_then(|state| state.panes.get(&workspace))
+            .into_iter()
+            .flatten()
+            .filter_map(WeakEntity::upgrade)
+            .collect()
+    }
+
+    /// The panes of a main window, unless it is closed, and then those of its side windows.
+    fn panes_of_family(
+        main: EntityId,
+        main_window: Option<WindowHandle<MultiWorkspace>>,
+        cx: &App,
+    ) -> Vec<WindowPane> {
+        let main_window = main_window.map(|window| (window, main));
+        let side_windows = Self::windows(cx)
+            .iter()
+            .filter(|side_window| side_window.main.entity_id() == main)
+            .map(|side_window| (side_window.window, side_window.workspace.entity_id()));
+        main_window
+            .into_iter()
+            .chain(side_windows)
+            .flat_map(|(window, workspace)| {
+                Self::panes_of(workspace, cx)
+                    .into_iter()
+                    .map(move |pane| (window.into(), pane))
+            })
+            .collect()
+    }
+
+    /// The panes of the other windows of the same project. Empty without side windows.
+    fn panes_of_other_windows(workspace: EntityId, cx: &App) -> Vec<WindowPane> {
+        let Some(relative) = Self::windows(cx).iter().find(|side_window| {
+            side_window.workspace.entity_id() == workspace
+                || side_window.main.entity_id() == workspace
+        }) else {
+            return Vec::new();
+        };
+        let own = Self::panes_of(workspace, cx);
+        let mut panes = Self::panes_of_family(relative.main.entity_id(), relative.main_window, cx);
+        panes.retain(|(_, pane)| !own.contains(pane));
+        panes
     }
 
     fn window_was_closed(cx: &mut App, closed: WindowId) {
-        let side_windows = &mut cx.global_mut::<Self>().0;
-        side_windows.retain(|side_window| side_window.window.window_id() != closed);
-        for side_window in side_windows {
-            if side_window
-                .main_window
-                .is_some_and(|main_window| main_window.window_id() == closed)
-            {
+        if let Some(side_window) = Self::forget(closed, cx) {
+            closing::bring_texts_back(side_window, cx);
+        }
+        Self::main_is_gone(
+            |side_window| {
+                side_window
+                    .main_window
+                    .is_some_and(|main_window| main_window.window_id() == closed)
+            },
+            cx,
+        );
+    }
+
+    fn main_is_gone(is_orphan: impl Fn(&SideWindow) -> bool, cx: &mut App) {
+        let mut orphans = Vec::new();
+        for side_window in &mut Self::state(cx).windows {
+            if side_window.main_window.is_some() && is_orphan(side_window) {
                 side_window.main_window = None;
+                orphans.push(side_window.window);
             }
         }
+        closing::close_orphans(orphans, cx);
+    }
+}
+
+/// The other windows of the project look for a text here before one of them closes a tab.
+pub(crate) fn publish_panes(workspace: EntityId, panes: &[Entity<Pane>], cx: &mut App) {
+    let all_panes = &mut SideWindows::state(cx).panes;
+    all_panes.retain(|_, panes| panes.iter().any(|pane| pane.is_upgradable()));
+    all_panes.insert(workspace, panes.iter().map(Entity::downgrade).collect());
+}
+
+pub(crate) fn has_side_windows(main: EntityId, cx: &App) -> bool {
+    SideWindows::windows(cx)
+        .iter()
+        .any(|side_window| side_window.main.entity_id() == main)
+}
+
+/// The window lets go of a workspace without closing. Its side windows do not stay behind.
+pub(crate) fn main_was_detached(main: EntityId, cx: &mut App) {
+    if has_side_windows(main, cx) {
+        SideWindows::main_is_gone(|side_window| side_window.main.entity_id() == main, cx);
     }
 }
 
@@ -112,13 +228,12 @@ impl Workspace {
             pane.set_should_display_welcome_page(false);
         });
         match window.window_handle().downcast::<MultiWorkspace>() {
-            Some(window) => SideWindows::add(
-                SideWindow {
-                    window,
-                    main_window: Some(main_window),
-                },
-                cx,
-            ),
+            Some(window) => SideWindows::state(cx).windows.push(SideWindow {
+                window,
+                workspace: this,
+                main: main.downgrade(),
+                main_window: Some(main_window),
+            }),
             None => log::error!("a side window needs a MultiWorkspace as its root"),
         }
         workspace

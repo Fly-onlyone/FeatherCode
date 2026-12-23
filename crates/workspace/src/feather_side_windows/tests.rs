@@ -10,6 +10,8 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 use util::path;
 
+mod closing;
+
 struct Family {
     app_state: Arc<AppState>,
     project: Entity<Project>,
