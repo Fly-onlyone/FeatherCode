@@ -81,6 +81,8 @@
       "shift shift": "feather_search::ToggleSearchEverywhere",
       "ctrl-shift-e": "feather_editor::ToggleRecentLocations",
       "ctrl-e": "feather_search::ToggleRecentFiles",
+      // Hints show the binding that is last, which upstream is Ctrl+Alt+N.
+      "ctrl-shift-n": "file_finder::Toggle",
       "ctrl-tab": "feather_search::ToggleSwitcher",
       "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",
       "ctrl-shift-f": "text_finder::Toggle",

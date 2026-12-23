@@ -40,3 +40,79 @@ pub fn init(cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests {
+    use fs::FakeFs;
+    use gpui::{Focusable as _, Keystroke, TestAppContext};
+    use project::Project;
+    use serde_json::{Value, json};
+    use settings::{KeybindSource, KeymapFile, SettingsStore};
+    use util::path;
+
+    use super::*;
+
+    /// What hints and tooltips say in an empty editor area, with the JetBrains keymap.
+    #[gpui::test]
+    async fn the_shown_shortcuts_are_the_expected_ones(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            // In the order in which the program loads them.
+            for (asset_path, source) in [
+                (settings::DEFAULT_KEYMAP_PATH, KeybindSource::Default),
+                ("keymaps/linux/jetbrains.json", KeybindSource::Base),
+                ("keymaps/feather/jetbrains.json", KeybindSource::Base),
+            ] {
+                let mut bindings =
+                    KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap();
+                for binding in &mut bindings {
+                    binding.set_meta(source.meta());
+                }
+                cx.bind_keys(bindings);
+            }
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({})).await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        cx.run_until_parked();
+
+        // F10 names the menu that it opens, which has to be the first one of the program.
+        let menus = include_str!("../../zed/src/zed/app_menus.rs").replace("\r\n", "\n");
+        let (first_menu, _) = menus
+            .split_once("\n    vec![\n        Menu {\n            name: \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .unwrap();
+
+        cx.update(|window, cx| {
+            let focus_handle = pane.focus_handle(cx);
+            let shown = |action_name: &str, data: Option<Value>| {
+                let action = cx.build_action(action_name, data).unwrap();
+                ui::KeyBinding::for_action_in(action.as_ref(), &focus_handle, cx)
+                    .keyboard_shortcut_text(window, cx)
+                    .map(|text| text.to_string())
+            };
+            assert_eq!(
+                shown("file_finder::Toggle", None).as_deref(),
+                Some("Ctrl+Shift+N")
+            );
+            assert_eq!(
+                shown("app_menu::OpenApplicationMenu", Some(json!(first_menu))).as_deref(),
+                Some("F10")
+            );
+
+            let go_to_file = cx.build_action("file_finder::Toggle", None).unwrap();
+            let other_binding = [Keystroke::parse("ctrl-alt-n").unwrap()];
+            assert!(
+                window
+                    .bindings_for_action_in(go_to_file.as_ref(), &focus_handle)
+                    .iter()
+                    .any(|binding| binding.match_keystrokes(&other_binding) == Some(false))
+            );
+        });
+    }
+}

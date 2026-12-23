@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use feather_background::{BackgroundAgent, BackgroundRequest};
-use feather_update::{AvailableRelease, Sha256Digest};
+use feather_update::{AvailableRelease, Sha256Digest, UpdateHold};
 use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture};
 use http_client::HttpClient;
 use semver::Version;
+use util::ResultExt as _;
 
 use crate::{
     install::{self, InstallRequest},
@@ -35,6 +36,8 @@ pub struct PreparedChange {
     pub digest: Sha256Digest,
     pub restores_database: bool,
     pub opens_ide: bool,
+    /// Set when going back: automatic updates then install nothing up to this version.
+    pub held_through: Option<Version>,
 }
 
 /// The methods may block, so the popup calls them from background threads.
@@ -55,6 +58,8 @@ pub trait TrayBackend: Send + Sync + 'static {
     fn background_agents(&self) -> Result<Vec<BackgroundAgent>>;
     fn send_to_ide(&self, request: BackgroundRequest) -> Result<()>;
     fn has_database_copy(&self, version: &Version) -> bool;
+    /// What going back to an older version keeps automatic updates from installing.
+    fn update_hold(&self) -> Option<UpdateHold>;
     /// Starts the installation in another process. This one has to end afterwards.
     fn start_installation(&self, change: PreparedChange) -> Result<()>;
     fn projects(&self) -> Result<Vec<Project>>;
@@ -132,6 +137,12 @@ impl TrayBackend for SystemBackend {
         installation::database_backups().exists(version)
     }
 
+    fn update_hold(&self) -> Option<UpdateHold> {
+        UpdateHold::load(&install::update_hold_path())
+            .log_err()
+            .flatten()
+    }
+
     fn start_installation(&self, change: PreparedChange) -> Result<()> {
         install::start(&InstallRequest {
             version: change.version,
@@ -140,6 +151,7 @@ impl TrayBackend for SystemBackend {
             install_folder: self.installation.folder().to_path_buf(),
             restores_database: change.restores_database,
             opens_ide: change.opens_ide,
+            held_through: change.held_through,
         })
     }
 

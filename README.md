@@ -25,7 +25,7 @@ Feather runs on 64-bit Windows 11. It is not affiliated with or endorsed by JetB
 
 Download `FeatherCode-x86_64.exe` from the [latest release](https://github.com/Fly-onlyone/FeatherCode/releases/latest) and run it. It installs for your user only and needs no administrator. The installer is not code signed yet, so Windows SmartScreen warns about an unknown publisher: choose "More info", then "Run anyway". The release has the SHA-256 checksum, and [Building on Windows](#building-on-windows) shows how to check that the file was built from this repository.
 
-Feather updates itself from later releases. The tray application can go back to an older version.
+Feather updates itself from later releases. The tray application can go back to an older version, after which Feather does not update itself until you update by hand or a new release is published.
 
 ## Features
 
@@ -48,7 +48,7 @@ Feather updates itself from later releases. The tray application can go back to 
 - **AI agents, local only.** An agent panel that runs external agents through the Agent Client Protocol with the model provider you configure. An agent without work ends after ten minutes to free its memory, and your next message continues the same conversation.
 - **Agent sessions with a way back.** "New Session" gives an agent a task, a branch and a worktree of its own. You review the changes as a diff, write comments on lines that go back to the agent, and merge, squash or apply the result. Conflicts and changes in the same files are found before anything happens.
 - **Close the window, the agents finish.** Agents that still work go on without a window. When they and the commands they started are done, Feather ends them and itself, so no process stays behind. A notification brings you back when one needs an answer, and opening the project shows its window again with the live session.
-- **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, goes back to an older version, and shows the agents that work without a window. Every download is checked against its SHA-256 digest.
+- **Tray application.** An icon in the notification area opens recent and pinned projects, installs updates, goes back to an older version, and shows the agents that work without a window. Every download is checked against its SHA-256 digest. With automatic updates off, it asks GitHub only when you open its Tools tab.
 - **Local History, also without Git.** Feather keeps the versions of your project files for five days: at each save, at each change from outside, and before a Git operation, an agent or a deletion can take work away. Compare and bring back a file, a folder, a selection or a single change. Secrets and ignored files are never kept, and it can be switched off.
 - **Backup and Sync through one file.** Settings, keymap, themes, snippets and tasks stay the same on all your computers through a zip archive in a folder you choose, such as one that a cloud service keeps in sync. Off by default; passwords, API keys and connections are left out.
 - **No account, no usage tracking.** There is no sign-in, and no usage data is collected. Crash reports are off until you turn them on; they then go to Sentry, which stores them in the United States. Updates are read from this repository's GitHub Releases.

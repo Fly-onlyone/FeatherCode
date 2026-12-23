@@ -266,22 +266,37 @@ impl TrayPopup {
                 .color(Color::Muted)
                 .into_any_element();
         };
-        h_flex()
-            .gap_2()
-            .justify_between()
-            .child(Label::new(format!(
-                "Version {} is available",
-                release.version
-            )))
+        let is_held_back = self
+            .update_hold
+            .as_ref()
+            .is_some_and(|hold| hold.holds_back(&release.version));
+        v_flex()
+            .gap_1()
             .child(
-                Button::new("update", "Update")
-                    .style(ButtonStyle::Filled)
-                    .size(ButtonSize::Large)
-                    .tab_index(TAB_INDEX)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask_to_change(release.clone(), window, cx);
-                    })),
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .child(Label::new(format!(
+                        "Version {} is available",
+                        release.version
+                    )))
+                    .child(
+                        Button::new("update", "Update")
+                            .style(ButtonStyle::Filled)
+                            .size(ButtonSize::Large)
+                            .tab_index(TAB_INDEX)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask_to_change(release.clone(), window, cx);
+                            })),
+                    ),
             )
+            .when(is_held_back, |this| {
+                this.child(
+                    Label::new("You went back, so Feather will not install it by itself.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            })
             .into_any_element()
     }
 

@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use client::Client;
 use db::kvp::KeyValueStore;
-use feather_update::{AvailableRelease, DatabaseBackups};
+use feather_update::{AvailableRelease, DatabaseBackups, UpdateHold};
 use futures_lite::StreamExt;
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Global,
@@ -27,6 +27,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
+use util::ResultExt as _;
 use util::command::{Stdio, new_command};
 use workspace::Workspace;
 pub use zed_actions::auto_update::Check;
@@ -184,6 +185,9 @@ pub struct AutoUpdater {
     update_check_type: UpdateCheckType,
     _wake_subscription: gpui::Subscription,
     dismissed_status: Option<AutoUpdateStatus>,
+    // Feather: where the tray application notes that the user went back to an older version.
+    // None in tests, which must not touch the file of the computer they run on.
+    update_hold_path: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -453,6 +457,8 @@ impl AutoUpdater {
         });
 
         Self {
+            update_hold_path: (!cfg!(test))
+                .then(|| paths::data_dir().join(feather_update::UPDATE_HOLD_FILE)),
             status: AutoUpdateStatus::Idle,
             current_version,
             client,
@@ -489,8 +495,6 @@ impl AutoUpdater {
 
         cx.spawn(async move |this, cx| {
             if cfg!(target_os = "windows") {
-                use util::ResultExt;
-
                 cleanup_windows()
                     .await
                     .context("failed to cleanup old directories")
@@ -739,6 +743,26 @@ impl AutoUpdater {
             previous_status.clone(),
         )?;
 
+        // Feather: after going back to an older version, only the user brings a newer one, until
+        // one appears that they have not turned away from.
+        let update_hold_path = this.read_with(cx, |this, _| this.update_hold_path.clone());
+        let update_hold = match update_hold_path.clone() {
+            Some(path) => cx
+                .background_spawn(async move { UpdateHold::load(&path) })
+                .await
+                .log_err()
+                .flatten(),
+            None => None,
+        };
+        // Read after the await: the user can ask for an update while an automatic check runs.
+        let is_manual = this.read_with(cx, |this, _| this.update_check_type.is_manual());
+        let newer_version = newer_version.filter(|version| {
+            is_manual
+                || !update_hold
+                    .as_ref()
+                    .is_some_and(|hold| hold.holds_back(version))
+        });
+
         let Some(newer_version) = newer_version else {
             this.update(cx, |this, cx| {
                 this.status = match previous_status {
@@ -826,6 +850,14 @@ impl AutoUpdater {
             .with_context(|| format!("Failed to install update at: {}", target_path.display()))?;
         if let Some(new_binary_path) = new_binary_path {
             cx.update(|cx| cx.set_restart_path(new_binary_path));
+        }
+        // Feather: what was held back is installed now, or something newer.
+        if let Some(path) = update_hold_path
+            && update_hold.is_some()
+        {
+            cx.background_spawn(async move { UpdateHold::store(&path, None) })
+                .await
+                .log_err();
         }
 
         this.update(cx, |this, cx| {
@@ -1416,15 +1448,44 @@ mod tests {
             assert_eq!(updater.current_version(), semver::Version::new(0, 100, 0));
         });
 
+        // Feather: the user has gone back from the release that appears now.
+        let hold_folder = tempdir().unwrap();
+        let hold_path = hold_folder.path().join(feather_update::UPDATE_HOLD_FILE);
+        let hold = UpdateHold {
+            through: semver::Version::new(0, 100, 1),
+        };
+        UpdateHold::store(&hold_path, Some(&hold)).unwrap();
+        auto_updater.update(cx, |updater, _| {
+            updater.update_hold_path = Some(hold_path.clone())
+        });
+
         release_available.store(true, atomic::Ordering::SeqCst);
         cx.background_executor.advance_clock(POLL_INTERVAL);
         cx.background_executor.run_until_parked();
+
+        // Feather: the automatic check leaves it alone.
+        loop {
+            cx.background_executor.timer(Duration::from_millis(0)).await;
+            cx.run_until_parked();
+            let (is_checking, status) = auto_updater.read_with(cx, |updater, _| {
+                (updater.pending_poll.is_some(), updater.status())
+            });
+            assert!(!matches!(status, AutoUpdateStatus::Downloading { .. }));
+            if !is_checking {
+                assert_eq!(status, AutoUpdateStatus::Idle);
+                break;
+            }
+        }
+        assert_eq!(UpdateHold::load(&hold_path).unwrap(), Some(hold));
+
+        // Feather: the user asks for it.
+        auto_updater.update(cx, |updater, cx| updater.poll(UpdateCheckType::Manual, cx));
 
         loop {
             cx.background_executor.timer(Duration::from_millis(0)).await;
             cx.run_until_parked();
             let status = auto_updater.read_with(cx, |updater, _| updater.status());
-            if !matches!(status, AutoUpdateStatus::Idle) {
+            if !matches!(status, AutoUpdateStatus::Idle | AutoUpdateStatus::Checking) {
                 break;
             }
         }
@@ -1466,6 +1527,12 @@ mod tests {
                 version: semver::Version::new(0, 100, 1)
             }
         );
+        // Feather: the removal of the hold runs after the installation.
+        while auto_updater.read_with(cx, |updater, _| updater.pending_poll.is_some()) {
+            cx.background_executor.timer(Duration::from_millis(0)).await;
+            cx.run_until_parked();
+        }
+        assert_eq!(UpdateHold::load(&hold_path).unwrap(), None);
         let will_restart = cx.expect_restart();
         cx.update(|cx| cx.restart());
         let (path, arguments) = will_restart.await.unwrap();

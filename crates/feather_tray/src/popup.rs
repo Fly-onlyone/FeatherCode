@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use assets::Assets;
 use feather_background::{BackgroundAgent, BackgroundRequest};
 use feather_material::AssetsWithFallback;
-use feather_update::AvailableRelease;
+use feather_update::{AvailableRelease, UpdateHold};
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{
     App, AppContext as _, Application, AsyncApp, Bounds, Context, FocusHandle, Focusable,
@@ -245,6 +245,8 @@ impl<T> Loadable<T> {
 struct VersionChange {
     release: AvailableRelease,
     is_roll_back: bool,
+    /// For a roll back, the newest version that there is to turn away from.
+    held_through: Option<Version>,
     /// Whether the IDE is open, so that the user agrees to its closing too.
     closes_ide: bool,
     has_database_copy: bool,
@@ -291,6 +293,7 @@ pub struct TrayPopup {
     page: Page,
     installed_version: Loadable<Version>,
     releases: Loadable<Vec<AvailableRelease>>,
+    update_hold: Option<UpdateHold>,
     projects: Loadable<Vec<Project>>,
     starts_with_windows: bool,
     activity: Activity,
@@ -302,7 +305,8 @@ pub struct TrayPopup {
     problem: Option<SharedString>,
     was_active: bool,
     _change_task: Option<Task<()>>,
-    _releases_task: Task<()>,
+    /// None until the Tools page is shown: opening another page is no wish to connect.
+    releases_task: Option<Task<()>>,
     _load_task: Task<()>,
     _agents_task: Task<()>,
     _activation: Subscription,
@@ -326,7 +330,8 @@ impl TrayPopup {
         window.focus(&focus_handle, cx);
         let activation = cx.observe_window_activation(window, Self::window_activation_changed);
         let load_task = Self::load(backend.clone(), cx);
-        let releases_task = Self::fetch_releases(backend.clone(), cx);
+        let releases_task =
+            (page == Page::Tools).then(|| Self::fetch_releases(backend.clone(), cx));
         let agents_task = Self::watch_background_agents(backend.clone(), cx);
         // The row of an agent that has finished takes the focus with it.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
@@ -338,6 +343,7 @@ impl TrayPopup {
             page,
             installed_version: Loadable::Loading,
             releases: Loadable::Loading,
+            update_hold: None,
             projects: Loadable::Loading,
             starts_with_windows: false,
             activity: Activity::Idle,
@@ -347,7 +353,7 @@ impl TrayPopup {
             problem: None,
             was_active: window.is_window_active(),
             _change_task: None,
-            _releases_task: releases_task,
+            releases_task,
             _load_task: load_task,
             _agents_task: agents_task,
             _activation: activation,
@@ -361,14 +367,16 @@ impl TrayPopup {
                 backend.installed_version(),
                 backend.projects(),
                 backend.starts_with_windows(),
+                backend.update_hold(),
             )
         });
         cx.spawn(async move |this, cx| {
-            let (installed_version, projects, starts_with_windows) = local_state.await;
+            let (installed_version, projects, starts_with_windows, update_hold) = local_state.await;
             this.update(cx, |this, cx| {
                 this.installed_version = Loadable::from_result(installed_version);
                 this.projects = Loadable::from_result(projects);
                 this.starts_with_windows = starts_with_windows;
+                this.update_hold = update_hold;
                 cx.notify();
             })
             .log_err();
@@ -450,7 +458,7 @@ impl TrayPopup {
 
     fn fetch_releases_again(&mut self, cx: &mut Context<Self>) {
         self.releases = Loadable::Loading;
-        self._releases_task = Self::fetch_releases(self.backend.clone(), cx);
+        self.releases_task = Some(Self::fetch_releases(self.backend.clone(), cx));
         cx.notify();
     }
 
@@ -501,6 +509,9 @@ impl TrayPopup {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.problem = None;
+        if page == Page::Tools && self.releases_task.is_none() {
+            self.releases_task = Some(Self::fetch_releases(self.backend.clone(), cx));
+        }
         cx.notify();
     }
 
@@ -564,10 +575,23 @@ impl TrayPopup {
             return;
         };
         let is_roll_back = release.version < *installed_version;
+        let held_through = is_roll_back.then(|| {
+            // The newest release may be one that was never installed, and going back turns
+            // away from it too. The build metadata of the installed version is not compared.
+            let mut left = installed_version.clone();
+            left.build = semver::BuildMetadata::EMPTY;
+            self.releases
+                .loaded()
+                .into_iter()
+                .flatten()
+                .map(|release| release.version.clone())
+                .fold(left, Version::max)
+        });
         match self.backend.ide_is_running() {
             Ok(closes_ide) => {
                 self.activity = Activity::Confirm(VersionChange {
                     is_roll_back,
+                    held_through,
                     closes_ide,
                     has_database_copy: self.backend.has_database_copy(&release.version),
                     release,
@@ -643,6 +667,7 @@ impl TrayPopup {
             digest,
             restores_database: change.is_roll_back,
             opens_ide: change.closes_ide,
+            held_through: change.held_through.clone(),
         };
         cx.background_spawn(async move { backend.start_installation(prepared) })
             .await?;

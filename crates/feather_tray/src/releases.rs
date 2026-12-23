@@ -1,6 +1,13 @@
 //! The published versions of Feather.
 
-use std::{env::consts::ARCH, fs, io::Write as _, path::Path, sync::Arc, time::Duration};
+use std::{
+    env::consts::ARCH,
+    fs,
+    io::{self, Write as _},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result};
 use feather_update::{AvailableRelease, InstallerChecksum, Sha256Digest};
@@ -31,7 +38,11 @@ pub async fn fetch(client: Arc<dyn HttpClient>) -> Result<Vec<AvailableRelease>>
 
 /// Prints the version of the newest release when it is newer than the installed one. The icon
 /// runs this in a process of its own, so that it never holds the memory of a network client.
+/// Prints nothing, and connects to nothing, when the IDE's automatic updates are off.
 pub fn print_newer_version() -> Result<()> {
+    if !checks_by_itself(paths::settings_file(), paths::global_settings_file())? {
+        return Ok(());
+    }
     let installed_version = Installation::of_this_program()?.installed_version()?;
     let releases = block_on(fetch(http_client()?))?;
     if let Some(release) = feather_update::newer_release(&releases, &installed_version) {
@@ -61,6 +72,44 @@ pub async fn download(
             .with_context(|| format!("failed to create {}", folder.display()))?;
     }
     feather_update::download_installer(&*client, &release, target_path, on_progress).await
+}
+
+/// Reads the IDE's `auto_update` setting, merged as the IDE merges it. Settings that cannot be
+/// read are an error, because the user may have turned the updates off in them.
+fn checks_by_itself(settings_file: &Path, global_settings_file: &Path) -> Result<bool> {
+    #[derive(Default, Deserialize)]
+    struct UpdateSetting {
+        auto_update: Option<bool>,
+        stable: Option<Box<UpdateSetting>>,
+        windows: Option<Box<UpdateSetting>>,
+    }
+
+    fn read(path: &Path) -> Result<UpdateSetting> {
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(UpdateSetting::default());
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()));
+            }
+        };
+        if contents.trim().is_empty() {
+            return Ok(UpdateSetting::default());
+        }
+        settings::parse_json_with_comments(&contents)
+            .with_context(|| format!("failed to parse {}", path.display()))
+    }
+
+    let user = read(settings_file)?;
+    let global = read(global_settings_file)?;
+    Ok(user
+        .windows
+        .and_then(|overrides| overrides.auto_update)
+        .or_else(|| user.stable.and_then(|overrides| overrides.auto_update))
+        .or(user.auto_update)
+        .or(global.auto_update)
+        .unwrap_or(true))
 }
 
 /// Reads the IDE's `proxy` setting, without the IDE's settings, which `--check` does not load.
@@ -94,6 +143,45 @@ fn proxy(settings_file: &Path) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_updates_that_are_off_in_the_ide_stop_the_check() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("settings.json");
+        let global_path = folder.path().join("global_settings.json");
+        assert!(checks_by_itself(&path, &global_path)?);
+
+        for (contents, checks) in [
+            ("", true),
+            (r#"{"theme": "One Dark"}"#, true),
+            (
+                r#"{
+                    // A comment, as the IDE allows.
+                    "auto_update": false,
+                }"#,
+                false,
+            ),
+            (r#"{"auto_update": true}"#, true),
+            (r#"{"windows": {"auto_update": false}}"#, false),
+            (r#"{"stable": {"auto_update": false}}"#, false),
+            (
+                r#"{"auto_update": false, "windows": {"auto_update": true}}"#,
+                true,
+            ),
+            (r#"{"linux": {"auto_update": false}}"#, true),
+        ] {
+            fs::write(&path, contents)?;
+            assert_eq!(checks_by_itself(&path, &global_path)?, checks, "{contents}");
+        }
+
+        fs::write(&path, "{}")?;
+        fs::write(&global_path, r#"{"auto_update": false}"#)?;
+        assert!(!checks_by_itself(&path, &global_path)?);
+
+        fs::write(&path, r#"{"auto_update": false"#)?;
+        assert!(checks_by_itself(&path, &global_path).is_err());
+        Ok(())
+    }
 
     #[test]
     fn the_proxy_comes_from_the_settings_of_the_ide() -> Result<()> {

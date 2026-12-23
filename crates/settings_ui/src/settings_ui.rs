@@ -5770,6 +5770,32 @@ pub mod test {
         language_model::init(cx);
     }
 
+    #[gpui::test]
+    fn settings_without_effect_are_not_offered(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            register_settings(cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+            let offered = page_data::settings_data(cx)
+                .into_iter()
+                .flat_map(|page| Vec::from(page.items))
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(offered.contains(&"telemetry.diagnostics"));
+            for json_path in [
+                "telemetry.metrics",
+                "telemetry.anthropic_retention",
+                "agent.enable_feedback",
+                "edit_predictions.allow_data_collection",
+            ] {
+                assert!(!offered.contains(&json_path), "{json_path}");
+            }
+        });
+    }
+
     fn parse(input: &'static str, window: &mut Window, cx: &mut App) -> SettingsWindow {
         struct PageBuilder {
             title: &'static str,

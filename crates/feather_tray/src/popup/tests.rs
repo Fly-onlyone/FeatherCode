@@ -25,6 +25,7 @@ struct FakeState {
     opened: Vec<OpenTarget>,
     started: Vec<PreparedChange>,
     release_requests: usize,
+    held_through: Option<&'static str>,
 }
 
 struct FakeBackend {
@@ -138,6 +139,11 @@ impl TrayBackend for FakeBackend {
 
     fn has_database_copy(&self, version: &Version) -> bool {
         version.to_string() == "0.1.0-pre.2"
+    }
+
+    fn update_hold(&self) -> Option<UpdateHold> {
+        let through = Version::parse(self.state().held_through?).unwrap();
+        Some(UpdateHold { through })
     }
 
     fn start_installation(&self, change: PreparedChange) -> Result<()> {
@@ -269,6 +275,8 @@ fn prepared(version: &str, restores_database: bool, opens_ide: bool) -> Prepared
         digest: digest(),
         restores_database,
         opens_ide,
+        // Going back turns away from the newest release there is.
+        held_through: restores_database.then(|| Version::parse("0.1.0-pre.4").unwrap()),
     }
 }
 
@@ -385,6 +393,7 @@ fn an_update_is_downloaded_and_started(cx: &mut TestAppContext) {
             Activity::Confirm(VersionChange {
                 release: release("0.1.0-pre.4"),
                 is_roll_back: false,
+                held_through: None,
                 closes_ide: false,
                 has_database_copy: false,
             })
@@ -412,6 +421,7 @@ fn a_roll_back_closes_the_ide_and_restores_its_database(cx: &mut TestAppContext)
             Activity::Confirm(VersionChange {
                 release: release("0.1.0-pre.2"),
                 is_roll_back: true,
+                held_through: Some(Version::parse("0.1.0-pre.4").unwrap()),
                 closes_ide: true,
                 has_database_copy: true,
             })
@@ -503,6 +513,34 @@ fn a_failed_check_can_be_repeated(cx: &mut TestAppContext) {
 
     popup.read_with(cx, |popup, _| assert!(popup.releases.loaded().is_some()));
     assert_eq!(backend.state().release_requests, 2);
+}
+
+#[gpui::test]
+fn only_the_tools_page_asks_github(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Settings, cx);
+    popup.update(cx, |popup, cx| popup.show_page(Page::Projects, cx));
+    cx.run_until_parked();
+    assert_eq!(backend.state().release_requests, 0);
+
+    for page in [Page::Tools, Page::Settings, Page::Tools] {
+        popup.update(cx, |popup, cx| popup.show_page(page, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(backend.state().release_requests, 1);
+    popup.read_with(cx, |popup, _| assert!(popup.releases.loaded().is_some()));
+}
+
+#[gpui::test]
+fn the_tools_page_knows_what_going_back_holds_back(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    backend.state().held_through = Some("0.1.0-pre.4");
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    popup.read_with(cx, |popup, _| {
+        let hold = popup.update_hold.as_ref().unwrap();
+        assert!(hold.holds_back(&release("0.1.0-pre.4").version));
+        assert!(!hold.holds_back(&release("0.1.0-pre.5").version));
+    });
 }
 
 #[gpui::test]

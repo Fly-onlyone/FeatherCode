@@ -903,7 +903,10 @@ impl<T: 'static> PromptEditor<T> {
 
                     let mut buttons = Vec::new();
 
-                    if AgentSettings::get_global(cx).enable_feedback {
+                    // Feather: a rating would be a usage event, and none is sent.
+                    if client::telemetry::USAGE_EVENTS_ENABLED
+                        && AgentSettings::get_global(cx).enable_feedback
+                    {
                         buttons.push(
                             h_flex()
                                 .pl_1()

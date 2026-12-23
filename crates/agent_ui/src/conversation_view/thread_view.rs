@@ -8698,7 +8698,9 @@ impl ThreadView {
                 }
             }
 
-            AgentSettings::get_global(cx).enable_feedback
+            // Feather: a rating would be a usage event, and none is sent.
+            client::telemetry::USAGE_EVENTS_ENABLED
+                && AgentSettings::get_global(cx).enable_feedback
                 && self.thread.read(cx).connection().telemetry().is_some()
         })
     }

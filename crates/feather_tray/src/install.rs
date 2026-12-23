@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use feather_update::{DatabaseBackups, Sha256Digest};
+use feather_update::{DatabaseBackups, Sha256Digest, UPDATE_HOLD_FILE, UpdateHold};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
@@ -44,6 +44,12 @@ pub struct InstallRequest {
     /// database of a newer one.
     pub restores_database: bool,
     pub opens_ide: bool,
+    /// Set when going back: automatic updates then install nothing up to this version.
+    pub held_through: Option<Version>,
+}
+
+pub fn update_hold_path() -> PathBuf {
+    paths::data_dir().join(UPDATE_HOLD_FILE)
 }
 
 pub fn installer_path(version: &Version) -> PathBuf {
@@ -106,6 +112,7 @@ fn carry_out(request_file: &Path) -> Result<()> {
         &request,
         &installation.installed_version()?,
         &installation::database_backups(),
+        &update_hold_path(),
         || {
             installation.remove_pending_update()?;
             run_installer(&installation, &request)
@@ -125,10 +132,21 @@ fn change_version(
     request: &InstallRequest,
     installed_version: &Version,
     backups: &DatabaseBackups,
+    hold_path: &Path,
     install: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     backups.create(installed_version)?;
-    install()?;
+    let previous_hold = UpdateHold::load(hold_path).log_err().flatten();
+    let hold = request
+        .held_through
+        .clone()
+        .map(|through| UpdateHold { through });
+    // Noted before the installer runs: when it cannot be noted, nothing is changed.
+    UpdateHold::store(hold_path, hold.as_ref())?;
+    if let Err(error) = install() {
+        UpdateHold::store(hold_path, previous_hold.as_ref()).log_err();
+        return Err(error);
+    }
     if request.restores_database && !backups.restore(&request.version)? {
         log::info!("there is no database copy of version {}", request.version);
     }
@@ -198,6 +216,7 @@ mod tests {
         _folder: tempfile::TempDir,
         database_path: PathBuf,
         backups: DatabaseBackups,
+        hold_path: PathBuf,
     }
 
     impl TestInstallation {
@@ -208,6 +227,7 @@ mod tests {
             Ok(Self {
                 backups: DatabaseBackups::new(folder.path(), database_path.clone()),
                 database_path,
+                hold_path: folder.path().join(UPDATE_HOLD_FILE),
                 _folder: folder,
             })
         }
@@ -234,6 +254,7 @@ mod tests {
             install_folder: PathBuf::from(r"C:\Program Files\Feather"),
             restores_database,
             opens_ide: true,
+            held_through: None,
         })
     }
 
@@ -244,15 +265,23 @@ mod tests {
         let new = Version::parse("0.1.0-pre.4")?;
 
         test.write("old")?;
-        change_version(&request("0.1.0-pre.4", false)?, &old, &test.backups, || {
-            Ok(())
-        })?;
+        change_version(
+            &request("0.1.0-pre.4", false)?,
+            &old,
+            &test.backups,
+            &test.hold_path,
+            || Ok(()),
+        )?;
         assert_eq!(test.read()?.as_deref(), Some("old"));
 
         test.write("new")?;
-        change_version(&request("0.1.0-pre.3", true)?, &new, &test.backups, || {
-            Ok(())
-        })?;
+        change_version(
+            &request("0.1.0-pre.3", true)?,
+            &new,
+            &test.backups,
+            &test.hold_path,
+            || Ok(()),
+        )?;
         assert_eq!(test.read()?.as_deref(), Some("old"));
         assert!(test.backups.exists(&new));
         Ok(())
@@ -270,6 +299,7 @@ mod tests {
             &request("0.1.0-pre.3", true)?,
             &Version::parse("0.1.0-pre.4")?,
             &test.backups,
+            &test.hold_path,
             || bail!("the installer failed"),
         );
 
@@ -286,6 +316,7 @@ mod tests {
             &request("0.1.0-pre.2", true)?,
             &Version::parse("0.1.0-pre.4")?,
             &test.backups,
+            &test.hold_path,
             || Ok(()),
         )?;
         assert_eq!(test.read()?.as_deref(), Some("new"));
@@ -305,10 +336,54 @@ mod tests {
             &request("0.1.0", true)?,
             &Version::parse("0.4.0")?,
             &test.backups,
+            &test.hold_path,
             || Ok(()),
         )?;
 
         assert_eq!(test.read()?.as_deref(), Some("0.1.0"));
+        Ok(())
+    }
+
+    #[test]
+    fn going_back_holds_updates_until_the_next_change_by_hand() -> Result<()> {
+        let test = TestInstallation::new()?;
+        test.write("new")?;
+        let held = Some(UpdateHold {
+            through: Version::parse("0.1.0-pre.4")?,
+        });
+        let going_back = InstallRequest {
+            held_through: Some(Version::parse("0.1.0-pre.4")?),
+            ..request("0.1.0-pre.3", true)?
+        };
+        let installed = Version::parse("0.1.0-pre.4")?;
+
+        let failed = change_version(
+            &going_back,
+            &installed,
+            &test.backups,
+            &test.hold_path,
+            || bail!("the installer failed"),
+        );
+        assert!(failed.is_err());
+        assert_eq!(UpdateHold::load(&test.hold_path)?, None);
+
+        change_version(
+            &going_back,
+            &installed,
+            &test.backups,
+            &test.hold_path,
+            || Ok(()),
+        )?;
+        assert_eq!(UpdateHold::load(&test.hold_path)?, held);
+
+        change_version(
+            &request("0.1.0-pre.4", false)?,
+            &Version::parse("0.1.0-pre.3")?,
+            &test.backups,
+            &test.hold_path,
+            || Ok(()),
+        )?;
+        assert_eq!(UpdateHold::load(&test.hold_path)?, None);
         Ok(())
     }
 

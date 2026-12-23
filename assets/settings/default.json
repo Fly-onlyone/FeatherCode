@@ -1435,7 +1435,7 @@
       // 0 is not a valid threshold.
       "threshold": "90%",
     },
-    // When enabled, show voting thumbs for feedback on agent edits.
+    // Feather: has no effect, because ratings of agent edits are not sent anywhere.
     "enable_feedback": true,
     "default_profile": "write",
     "profiles": {
@@ -1869,12 +1869,13 @@
   "word_diff_enabled": true,
   // Control what info is collected by Feather.
   "telemetry": {
-    // Send debug info like crash reports.
+    // Feather: after a crash, send a report at the next start. It can hold small
+    // pieces of memory, such as text from an open file.
     "diagnostics": false,
-    // Send anonymized usage data like what languages you're using Feather with.
+    // Feather sends no usage data, so this has no effect.
     "metrics": false,
-    // Allow sending requests to Anthropic models that cannot be offered with
-    // Zero Data Retention
+    // Feather: has no effect, because only Zed's own model provider reads it, and
+    // that one is turned off.
     "anthropic_retention": false,
   },
   // Whether to disable all AI features in Feather.

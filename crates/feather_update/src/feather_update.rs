@@ -1,6 +1,12 @@
 mod database_backup;
 mod download;
 
+use std::{
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
 use anyhow::{Context as _, Result, ensure};
 use futures::AsyncReadExt as _;
 use http_client::{
@@ -15,6 +21,9 @@ pub use download::{
 };
 
 pub const REPOSITORY_SLUG: &str = "Fly-onlyone/FeatherCode";
+
+/// The name of the file of [`UpdateHold`] in the data folder. The IDE and the tray share it.
+pub const UPDATE_HOLD_FILE: &str = "update_hold.json";
 
 const RELEASES_PER_PAGE: u32 = 100;
 const GITHUB_API_VERSION: &str = "2022-11-28";
@@ -39,6 +48,56 @@ pub enum InstallerChecksum {
     /// The address of the `<installer>.sha256` file of the release, used when GitHub gives no
     /// digest.
     File(String),
+}
+
+/// Noted when the user goes back to an older version: without it, the next automatic update
+/// would undo that at once. A file and not the database, which going back replaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateHold {
+    /// The newest version that the user has turned away from. Automatic updates install
+    /// nothing up to it.
+    pub through: Version,
+}
+
+impl UpdateHold {
+    pub fn holds_back(&self, version: &Version) -> bool {
+        without_build_metadata(version.clone()) <= without_build_metadata(self.through.clone())
+    }
+
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        let contents = match fs::read(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()));
+            }
+        };
+        serde_json::from_slice(&contents)
+            .map(Some)
+            .with_context(|| format!("{} is not valid", path.display()))
+    }
+
+    /// Writes `hold`, or removes the file for `None`.
+    pub fn store(path: &Path, hold: Option<&Self>) -> Result<()> {
+        let Some(hold) = hold else {
+            return match fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    Err(error).with_context(|| format!("failed to delete {}", path.display()))
+                }
+                _ => Ok(()),
+            };
+        };
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)
+                .with_context(|| format!("failed to create {}", folder.display()))?;
+        }
+        let mut partial_path = OsString::from(path);
+        partial_path.push(".partial");
+        let partial_path = PathBuf::from(partial_path);
+        fs::write(&partial_path, serde_json::to_vec(hold)?)
+            .and_then(|()| fs::rename(&partial_path, path))
+            .with_context(|| format!("failed to write {}", path.display()))
+    }
 }
 
 pub fn releases_api_url() -> String {
@@ -450,6 +509,39 @@ mod tests {
             &installed,
             &Version::parse("0.1.0-pre.3")?
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_hold_ends_with_a_version_newer_than_the_one_left() -> Result<()> {
+        let hold = UpdateHold {
+            through: Version::parse("0.2.0")?,
+        };
+        assert!(hold.holds_back(&Version::parse("0.1.0")?));
+        assert!(hold.holds_back(&Version::parse("0.2.0+stable.abc")?));
+        assert!(hold.holds_back(&Version::parse("0.2.0-pre.1")?));
+        assert!(!hold.holds_back(&Version::parse("0.2.1")?));
+        Ok(())
+    }
+
+    #[test]
+    fn a_hold_is_read_as_it_was_written_until_it_is_removed() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("data").join(UPDATE_HOLD_FILE);
+        assert_eq!(UpdateHold::load(&path)?, None);
+        UpdateHold::store(&path, None)?;
+
+        let hold = UpdateHold {
+            through: Version::parse("0.2.0-pre.3")?,
+        };
+        UpdateHold::store(&path, Some(&hold))?;
+        assert_eq!(UpdateHold::load(&path)?, Some(hold));
+
+        UpdateHold::store(&path, None)?;
+        assert_eq!(UpdateHold::load(&path)?, None);
+
+        std::fs::write(&path, "{")?;
+        assert!(UpdateHold::load(&path).is_err());
         Ok(())
     }
 
