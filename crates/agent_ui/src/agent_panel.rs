@@ -1103,6 +1103,8 @@ pub(crate) struct AgentThread {
 
 struct AgentTerminal {
     view: Entity<TerminalView>,
+    // Feather: the agent that the terminal was opened for. Its titles follow other rules.
+    agent: Option<&'static feather_terminal_agents::TerminalAgent>,
     title_editor: Option<Entity<Editor>>,
     title_editor_initial_title: Option<String>,
     title_editor_subscription: Option<Subscription>,
@@ -1138,6 +1140,14 @@ impl AgentTerminal {
 
     fn current_terminal_title(&self, cx: &App) -> SharedString {
         let view = self.view.read(cx);
+        // Feather: the process of the shell says nothing about an agent, only what the agent
+        // itself writes does.
+        if let Some(agent) = self.agent {
+            let title = &view.terminal().read(cx).breadcrumb_text;
+            return agent
+                .title_from_agent(title)
+                .map_or_else(SharedString::default, |title| title.to_string().into());
+        }
         Self::terminal_title_for_view(view, cx)
     }
 
@@ -2462,8 +2472,18 @@ impl AgentPanel {
         let last_known_terminal_title = initial_title
             .map(|title| title.to_string())
             .unwrap_or_default();
+        // Feather: an agent has its name until it sets a title.
+        let agent = self.terminal_agent(terminal_id);
+        let last_known_terminal_title = match agent {
+            Some(agent) => agent
+                .title_from_agent(&last_known_terminal_title)
+                .unwrap_or(agent.name)
+                .to_string(),
+            None => last_known_terminal_title,
+        };
         let mut terminal = AgentTerminal {
             view: terminal_view,
+            agent,
             title_editor: None,
             title_editor_initial_title: None,
             title_editor_subscription: None,

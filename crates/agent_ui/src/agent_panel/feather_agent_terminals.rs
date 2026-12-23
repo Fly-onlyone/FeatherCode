@@ -10,8 +10,8 @@ use crate::{
 };
 use agent_servers::TerminalCommands;
 use feather_terminal_agents::{
-    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, candidates, command_line,
-    is_below, is_conversation_id, program_extensions,
+    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, after_clearing_the_screen,
+    candidates, command_line, is_below, is_conversation_id, program_extensions,
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
@@ -249,8 +249,9 @@ async fn prepare_launch(
     }
     let mut arguments = agent.option_arguments(options)?;
     arguments.extend(agent.arguments(conversation, &settings_path)?);
+    let line = command_line(shell, program, &arguments)?;
     Ok(Launch {
-        command: Some(command_line(shell, program, &arguments)?),
+        command: Some(after_clearing_the_screen(shell, &line)),
         variables: agent
             .environment(&report_path(file_id), &reporter)?
             .into_iter()
@@ -374,7 +375,7 @@ impl AgentPanel {
             options: TerminalAgentOptions::default(),
             working_directory: self.terminal_working_directory(workspace, cx),
             custom_title: None,
-            initial_title: Some(agent.name_in_terminal().into()),
+            initial_title: Some(agent.name.into()),
             created_at: None,
             focus: true,
             source,
@@ -559,6 +560,11 @@ impl AgentPanel {
             .get(&terminal_id)
             .map(|launch| launch.variables.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn terminal_agent(&self, terminal_id: TerminalId) -> Option<&'static TerminalAgent> {
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        Some(session.agent)
     }
 
     /// What is saved with a terminal.

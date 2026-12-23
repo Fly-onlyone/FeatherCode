@@ -867,6 +867,6 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     cx.run_until_parked();
     let tab = tabs(&window.workspace, cx).remove(0);
     tab.read_with(cx, |tab, cx| {
-        assert_eq!(tab.tab_content_text(0, cx), "Claude Code in Terminal");
+        assert_eq!(tab.tab_content_text(0, cx), "Claude Code");
     });
 }
