@@ -209,6 +209,11 @@ impl Icon {
         self
     }
 
+    // Feather: the Notifications window tells an error from a success by the icon of a toast.
+    pub fn icon_color(&self) -> Color {
+        self.color
+    }
+
     pub fn size(mut self, size: IconSize) -> Self {
         self.size = size.rems();
         self

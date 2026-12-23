@@ -5782,6 +5782,12 @@ impl Render for OutlinePanel {
                 }),
             )
             .track_focus(&self.focus_handle)
+            // Feather: the header that every tool window has.
+            .child(
+                ui::ToolWindowHeader::new("structure-header")
+                    .title("Structure")
+                    .action(workspace::tool_window_actions(cx.entity_id(), cx)),
+            )
             .child(self.render_filter_footer(pinned, cx))
             .when_some(search_query_text, |outline_panel, query_text| {
                 outline_panel.child(

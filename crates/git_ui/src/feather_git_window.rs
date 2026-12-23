@@ -575,7 +575,9 @@ impl GitWindow {
                                     this.toggle_branches(&ToggleBranches, window, cx);
                                 })),
                         )
-                    }),
+                    })
+                    // Options and Hide, as every tool window has them.
+                    .child(workspace::tool_window_actions(cx.entity_id(), cx)),
             )
     }
 

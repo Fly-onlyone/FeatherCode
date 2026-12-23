@@ -18,7 +18,7 @@ Feather can take over three things from a JetBrains IDE on this computer:
 {% step %}
 ### Open the import
 
-Click **JetBrains** under **Import Settings** on the welcome page. Or press `Ctrl+Shift+A` and run **Import JetBrains Settings**.
+Click **JetBrains** under **Import Settings** on the **Customize** page of the welcome screen. Or press `Ctrl+Shift+A` and run **Import JetBrains Settings**.
 {% endstep %}
 
 {% step %}

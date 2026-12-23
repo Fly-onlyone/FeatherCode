@@ -50,11 +50,12 @@ fn update_panel_settings(
 fn options_menu(
     fs: Arc<dyn Fs>,
     focus_handle: gpui::FocusHandle,
+    panel_id: gpui::EntityId,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     let settings = *ProjectPanelSettings::get_global(cx);
-    ContextMenu::build(window, cx, move |menu, _, cx| {
+    ContextMenu::build(window, cx, move |menu, window, cx| {
         let toggle = |menu: ContextMenu,
                       label: &'static str,
                       is_on: bool,
@@ -116,40 +117,43 @@ fn options_menu(
 
         let mode_fs = fs.clone();
         let order_fs = fs.clone();
-        menu.submenu("Folders and Files", move |mut menu, _, _| {
-            for (mode, label) in SORT_MODES {
-                let fs = mode_fs.clone();
-                menu = menu.toggleable_entry(
-                    label,
-                    settings.sort_mode == mode,
-                    IconPosition::Start,
-                    None,
-                    move |_, cx| {
-                        update_panel_settings(fs.clone(), cx, move |settings| {
-                            settings.sort_mode = Some(mode)
-                        });
-                    },
-                );
-            }
-            menu
-        })
-        .submenu("Sort By", move |mut menu, _, _| {
-            for (order, label) in SORT_ORDERS {
-                let fs = order_fs.clone();
-                menu = menu.toggleable_entry(
-                    label,
-                    settings.sort_order == order,
-                    IconPosition::Start,
-                    None,
-                    move |_, cx| {
-                        update_panel_settings(fs.clone(), cx, move |settings| {
-                            settings.sort_order = Some(order)
-                        });
-                    },
-                );
-            }
-            menu
-        })
+        let menu = menu
+            .submenu("Folders and Files", move |mut menu, _, _| {
+                for (mode, label) in SORT_MODES {
+                    let fs = mode_fs.clone();
+                    menu = menu.toggleable_entry(
+                        label,
+                        settings.sort_mode == mode,
+                        IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            update_panel_settings(fs.clone(), cx, move |settings| {
+                                settings.sort_mode = Some(mode)
+                            });
+                        },
+                    );
+                }
+                menu
+            })
+            .submenu("Sort By", move |mut menu, _, _| {
+                for (order, label) in SORT_ORDERS {
+                    let fs = order_fs.clone();
+                    menu = menu.toggleable_entry(
+                        label,
+                        settings.sort_order == order,
+                        IconPosition::Start,
+                        None,
+                        move |_, cx| {
+                            update_panel_settings(fs.clone(), cx, move |settings| {
+                                settings.sort_order = Some(order)
+                            });
+                        },
+                    );
+                }
+                menu
+            });
+        // View Mode, Move to, Resize and Hide, as every tool window has them.
+        workspace::add_tool_window_entries(menu.separator(), panel_id, window, cx)
     })
 }
 
@@ -326,8 +330,15 @@ impl ProjectPanel {
                     .menu({
                         let fs = self.fs.clone();
                         let focus_handle = self.focus_handle.clone();
+                        let panel_id = cx.entity_id();
                         move |window, cx| {
-                            Some(options_menu(fs.clone(), focus_handle.clone(), window, cx))
+                            Some(options_menu(
+                                fs.clone(),
+                                focus_handle.clone(),
+                                panel_id,
+                                window,
+                                cx,
+                            ))
                         }
                     }),
             )

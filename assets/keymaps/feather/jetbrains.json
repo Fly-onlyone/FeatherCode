@@ -137,6 +137,8 @@
       "ctrl-shift-tab": "feather_search::ToggleSwitcherReverse",
       "ctrl-shift-f": "text_finder::Toggle",
       "ctrl-alt-shift-insert": "feather_templates::NewScratchFile",
+      // The popup of the navigation bar for the folder of the current file.
+      "alt-home": "feather_shell::FocusNavigationBar",
     },
   },
   {

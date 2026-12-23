@@ -1,7 +1,7 @@
 use super::*;
 use fs::FakeFs;
 use gpui::{
-    Action as _, EventEmitter, FocusHandle, Focusable, Modifiers, TestAppContext,
+    Action as _, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, TestAppContext,
     VisualTestContext, actions,
 };
 use project::Project;
@@ -31,7 +31,10 @@ impl<const KIND: u8> Focusable for TestToolWindow<KIND> {
 
 impl<const KIND: u8> Render for TestToolWindow<KIND> {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().track_focus(&self.focus_handle)
+        div()
+            .size_full()
+            .debug_selector(|| Self::persistent_name().to_string())
+            .track_focus(&self.focus_handle)
     }
 }
 
@@ -125,7 +128,7 @@ fn add_tool_window<const KIND: u8>(
 }
 
 fn titles(dock: &Entity<Dock>, window: &Window, cx: &App) -> Vec<&'static str> {
-    dock_buttons(dock, window, cx)
+    dock_buttons(dock, false, window, cx)
         .into_iter()
         .map(|button| button.title)
         .collect()
@@ -214,4 +217,139 @@ async fn test_turning_the_setting_off_removes_the_stripe_buttons(cx: &mut TestAp
     assert!(all_titles(&workspace, cx).iter().all(Vec::is_empty));
     let status_bar_button = cx.debug_bounds("ICON-FileTree").expect("status bar button");
     assert!(status_bar_button.origin.y > stripe_button.origin.y);
+}
+
+/// Project in the upper half of the left side and Structure in the lower one, both open.
+async fn split_left_side(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    EntityId,
+    EntityId,
+    &mut VisualTestContext,
+) {
+    let (workspace, cx) = init_workspace(cx).await;
+    let project = add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    let structure = add_tool_window::<STRUCTURE>(&workspace, DockPosition::Left, cx);
+    cx.update(|_, cx| {
+        ToolWindowLayout::set("Structure", cx, |preferences| {
+            preferences.is_in_lower_half = true
+        })
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_panel::<TestToolWindow<PROJECT>>(window, cx);
+        workspace.focus_panel::<TestToolWindow<STRUCTURE>>(window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, project.entity_id(), structure.entity_id(), cx)
+}
+
+fn shown_on_the_left(
+    workspace: &Entity<Workspace>,
+    panels: [EntityId; 2],
+    cx: &mut VisualTestContext,
+) -> [bool; 2] {
+    workspace.read_with(cx, |workspace, cx| {
+        let dock = workspace.left_dock().read(cx);
+        panels.map(|panel| is_shown(dock, panel))
+    })
+}
+
+#[gpui::test]
+async fn test_two_tool_windows_share_a_side(cx: &mut TestAppContext) {
+    let (workspace, project, structure, cx) = split_left_side(cx).await;
+
+    assert_eq!(
+        shown_on_the_left(&workspace, [project, structure], cx),
+        [true, true]
+    );
+    let upper = cx.debug_bounds("Project").expect("Project window");
+    let lower = cx.debug_bounds("Structure").expect("Structure window");
+    assert!(upper.origin.y < lower.origin.y);
+    assert_eq!(upper.size.width, lower.size.width);
+
+    // The button of one of the two hides only that one.
+    let button = cx.debug_bounds("ICON-FileTree").expect("Project button");
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        shown_on_the_left(&workspace, [project, structure], cx),
+        [false, true]
+    );
+}
+
+#[gpui::test]
+async fn test_hiding_a_split_side_by_key_keeps_the_other_window(cx: &mut TestAppContext) {
+    let (workspace, project, structure, cx) = split_left_side(cx).await;
+
+    cx.dispatch_action(workspace::CloseActiveDock);
+    cx.run_until_parked();
+
+    // Structure was opened last, so it has the focus.
+    assert_eq!(
+        shown_on_the_left(&workspace, [project, structure], cx),
+        [true, false]
+    );
+}
+
+#[gpui::test]
+async fn test_a_dragged_button_takes_the_place_of_the_other(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<STRUCTURE>(&workspace, DockPosition::Left, cx);
+    cx.run_until_parked();
+
+    let from = cx.debug_bounds("ICON-ListTree").expect("Structure button");
+    let to = cx.debug_bounds("ICON-FileTree").expect("Project button");
+    cx.simulate_mouse_down(from.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(all_titles(&workspace, cx)[0], vec!["Structure", "Project"]);
+}
+
+#[gpui::test]
+async fn test_a_window_taken_off_the_stripe_is_among_the_others(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<STRUCTURE>(&workspace, DockPosition::Left, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ICON-Ellipsis").is_none());
+
+    cx.update(|_, cx| {
+        ToolWindowLayout::set("Structure", cx, |preferences| {
+            preferences.is_hidden_from_stripe = true
+        })
+    });
+    cx.run_until_parked();
+
+    assert_eq!(all_titles(&workspace, cx)[0], vec!["Project"]);
+    assert!(cx.debug_bounds("ICON-Ellipsis").is_some());
+}
+
+#[gpui::test]
+async fn test_an_unpinned_window_hides_when_the_editor_takes_the_focus(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    cx.update(|_, cx| {
+        ToolWindowLayout::set("Project", cx, |preferences| preferences.is_unpinned = true)
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_panel::<TestToolWindow<PROJECT>>(window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.left_dock().read(cx).is_open());
+    });
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let focus_handle = workspace.active_pane().focus_handle(cx);
+        window.focus(&focus_handle, cx);
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.left_dock().read(cx).is_open());
+    });
 }

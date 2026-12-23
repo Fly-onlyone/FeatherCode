@@ -270,6 +270,20 @@ pub mod feather_sessions {
     );
 }
 
+// Feather: making a project. The actions are here because the project widget and the menus name
+// them, and the crate of the dialog builds on those.
+pub mod feather_project {
+    use gpui::actions;
+
+    actions!(
+        feather_project,
+        [
+            /// Creates a project from a template.
+            NewProject,
+        ]
+    );
+}
+
 // Feather: the tool window with the agent sessions of all projects. The actions are here because
 // the keymaps and other crates name them, and the crate of the window builds on those.
 pub mod feather_agent_sessions {

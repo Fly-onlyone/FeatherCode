@@ -360,6 +360,8 @@ impl HttpClientPanel {
                 NewRequest.boxed_clone(),
                 false,
             ))
+            // Feather: Options and Hide, as every tool window has them.
+            .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
 
     fn render_trust_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

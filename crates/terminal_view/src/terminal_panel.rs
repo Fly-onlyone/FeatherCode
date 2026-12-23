@@ -125,6 +125,8 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         let assistant_enabled = self.assistant_enabled;
+        // Feather: for Options and Hide in the tab bar.
+        let terminal_panel_id = cx.entity_id();
         terminal_pane.update(cx, |pane, cx| {
             pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
                 let split_context = pane
@@ -139,7 +141,14 @@ impl TerminalPanel {
                     && !pane.context_menu_focused(window, cx)
                     && !has_focused_rename_editor
                 {
-                    return (None, None);
+                    // Feather: Options and Hide stay, as in every tool window header.
+                    return (
+                        None,
+                        Some(
+                            workspace::tool_window_actions(terminal_panel_id, cx)
+                                .into_any_element(),
+                        ),
+                    );
                 }
                 let focus_handle = pane.focus_handle(cx);
                 let right_children = h_flex()
@@ -219,6 +228,8 @@ impl TerminalPanel {
                                 )
                             })
                     })
+                    // Feather: Options and Hide, as every tool window has them.
+                    .child(workspace::tool_window_actions(terminal_panel_id, cx))
                     .into_any_element()
                     .into();
                 (None, right_children)

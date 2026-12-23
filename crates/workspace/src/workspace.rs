@@ -4,6 +4,10 @@ pub mod feather_close_questions;
 mod feather_empty_pane;
 pub mod feather_hidden_windows;
 mod feather_session_tabs;
+// Feather: the header actions, view modes and stripe places of tool windows, and the slot of the
+// welcome screen.
+pub mod feather_notification_log;
+pub mod feather_tool_window;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -45,6 +49,15 @@ pub use multi_workspace::{
 pub use path_list::{PathList, SerializedPathList};
 pub use remote::RemoteConnectionIdentity;
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
+// Feather: what other crates use of the tool windows and of the notification log.
+pub use feather_notification_log::{
+    LoggedNotification, NotificationAction, NotificationLog, NotificationRecord,
+    NotificationSeverity,
+};
+pub use feather_tool_window::{
+    TOOL_WINDOW_PLACES, ToolWindowLayout, ToolWindowPreferences, add_move_to_submenu,
+    add_tool_window_entries, add_view_mode_submenu, hide_tool_window_button, tool_window_actions,
+};
 
 use agent_settings::AgentSettings;
 use anyhow::{Context as _, Result, anyhow};
@@ -1052,6 +1065,9 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     component::init();
     theme_preview::init(cx);
     toast_layer::init(cx);
+    // Feather: the places of the tool windows and the widgets of the status bar.
+    feather_tool_window::ToolWindowLayout::load(cx);
+    status_bar::init_widgets(cx);
     history_manager::init(app_state.fs.clone(), cx);
 
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
@@ -1728,6 +1744,8 @@ pub struct Workspace {
     // Feather: the tool window stripes at the two window edges, which `feather_shell` owns.
     left_stripe: Option<AnyView>,
     right_stripe: Option<AnyView>,
+    // Feather: the welcome screen, which `feather_welcome` owns, and what takes its focus.
+    feather_welcome: Option<(AnyView, FocusHandle)>,
     titlebar_focus_handle: FocusHandle,
     region_focus_handles: RegionFocusHandles,
     notifications: Notifications,
@@ -2265,6 +2283,7 @@ impl Workspace {
             window_tabs_item: None,
             left_stripe: None,
             right_stripe: None,
+            feather_welcome: None,
             titlebar_focus_handle: cx.focus_handle(),
             region_focus_handles: RegionFocusHandles::new(cx),
             notifications: Notifications::default(),
@@ -4998,8 +5017,9 @@ impl Workspace {
     fn close_active_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(dock) = self.active_dock(window, cx).cloned() {
             self.save_open_dock_positions(cx);
+            // Feather: the other tool window of a split side stays.
             dock.update(cx, |dock, cx| {
-                dock.set_open(false, window, cx);
+                dock.feather_hide_focused(window, cx);
             });
             // Feather: `on_focus_lost` moves the focus only after the next frame, and the first
             // shortcut after the panel closed went to nothing.
@@ -5255,11 +5275,15 @@ impl Workspace {
         for dock in self.all_docks().iter() {
             dock.update(cx, |dock, cx| {
                 // Feather: the dock shows another panel when tabs show what this one holds.
-                if dock
-                    .panel::<T>()
-                    .is_some_and(|panel| !PanelHandle::shown_in_tabs(&panel, cx))
+                if let Some(panel) = dock.panel::<T>()
+                    && !PanelHandle::shown_in_tabs(&panel, cx)
                 {
-                    dock.set_open(false, window, cx)
+                    // Feather: the other tool window of a split side stays.
+                    if dock.feather_beside_panel().is_some() {
+                        dock.feather_hide(panel.entity_id(), window, cx)
+                    } else {
+                        dock.set_open(false, window, cx)
+                    }
                 }
             })
         }
@@ -7430,7 +7454,7 @@ impl Workspace {
         self.update_window_edited(window, cx);
     }
 
-    fn render_notifications(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Div> {
+    fn render_notifications(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if self.notifications.is_empty() {
             None
         } else {
@@ -7438,7 +7462,14 @@ impl Workspace {
                 div()
                     .absolute()
                     .right_3()
-                    .bottom_3()
+                    // Feather: a toast takes the lower right corner too.
+                    .map(|this| {
+                        if self.toast_layer.read(cx).has_toast() {
+                            this.bottom_20()
+                        } else {
+                            this.bottom_3()
+                        }
+                    })
                     .w_112()
                     .h_full()
                     .flex()
@@ -9210,6 +9241,10 @@ impl Workspace {
     }
 
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {
+        // Feather: the Notifications window keeps every toast.
+        if let Some(record) = entity.read(cx).log_record(cx) {
+            NotificationLog::record(Some(self.weak_self.entity_id()), record, cx);
+        }
         self.toast_layer
             .update(cx, |toast_layer, cx| toast_layer.toggle_toast(cx, entity))
     }
@@ -10460,6 +10495,10 @@ impl Render for Workspace {
         if FIRST_PAINT.swap(false, std::sync::atomic::Ordering::Relaxed) {
             log::info!("Rendered first frame");
         }
+        // Feather: no project and no tab.
+        if let Some(welcome) = self.render_welcome_screen(window, cx) {
+            return welcome;
+        }
 
         let pad_center_pane = self.centered_layout
             && self.center.panes().len() == 1
@@ -10965,6 +11004,7 @@ impl Render for Workspace {
                     })
                     .child(self.toast_layer.clone()),
             )
+            .into_any_element()
     }
 }
 

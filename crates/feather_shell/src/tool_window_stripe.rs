@@ -1,12 +1,39 @@
 use std::sync::Arc;
 
-use gpui::{Anchor, Entity, EntityId, Focusable as _, Subscription, WeakEntity};
+use gpui::{Anchor, Entity, EntityId, Focusable as _, Stateful, Subscription, WeakEntity};
 use settings::{Settings as _, SettingsStore};
-use ui::{ContextMenu, CountBadge, Metrics, TintColor, Tooltip, prelude::*, right_click_menu};
+use ui::{
+    ContextMenu, CountBadge, Metrics, PopoverMenu, TintColor, Tooltip, prelude::*, right_click_menu,
+};
+use util::ResultExt as _;
 use workspace::{
-    Workspace, WorkspaceSettings,
+    ToolWindowLayout, Workspace, WorkspaceSettings, add_move_to_submenu, add_view_mode_submenu,
     dock::{Dock, DockPosition, PanelHandle},
 };
+
+/// The order in which a JetBrains IDE lists its tool windows, until the user drags one.
+const DEFAULT_ORDER: [&str; 16] = [
+    "Notifications Panel",
+    "Project Panel",
+    "Agent Sessions Panel",
+    "CommitPanel",
+    "Outline Panel",
+    "Bookmarks Panel",
+    "Run Window",
+    "DebugPanel",
+    "TerminalPanel",
+    "Problems Panel",
+    "GitWindow",
+    "Find Panel",
+    "Todo Panel",
+    "Database Panel",
+    "Database Results Panel",
+    "HTTP Client Panel",
+];
+
+/// The Git panel has no button of its own while the Commit window has one, so it is not offered
+/// among the other tool windows either.
+const REPLACED_PANEL: &str = "GitPanel";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StripeSide {
@@ -14,12 +41,12 @@ pub enum StripeSide {
     Right,
 }
 
-/// The bar of tool window buttons at one edge of a workspace. The left one also holds the
-/// buttons of the bottom dock, at its lower end.
+/// The bar of tool window buttons at one edge of a workspace. Each has the buttons of its side, in
+/// an upper and a lower half, and at its lower end those of one half of the bottom dock.
 pub struct ToolWindowStripe {
     side: StripeSide,
-    top_dock: Entity<Dock>,
-    bottom_dock: Option<Entity<Dock>>,
+    side_dock: Entity<Dock>,
+    bottom_dock: Entity<Dock>,
     workspace: WeakEntity<Workspace>,
     _subscriptions: Vec<Subscription>,
 }
@@ -31,98 +58,352 @@ struct ToolWindowButton {
     is_open: bool,
 }
 
+#[derive(Clone)]
+struct DraggedToolWindow {
+    panel_id: EntityId,
+    title: SharedString,
+    icon: IconName,
+}
+
+impl Render for DraggedToolWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().colors().elevated_surface_background)
+            .child(Icon::new(self.icon))
+            .child(Label::new(self.title.clone()))
+    }
+}
+
 impl ToolWindowStripe {
     pub fn new(side: StripeSide, workspace: &Workspace, cx: &mut Context<Self>) -> Self {
-        let (top_dock, bottom_dock) = match side {
-            StripeSide::Left => (
-                workspace.left_dock().clone(),
-                Some(workspace.bottom_dock().clone()),
-            ),
-            StripeSide::Right => (workspace.right_dock().clone(), None),
+        let side_dock = match side {
+            StripeSide::Left => workspace.left_dock().clone(),
+            StripeSide::Right => workspace.right_dock().clone(),
         };
+        let bottom_dock = workspace.bottom_dock().clone();
 
-        let mut subscriptions = vec![cx.observe_global::<SettingsStore>(|_, cx| cx.notify())];
-        for dock in std::iter::once(&top_dock).chain(&bottom_dock) {
-            subscriptions.push(cx.observe(dock, |_, _, cx| cx.notify()));
-        }
+        let subscriptions = vec![
+            cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+            cx.observe_global::<ToolWindowLayout>(|_, cx| cx.notify()),
+            cx.observe(&side_dock, |_, _, cx| cx.notify()),
+            cx.observe(&bottom_dock, |_, _, cx| cx.notify()),
+        ];
 
         Self {
             side,
-            top_dock,
+            side_dock,
             bottom_dock,
             workspace: workspace.weak_handle(),
             _subscriptions: subscriptions,
         }
     }
 
-    fn render_buttons(
+    fn render_button(
         &self,
         dock: &Entity<Dock>,
+        button: ToolWindowButton,
+        place: (DockPosition, bool),
         (menu_anchor, menu_attach): (Anchor, Anchor),
         window: &Window,
-        cx: &App,
-    ) -> Div {
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let metrics = Metrics::get(cx);
+        let shows_names = ToolWindowLayout::shows_names(cx);
+        let ToolWindowButton {
+            panel,
+            icon,
+            title,
+            is_open,
+        } = button;
+        let panel_id = panel.panel_id();
+        let dock_state = dock.read(cx);
+        let is_split = is_open && dock_state.feather_beside_panel().is_some();
+        let action = if is_open && !is_split {
+            dock_state.toggle_action()
+        } else {
+            panel.toggle_action(window, cx)
+        };
+        let tooltip: SharedString = if is_split {
+            format!("Hide {title}").into()
+        } else if is_open {
+            format!("Close {} Dock", position_label(dock_state.position())).into()
+        } else {
+            title.into()
+        };
+        let count = panel
+            .icon_label(window, cx)
+            .filter(|_| !is_open)
+            .and_then(|label| label.parse::<usize>().ok());
+        let name = panel.persistent_name();
+        let button = {
+            let dock = dock.clone();
+            let workspace = self.workspace.clone();
+            let menu_workspace = self.workspace.clone();
+            let menu_dock = dock.clone();
+            let panel = panel.clone();
+
+            right_click_menu(name)
+                .menu(move |window, cx| {
+                    panel_menu(
+                        panel.clone(),
+                        menu_dock.clone(),
+                        menu_workspace.clone(),
+                        window,
+                        cx,
+                    )
+                })
+                .anchor(menu_anchor)
+                .attach(menu_attach)
+                .trigger(move |is_menu_open, _window, _cx| {
+                    // The open state is part of the ID so that a cached tooltip is
+                    // dropped when the panel is toggled from the keyboard.
+                    let button = IconButton::new((name, is_open as u64), icon)
+                        .square(metrics.stripe_button, metrics.stripe_icon)
+                        .toggle_state(is_open)
+                        // A tonal fill marks the open tool window.
+                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                        .tab_index(0isize)
+                        .aria_label(title)
+                        .on_click(move |_, window, cx| {
+                            if is_split {
+                                workspace
+                                    .update(cx, |workspace, cx| {
+                                        workspace.hide_tool_window(panel_id, window, cx)
+                                    })
+                                    .log_err();
+                            } else {
+                                toggle_panel(&dock, panel_id, window, cx)
+                            }
+                        })
+                        .when(!is_menu_open, |this| {
+                            this.tooltip(move |_window, cx| {
+                                Tooltip::for_action(tooltip.clone(), &*action, cx)
+                            })
+                        });
+
+                    v_flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .relative()
+                                .child(button)
+                                .when_some(count, |this, count| this.child(CountBadge::new(count))),
+                        )
+                        .when(shows_names, |this| {
+                            this.child(
+                                Label::new(title)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            )
+                        })
+                })
+        };
+        let (position, is_in_lower_half) = place;
+        div()
+            .id(name)
+            .max_w_full()
+            .on_drag(
+                DraggedToolWindow {
+                    panel_id,
+                    title: title.into(),
+                    icon,
+                },
+                |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+            )
+            .drag_over::<DraggedToolWindow>(|style, _, _, cx| {
+                style.bg(cx.theme().colors().drop_target_background)
+            })
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedToolWindow, window, cx| {
+                    this.drop_tool_window(
+                        dragged,
+                        position,
+                        is_in_lower_half,
+                        Some(panel_id),
+                        window,
+                        cx,
+                    )
+                }),
+            )
+            .child(button)
+            .into_any_element()
+    }
+
+    /// The buttons of one half of a dock, which also take a dragged button at their end.
+    fn render_group(
+        &self,
+        id: &'static str,
+        dock: &Entity<Dock>,
+        (position, is_in_lower_half): (DockPosition, bool),
+        corners: (Anchor, Anchor),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let metrics = Metrics::get(cx);
+        let buttons = dock_buttons(dock, is_in_lower_half, window, cx);
+        let buttons: Vec<AnyElement> = buttons
+            .into_iter()
+            .map(|button| {
+                self.render_button(
+                    dock,
+                    button,
+                    (position, is_in_lower_half),
+                    corners,
+                    window,
+                    cx,
+                )
+            })
+            .collect();
         v_flex()
+            .id(id)
+            .w_full()
             .items_center()
             .gap(metrics.stripe_gap.rems())
-            .children(dock_buttons(dock, window, cx).into_iter().map(|button| {
-                let ToolWindowButton {
-                    panel,
-                    icon,
-                    title,
-                    is_open,
-                } = button;
-                let dock_state = dock.read(cx);
-                let action = click_action(dock_state, panel.as_ref(), window, cx);
-                let tooltip: SharedString = if is_open {
-                    format!("Close {} Dock", position_label(dock_state.position())).into()
-                } else {
-                    title.into()
-                };
-                let count = panel
-                    .icon_label(window, cx)
-                    .filter(|_| !is_open)
-                    .and_then(|label| label.parse::<usize>().ok());
-                let name = panel.persistent_name();
-                let panel_id = panel.panel_id();
-                let dock = dock.clone();
-                let workspace = self.workspace.clone();
+            // An empty half has to be there to drop on.
+            .when(cx.has_active_drag(), |this| {
+                this.min_h(metrics.stripe_button.rems())
+            })
+            .drag_over::<DraggedToolWindow>(|style, _, _, cx| {
+                style.bg(cx.theme().colors().drop_target_background)
+            })
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedToolWindow, window, cx| {
+                    this.drop_tool_window(dragged, position, is_in_lower_half, None, window, cx)
+                }),
+            )
+            .children(buttons)
+    }
 
-                right_click_menu(name)
-                    .menu({
-                        let dock = dock.clone();
-                        move |window, cx| {
-                            panel_menu(panel.clone(), dock.clone(), workspace.clone(), window, cx)
-                        }
-                    })
-                    .anchor(menu_anchor)
-                    .attach(menu_attach)
-                    .trigger(move |is_menu_open, _window, _cx| {
-                        // The open state is part of the ID so that a cached tooltip is
-                        // dropped when the panel is toggled from the keyboard.
-                        let button = IconButton::new((name, is_open as u64), icon)
-                            .square(metrics.stripe_button, metrics.stripe_icon)
-                            .toggle_state(is_open)
-                            // A tonal fill marks the open tool window.
-                            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                            .tab_index(0isize)
-                            .aria_label(title)
-                            .on_click(move |_, window, cx| {
-                                toggle_panel(&dock, panel_id, window, cx)
-                            })
-                            .when(!is_menu_open, |this| {
-                                this.tooltip(move |_window, cx| {
-                                    Tooltip::for_action(tooltip.clone(), &*action, cx)
-                                })
-                            });
+    /// Puts a button where it was dropped: before another one, or at the end of a half.
+    fn drop_tool_window(
+        &mut self,
+        dragged: &DraggedToolWindow,
+        position: DockPosition,
+        is_in_lower_half: bool,
+        before: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if before == Some(dragged.panel_id) {
+            return;
+        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(panel) = workspace
+            .read(cx)
+            .tool_window_dock(dragged.panel_id, cx)
+            .and_then(|dock| dock.read(cx).panel_for_id(dragged.panel_id).cloned())
+        else {
+            return;
+        };
+        if !panel.position_is_valid(position, cx) {
+            return;
+        }
+        let target = if position == DockPosition::Bottom {
+            &self.bottom_dock
+        } else {
+            &self.side_dock
+        };
+        let mut others: Vec<(EntityId, &'static str)> =
+            dock_buttons(target, is_in_lower_half, window, cx)
+                .iter()
+                .map(|button| (button.panel.panel_id(), button.panel.panel_key()))
+                .filter(|(panel_id, _)| *panel_id != dragged.panel_id)
+                .collect();
+        let index = before
+            .and_then(|before| others.iter().position(|(panel_id, _)| *panel_id == before))
+            .unwrap_or(others.len());
+        others.insert(index, (dragged.panel_id, panel.panel_key()));
+        for (order, (_, panel_key)) in (0..).zip(others) {
+            ToolWindowLayout::set(panel_key, cx, |preferences| preferences.order = Some(order));
+        }
+        workspace.update(cx, |workspace, cx| {
+            workspace.move_tool_window(dragged.panel_id, position, is_in_lower_half, window, cx)
+        });
+    }
 
-                        div()
-                            .relative()
-                            .child(button)
-                            .when_some(count, |this, count| this.child(CountBadge::new(count)))
-                    })
-            }))
+    /// The tool windows that have no button on a stripe.
+    fn hidden_tool_windows(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(Entity<Dock>, Arc<dyn PanelHandle>)> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
+        [
+            workspace.left_dock(),
+            workspace.right_dock(),
+            workspace.bottom_dock(),
+        ]
+        .into_iter()
+        .flat_map(|dock| {
+            dock.read(cx)
+                .panels()
+                .filter(|panel| {
+                    !panel.shown_in_tabs(cx)
+                        && panel.enabled(cx)
+                        && panel.persistent_name() != REPLACED_PANEL
+                        && (ToolWindowLayout::preferences(panel.panel_key(), cx)
+                            .is_hidden_from_stripe
+                            || panel.icon(window, cx).is_none())
+                })
+                .map(|panel| (dock.clone(), panel.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+    }
+
+    fn render_more_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if self.side != StripeSide::Left || self.hidden_tool_windows(window, cx).is_empty() {
+            return None;
+        }
+        let metrics = Metrics::get(cx);
+        let stripe = cx.entity().downgrade();
+        Some(
+            PopoverMenu::new("more-tool-windows")
+                .trigger_with_tooltip(
+                    IconButton::new("more-tool-windows-button", IconName::Ellipsis)
+                        .square(metrics.stripe_button, metrics.stripe_icon)
+                        .tab_index(0isize)
+                        .aria_label("More Tool Windows"),
+                    Tooltip::text("More Tool Windows"),
+                )
+                .anchor(Anchor::TopLeft)
+                .attach(Anchor::TopRight)
+                .menu(move |window, cx| {
+                    let hidden = stripe
+                        .update(cx, |stripe, cx| stripe.hidden_tool_windows(window, cx))
+                        .log_err()?;
+                    Some(ContextMenu::build(
+                        window,
+                        cx,
+                        move |mut menu, window, cx| {
+                            for (dock, panel) in hidden {
+                                let title = title_of(panel.as_ref(), window, cx);
+                                menu = menu.entry(title, None, move |window, cx| {
+                                    ToolWindowLayout::set(panel.panel_key(), cx, |preferences| {
+                                        preferences.is_hidden_from_stripe = false
+                                    });
+                                    toggle_panel(&dock, panel.panel_id(), window, cx);
+                                });
+                            }
+                            menu
+                        },
+                    ))
+                }),
+        )
     }
 }
 
@@ -142,16 +423,46 @@ impl Render for ToolWindowStripe {
                 (Anchor::BottomRight, Anchor::BottomLeft),
             ),
         };
-        let top = self.render_buttons(&self.top_dock, top_corners, window, cx);
-        let bottom = self
-            .bottom_dock
-            .as_ref()
-            .map(|dock| self.render_buttons(dock, bottom_corners, window, cx));
+        let side_position = match self.side {
+            StripeSide::Left => DockPosition::Left,
+            StripeSide::Right => DockPosition::Right,
+        };
+        let upper = self.render_group(
+            "stripe-upper",
+            &self.side_dock,
+            (side_position, false),
+            top_corners,
+            window,
+            cx,
+        );
+        let lower_is_empty = dock_buttons(&self.side_dock, true, window, cx).is_empty();
+        let lower = self.render_group(
+            "stripe-lower",
+            &self.side_dock,
+            (side_position, true),
+            top_corners,
+            window,
+            cx,
+        );
+        let bottom = self.render_group(
+            "stripe-bottom",
+            &self.bottom_dock,
+            (DockPosition::Bottom, self.side == StripeSide::Right),
+            bottom_corners,
+            window,
+            cx,
+        );
+        let more = self.render_more_button(window, cx);
 
         let metrics = Metrics::get(cx);
+        let width = if ToolWindowLayout::shows_names(cx) {
+            metrics.stripe_width.doubled()
+        } else {
+            metrics.stripe_width
+        };
         v_flex()
             .flex_none()
-            .w(metrics.stripe_width.rems())
+            .w(width.rems())
             .py(metrics.stripe_gap.halved().rems())
             .items_center()
             .justify_between()
@@ -162,20 +473,50 @@ impl Render for ToolWindowStripe {
                 StripeSide::Left => this.border_r_1(),
                 StripeSide::Right => this.border_l_1(),
             })
-            .child(top)
-            .children(bottom)
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(metrics.stripe_gap.rems())
+                    .child(upper)
+                    // The line between the two halves of a side.
+                    .when(!lower_is_empty || cx.has_active_drag(), |this| {
+                        this.child(div().w_1_2().h_px().bg(cx.theme().colors().border))
+                    })
+                    .child(lower)
+                    .children(more),
+            )
+            .child(bottom)
     }
 }
 
-fn dock_buttons(dock: &Entity<Dock>, window: &Window, cx: &App) -> Vec<ToolWindowButton> {
+fn default_rank(name: &str) -> usize {
+    DEFAULT_ORDER
+        .iter()
+        .position(|listed| *listed == name)
+        .unwrap_or(DEFAULT_ORDER.len())
+}
+
+fn dock_buttons(
+    dock: &Entity<Dock>,
+    is_in_lower_half: bool,
+    window: &Window,
+    cx: &App,
+) -> Vec<ToolWindowButton> {
     if !WorkspaceSettings::get_global(cx).tool_window_stripes {
         return Vec::new();
     }
 
     let dock = dock.read(cx);
-    dock.panels()
+    let mut buttons: Vec<_> = dock
+        .panels()
         .filter(|panel| !panel.shown_in_tabs(cx))
         .filter_map(|panel| {
+            let preferences = ToolWindowLayout::preferences(panel.panel_key(), cx);
+            if preferences.is_hidden_from_stripe || preferences.is_in_lower_half != is_in_lower_half
+            {
+                return None;
+            }
             let icon = panel.icon(window, cx)?;
             let Some(title) = panel.icon_tooltip(window, cx) else {
                 log::error!(
@@ -184,34 +525,33 @@ fn dock_buttons(dock: &Entity<Dock>, window: &Window, cx: &App) -> Vec<ToolWindo
                 );
                 return None;
             };
-            Some(ToolWindowButton {
+            let button = ToolWindowButton {
                 panel: panel.clone(),
                 icon,
                 title,
                 is_open: is_shown(dock, panel.panel_id()),
-            })
+            };
+            // A button that was dragged keeps its place, and the others follow in the usual order.
+            let place = match preferences.order {
+                Some(order) => (0, order as usize),
+                None => (1, default_rank(panel.persistent_name())),
+            };
+            Some((place, button))
         })
-        .collect()
+        .collect();
+    buttons.sort_by_key(|(place, _)| *place);
+    buttons.into_iter().map(|(_, button)| button).collect()
 }
 
 fn is_shown(dock: &Dock, panel_id: EntityId) -> bool {
-    dock.is_open()
-        && dock
-            .active_panel()
-            .is_some_and(|active_panel| active_panel.panel_id() == panel_id)
+    dock.feather_is_shown(panel_id)
 }
 
-fn click_action(
-    dock: &Dock,
-    panel: &dyn PanelHandle,
-    window: &Window,
-    cx: &App,
-) -> Box<dyn gpui::Action> {
-    if is_shown(dock, panel.panel_id()) {
-        dock.toggle_action()
-    } else {
-        panel.toggle_action(window, cx)
-    }
+fn title_of(panel: &dyn PanelHandle, window: &Window, cx: &App) -> SharedString {
+    panel
+        .icon_tooltip(window, cx)
+        .unwrap_or_else(|| panel.persistent_name().trim_end_matches("Panel").trim_end())
+        .into()
 }
 
 /// Does what a click on the panel's status bar button does.
@@ -227,7 +567,12 @@ fn toggle_panel(dock: &Entity<Dock>, panel_id: EntityId, window: &mut Window, cx
             .zoomed_panel(window, cx)
             .map(|zoomed_panel| zoomed_panel.panel_focus_handle(cx))
             .unwrap_or_else(|| dock.focus_handle(cx));
-        (focus_handle, click_action(dock, panel.as_ref(), window, cx))
+        let action = if is_shown(dock, panel_id) {
+            dock.toggle_action()
+        } else {
+            panel.toggle_action(window, cx)
+        };
+        (focus_handle, action)
     };
     window.focus(&focus_handle, cx);
     window.dispatch_action(action, cx);
@@ -248,39 +593,34 @@ fn panel_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
-    let current_position = dock.read(cx).position();
+    let panel_id = panel.panel_id();
+    let panel_key = panel.panel_key();
     let supports_flexible = panel.supports_flexible_size(cx);
     let currently_flexible = panel.has_flexible_size(window, cx);
-    let hide_button_setting = panel.hide_button_setting(cx);
 
-    ContextMenu::build(window, cx, move |mut menu, _window, cx| {
-        let mut has_position_entries = false;
-        for position in [
-            DockPosition::Left,
-            DockPosition::Right,
-            DockPosition::Bottom,
-        ] {
-            if panel.position_is_valid(position, cx) {
-                let is_current = position == current_position;
-                let panel = panel.clone();
-                menu = menu.toggleable_entry(
-                    format!("Dock {}", position_label(position)),
-                    is_current,
-                    IconPosition::Start,
-                    None,
-                    move |window, cx| {
-                        if !is_current {
-                            panel.set_position(position, window, cx);
-                        }
-                    },
-                );
-                has_position_entries = true;
-            }
-        }
+    ContextMenu::build(window, cx, move |menu, window, cx| {
+        let hide_workspace = workspace.clone();
+        let menu = menu.entry("Hide", None, move |window, cx| {
+            ToolWindowLayout::set(panel_key, cx, |preferences| {
+                preferences.is_hidden_from_stripe = true
+            });
+            hide_workspace
+                .update(cx, |workspace, cx| {
+                    workspace.hide_tool_window(panel_id, window, cx)
+                })
+                .log_err();
+        });
+        let menu = add_move_to_submenu(menu, panel_id, window, cx);
+        let menu = menu.toggleable_entry(
+            "Show Tool Window Names",
+            ToolWindowLayout::shows_names(cx),
+            IconPosition::Start,
+            None,
+            |_, cx| ToolWindowLayout::toggle_names(cx),
+        );
+        let mut menu = add_view_mode_submenu(menu.separator(), panel_id, window, cx);
         if supports_flexible {
-            if has_position_entries {
-                menu = menu.separator();
-            }
+            menu = menu.separator();
             for (label, flexible) in [("Flex Width", true), ("Fixed Width", false)] {
                 let panel = panel.clone();
                 let dock = dock.clone();
@@ -307,9 +647,6 @@ fn panel_menu(
                     },
                 );
             }
-        }
-        if let Some(hide_button_setting) = hide_button_setting {
-            menu = workspace::add_hide_button_entry(menu.separator(), hide_button_setting);
         }
         menu
     })

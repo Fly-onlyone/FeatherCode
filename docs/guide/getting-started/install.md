@@ -52,7 +52,7 @@ Accept the license and choose the options you want:
 {% step %}
 ### Start Feather
 
-Leave the launch option checked on the last page, or open the Start menu and type **Feather**. The first start shows the welcome page. Choose a theme and a keymap, then click **Finish Setup** or press `Ctrl+Enter`.
+Leave the launch option checked on the last page, or open the Start menu and type **Feather**. The first start shows the welcome screen at **Customize**. Choose a theme and a keymap, then click **Done**.
 
 ![The welcome page of the first start, with the theme, base keymap and agent choices](../.gitbook/assets/first-start.png)
 {% endstep %}

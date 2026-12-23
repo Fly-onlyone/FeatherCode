@@ -49,6 +49,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         // Feather: no Collab Panel entry, collaboration is not initialised.
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
+        // Feather: the list of balloons and toasts.
+        MenuItem::action("Notifications", feather_notifications::ToggleFocus),
     ];
 
     if !DisableAiSettings::get_global(cx).disable_ai {
@@ -134,6 +136,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action("New", workspace::NewFile),
+                // Feather: the templates of `feather_welcome`.
+                MenuItem::action("New Project…", zed_actions::feather_project::NewProject),
                 // Feather: the scratch files and file templates of `feather_templates`.
                 MenuItem::action("New Scratch File", feather_templates::NewScratchFile),
                 MenuItem::action("New HTTP Request", feather_http_ui::NewRequest),
