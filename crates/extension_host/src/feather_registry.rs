@@ -44,6 +44,8 @@ const ARCHIVE_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 const SERVER_START_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const SERVER_START_CHECKS: usize = 60;
+/// An installed extension is there after the second one at the latest.
+const MOST_RELOADS: usize = 3;
 
 /// What the app has to remember about silent installs, beside the extensions themselves.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -556,7 +558,7 @@ impl ExtensionStore {
         cx.background_spawn(async move { staged.swap_in(&fs, &installed_dir).await })
             .await?;
 
-        let reload = this.update(cx, |this, cx| {
+        let mut reload = this.update(cx, |this, cx| {
             let state = &mut this.registry.state;
             state.failures.remove(&extension_id);
             state.removed.remove(&extension_id);
@@ -568,7 +570,18 @@ impl ExtensionStore {
             this.save_registry_state(cx);
             this.reload(Some(extension_id.clone()), cx)
         })?;
-        reload.await;
+        // A reload that ran already when the files came in ends every wait for a reload, and does not
+        // know the extension yet.
+        for _ in 0..MOST_RELOADS {
+            reload.await;
+            let is_loaded = this.read_with(cx, |this, _| {
+                this.extension_manifest_for_id(&extension_id).is_some()
+            })?;
+            if is_loaded {
+                break;
+            }
+            reload = this.update(cx, |this, cx| this.reload(Some(extension_id.clone()), cx))?;
+        }
 
         this.update(cx, |this, cx| {
             let manifest = this
