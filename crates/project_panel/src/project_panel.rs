@@ -1223,6 +1223,11 @@ impl ProjectPanel {
             let has_pasteable_content = self.has_pasteable_content(cx);
             // Feather: "New" offers the file templates next to files and folders.
             let new_submenu = feather_new::NewSubmenu::new(self, worktree_id, entry, cx);
+            // Feather: Run and Debug for a file that can run by itself.
+            let runnable_path = (!is_dir && project.is_local()).then(|| project::ProjectPath {
+                worktree_id,
+                path: entry.path.clone(),
+            });
             let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1239,6 +1244,9 @@ impl ProjectPanel {
                         new_submenu
                             .add_to(menu)
                             .separator()
+                            .when_some(runnable_path, |menu, path| {
+                                feather_run::file_entries(menu, &self.workspace, &path)
+                            })
                             .when(is_local, |menu| {
                                 menu.action(
                                     ui::utils::reveal_in_file_manager_label(is_remote),

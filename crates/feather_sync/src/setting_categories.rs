@@ -128,6 +128,7 @@ const UI: &[&str] = &[
     "bookmarks_panel",
     "database",
     "http_client",
+    "run_window",
     "project_panel",
     "reduce_motion",
     "title_bar",

@@ -93,6 +93,7 @@ members = [
     "crates/feather_material",
     "crates/feather_merge",
     "crates/feather_run",
+    "crates/feather_run_window",
     "crates/feather_search",
     "crates/feather_sessions",
     "crates/feather_shell",
@@ -385,6 +386,7 @@ feather_local_history = { path = "crates/feather_local_history" }
 feather_material = { path = "crates/feather_material" }
 feather_merge = { path = "crates/feather_merge" }
 feather_run = { path = "crates/feather_run" }
+feather_run_window = { path = "crates/feather_run_window" }
 feather_search = { path = "crates/feather_search" }
 feather_sessions = { path = "crates/feather_sessions" }
 feather_shell = { path = "crates/feather_shell" }
@@ -963,6 +965,8 @@ features = [
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
+    # Feather: the output of tests is read from a pipe without waiting for it.
+    "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell",

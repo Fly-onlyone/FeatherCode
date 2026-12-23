@@ -15,6 +15,7 @@ use collections::{HashMap, HashSet};
 use feather_background::{
     BackgroundAgent, BackgroundAgentState, BackgroundRequest, BackgroundStatus,
 };
+use feather_run_window::RunPanel;
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Entity, Global, PromptLevel, SharedString,
@@ -444,9 +445,9 @@ fn running_work(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<Vec<
     })
 }
 
-/// The terminals of the terminal panel, the editor tabs and the agent panel. Those of the tool
-/// calls of an agent live in its thread, and an agent in a terminal that says what it does counts
-/// as a session.
+/// The terminals of the terminal panel, the Run window, the editor tabs and the agent panel. Those
+/// of the tool calls of an agent live in its thread, and an agent in a terminal that says what it
+/// does counts as a session.
 fn terminals_of_user(workspace: &Entity<Workspace>, cx: &App) -> Vec<Entity<TerminalView>> {
     let workspace = workspace.read(cx);
     let mut terminals = workspace
@@ -456,6 +457,9 @@ fn terminals_of_user(workspace: &Entity<Workspace>, cx: &App) -> Vec<Entity<Term
         for pane in terminal_panel.read(cx).panes() {
             terminals.extend(pane.read(cx).items_of_type::<TerminalView>());
         }
+    }
+    if let Some(run_panel) = workspace.panel::<RunPanel>(cx) {
+        terminals.extend(run_panel.read(cx).terminals(cx));
     }
     if let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) {
         terminals.extend(agent_panel.read(cx).terminals_without_reports());
@@ -560,7 +564,7 @@ fn end_work_of_user(
             window.blur(cx);
             let mut projects = Vec::new();
             for workspace in workspaces {
-                let (panes, agent_panel, project) = {
+                let (panes, run_panel, agent_panel, project) = {
                     let workspace = workspace.read(cx);
                     let mut panes = workspace.panes().to_vec();
                     if let Some(terminal_panel) = workspace.panel::<TerminalPanel>(cx) {
@@ -568,6 +572,7 @@ fn end_work_of_user(
                     }
                     (
                         panes,
+                        workspace.panel::<RunPanel>(cx),
                         workspace.panel::<AgentPanel>(cx),
                         workspace.project().clone(),
                     )
@@ -584,6 +589,9 @@ fn end_work_of_user(
                             pane.remove_item(terminal_view.entity_id(), false, true, window, cx);
                         });
                     }
+                }
+                if let Some(run_panel) = run_panel {
+                    run_panel.update(cx, |panel, cx| panel.end_all(window, cx));
                 }
                 if let Some(agent_panel) = agent_panel {
                     agent_panel.update(cx, |panel, cx| {

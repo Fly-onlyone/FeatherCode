@@ -7210,6 +7210,82 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    fn run_window_section() -> [SettingsPageItem; 5] {
+        [
+            SettingsPageItem::SectionHeader("Run"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Run Window Button",
+                description: "Show the button of the Run tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("run_window.button"),
+                    pick: |settings_content| settings_content.run_window.as_ref()?.button.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.run_window.get_or_insert_default().button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Run Window Dock",
+                description: "Where to dock the Run tool window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("run_window.dock"),
+                    pick: |settings_content| settings_content.run_window.as_ref()?.dock.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.run_window.get_or_insert_default().dock = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Run Window Default Width",
+                description: "Default width of the Run tool window in pixels when docked to the left or right.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("run_window.default_width"),
+                    pick: |settings_content| {
+                        settings_content.run_window.as_ref()?.default_width.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .run_window
+                            .get_or_insert_default()
+                            .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Run Window Default Height",
+                description: "Default height of the Run tool window in pixels when docked to the bottom.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("run_window.default_height"),
+                    pick: |settings_content| {
+                        settings_content
+                            .run_window
+                            .as_ref()?
+                            .default_height
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .run_window
+                            .get_or_insert_default()
+                            .default_height = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn git_panel_section() -> [SettingsPageItem; 21] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
@@ -7875,6 +7951,7 @@ fn panels_page() -> SettingsPage {
         items: concat_sections![
             project_panel_section(),
             terminal_panel_section(),
+            run_window_section(),
             outline_panel_section(),
             todo_section(),
             bookmarks_panel_section(),

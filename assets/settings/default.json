@@ -1116,6 +1116,17 @@
     // A response with more kilobytes is shown without formatting and highlighting.
     "formatting_limit": 1024,
   },
+  // Feather: the Run tool window, which shows the output of what you run.
+  "run_window": {
+    // Whether to show the button of the Run tool window.
+    "button": true,
+    // Where to dock it. Can be 'left', 'right' or 'bottom'.
+    "dock": "bottom",
+    // Default width when docked to the left or right.
+    "default_width": 480,
+    // Default height when docked to the bottom.
+    "default_height": 320,
+  },
   // Feather: the Bookmarks tool window.
   "bookmarks_panel": {
     // Whether to show the button of the Bookmarks tool window.

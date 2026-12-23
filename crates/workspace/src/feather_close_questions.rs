@@ -13,6 +13,14 @@ pub struct CloseQuestions {
 
 impl Global for CloseQuestions {}
 
+pub type AskAboutItems = fn(&[EntityId], &mut Window, &mut App) -> Option<Task<bool>>;
+
+/// More questions about tabs, asked one after the other, such as the one about a running program.
+#[derive(Default)]
+pub struct MoreItemQuestions(pub Vec<AskAboutItems>);
+
+impl Global for MoreItemQuestions {}
+
 pub(crate) async fn may_close_items(
     items: &[Box<dyn ItemHandle>],
     cx: &mut AsyncWindowContext,
@@ -23,10 +31,26 @@ pub(crate) async fn may_close_items(
         ask(&ids, window, cx)
     });
     // The window is gone when this fails, so nobody can be asked.
-    match question.ok().flatten() {
-        Some(question) => question.await,
-        None => true,
+    if let Some(question) = question.ok().flatten()
+        && !question.await
+    {
+        return false;
     }
+    let more = cx
+        .update(|_, cx| {
+            cx.try_global::<MoreItemQuestions>()
+                .map(|questions| questions.0.clone())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    for ask in more {
+        if let Some(question) = cx.update(|window, cx| ask(&ids, window, cx)).ok().flatten()
+            && !question.await
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) async fn may_close_project(

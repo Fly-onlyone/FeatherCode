@@ -1635,6 +1635,8 @@ pub enum Event {
     WorktreeCreationChanged,
     // Feather: a task was started from the gutter of an editor. It becomes a run configuration.
     RunnableStarted(Box<task::ResolvedTask>),
+    // Feather: the user wants to change the settings of such a task before it runs.
+    ModifyRunnable(Box<task::ResolvedTask>),
 }
 
 /// Controls which types of items should be made visible in the project panel
@@ -1762,6 +1764,8 @@ pub struct Workspace {
     on_prompt_for_new_path: Option<PromptForNewPath>,
     on_prompt_for_open_path: Option<PromptForOpenPath>,
     terminal_provider: Option<Box<dyn TerminalProvider>>,
+    // Feather: gets the tasks that the user starts, which have a window of their own.
+    run_provider: Option<Box<dyn TerminalProvider>>,
     debugger_provider: Option<Arc<dyn DebuggerProvider>>,
     serializable_items_tx: UnboundedSender<Box<dyn SerializableItemHandle>>,
     _items_serializer: Task<Result<()>>,
@@ -2302,6 +2306,7 @@ impl Workspace {
             on_prompt_for_new_path: None,
             on_prompt_for_open_path: None,
             terminal_provider: None,
+            run_provider: None,
             debugger_provider: None,
             serializable_items_tx,
             _items_serializer,
@@ -3658,6 +3663,11 @@ impl Workspace {
 
     pub fn set_terminal_provider(&mut self, provider: impl TerminalProvider + 'static) {
         self.terminal_provider = Some(Box::new(provider));
+    }
+
+    /// Feather: see `run_provider`.
+    pub fn set_run_provider(&mut self, provider: impl TerminalProvider + 'static) {
+        self.run_provider = Some(Box::new(provider));
     }
 
     pub fn set_debugger_provider(&mut self, provider: impl DebuggerProvider + 'static) {

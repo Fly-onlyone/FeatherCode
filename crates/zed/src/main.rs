@@ -772,6 +772,7 @@ fn main() {
         feather_agent_sessions::init(cx);
         feather_editor::init(cx);
         feather_run::init(cx);
+        feather_run_window::init(cx);
         feather_sync::init(app_state.fs.clone(), cx);
         feather_local_history::init(app_state.fs.clone(), cx);
         feather_todo::init(cx);

@@ -14,6 +14,7 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | Find | `Alt+3` | Results of Find Usages and Find in Files. |
 | Problems | `Alt+6` | Errors and warnings. |
 | Structure | `Alt+7` | The symbols of the current file. |
+| Run | `Alt+4` | The output of your programs and tests. See [The Run window](../run-and-debug/run-configurations.md#the-run-window). |
 | Terminal | `Alt+F12` | A shell. See [Terminal](../run-and-debug/terminal.md). |
 | Debugger | `Alt+5` | The debug session. See [Debugger](../run-and-debug/debugger.md). |
 | TODO | none | Comments with TODO or FIXME. |

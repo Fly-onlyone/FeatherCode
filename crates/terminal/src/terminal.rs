@@ -1,6 +1,8 @@
 mod mappings;
 
 mod alacritty;
+mod feather_piped_output;
+pub use feather_piped_output::OutputFilter;
 mod feather_sessions;
 pub use feather_sessions::UserInput;
 mod pty_info;
@@ -947,6 +949,8 @@ enum TerminalModeKind {
     Task {
         state: TaskState,
         completion_tx: Sender<Option<ExitStatus>>,
+        // Feather: see `TerminalMode::filtered_task`.
+        output_filter: Option<OutputFilter>,
     },
 }
 
@@ -971,6 +975,7 @@ impl TerminalMode {
                 spawned_task,
             },
             completion_tx,
+            output_filter: None,
         })
     }
 }
@@ -1079,6 +1084,7 @@ impl TerminalBuilder {
             path_style,
             cwd_history: Vec::new(),
             pending_cwd_boundary: None,
+            output_directory: None,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
             #[cfg(test)]
@@ -1123,15 +1129,16 @@ impl TerminalBuilder {
             Err(error) => return Task::ready(Err(error)),
         };
         let fut = async move {
-            let (task, completion_tx) = match mode.0 {
-                TerminalModeKind::Interactive => (None, None),
+            let (task, completion_tx, output_filter) = match mode.0 {
+                TerminalModeKind::Interactive => (None, None, None),
                 TerminalModeKind::InteractiveWithCompletion(completion_tx) => {
-                    (None, Some(completion_tx))
+                    (None, Some(completion_tx), None)
                 }
                 TerminalModeKind::Task {
                     state,
                     completion_tx,
-                } => (Some(state), Some(completion_tx)),
+                    output_filter,
+                } => (Some(state), Some(completion_tx), output_filter),
             };
 
             // Remove SHLVL so the spawned shell initializes it to 1, matching
@@ -1236,7 +1243,8 @@ impl TerminalBuilder {
             // When `no_pty` is set (headless hosts), run the task as a plain
             // subprocess and pump its piped output into the same emulator the
             // PTY path would feed.
-            let (terminal_type, subprocess) = if no_pty {
+            // Feather: so does a task whose output is read on the way.
+            let (terminal_type, subprocess) = if no_pty || output_filter.is_some() {
                 let (program, args) = match &shell_params {
                     Some(params) => (
                         params.program.clone(),
@@ -1244,15 +1252,27 @@ impl TerminalBuilder {
                     ),
                     None => (util::shell::get_system_shell(), Vec::new()),
                 };
-                let subprocess = match spawn_task_subprocess(
-                    program,
-                    args,
-                    env.clone(),
-                    working_directory.clone(),
-                    term.clone(),
-                    events_tx,
-                    &background_executor,
-                ) {
+                let subprocess = match output_filter {
+                    Some(filter) => feather_piped_output::spawn_filtered(
+                        &program,
+                        &args,
+                        &env,
+                        working_directory.clone(),
+                        filter,
+                        term.clone(),
+                        events_tx,
+                    ),
+                    None => spawn_task_subprocess(
+                        program,
+                        args,
+                        env.clone(),
+                        working_directory.clone(),
+                        term.clone(),
+                        events_tx,
+                        &background_executor,
+                    ),
+                };
+                let subprocess = match subprocess {
                     Ok(subprocess) => subprocess,
                     Err(error) => {
                         bail!(TerminalError {
@@ -1382,6 +1402,7 @@ impl TerminalBuilder {
                         .unwrap_or_default()
                 },
                 pending_cwd_boundary: None,
+                output_directory: working_directory,
                 #[cfg(any(test, feature = "test-support"))]
                 input_log: Vec::new(),
                 #[cfg(test)]
@@ -1569,6 +1590,8 @@ pub struct Terminal {
     path_style: PathStyle,
     cwd_history: Vec<CwdHistoryEntry>,
     pending_cwd_boundary: Option<i32>,
+    // Feather: where the relative paths of a terminal without a process of its own start.
+    output_directory: Option<PathBuf>,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
     #[cfg(test)]
@@ -3041,7 +3064,7 @@ impl Terminal {
                 .read()
                 .as_ref()
                 .map(|process| process.cwd.clone()),
-            TerminalType::DisplayOnly => None,
+            TerminalType::DisplayOnly => self.output_directory.clone(),
         }
     }
 

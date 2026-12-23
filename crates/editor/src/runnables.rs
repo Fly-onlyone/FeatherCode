@@ -105,6 +105,22 @@ impl RunnableData {
             .map(|(row, _)| (buffer_id, *row))
     }
 
+    /// Feather: the row of the smallest runnable around a place in the code.
+    pub fn innermost_row_around(
+        &self,
+        buffer_id: BufferId,
+        offset: BufferOffset,
+    ) -> Option<BufferRow> {
+        let (_, tasks_by_row) = self.runnables.get(&buffer_id)?;
+        tasks_by_row
+            .iter()
+            .filter(|(_, tasks)| {
+                tasks.context_range.start <= offset && offset <= tasks.context_range.end
+            })
+            .min_by_key(|(_, tasks)| tasks.context_range.end.0 - tasks.context_range.start.0)
+            .map(|(row, _)| *row)
+    }
+
     pub fn has_cached(&self, buffer_id: BufferId, version: &Global) -> bool {
         self.runnables
             .get(&buffer_id)
@@ -687,6 +703,11 @@ impl Editor {
                 };
 
                 window.focus(&editor.focus_handle(cx), cx);
+                // Feather: JetBrains IDEs open a menu with Run and Debug.
+                if quick_launch {
+                    editor.open_run_menu(row, e.position(), window, cx);
+                    return;
+                }
                 editor.toggle_code_actions(
                     &ToggleCodeActions {
                         deployed_from: Some(CodeActionSource::RunMenu(row)),

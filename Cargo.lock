@@ -6975,6 +6975,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_run_window"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "editor",
+ "feather_run",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "menu",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "task",
+ "terminal",
+ "terminal_view",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "feather_search"
 version = "0.1.0"
 dependencies = [
@@ -7047,6 +7073,7 @@ dependencies = [
  "db",
  "editor",
  "feather_run",
+ "feather_run_window",
  "file_icons",
  "fs",
  "gpui",
@@ -15899,6 +15926,7 @@ dependencies = [
  "collections",
  "criterion",
  "editor",
+ "feather_run",
  "feather_templates",
  "file_icons",
  "fs",
@@ -24701,6 +24729,7 @@ dependencies = [
  "feather_merge",
  "feather_problems",
  "feather_run",
+ "feather_run_window",
  "feather_search",
  "feather_sessions",
  "feather_shell",
