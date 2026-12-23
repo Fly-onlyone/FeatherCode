@@ -113,6 +113,8 @@ Filename: "{app}\tools\feathercode-tray.exe"; Parameters: "--quit"; RunOnceId: "
 Filename: "powershell.exe"; Parameters: "Invoke-Command -ScriptBlock {{Remove-AppxPackage -Package ""{#AppxFullName}""}"; Check: IsWindows11OrLater; Flags: shellexec waituntilterminated runhidden
 
 [Registry]
+; Feather: the icon of the notifications. The program adds the name to the same key.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\tools\feather.png"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\.ascx\OpenWithProgids"; ValueType: none; ValueName: "{#RegValueName}"; Flags: deletevalue uninsdeletevalue; Tasks: associatewithfiles
 Root: HKCU; Subkey: "Software\Classes\.ascx\OpenWithProgids"; ValueType: string; ValueName: "{#RegValueName}.ascx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatewithfiles
 Root: HKCU; Subkey: "Software\Classes\{#RegValueName}.ascx"; ValueType: string; ValueName: ""; ValueData: "{cm:SourceFile,ASCX}"; Flags: uninsdeletekey; Tasks: associatewithfiles

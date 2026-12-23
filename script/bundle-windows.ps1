@@ -190,6 +190,8 @@ function CollectFiles {
     Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\feathercode" -Force
     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
     Move-Item -Path "$innoDir\feathercode-tray.exe" -Destination "$innoDir\tools\feathercode-tray.exe" -Force
+    # Feather: the icon of the notifications, which Windows takes from a file.
+    Copy-Item -Path ".\crates\zed\resources\app-icon.png" -Destination "$innoDir\tools\feather.png" -Force
     if($Architecture -eq "aarch64") {
         New-Item -Type Directory -Path "$innoDir\arm64" -Force
         Move-Item -Path ".\conpty\build\native\runtimes\arm64\OpenConsole.exe" -Destination "$innoDir\arm64\OpenConsole.exe" -Force
