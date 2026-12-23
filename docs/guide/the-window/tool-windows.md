@@ -45,8 +45,26 @@ One click selects a file. A double click or `Enter` opens it. To change this, op
 
 The **Options** button in the header of a tool window has:
 
-* **View Mode**: **Dock Pinned** stays open. **Dock Unpinned** hides when you move to the editor or to another tool window.
-* **Move to** and **Resize**.
+* **View Mode**: see below.
+* **Move to**: another side or half.
+* **Resize**: stretch the window by a step, or maximize it.
+
+## View modes
+
+| Mode | Where the window is | When it hides |
+| --- | --- | --- |
+| **Dock Pinned** | Beside or below the editor. | When you hide it. |
+| **Dock Unpinned** | Beside or below the editor. | When you move to the editor or to another tool window. |
+| **Undock** | Over the editor, at its side. The editor keeps its size. | When you move to the editor or to another tool window. |
+| **Float** | Over the editor, where you put it. | When you hide it. |
+
+To move a floating window, drag its header. To resize it, drag an edge or a corner. It stays inside the main window. Feather remembers the place and the size as a share of the main window, for each tool window and for all projects.
+
+A menu, a popup or a dialog does not hide a window. The button on the edge and the shortcut of a tool window work in every mode.
+
+## Maximize
+
+Press `Ctrl+Shift+'` in a tool window to give it the largest size. Press it again to go back to the size before. A window over the editor fills the main window. After a restart, the window has the size before.
 
 ## Tabs
 
