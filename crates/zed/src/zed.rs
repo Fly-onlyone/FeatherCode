@@ -6520,6 +6520,7 @@ mod tests {
                 "feather_database",
                 "feather_editor",
                 "feather_http",
+                "feather_push",
                 "feather_run",
                 "feather_search",
                 "feather_sessions",
@@ -10943,6 +10944,17 @@ mod tests {
             .expect("expected a View menu")
             .items
             .iter()
-            .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
+            .any(|item| lists_item(item, item_name))
+    }
+
+    // Feather: the tool windows are a submenu of View, as in JetBrains IDEs.
+    fn lists_item(item: &OwnedMenuItem, item_name: &str) -> bool {
+        match item {
+            OwnedMenuItem::Action { name, .. } => name == item_name,
+            OwnedMenuItem::Submenu(menu) => {
+                menu.items.iter().any(|item| lists_item(item, item_name))
+            }
+            _ => false,
+        }
     }
 }
