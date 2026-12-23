@@ -10830,7 +10830,8 @@ fn language_settings_field_mut<T>(
     write(language_content, value);
 }
 
-fn language_settings_data() -> Box<[SettingsPageItem]> {
+// Feather: the Code Style and Inlay Hints pages take sections of it.
+pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn indentation_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Indentation"),

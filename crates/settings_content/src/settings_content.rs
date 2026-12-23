@@ -447,6 +447,9 @@ pub struct SettingsContent {
     /// The Bookmarks tool window.
     pub bookmarks_panel: Option<BookmarksPanelSettingsContent>,
 
+    /// The live templates that come with the program, and postfix completion.
+    pub live_templates: Option<LiveTemplatesSettingsContent>,
+
     /// The database tools: the Database and the Database Results tool windows.
     pub database: Option<DatabaseSettingsContent>,
 
@@ -604,7 +607,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, todo,
-        bookmarks_panel, database, http_client, run_window, project_panel,
+        bookmarks_panel, database, http_client, live_templates, run_window, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
         title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
         which_key, vim, modeline_lines, feature_flags, instrumentation,
@@ -1755,6 +1758,24 @@ pub struct RunWindowSettingsContent {
     ///
     /// Default: 320
     pub default_height: Option<PixelSetting>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct LiveTemplatesSettingsContent {
+    /// Whether to offer the templates that come with the program.
+    ///
+    /// Default: true
+    pub bundled: Option<bool>,
+    /// Bundled templates that are not offered, each as its group and its abbreviation, such as
+    /// `rust/fori`.
+    ///
+    /// Default: []
+    pub disabled: Option<Vec<String>>,
+    /// Whether to offer `.if`, `.for`, `.let` and their like after an expression.
+    ///
+    /// Default: true
+    pub postfix_completion: Option<bool>,
 }
 
 #[with_fallible_options]

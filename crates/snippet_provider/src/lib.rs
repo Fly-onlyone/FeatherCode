@@ -1,4 +1,6 @@
 mod extension_snippet;
+// Feather: the live templates that come with the program.
+pub mod feather_bundled;
 pub mod format;
 mod registry;
 
@@ -20,6 +22,7 @@ use util::ResultExt;
 pub fn init(cx: &mut App) {
     SnippetRegistry::init_global(cx);
     extension_snippet::init(cx);
+    feather_bundled::init(cx);
 }
 
 /// Language name, or `None` if the snippet file is global.
@@ -69,6 +72,14 @@ pub struct Snippet {
     pub body: String,
     pub description: Option<String>,
     pub name: String,
+}
+
+impl Snippet {
+    /// Feather: the body with its leading tabs as the indentation of the file, which the editor
+    /// does not make of them itself.
+    pub fn indented_body(&self, hard_tabs: bool, tab_size: u32) -> String {
+        snippet::feather_indented(&self.body, hard_tabs, tab_size)
+    }
 }
 
 async fn process_updates(
@@ -232,12 +243,13 @@ impl SnippetProvider {
                 );
             }
 
-            let Some(registry) = SnippetRegistry::try_global(cx) else {
-                return user_snippets;
-            };
+            if let Some(registry) = SnippetRegistry::try_global(cx) {
+                user_snippets.extend(registry.get_snippets(language));
+            }
 
-            let registry_snippets = registry.get_snippets(language);
-            user_snippets.extend(registry_snippets);
+            // Feather: the bundled templates that no other snippet replaces.
+            let bundled = feather_bundled::offered(language.as_deref(), &user_snippets, cx);
+            user_snippets.extend(bundled);
         }
 
         user_snippets
@@ -254,6 +266,13 @@ impl SnippetProvider {
             .entry(language)
             .or_default()
             .insert(path, snippet);
+    }
+
+    /// Feather: whether `.if` and its like are offered after an expression.
+    pub fn postfix_completion_enabled(&self, cx: &App) -> bool {
+        cx.has_global::<settings::SettingsStore>()
+            && <feather_bundled::LiveTemplateSettings as settings::Settings>::get_global(cx)
+                .postfix_completion
     }
 
     pub fn snippets_for(&self, language: SnippetKind, cx: &App) -> Vec<Arc<Snippet>> {

@@ -8,6 +8,8 @@ use std::{
 };
 
 mod action_completion_provider;
+// Feather: the Keymap page of the settings dialog.
+mod feather_keymap_page;
 mod ui_components;
 
 use anyhow::{Context as _, anyhow};
@@ -44,6 +46,10 @@ use workspace::{
     register_serializable_item, with_active_or_new_workspace,
 };
 
+pub use feather_keymap_page::{
+    ChangeFile, FileChange, KeymapChoice, KeymapPage, saved_keymap_names, saved_keymaps_dir,
+    use_keymap,
+};
 pub use ui_components::*;
 use zed_actions::{ChangeKeybinding, OpenKeymap};
 
@@ -58,6 +64,9 @@ use crate::{
 const NO_ACTION_ARGUMENTS_TEXT: SharedString = SharedString::new_static("<no arguments>");
 const COLS: usize = 6;
 
+// Feather: declared there for the Feather keymap.
+pub use zed_actions::keymap_editor::DeleteBinding;
+
 actions!(
     keymap_editor,
     [
@@ -67,8 +76,6 @@ actions!(
         CreateBinding,
         /// Creates a new key binding from scratch, prompting for the action.
         OpenCreateKeybindingModal,
-        /// Deletes the selected key binding.
-        DeleteBinding,
         /// Copies the action name to clipboard.
         CopyAction,
         /// Copies the context predicate to clipboard.

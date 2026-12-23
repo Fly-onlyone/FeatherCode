@@ -169,6 +169,8 @@ pub fn test_settings() -> &'static str {
             serde_json::json!({
                 "autosave": "off",
                 "auto_signature_help": false,
+                // The completion tests of the editor count the entries of the menu.
+                "live_templates": { "postfix_completion": false },
                 "bottom_dock_layout": "contained",
                 "code_lens": "off",
                 "sticky_scroll": { "enabled": false },

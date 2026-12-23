@@ -1127,6 +1127,15 @@
     // Default height when docked to the bottom.
     "default_height": 320,
   },
+  // Feather: the live templates that come with the program, and postfix completion.
+  "live_templates": {
+    // Whether to offer the bundled templates.
+    "bundled": true,
+    // Bundled templates that are not offered, each as "group/abbreviation", such as "rust/fori".
+    "disabled": [],
+    // Whether to offer ".if", ".for", ".let" and their like after an expression.
+    "postfix_completion": true,
+  },
   // Feather: the Bookmarks tool window.
   "bookmarks_panel": {
     // Whether to show the button of the Bookmarks tool window.
@@ -2027,6 +2036,9 @@
       // Inherits editor's diagnostics' max severity settings when `null`.
       "max_severity": null,
     },
+    // Language servers and sources whose diagnostics are not shown, by name, such as
+    // "rust-analyzer" or "clippy". Takes effect with their next report.
+    "hidden_sources": [],
   },
   // Files or globs of files that will be excluded by Feather entirely. They will be skipped during file
   // scans, file searches, and not be displayed in the project file tree. Takes precedence over `file_scan_inclusions`.

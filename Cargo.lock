@@ -18479,6 +18479,7 @@ dependencies = [
  "heck 0.5.0",
  "http_proxy",
  "itertools 0.14.0",
+ "keymap_editor",
  "language",
  "language_model",
  "language_models",
@@ -18498,6 +18499,7 @@ dependencies = [
  "serde_json",
  "settings",
  "shell_command_parser",
+ "snippet_provider",
  "strum 0.28.0",
  "telemetry",
  "theme",
@@ -18922,6 +18924,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_json_lenient",
+ "settings",
  "snippet",
  "util",
 ]

@@ -384,6 +384,8 @@ pub(crate) fn insert_live_template(
     let scope = snapshot
         .language_at(position)
         .map(|language| language.snippet_scope_id());
+    let settings = snapshot.language_settings_at(position, cx);
+    let (hard_tabs, tab_size) = (settings.hard_tabs, settings.tab_size.get());
     let mut snippets = project.read(cx).snippets().read(cx).snippets_for(scope, cx);
     snippets.sort_by(|first, second| first.prefix.cmp(&second.prefix));
     let choices = snippets
@@ -411,7 +413,7 @@ pub(crate) fn insert_live_template(
                     let action = InsertSnippet {
                         language: None,
                         name: None,
-                        snippet: Some(snippet.body.clone()),
+                        snippet: Some(snippet.indented_body(hard_tabs, tab_size)),
                     };
                     editor
                         .update(cx, |editor, cx| {

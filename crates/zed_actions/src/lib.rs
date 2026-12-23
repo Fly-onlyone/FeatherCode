@@ -910,6 +910,32 @@ actions!(
     [ShowIncomingCalls, ShowOutgoingCalls, ToggleDirection]
 );
 
+// Feather: these are declared here because the Feather keymap binds them, and crates that load the
+// whole keymap do not link the crates that handle them.
+pub mod settings_editor {
+    use gpui::actions;
+    actions!(
+        settings_editor,
+        [
+            /// Feather: shows the page that was shown before.
+            NavigateBack,
+            /// Feather: shows the page that Back left.
+            NavigateForward,
+        ]
+    );
+}
+
+pub mod keymap_editor {
+    use gpui::actions;
+    actions!(
+        keymap_editor,
+        [
+            /// Deletes the selected key binding.
+            DeleteBinding,
+        ]
+    );
+}
+
 pub mod debug_panel {
     use gpui::actions;
     actions!(

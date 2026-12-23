@@ -992,6 +992,12 @@ pub struct DiagnosticsSettingsContent {
 
     /// Settings for showing inline diagnostics.
     pub inline: Option<InlineDiagnosticsSettingsContent>,
+
+    /// Language servers and sources of diagnostics whose reports are not shown. A name is the
+    /// name of a server, such as `rust-analyzer`, or the source a report names, such as `clippy`.
+    ///
+    /// Default: []
+    pub hidden_sources: Option<Vec<String>>,
 }
 
 #[with_fallible_options]

@@ -31,6 +31,7 @@ mod feather_component;
 pub mod feather_git_menu;
 mod feather_gutter_checks;
 mod feather_indent_backgrounds;
+mod feather_live_templates;
 mod feather_review;
 mod feather_run_marks;
 mod feather_run_menu;
@@ -5441,6 +5442,10 @@ impl Editor {
             return;
         }
         if self.read_only(cx) {
+            return;
+        }
+        // Feather: an abbreviation before the cursor expands.
+        if feather_live_templates::expand_on_tab(self, window, cx) {
             return;
         }
         let snapshot = self.display_snapshot(cx);

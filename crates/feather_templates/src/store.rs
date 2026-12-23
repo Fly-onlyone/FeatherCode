@@ -364,7 +364,7 @@ impl TemplateFolder {
         self.root.join(TEMPLATES_FOLDER)
     }
 
-    fn settings_path(&self) -> PathBuf {
+    pub fn settings_path(&self) -> PathBuf {
         self.root.join(SETTINGS_FILE)
     }
 

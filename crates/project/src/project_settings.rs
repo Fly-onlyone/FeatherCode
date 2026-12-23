@@ -709,6 +709,9 @@ pub struct DiagnosticsSettings {
 
     /// Settings for showing inline diagnostics.
     pub inline: InlineDiagnosticsSettings,
+
+    /// Feather: servers and sources whose diagnostics are not shown.
+    pub hidden_sources: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -886,6 +889,8 @@ impl Settings for ProjectSettings {
                     min_column: inline_diagnostics.min_column.unwrap(),
                     max_severity: inline_diagnostics.max_severity.map(Into::into),
                 },
+                // Feather: Settings > Editor > Inspections.
+                hidden_sources: diagnostics.hidden_sources.clone().unwrap_or_default(),
             },
             git: git_settings,
             node: content.node.clone().unwrap().into(),

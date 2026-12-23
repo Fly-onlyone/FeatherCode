@@ -6554,6 +6554,8 @@ mod tests {
                 "feather_run_window",
                 "feather_search",
                 "feather_sessions",
+                // Feather: Quick Switch Scheme.
+                "feather_settings",
                 "feather_shell",
                 "feather_templates",
                 "feather_todo",
