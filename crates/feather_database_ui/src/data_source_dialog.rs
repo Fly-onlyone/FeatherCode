@@ -851,6 +851,7 @@ impl DataSourceDialog {
     }
 
     /// The URL that the file of the project gets. It never holds a password.
+    #[cfg(test)]
     pub fn url(&self, cx: &App) -> Option<String> {
         Some(self.url_from_fields(cx).ok()?.without_password().to_text())
     }

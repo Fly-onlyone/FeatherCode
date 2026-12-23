@@ -376,7 +376,7 @@ impl SchemaDialog {
                     schema: schema(),
                     table: owner(),
                     column: column.name.clone(),
-                    default: column.default.clone(),
+                    default: column.default,
                 });
             }
         }
