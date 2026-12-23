@@ -1,4 +1,7 @@
-use gpui::{Pixels, Window, px};
+use gpui::{App, Pixels, Window};
+
+#[cfg(target_os = "windows")]
+use crate::Metrics;
 
 pub const MACOS_SDK_26_OR_LATER: bool = cfg!(macos_sdk_26_or_later);
 
@@ -11,15 +14,19 @@ pub const TRAFFIC_LIGHT_PADDING: f32 = if MACOS_SDK_26_OR_LATER { 78. } else { 7
 
 /// Returns the platform-appropriate title bar height.
 ///
-/// On Windows, this returns a fixed height of 32px.
+/// Feather: on Windows, this returns the height of the main toolbar of a JetBrains IDE.
 /// On other platforms, it scales with the window's rem size (1.75x) with a minimum of 34px.
 #[cfg(not(target_os = "windows"))]
-pub fn platform_title_bar_height(window: &Window) -> Pixels {
-    (1.75 * window.rem_size()).max(px(34.))
+pub fn platform_title_bar_height(window: &Window, _cx: &App) -> Pixels {
+    (1.75 * window.rem_size()).max(gpui::px(34.))
 }
 
 #[cfg(target_os = "windows")]
-pub fn platform_title_bar_height(_window: &Window) -> Pixels {
-    // todo(windows) instead of hard coded size report the actual size to the Windows platform API
-    px(32.)
+pub fn platform_title_bar_height(window: &Window, cx: &App) -> Pixels {
+    // The caption buttons take their place from the hitboxes that the title bar draws, so Windows
+    // needs no fixed height.
+    Metrics::get(cx)
+        .toolbar_height
+        .rems()
+        .to_pixels(window.rem_size())
 }

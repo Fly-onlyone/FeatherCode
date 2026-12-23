@@ -14,6 +14,8 @@ mod disclosure;
 mod divider;
 mod dropdown_menu;
 mod facepile;
+// Feather: the shared header of the tool windows.
+mod feather_tool_window_header;
 mod gradient_fade;
 mod group;
 mod icon;
@@ -58,6 +60,7 @@ pub use disclosure::*;
 pub use divider::*;
 pub use dropdown_menu::*;
 pub use facepile::*;
+pub use feather_tool_window_header::*;
 pub use gradient_fade::*;
 pub use group::*;
 pub use icon::*;

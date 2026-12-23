@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Role};
 
-use crate::{Disclosure, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer};
+use crate::{
+    Disclosure, Metrics, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+};
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct TreeViewItem {
@@ -141,7 +143,8 @@ impl RenderOnce for TreeViewItem {
             )
         };
 
-        let item_size = rems_from_px(28_f32);
+        let metrics = Metrics::get(cx);
+        let item_size = metrics.row_height.rems();
         let indentation_line = h_flex()
             .h(item_size)
             .w(px(22.))
@@ -180,7 +183,9 @@ impl RenderOnce for TreeViewItem {
                     .h(item_size)
                     .pl_0p5()
                     .pr_1()
-                    .gap_2()
+                    .gap(metrics.row_icon_gap.rems())
+                    // Feather: the line of the text fits between the borders.
+                    .line_height(relative(1.5))
                     .rounded_sm()
                     .border_1()
                     .border_color(transparent_border)

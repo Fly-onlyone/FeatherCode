@@ -80,7 +80,7 @@ impl Render for ImageInfo {
             .to_string(),
         );
 
-        div().child(Label::new(components.join(" • ")).size(LabelSize::Small))
+        div().child(Label::new(components.join(" • ")).size(ui::Metrics::get(cx).bar_label_size()))
     }
 }
 

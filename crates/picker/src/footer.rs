@@ -108,7 +108,8 @@ impl<D: PickerDelegate> Picker<D> {
         Some(
             h_flex()
                 .w_full()
-                .p_1p5()
+                .px(ui::Metrics::get(cx).popup_inset.rems())
+                .py_1p5()
                 .justify_between()
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)

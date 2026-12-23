@@ -279,9 +279,8 @@ pub struct ThemeSettingsContent {
     /// ignored. `null` keeps the theme's own accent.
     pub accent_color: Option<AccentColorContent>,
 
-    /// UNSTABLE: Expect many elements to be broken.
-    ///
-    // Controls the density of the UI.
+    /// How much space the interface takes, as in a JetBrains IDE: `default`, or `compact`, which
+    /// uses less space.
     #[serde(rename = "unstable.ui_density")]
     pub ui_density: Option<UiDensity>,
 
@@ -472,8 +471,7 @@ pub enum ThemeAppearanceMode {
     System,
 }
 
-/// Specifies the density of the UI.
-/// Note: This setting is still experimental. See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)
+/// How much space the interface takes.
 #[derive(
     Debug,
     Default,

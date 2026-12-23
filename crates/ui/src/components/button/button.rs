@@ -5,7 +5,8 @@ use ui_macros::RegisterComponent;
 use crate::traits::animation_ext::CommonAnimationExt;
 use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
 use crate::{
-    Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition, TintColor, prelude::*,
+    Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition, Metrics, TintColor,
+    prelude::*,
 };
 
 /// An element that creates a button with a label and optional icons.
@@ -249,6 +250,25 @@ impl Button {
     /// loading spinner is shown instead.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+}
+
+impl Button {
+    /// Feather: the measures of a button in a JetBrains dialog. For the buttons in the footer of a
+    /// dialog, and for a button next to a text field, which has the same height.
+    pub fn for_dialog(mut self) -> Self {
+        self.base.size = ButtonSize::Medium;
+        self.base.is_dialog_button = true;
+        self
+    }
+
+    /// Feather: the measures of a button with text in the main toolbar of a JetBrains IDE.
+    pub fn for_main_toolbar(mut self, cx: &App) -> Self {
+        let metrics = Metrics::get(cx);
+        self.base.size = ButtonSize::Medium;
+        self.base.height = Some(metrics.toolbar_button.rems().into());
+        self.label_size = Some(metrics.bar_label_size());
         self
     }
 }
@@ -528,7 +548,7 @@ impl RenderOnce for Button {
             });
 
         if let Some(key_binding) = wrapped_key_binding {
-            let row_height = self.base.size.rems();
+            let row_height = self.base.size.height(cx);
             let content = content
                 .flex_none()
                 .min_h(row_height)

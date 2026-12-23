@@ -10,6 +10,7 @@ use feather_idea::{
 };
 use fs::Fs;
 use futures::StreamExt as _;
+use settings::UiDensity;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Ide {
@@ -19,6 +20,7 @@ pub(crate) struct Ide {
     /// `None` when the IDE has not chosen one. An error says why the choice cannot be read.
     pub keymap: Result<Option<String>, String>,
     pub color_scheme: Result<Option<String>, String>,
+    pub density: Result<UiDensity, String>,
 }
 
 /// The IDEs below `root`, newest first. A folder that does not exist holds none.
@@ -66,6 +68,7 @@ pub(crate) async fn find_ides(fs: &dyn Fs, root: &Path) -> Result<Vec<Ide>> {
             "global_color_scheme",
         )
         .await;
+        let density = read_density(fs, &options.join("ui.lnf.xml")).await;
 
         ides.push(Ide {
             name: format!("{} {}.{}", display_name(&product), version.0, version.1),
@@ -73,6 +76,7 @@ pub(crate) async fn find_ides(fs: &dyn Fs, root: &Path) -> Result<Vec<Ide>> {
             version,
             keymap,
             color_scheme,
+            density,
         });
     }
 
@@ -149,4 +153,29 @@ async fn read_choice(
             .and_then(|child| child.attribute("name"))
     });
     Ok(name.map(str::to_string))
+}
+
+/// The IDE writes its density only when it is not the default one.
+async fn read_density(fs: &dyn Fs, file: &Path) -> Result<UiDensity, String> {
+    if !fs.is_file(file).await {
+        return Ok(UiDensity::Default);
+    }
+    let read = async {
+        let document = IdeaDocument::parse(fs.load(file).await?)?;
+        let tree = document.tree()?;
+        let is_compact =
+            find_component(tree.root_element(), "UISettings").is_some_and(|component| {
+                element_children(component).any(|child| {
+                    child.has_tag_name("option")
+                        && child.attribute("name") == Some("UI_DENSITY")
+                        && child.attribute("value") == Some("COMPACT")
+                })
+            });
+        anyhow::Ok(is_compact)
+    };
+    match read.await {
+        Ok(true) => Ok(UiDensity::Compact),
+        Ok(false) => Ok(UiDensity::Default),
+        Err(error) => Err(format!("Cannot read {}: {error:#}", file.display())),
+    }
 }

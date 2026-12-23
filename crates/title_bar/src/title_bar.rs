@@ -49,8 +49,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use theme::ActiveTheme;
 use ui::{
-    Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
-    PopoverMenuHandle, TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
+    Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, Metrics,
+    PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
+    utils::platform_title_bar_height,
 };
 use update_version::UpdateVersion;
 use util::ResultExt;
@@ -409,8 +410,8 @@ impl Render for TitleBar {
 
         children.push(
             h_flex()
-                .pr_1()
-                .gap_1()
+                .pr(Metrics::get(cx).toolbar_gap.rems())
+                .gap(Metrics::get(cx).toolbar_gap.rems())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 // Feather: the main toolbar comes before Zed's own items of this group.
                 .children(self.main_toolbar.clone())
@@ -453,7 +454,7 @@ impl Render for TitleBar {
                 );
             });
 
-            let height = platform_title_bar_height(window);
+            let height = platform_title_bar_height(window, cx);
             let title_bar_color = self.platform_titlebar.update(cx, |platform_titlebar, cx| {
                 platform_titlebar.title_bar_color(window, cx)
             });
@@ -758,7 +759,7 @@ impl TitleBar {
 
         let button = Button::new("restricted_mode_trigger", "Restricted Mode")
             .style(ButtonStyle::Tinted(TintColor::Warning))
-            .label_size(LabelSize::Small)
+            .for_main_toolbar(cx)
             .color(Color::Warning)
             .start_icon(
                 Icon::new(IconName::Warning)
@@ -801,7 +802,7 @@ impl TitleBar {
                 Button::new("disconnected", "Disconnected")
                     .disabled(true)
                     .color(Color::Disabled)
-                    .label_size(LabelSize::Small)
+                    .for_main_toolbar(cx)
                     .into_any_element(),
             );
         }
@@ -817,7 +818,7 @@ impl TitleBar {
         Some(
             Button::new("project_owner_trigger", host_user.username.clone())
                 .color(Color::Player(participant_index.0))
-                .label_size(LabelSize::Small)
+                .for_main_toolbar(cx)
                 .tab_index(0isize)
                 .tooltip(move |_, cx| {
                     let tooltip_title = format!(
@@ -903,7 +904,7 @@ impl TitleBar {
             })
             .trigger_with_tooltip(
                 Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
+                    .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .when(self.worktree_count(cx) > 1, |this| {
                         this.end_icon(
@@ -955,7 +956,7 @@ impl TitleBar {
             })
             .trigger_with_tooltip(
                 Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
+                    .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .when(self.worktree_count(cx) > 1, |this| {
                         this.end_icon(
@@ -1062,13 +1063,13 @@ impl TitleBar {
                 .trigger_with_tooltip(
                     Button::new("worktree_picker_trigger", display_label)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
+                        .for_main_toolbar(cx)
                         .color(Color::Muted)
                         .tab_index(0isize)
                         .loading(is_creating)
                         .start_icon(
                             Icon::new(IconName::GitWorktree)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         ),
                     move |_window, cx| {
@@ -1095,22 +1096,22 @@ impl TitleBar {
                 let trigger = if is_detached_head {
                     Button::new("project_branch_trigger", "Create Branch")
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
+                        .for_main_toolbar(cx)
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(IconName::GitBranchPlus)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Medium)
                                 .color(Color::Muted),
                         )
                 } else {
                     Button::new("project_branch_trigger", branch_name)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
+                        .for_main_toolbar(cx)
                         .color(Color::Muted)
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(branch_icon)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Medium)
                                 .color(branch_icon_color),
                         )
                 };
@@ -1231,7 +1232,7 @@ impl TitleBar {
 
                 Some(
                     Button::new("connection-status", label)
-                        .label_size(LabelSize::Small)
+                        .for_main_toolbar(cx)
                         .on_click(|_, window, cx| {
                             if let Some(auto_updater) = auto_update::AutoUpdater::get(cx)
                                 && auto_updater.read(cx).status().is_updated()
@@ -1248,11 +1249,11 @@ impl TitleBar {
         }
     }
 
-    pub fn render_sign_in_button(&mut self, _: &mut Context<Self>) -> Button {
+    pub fn render_sign_in_button(&mut self, cx: &mut Context<Self>) -> Button {
         let client = self.client.clone();
         let workspace = self.workspace.clone();
         Button::new("sign_in", "Sign In")
-            .label_size(LabelSize::Small)
+            .for_main_toolbar(cx)
             .tab_index(0isize)
             .on_click(move |_, window, cx| {
                 let client = client.clone();

@@ -564,7 +564,7 @@ fn general_page(cx: &App) -> SettingsPage {
 }
 
 fn appearance_page() -> SettingsPage {
-    fn theme_section() -> [SettingsPageItem; 4] {
+    fn theme_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Theme"),
             SettingsPageItem::DynamicItem(DynamicItem {
@@ -950,6 +950,21 @@ fn appearance_page() -> SettingsPage {
                     placeholder: Some("#rrggbb"),
                     ..Default::default()
                 })),
+                files: USER,
+            }),
+            // Feather: `unstable.ui_density`, named as in a JetBrains IDE.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "UI Density",
+                description: "How much space the toolbars, tool windows, tabs and lists take. Compact uses less space.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("unstable.ui_density"),
+                    pick: |settings_content| settings_content.theme.ui_density.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.theme.ui_density = value;
+                    },
+                }),
+                metadata: None,
                 files: USER,
             }),
         ]
@@ -1766,7 +1781,8 @@ fn keymap_page() -> SettingsPage {
             SettingsPageItem::ActionLink(ActionLink {
                 title: "Import JetBrains Settings".into(),
                 description: Some(
-                    "Take over the keymap and editor colors of a JetBrains IDE.".into(),
+                    "Take over the keymap, the editor colors and the UI density of a JetBrains IDE."
+                        .into(),
                 ),
                 button_text: "Import".into(),
                 on_click: Arc::new(|settings_window, window, cx| {

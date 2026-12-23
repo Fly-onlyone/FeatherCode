@@ -19,7 +19,7 @@ use crate::{persistence, preview};
 use gpui::Action as _;
 use gpui::Focusable as _;
 use std::sync::Arc;
-use ui::{Divider, Tooltip, prelude::*};
+use ui::{Divider, Metrics, Tooltip, prelude::*};
 use ui_input::ErasedEditor;
 
 pub mod window_controls;
@@ -103,6 +103,7 @@ impl<D: PickerDelegate> Picker<D> {
             return custom;
         }
         let editor_position = self.delegate.editor_position();
+        let metrics = Metrics::get(cx);
 
         v_flex()
             .when(editor_position == PickerEditorPosition::End, |this| {
@@ -111,7 +112,8 @@ impl<D: PickerDelegate> Picker<D> {
             .child(
                 h_flex()
                     .h_9()
-                    .px_2p5()
+                    // Feather: over the text of the rows.
+                    .px(metrics.popup_inset.doubled().rems())
                     .flex_none()
                     .overflow_hidden()
                     .child(div().flex_1().child(editor.render(window, cx)))

@@ -8,10 +8,10 @@ use gpui::{
     Task, WeakEntity, point,
 };
 use notifications::status_toast::StatusToast;
-use settings::{BaseKeymap, Settings as _};
+use settings::{BaseKeymap, Settings as _, UiDensity};
 use ui::{
-    Checkbox, KeyBinding, ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, ToggleState,
-    prelude::*,
+    Checkbox, KeyBinding, ListItem, ListItemSpacing, Metrics, Modal, ModalFooter, ModalHeader,
+    ToggleState, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
@@ -27,7 +27,7 @@ const SCROLL_STEP: Pixels = px(160.);
 enum Row {
     Ide(usize),
     Keymap,
-    Colors,
+    Look,
 }
 
 pub(crate) struct ImportModal {
@@ -40,7 +40,7 @@ pub(crate) struct ImportModal {
     selected_ide: usize,
     focused_row: usize,
     import_keymap: bool,
-    import_colors: bool,
+    import_look: bool,
     preview: Option<Arc<Preview>>,
     /// Why the folder could not be read.
     error: Option<SharedString>,
@@ -92,7 +92,7 @@ impl ImportModal {
             selected_ide: 0,
             focused_row: 0,
             import_keymap: true,
-            import_colors: true,
+            import_look: true,
             preview: None,
             error: None,
             importing: false,
@@ -110,7 +110,7 @@ impl ImportModal {
         let ide = ide.clone();
         self.selected_ide = index;
         self.import_keymap = true;
-        self.import_colors = true;
+        self.import_look = true;
         self.preview = None;
         self.details_scroll_handle.set_offset(point(px(0.), px(0.)));
         let fs = self.fs.clone();
@@ -134,7 +134,7 @@ impl ImportModal {
         }
         (0..count)
             .map(Row::Ide)
-            .chain([Row::Keymap, Row::Colors])
+            .chain([Row::Keymap, Row::Look])
             .collect()
     }
 
@@ -142,13 +142,13 @@ impl ImportModal {
         let preview = self.preview.as_deref();
         Choices {
             keymap: self.import_keymap && preview.is_some_and(|preview| preview.keymap.is_ok()),
-            colors: self.import_colors && preview.is_some_and(|preview| preview.colors.is_ok()),
+            look: self.import_look && preview.is_some_and(Preview::has_look),
         }
     }
 
     fn can_import(&self) -> bool {
         let choices = self.choices();
-        !self.importing && (choices.keymap || choices.colors)
+        !self.importing && (choices.keymap || choices.look)
     }
 
     fn activate(&mut self, row: Row, cx: &mut Context<Self>) {
@@ -162,7 +162,7 @@ impl ImportModal {
                 }
             }
             Row::Keymap => self.import_keymap = !self.import_keymap,
-            Row::Colors => self.import_colors = !self.import_colors,
+            Row::Look => self.import_look = !self.import_look,
         }
         cx.notify();
     }
@@ -315,7 +315,7 @@ impl ImportModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let chosen = match row {
-            Row::Colors => self.import_colors,
+            Row::Look => self.import_look,
             _ => self.import_keymap,
         };
         let available = self.preview_allows(row);
@@ -339,7 +339,7 @@ impl ImportModal {
 
     fn preview_allows(&self, row: Row) -> bool {
         self.preview.as_deref().is_some_and(|preview| match row {
-            Row::Colors => preview.colors.is_ok(),
+            Row::Look => preview.has_look(),
             _ => preview.keymap.is_ok(),
         })
     }
@@ -431,6 +431,11 @@ impl ImportModal {
                 );
             }
         }
+        match &preview.density {
+            Err(error) => line(format!("UI density: {error}"), Color::Warning),
+            Ok(UiDensity::Compact) => line("UI density: Compact.".to_string(), Color::Default),
+            Ok(_) => line("UI density: Default.".to_string(), Color::Default),
+        }
         lines
     }
 }
@@ -502,12 +507,13 @@ impl Render for ImportModal {
         for (index, ide) in ides.iter().enumerate() {
             ide_list = ide_list.child(self.render_ide(index, ide, cx));
         }
+        let metrics = Metrics::get(cx);
         // In a small window the details shrink, so that everything else stays visible.
         let mut list = v_flex()
             .w_full()
             .min_h_0()
-            .px_3()
-            .pb_2()
+            .px(metrics.dialog_inset_x.rems())
+            .pb(metrics.dialog_inset_y.rems())
             .gap_0p5()
             .child(ide_list);
         if !ides.is_empty() {
@@ -515,9 +521,9 @@ impl Render for ImportModal {
             list = list
                 .child(self.render_choice(Row::Keymap, ides.len(), "Import the keymap", cx))
                 .child(self.render_choice(
-                    Row::Colors,
+                    Row::Look,
                     ides.len() + 1,
-                    "Import the editor colors",
+                    "Import the editor colors and the UI density",
                     cx,
                 ))
                 .child(
@@ -565,8 +571,8 @@ impl Render for ImportModal {
                     ModalHeader::new()
                         .headline("Import JetBrains Settings")
                         .description(
-                            "Takes over the keymap and the editor colors of an IDE on this \
-                                computer. Nothing changes until you choose Import.",
+                            "Takes over the keymap, the editor colors and the UI density of an \
+                                IDE on this computer. Nothing changes until you choose Import.",
                         )
                         .show_dismiss_button(true),
                 )
@@ -574,16 +580,17 @@ impl Render for ImportModal {
                 .footer(
                     ModalFooter::new().end_slot(
                         h_flex()
-                            .gap_1()
+                            .gap(metrics.dialog_button_gap.rems())
                             .child(
-                                Button::new("jetbrains-cancel", "Cancel").on_click(cx.listener(
-                                    |this, _, window, cx| {
+                                Button::new("jetbrains-cancel", "Cancel")
+                                    .for_dialog()
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel(&menu::Cancel, window, cx);
-                                    },
-                                )),
+                                    })),
                             )
                             .child(
                                 Button::new("jetbrains-import-start", "Import")
+                                    .for_dialog()
                                     .style(ButtonStyle::Filled)
                                     .loading(self.importing)
                                     .disabled(!self.can_import())

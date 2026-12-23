@@ -229,7 +229,7 @@ pub fn file_row(
     let icon = FileIcons::get_icon(Path::new(name.as_ref()), cx)
         .map(Icon::from_path)
         .unwrap_or_else(|| Icon::new(IconName::File))
-        .size(IconSize::Small)
+        .size(IconSize::Medium)
         .color(Color::Muted);
     ListItem::new(("tool-window-row", index))
         .spacing(ListItemSpacing::Dense)
@@ -289,6 +289,10 @@ pub fn empty_state(sentence: impl Into<SharedString>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+    use settings::{SettingsStore, UiDensity};
+    use ui::{ContextMenu, ToolWindowHeader};
+
     use super::*;
 
     fn shown(tree: &FileTree<&'static str>) -> Vec<(&'static str, Option<usize>)> {
@@ -343,5 +347,87 @@ mod tests {
         assert_eq!(tree.selected(), Some(1));
         tree.select_next();
         assert_eq!(tree.selected(), Some(0));
+    }
+
+    struct Measured {
+        menu: Entity<ContextMenu>,
+    }
+
+    impl Render for Measured {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .child(
+                    div().debug_selector(|| "tool-window-header".into()).child(
+                        ToolWindowHeader::new("header")
+                            .title("TODO")
+                            .action(ToolWindowHeader::button("refresh", IconName::RotateCw)),
+                    ),
+                )
+                .child(div().debug_selector(|| "tree-row".into()).child(file_row(
+                    0,
+                    "main.rs".into(),
+                    "src".into(),
+                    1,
+                    true,
+                    true,
+                    cx,
+                )))
+                .child(
+                    h_flex().child(
+                        div()
+                            .debug_selector(|| "dialog-button".into())
+                            .child(Button::new("ok", "OK").for_dialog()),
+                    ),
+                )
+                .child(self.menu.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn rows_headers_and_buttons_follow_the_density(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_view, cx) = cx.add_window_view(|window, cx| Measured {
+            menu: ContextMenu::build(window, cx, |menu, _, _| {
+                menu.entry("First", None, |_, _| {})
+                    .entry("Second", None, |_, _| {})
+            }),
+        });
+
+        for (density, row, header, button) in [
+            (UiDensity::Default, 24., 41., 28.),
+            (UiDensity::Compact, 22., 31., 24.),
+        ] {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_density = Some(density);
+                });
+            });
+            cx.update(|_, cx| cx.refresh_windows());
+            cx.run_until_parked();
+
+            let mut bounds = |selector: &'static str| {
+                cx.debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} is not drawn"))
+            };
+            assert_eq!(bounds("tree-row").size.height, px(row), "{density:?}");
+            // The rows of the menu follow each other without a gap.
+            assert_eq!(
+                bounds("MENU_ITEM-Second").top() - bounds("MENU_ITEM-First").top(),
+                px(row),
+                "{density:?}"
+            );
+            assert_eq!(
+                bounds("tool-window-header").size.height,
+                px(header),
+                "{density:?}"
+            );
+            let dialog_button = bounds("dialog-button").size;
+            assert_eq!(dialog_button.height, px(button), "{density:?}");
+            assert_eq!(dialog_button.width, px(72.), "{density:?}");
+        }
     }
 }

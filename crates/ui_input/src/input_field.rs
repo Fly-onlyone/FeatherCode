@@ -4,7 +4,7 @@ use gpui::{App, FocusHandle, Focusable, Hsla, Length};
 use std::sync::Arc;
 
 use ui::prelude::*;
-use ui::{Tooltip, field_shape};
+use ui::{Metrics, Tooltip, field_shape};
 
 use crate::ErasedEditor;
 
@@ -140,6 +140,7 @@ impl InputField {
 impl Render for InputField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.clone();
+        let metrics = Metrics::get(cx);
 
         if let Some(masked) = self.masked {
             self.editor.set_masked(masked, window, cx);
@@ -176,10 +177,12 @@ impl Render for InputField {
                 h_flex()
                     .track_focus(&configured_handle)
                     .min_w(self.min_width)
-                    .min_h_8()
+                    // Feather: the height and the inset of a field in a JetBrains IDE. The padding
+                    // at the top and the bottom is for a field of several lines.
+                    .min_h(metrics.control_height.rems())
                     .w_full()
-                    .px_2()
-                    .py_1p5()
+                    .px(metrics.control_inset.rems())
+                    .py_0p5()
                     .flex_grow_1()
                     .text_color(style.text_color)
                     // Feather: a Material text field.
@@ -213,6 +216,8 @@ impl Render for InputField {
                                     IconName::EyeOff
                                 },
                             )
+                            // Feather: a higher button would stretch the field.
+                            .size(ButtonSize::None)
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
                             .tooltip(Tooltip::text(if is_masked { "Show" } else { "Hide" }))

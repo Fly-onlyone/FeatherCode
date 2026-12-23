@@ -1,6 +1,6 @@
 use crate::component_prelude::*;
 use crate::prelude::*;
-use crate::{Checkbox, ListBulletItem, ToggleState};
+use crate::{Checkbox, ListBulletItem, Metrics, ToggleState};
 use gpui::Action;
 use gpui::FocusHandle;
 use gpui::IntoElement;
@@ -97,6 +97,7 @@ impl RenderOnce for AlertModal {
         let width = self.width.unwrap_or_else(|| px(440.).into());
         let has_default_footer = self.primary_action.is_some() || self.dismiss_label.is_some();
 
+        let metrics = Metrics::get(cx);
         let mut modal = v_flex()
             .when_some(self.key_context, |this, key_context| {
                 this.key_context(key_context.as_str())
@@ -119,10 +120,9 @@ impl RenderOnce for AlertModal {
         } else if let Some(title) = self.title {
             modal = modal.child(
                 v_flex()
-                    .pt_3()
-                    .pr_3()
-                    .pl_3()
-                    .pb_1()
+                    .px(metrics.dialog_inset_x.rems())
+                    .pt(metrics.dialog_inset_y.rems())
+                    .pb(metrics.dialog_row_gap.rems())
                     .child(Headline::new(title).size(HeadlineSize::Small)),
             );
         }
@@ -130,10 +130,11 @@ impl RenderOnce for AlertModal {
         if !self.children.is_empty() {
             modal = modal.child(
                 v_flex()
-                    .p_3()
+                    .px(metrics.dialog_inset_x.rems())
+                    .py(metrics.dialog_inset_y.rems())
                     .text_ui(cx)
                     .text_color(Color::Muted.color(cx))
-                    .gap_1()
+                    .gap(metrics.dialog_row_gap.rems())
                     .children(self.children),
             );
         }
@@ -146,12 +147,17 @@ impl RenderOnce for AlertModal {
 
             modal = modal.child(
                 h_flex()
-                    .p_3()
+                    .px(metrics.dialog_inset_x.rems())
+                    .py(metrics.dialog_inset_y.rems())
                     .items_center()
                     .justify_end()
-                    .gap_1()
-                    .child(Button::new(dismiss_label.clone(), dismiss_label).color(Color::Muted))
-                    .child(Button::new(primary_action.clone(), primary_action)),
+                    .gap(metrics.dialog_button_gap.rems())
+                    .child(
+                        Button::new(dismiss_label.clone(), dismiss_label)
+                            .for_dialog()
+                            .color(Color::Muted),
+                    )
+                    .child(Button::new(primary_action.clone(), primary_action).for_dialog()),
             );
         }
 

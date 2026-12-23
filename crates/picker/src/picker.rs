@@ -12,8 +12,8 @@ use std::{
     cell::Cell, cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Duration,
 };
 use ui::{
-    Checkbox, ContextMenu, Divider, DocumentationAside, KeyBinding, PopoverMenuHandle, Tooltip,
-    hover_state_layer, prelude::*, pressed_state_layer,
+    Checkbox, ContextMenu, Divider, DocumentationAside, KeyBinding, Metrics, PopoverMenuHandle,
+    Tooltip, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use ui_input::ErasedEditorEvent;
 use util::ResultExt;
@@ -1541,7 +1541,7 @@ impl<D: PickerDelegate> Picker<D> {
             )
             .with_sizing_behavior(sizing_behavior)
             .flex_grow_1()
-            .py_1()
+            .py(Metrics::get(cx).popup_inset.rems())
             .track_scroll(&scroll_handle)
             .into_any_element(),
             ElementContainer::List(state) => list(
@@ -1552,7 +1552,7 @@ impl<D: PickerDelegate> Picker<D> {
             )
             .with_sizing_behavior(sizing_behavior)
             .flex_grow_1()
-            .py(DynamicSpacing::Base04.rems(cx))
+            .py(Metrics::get(cx).popup_inset.rems())
             .into_any_element(),
         }
     }

@@ -1,5 +1,5 @@
-//! Takes over the keymap and the editor colour scheme of an installed JetBrains IDE. Nothing is
-//! written before the user confirms what the dialog shows.
+//! Takes over the keymap, the editor colour scheme and the density of an installed JetBrains IDE.
+//! Nothing is written before the user confirms what the dialog shows.
 
 mod color_scheme;
 mod counterparts;
@@ -18,7 +18,7 @@ use anyhow::{Context as _, Result, anyhow};
 use fs::Fs;
 use gpui::{App, AsyncApp, Global, actions};
 use settings::{
-    BaseKeymap, BaseKeymapContent, Settings as _, update_settings_file_with_completion,
+    BaseKeymap, BaseKeymapContent, Settings as _, UiDensity, update_settings_file_with_completion,
 };
 use theme::{SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSelection, ThemeSettings};
@@ -32,7 +32,7 @@ use crate::{
 actions!(
     zed,
     [
-        /// Takes over the keymap and the editor colors of an installed JetBrains IDE.
+        /// Takes over the keymap, the editor colors and the UI density of an installed JetBrains IDE.
         ImportJetbrainsSettings
     ]
 );
@@ -99,12 +99,22 @@ struct KeymapPreview {
 struct Preview {
     keymap: Result<KeymapPreview, String>,
     colors: Result<ThemeImport, String>,
+    density: Result<UiDensity, String>,
+}
+
+impl Preview {
+    /// The colors and the density are one choice. An IDE with a color scheme that is built into it
+    /// still has a density.
+    fn has_look(&self) -> bool {
+        self.colors.is_ok() || self.density.is_ok()
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Choices {
     keymap: bool,
-    colors: bool,
+    /// The editor colors and the density.
+    look: bool,
 }
 
 /// The keymap file's text, and whether the file exists.
@@ -154,6 +164,7 @@ async fn load_preview(fs: &dyn Fs, places: &Places, ide: &Ide) -> Preview {
         colors: preview_colors(fs, ide)
             .await
             .map_err(|error| format!("{error:#}")),
+        density: ide.density.clone(),
     }
 }
 
@@ -179,16 +190,16 @@ async fn import(
             keymap_change = Some((new_contents, backup));
         }
     }
-    let theme = if choices.colors {
-        Some(
-            preview
-                .colors
-                .as_ref()
-                .map_err(|error| anyhow!(error.clone()))?
-                .clone(),
-        )
+    let (theme, density) = if choices.look {
+        match (&preview.colors, &preview.density) {
+            (Err(error), Err(_)) => return Err(anyhow!(error.clone())),
+            (colors, density) => (
+                colors.as_ref().ok().cloned(),
+                density.as_ref().ok().copied(),
+            ),
+        }
     } else {
-        None
+        (None, None)
     };
 
     if let Some((new_contents, backup)) = keymap_change {
@@ -224,7 +235,9 @@ async fn import(
         }
         let set_base_keymap =
             choices.keymap && *BaseKeymap::get_global(cx) != BaseKeymap::JetBrains;
-        if !set_base_keymap && theme.is_none() {
+        let is_compact = ThemeSettings::get_global(cx).ui_density == theme::UiDensity::Compact;
+        let density = density.filter(|density| (*density == UiDensity::Compact) != is_compact);
+        if !set_base_keymap && theme.is_none() && density.is_none() {
             return None;
         }
         let selected = theme.map(|theme| (theme.name, theme.appearance));
@@ -234,6 +247,9 @@ async fn import(
             move |content, cx| {
                 if set_base_keymap {
                     content.base_keymap = Some(BaseKeymapContent::JetBrains);
+                }
+                if density.is_some() {
+                    content.theme.ui_density = density;
                 }
                 let Some((name, appearance)) = selected else {
                     return;

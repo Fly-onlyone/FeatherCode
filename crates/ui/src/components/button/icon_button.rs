@@ -2,8 +2,8 @@ use gpui::{AnyView, DefiniteLength, Hsla};
 
 use super::button_like::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle};
 use crate::{
-    ElevationIndex, Icon, IconWithIndicator, Indicator, SelectableButton, TintColor, Tooltip,
-    prelude::*,
+    ElevationIndex, Icon, IconWithIndicator, Indicator, Measure, Metrics, SelectableButton,
+    TintColor, Tooltip, prelude::*,
 };
 use crate::{IconName, IconSize};
 
@@ -244,6 +244,22 @@ impl ButtonCommon for IconButton {
     fn track_focus(mut self, focus_handle: &gpui::FocusHandle) -> Self {
         self.base = self.base.track_focus(focus_handle);
         self
+    }
+}
+
+impl IconButton {
+    /// Feather: a square button with an icon, both of a size from [`crate::Metrics`].
+    pub fn square(mut self, side: Measure, icon: Measure) -> Self {
+        self.base.width = Some(side.rems().into());
+        self.base.height = Some(side.rems().into());
+        self.icon_size = IconSize::Custom(icon.rems());
+        self
+    }
+
+    /// Feather: the measures of a button in the main toolbar of a JetBrains IDE.
+    pub fn for_main_toolbar(self, cx: &App) -> Self {
+        let metrics = Metrics::get(cx);
+        self.square(metrics.toolbar_button, metrics.toolbar_icon)
     }
 }
 

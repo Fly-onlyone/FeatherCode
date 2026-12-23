@@ -9,7 +9,9 @@ use gpui::{
 use settings::{SettingsContent, update_settings_file};
 use std::sync::Arc;
 use theme::CLIENT_SIDE_DECORATION_ROUNDING;
-use ui::{ContextMenu, Divider, IconPosition, Indicator, Tooltip, prelude::*, right_click_menu};
+use ui::{
+    ContextMenu, Divider, IconPosition, Indicator, Metrics, Tooltip, prelude::*, right_click_menu,
+};
 
 /// Describes how a status-bar item can be hidden by the user.
 ///
@@ -114,6 +116,7 @@ impl Focusable for StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar = SidebarStatus::query(&self.multi_workspace, cx);
+        let metrics = Metrics::get(cx);
 
         h_flex()
             .id("status-bar")
@@ -148,8 +151,9 @@ impl Render for StatusBar {
             )
             .w_full()
             .justify_between()
-            .gap(DynamicSpacing::Base08.rems(cx))
-            .p(DynamicSpacing::Base04.rems(cx))
+            .gap(metrics.status_item_inset.rems())
+            .min_h(metrics.status_bar_height.rems())
+            .px(metrics.status_bar_inset.rems())
             .bg(cx.theme().colors().status_bar_background)
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
@@ -192,7 +196,7 @@ impl StatusBar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         h_flex()
-            .gap_1()
+            .gap(Metrics::get(cx).status_item_inset.rems())
             .min_w_0()
             .overflow_x_hidden()
             .when(
@@ -211,7 +215,7 @@ impl StatusBar {
     ) -> impl IntoElement {
         h_flex()
             .flex_shrink_0()
-            .gap_1()
+            .gap(Metrics::get(cx).status_item_inset.rems())
             .overflow_x_hidden()
             .children(
                 self.right_items

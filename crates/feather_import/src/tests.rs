@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use fs::{FakeFs, Fs};
 use gpui::{Focusable as _, TestAppContext, WeakEntity};
 use serde_json::{Value, json};
-use settings::{BaseKeymapContent, KeymapFile, SettingsStore};
+use settings::{BaseKeymapContent, KeymapFile, Settings as _, SettingsStore, UiDensity};
 use theme::Appearance;
 use util::path;
 
@@ -513,7 +513,7 @@ async fn run_import(
 ) -> anyhow::Result<()> {
     let choices = Choices {
         keymap: true,
-        colors: true,
+        look: true,
     };
     let mut async_cx = cx.to_async();
     let result = import(fs, &places(), preview, choices, &mut async_cx).await;
@@ -684,4 +684,89 @@ async fn test_dialog_by_keyboard(cx: &mut TestAppContext) {
         .expect("the keymap file");
     assert!(keymap.contains("ctrl-alt-shift-k"));
     assert!(!fs.is_dir(&places().themes_dir).await);
+}
+
+const COMPACT_LOOK: &str = r#"<application>
+  <component name="UISettings">
+    <option name="OPEN_IN_PREVIEW_TAB_IF_POSSIBLE" value="true" />
+    <option name="UI_DENSITY" value="COMPACT" />
+  </component>
+</application>"#;
+
+#[gpui::test]
+async fn test_the_density_is_taken_over(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = fake_computer(cx, CHILD_KEYMAP).await;
+    fs.insert_file(
+        path!("/jetbrains/RustRover2026.3/options/ui.lnf.xml"),
+        COMPACT_LOOK.into(),
+    )
+    .await;
+
+    let preview = preview_of_newest(&fs).await;
+    assert_eq!(preview.density, Ok(UiDensity::Compact));
+    run_import(cx, fs.clone(), &preview).await.expect("import");
+
+    let settings = fs
+        .load(paths::settings_file())
+        .await
+        .expect("the settings file");
+    assert!(
+        settings.contains(r#""unstable.ui_density": "compact""#),
+        "{settings}"
+    );
+}
+
+#[gpui::test]
+async fn test_an_ide_with_built_in_colors_still_gives_its_density(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/jetbrains"),
+        json!({ "Rider2026.3": { "options": { "ui.lnf.xml": COMPACT_LOOK } } }),
+    )
+    .await;
+    fs.insert_tree(path!("/config"), json!({})).await;
+    fs.create_dir(paths::config_dir())
+        .await
+        .expect("a folder for the settings");
+
+    let preview = preview_of_newest(&fs).await;
+    assert!(preview.colors.is_err());
+    assert!(preview.has_look());
+    run_import(cx, fs.clone(), &preview).await.expect("import");
+
+    let settings = fs
+        .load(paths::settings_file())
+        .await
+        .expect("the settings file");
+    assert!(settings.contains(r#""unstable.ui_density": "compact""#));
+    assert!(!fs.is_dir(&places().themes_dir).await);
+}
+
+#[gpui::test]
+async fn test_the_default_density_replaces_the_compact_one(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = fake_computer(cx, CHILD_KEYMAP).await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |content| {
+            content.theme.ui_density = Some(UiDensity::Compact);
+        });
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            theme_settings::ThemeSettings::get_global(cx).ui_density,
+            theme::UiDensity::Compact
+        );
+    });
+
+    let preview = preview_of_newest(&fs).await;
+    assert_eq!(preview.density, Ok(UiDensity::Default));
+    run_import(cx, fs.clone(), &preview).await.expect("import");
+
+    let settings = fs
+        .load(paths::settings_file())
+        .await
+        .expect("the settings file");
+    assert!(settings.contains(r#""unstable.ui_density": "default""#));
 }

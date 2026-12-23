@@ -587,7 +587,6 @@ fn render_cell(width: Option<Length>, cell: AnyElement, ctx: &TableRenderContext
             .child(cell)
     } else {
         base_cell_style_text(width, ctx.use_ui_font, cx)
-            .px_1()
             .py_0p5()
             .child(cell)
     }
@@ -603,7 +602,6 @@ fn render_header_cell(
     cx: &App,
 ) -> Stateful<Div> {
     base_cell_style_text(width, use_ui_font, cx)
-        .px_1()
         .py_0p5()
         .child(header)
         .id(ElementId::NamedInteger(

@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use file_icons::FileIcons;
 use gpui::{Entity, StyledText, Subscription};
 use project::{Project, ProjectPath, WorktreeId};
-use ui::{Tooltip, prelude::*};
+use ui::{Metrics, Tooltip, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     HideStatusItem, StatusItemView, Workspace,
@@ -118,12 +118,12 @@ impl NavigationBar {
                     .flatten()
                     .map(|icon_path| {
                         Icon::from_path(icon_path)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Small)
                             .color(Color::Muted)
                     });
                 let project_path = ProjectPath { worktree_id, path };
                 Button::new(("navigation-bar-segment", index), label.text)
-                    .label_size(LabelSize::Small)
+                    .label_size(Metrics::get(cx).bar_label_size())
                     .color(Color::Muted)
                     .start_icon(icon)
                     .tab_index(0isize)
@@ -136,7 +136,7 @@ impl NavigationBar {
             }
             SegmentKind::Symbol => div()
                 .px_1()
-                .text_ui_sm(cx)
+                .text_size(Metrics::get(cx).bar_text.rems())
                 .text_color(Color::Muted.color(cx))
                 .child(
                     // Replacing a newline with a space keeps the highlight ranges valid.

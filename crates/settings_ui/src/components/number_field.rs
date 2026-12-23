@@ -520,7 +520,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
         let base_button = |icon: IconName| {
             h_flex()
                 .cursor_pointer()
-                .p_1p5()
+                .px_1p5()
                 .size_full()
                 .justify_center()
                 .overflow_hidden()
@@ -598,6 +598,8 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             })
             .child({
                 h_flex()
+                    // Feather: as high as the text fields.
+                    .h(ui::Metrics::get(cx).control_height.rems())
                     .map(|decrement| {
                         let decrement_handler = {
                             let step_value = step_value.clone();

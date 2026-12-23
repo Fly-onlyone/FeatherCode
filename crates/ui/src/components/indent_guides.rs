@@ -4,7 +4,7 @@ use gpui::{AnyElement, App, Bounds, Entity, Hsla, Point, fill, point, size};
 use gpui::{DispatchPhase, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent};
 use smallvec::SmallVec;
 
-use crate::prelude::*;
+use crate::{Metrics, prelude::*};
 
 /// Represents the colors used for different states of indent guides.
 #[derive(Debug, Clone)]
@@ -30,7 +30,14 @@ impl IndentGuideColors {
 
 /// Horizontal offset that lines an indent guide up with the icon column of a
 /// standard [`ListItem`](crate::ListItem)-based row.
-pub const LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET: Pixels = px(15.);
+// Feather: at the default density. `list_item_indent_guide_left_offset` knows the density.
+pub const LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET: Pixels = px(21.);
+
+/// Feather: [`LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET`] at the current density and font size.
+pub fn list_item_indent_guide_left_offset(cx: &App) -> Pixels {
+    // Behind the border of the row, half of an icon of 16.
+    Metrics::get(cx).tree_inset.scaled(cx) + px(9.)
+}
 
 pub struct IndentGuides {
     colors: IndentGuideColors,

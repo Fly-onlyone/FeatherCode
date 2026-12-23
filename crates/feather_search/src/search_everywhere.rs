@@ -22,7 +22,7 @@ use project::{
     lsp_store::SymbolLocation,
     search::{SearchQuery, SearchResult},
 };
-use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, Metrics, prelude::*};
 use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
 use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
 
@@ -264,10 +264,13 @@ impl SearchEverywhere {
 impl Render for SearchEverywhere {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected_tab = self.picker.read(cx).delegate.tab;
+        let metrics = Metrics::get(cx);
         let tab_bar = h_flex()
-            .px_2()
-            .pt_2()
-            .gap_1()
+            .h(metrics.search_tab_height.rems())
+            .px(metrics.popup_inset.rems())
+            .gap(metrics.action_gap.rems())
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
             .children(Tab::ORDER.into_iter().map(|tab| {
                 Button::new(tab.label(), tab.label())
                     .toggle_state(tab == selected_tab)
@@ -845,7 +848,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
             .inset(true)
             .spacing(ListItemSpacing::Sparse);
         // The list measures one row for all of them, so headers and results share a height.
-        let content = h_flex().h_6().w_full().gap_2().overflow_hidden();
+        let content = h_flex().w_full().gap_2().overflow_hidden();
         let detail = |text: SharedString| {
             Label::new(text)
                 .size(LabelSize::Small)
@@ -941,12 +944,12 @@ impl PickerDelegate for SearchEverywhereDelegate {
     fn render_footer(
         &self,
         _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         let error = self.error.clone()?;
         Some(
             h_flex()
-                .px_2p5()
+                .px(Metrics::get(cx).popup_inset.doubled().rems())
                 .py_1()
                 .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
                 .into_any_element(),

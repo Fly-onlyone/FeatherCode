@@ -1,4 +1,4 @@
-use crate::prelude::*;
+use crate::{Metrics, prelude::*};
 
 use gpui::{prelude::FluentBuilder, *};
 use smallvec::SmallVec;
@@ -69,7 +69,8 @@ impl RenderOnce for Modal {
                     .id(self.container_id.clone())
                     .w_full()
                     .flex_1()
-                    .gap(DynamicSpacing::Base08.rems(cx))
+                    // Feather: with the inset under a section, this is the gap between two groups.
+                    .gap(Metrics::get(cx).dialog_inset_y.rems())
                     .when_some(
                         self.container_scroll_handler,
                         |this, container_scroll_handle| {
@@ -142,6 +143,7 @@ impl ParentElement for ModalHeader {
 
 impl RenderOnce for ModalHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         let mut children = self.children;
 
         if let Some(headline) = self.headline {
@@ -159,10 +161,10 @@ impl RenderOnce for ModalHeader {
             .flex_none()
             .justify_between()
             .w_full()
-            .px(DynamicSpacing::Base12.rems(cx))
-            .pt(DynamicSpacing::Base08.rems(cx))
-            .pb(DynamicSpacing::Base04.rems(cx))
-            .gap(DynamicSpacing::Base08.rems(cx))
+            .px(metrics.dialog_inset_x.rems())
+            .pt(metrics.dialog_inset_y.rems())
+            .pb(metrics.dialog_row_gap.rems())
+            .gap(metrics.dialog_label_gap.rems())
             .child(
                 v_flex()
                     .min_w_0()
@@ -170,11 +172,11 @@ impl RenderOnce for ModalHeader {
                     .child(
                         h_flex()
                             .w_full()
-                            .gap_1()
+                            .gap(metrics.dialog_label_gap.rems())
                             .justify_between()
                             .child(
                                 h_flex()
-                                    .gap_1()
+                                    .gap(metrics.dialog_label_gap.rems())
                                     .when_some(self.icon, |this, icon| this.child(icon))
                                     .children(children),
                             )
@@ -221,8 +223,12 @@ impl ParentElement for ModalRow {
 }
 
 impl RenderOnce for ModalRow {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        h_flex().w_full().py_1().children(self.children)
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            // Feather: two rows share the gap between them.
+            .py(Metrics::get(cx).dialog_row_gap.halved().rems())
+            .children(self.children)
     }
 }
 
@@ -259,12 +265,14 @@ impl ModalFooter {
 
 impl RenderOnce for ModalFooter {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         h_flex()
             .w_full()
-            .p(DynamicSpacing::Base08.rems(cx))
+            .px(metrics.dialog_inset_x.rems())
+            .py(metrics.dialog_inset_y.rems())
             .flex_none()
             .justify_between()
-            .gap_1()
+            .gap(metrics.dialog_button_gap.rems())
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
             .child(div().when_some(self.start_slot, |this, start_slot| this.child(start_slot)))
@@ -319,14 +327,13 @@ impl ParentElement for Section {
 
 impl RenderOnce for Section {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
         let children = v_flex()
             .w_full()
             .flex_1()
-            .gap_y(DynamicSpacing::Base04.rems(cx))
-            .pb_2()
-            .when(self.padded, |this| {
-                this.px(DynamicSpacing::Base06.rems(cx) + DynamicSpacing::Base06.rems(cx))
-            })
+            .gap_y(metrics.dialog_row_gap.rems())
+            .pb(metrics.dialog_inset_y.rems())
+            .when(self.padded, |this| this.px(metrics.dialog_inset_x.rems()))
             .children(self.children);
 
         v_flex()
@@ -335,7 +342,7 @@ impl RenderOnce for Section {
             .child(
                 v_flex()
                     .flex_none()
-                    .px(DynamicSpacing::Base12.rems(cx))
+                    .px(metrics.dialog_inset_x.rems())
                     .children(self.header)
                     .when_some(self.meta, |this, meta| {
                         this.child(Label::new(meta).size(LabelSize::Small).color(Color::Muted))
@@ -372,27 +379,23 @@ impl SectionHeader {
 
 impl RenderOnce for SectionHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        h_flex()
-            .id(self.label.clone())
-            .w_full()
-            .px(DynamicSpacing::Base08.rems(cx))
-            .child(
-                div()
-                    .h_7()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .gap(DynamicSpacing::Base04.rems(cx))
-                    .child(
-                        div().flex_1().child(
-                            Label::new(self.label.clone())
-                                .size(LabelSize::Small)
-                                .into_element(),
-                        ),
-                    )
-                    .child(h_flex().children(self.end_slot)),
-            )
+        h_flex().id(self.label.clone()).w_full().child(
+            div()
+                .min_h(Metrics::get(cx).control_height.rems())
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .gap(DynamicSpacing::Base04.rems(cx))
+                .child(
+                    div().flex_1().child(
+                        Label::new(self.label.clone())
+                            .size(LabelSize::Small)
+                            .into_element(),
+                    ),
+                )
+                .child(h_flex().children(self.end_slot)),
+        )
     }
 }
 

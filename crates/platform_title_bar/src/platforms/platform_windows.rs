@@ -1,17 +1,11 @@
 use gpui::{Hsla, Rgba, WindowControlArea, prelude::*};
 
-use ui::prelude::*;
+use ui::{prelude::*, utils::platform_title_bar_height};
 
 #[derive(IntoElement)]
-pub struct WindowsWindowControls {
-    button_height: Pixels,
-}
+pub struct WindowsWindowControls;
 
 impl WindowsWindowControls {
-    pub fn new(button_height: Pixels) -> Self {
-        Self { button_height }
-    }
-
     #[cfg(not(target_os = "windows"))]
     fn get_font() -> &'static str {
         "Segoe Fluent Icons"
@@ -33,7 +27,7 @@ impl WindowsWindowControls {
 }
 
 impl RenderOnce for WindowsWindowControls {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .id("windows-window-controls")
             .font_family(Self::get_font())
@@ -41,7 +35,8 @@ impl RenderOnce for WindowsWindowControls {
             .flex_row()
             .justify_center()
             .content_stretch()
-            .h(self.button_height)
+            // Feather: the height of the title bar follows the density.
+            .h(platform_title_bar_height(window, cx))
             .child(WindowsCaptionButton::Minimize)
             .map(|this| {
                 this.child(if window.is_maximized() {

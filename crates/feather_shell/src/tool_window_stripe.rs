@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{Anchor, Entity, EntityId, Focusable as _, Subscription, WeakEntity};
 use settings::{Settings as _, SettingsStore};
-use ui::{ContextMenu, CountBadge, TintColor, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, CountBadge, Metrics, TintColor, Tooltip, prelude::*, right_click_menu};
 use workspace::{
     Workspace, WorkspaceSettings,
     dock::{Dock, DockPosition, PanelHandle},
@@ -62,9 +62,10 @@ impl ToolWindowStripe {
         window: &Window,
         cx: &App,
     ) -> Div {
+        let metrics = Metrics::get(cx);
         v_flex()
             .items_center()
-            .gap_1()
+            .gap(metrics.stripe_gap.rems())
             .children(dock_buttons(dock, window, cx).into_iter().map(|button| {
                 let ToolWindowButton {
                     panel,
@@ -101,8 +102,7 @@ impl ToolWindowStripe {
                         // The open state is part of the ID so that a cached tooltip is
                         // dropped when the panel is toggled from the keyboard.
                         let button = IconButton::new((name, is_open as u64), icon)
-                            .size(ButtonSize::Medium)
-                            .width(rems_from_px(28_f32))
+                            .square(metrics.stripe_button, metrics.stripe_icon)
                             .toggle_state(is_open)
                             // A tonal fill marks the open tool window.
                             .selected_style(ButtonStyle::Tinted(TintColor::Accent))
@@ -148,10 +148,11 @@ impl Render for ToolWindowStripe {
             .as_ref()
             .map(|dock| self.render_buttons(dock, bottom_corners, window, cx));
 
+        let metrics = Metrics::get(cx);
         v_flex()
             .flex_none()
-            .w(DynamicSpacing::Base40.rems(cx))
-            .py_1()
+            .w(metrics.stripe_width.rems())
+            .py(metrics.stripe_gap.halved().rems())
             .items_center()
             .justify_between()
             .overflow_hidden()

@@ -6,7 +6,7 @@ use std::{rc::Rc, sync::Arc};
 
 use crate::utils::is_light;
 use crate::{Color, Icon, IconName, ToggleState, Tooltip};
-use crate::{ElevationIndex, KeyBinding, prelude::*};
+use crate::{ElevationIndex, KeyBinding, Metrics, prelude::*};
 // Feather: the Material restyle.
 use crate::{color_on_fill, focus_ring_color, hover_state_layer};
 use gpui_mui::{switch, tokens};
@@ -281,7 +281,7 @@ impl RenderOnce for Checkbox {
                     this.cursor_pointer()
                 }
             })
-            .gap(DynamicSpacing::Base06.rems(cx))
+            .gap(Metrics::get(cx).checkbox_gap.rems())
             .child(checkbox)
             .when_some(self.label, |this, label| {
                 this.child(
@@ -570,7 +570,7 @@ impl RenderOnce for Switch {
         h_flex()
             .id(self.id)
             .cursor_pointer()
-            .gap(DynamicSpacing::Base06.rems(cx))
+            .gap(Metrics::get(cx).checkbox_gap.rems())
             .when(self.full_width, |this| this.w_full().justify_between())
             .when(
                 self.label_position == Some(SwitchLabelPosition::Start),

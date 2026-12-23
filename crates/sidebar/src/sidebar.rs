@@ -7735,7 +7735,7 @@ impl Sidebar {
         } = SidebarWindowControls::new(self.side(cx), window, cx);
         let title_bar_visible = TitleBarSettings::is_title_bar_visible(window, cx);
         let header_height = if title_bar_visible {
-            platform_title_bar_height(window)
+            platform_title_bar_height(window, cx)
         } else {
             Tab::container_height(cx)
         };
@@ -8386,7 +8386,7 @@ impl Focusable for Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _titlebar_height = ui::utils::platform_title_bar_height(window);
+        let _titlebar_height = ui::utils::platform_title_bar_height(window, cx);
         let ui_font = theme_settings::setup_ui_font(window, cx);
         let sticky_header = self.render_sticky_header(window, cx);
 

@@ -7,8 +7,8 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::{
-    DynamicSpacing, ElevationIndex, focus_ring, focus_ring_color, hover_state_layer, prelude::*,
-    pressed_state_layer,
+    DynamicSpacing, ElevationIndex, Metrics, focus_ring, focus_ring_color, hover_state_layer,
+    prelude::*, pressed_state_layer,
 };
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
@@ -469,8 +469,17 @@ impl ButtonSize {
             ButtonSize::Large => rems_from_px(32_f32),
             ButtonSize::Medium => rems_from_px(28_f32),
             ButtonSize::Default => rems_from_px(22_f32),
-            ButtonSize::Compact => rems_from_px(18_f32),
+            // Feather: 18 is less than the line of its text.
+            ButtonSize::Compact => rems_from_px(20_f32),
             ButtonSize::None => rems_from_px(16_f32),
+        }
+    }
+
+    /// Feather: the height at the current density. A medium button is as high as a text field.
+    pub(super) fn height(self, cx: &App) -> Rems {
+        match self {
+            ButtonSize::Medium => Metrics::get(cx).control_height.rems(),
+            size => size.rems(),
         }
     }
 }
@@ -496,6 +505,8 @@ pub struct ButtonLike {
     pub(super) layer: Option<ElevationIndex>,
     tab_index: Option<isize>,
     pub(super) size: ButtonSize,
+    // Feather: at least as wide as a button of a JetBrains dialog.
+    pub(super) is_dialog_button: bool,
     rounding: Option<ButtonLikeRounding>,
     pub(super) aria_label: Option<SharedString>,
     aria_description: Option<SharedString>,
@@ -532,6 +543,7 @@ impl ButtonLike {
             width: None,
             height: None,
             size: ButtonSize::Default,
+            is_dialog_button: false,
             rounding: Some(ButtonLikeRounding::ALL),
             aria_label: None,
             aria_description: None,
@@ -771,6 +783,7 @@ impl RenderOnce for ButtonLike {
             ButtonStyle::Outlined | ButtonStyle::OutlinedGhost | ButtonStyle::OutlinedCustom(_)
         );
 
+        let metrics = Metrics::get(cx);
         let enabled_style = style.enabled(self.layer, cx);
         let active_background = self
             .active_background
@@ -809,9 +822,12 @@ impl RenderOnce for ButtonLike {
             .font_ui(cx)
             .group("")
             .flex_none()
-            .h(self.height.unwrap_or(self.size.rems().into()))
+            .h(self.height.unwrap_or(self.size.height(cx).into()))
             .when_some(self.width, |this, width| {
                 this.w(width).justify_center().text_center()
+            })
+            .when(self.is_dialog_button, |this| {
+                this.min_w(metrics.button_width.rems()).justify_center()
             })
             .when(is_outlined, |this| this.border_1())
             .when_some(self.rounding, |this, rounding| {
@@ -824,11 +840,12 @@ impl RenderOnce for ButtonLike {
             .map(|this| match self.size {
                 // Feather: the text of a button whose edge is visible needs room to it.
                 ButtonSize::Compact if has_visible_edge => this.px(rems_from_px(6_f32)),
-                ButtonSize::Large | ButtonSize::Medium | ButtonSize::Default
-                    if has_visible_edge =>
+                ButtonSize::Large | ButtonSize::Medium
+                    if has_visible_edge || self.is_dialog_button =>
                 {
-                    this.px(DynamicSpacing::Base12.rems(cx))
+                    this.px(metrics.button_inset.rems())
                 }
+                ButtonSize::Default if has_visible_edge => this.px(DynamicSpacing::Base12.rems(cx)),
                 ButtonSize::Large | ButtonSize::Medium => this.px(DynamicSpacing::Base08.rems(cx)),
                 ButtonSize::Default | ButtonSize::Compact => {
                     this.px(DynamicSpacing::Base04.rems(cx))

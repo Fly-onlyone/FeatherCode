@@ -1,4 +1,4 @@
-use crate::prelude::*;
+use crate::{Metrics, prelude::*};
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 
 #[derive(IntoElement, RegisterComponent)]
@@ -50,11 +50,15 @@ impl RenderOnce for ListSubHeader {
             .flex_1()
             .w_full()
             .relative()
-            .pb(DynamicSpacing::Base04.rems(cx))
-            .px(DynamicSpacing::Base02.rems(cx))
+            // Feather: over the text of the rows below it, which are inset as well.
+            .px(if self.inset {
+                Metrics::get(cx).popup_inset.rems()
+            } else {
+                DynamicSpacing::Base02.rems(cx)
+            })
             .child(
                 div()
-                    .h_5()
+                    .min_h(Metrics::get(cx).row_height.rems())
                     .when(self.inset, |this| this.px_2())
                     .when(self.selected, |this| {
                         this.bg(cx.theme().colors().ghost_element_selected)

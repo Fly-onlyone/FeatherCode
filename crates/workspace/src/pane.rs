@@ -2822,7 +2822,7 @@ impl Pane {
     ) -> Option<AnyElement> {
         let icon = item
             .tab_icon(window, cx)?
-            .size(IconSize::Small)
+            .size(IconSize::Medium)
             .color(Color::Muted);
 
         let item_diagnostic = item
@@ -8981,8 +8981,7 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
-        // Feather: the compact UI density makes tabs small enough for all five to fit in 300px.
-        cx.simulate_resize(size(px(220.), px(300.)));
+        cx.simulate_resize(size(px(300.), px(300.)));
 
         add_labeled_item(&pane, "untitled", false, cx);
         add_labeled_item(&pane, "untitled", false, cx);

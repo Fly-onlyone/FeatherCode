@@ -203,7 +203,6 @@ pub fn render_right_window_controls(
     window: &Window,
 ) -> Option<AnyElement> {
     let decorations = window.window_decorations();
-    let height = platform_title_bar_height(window);
 
     match PlatformStyle::platform() {
         PlatformStyle::Linux => {
@@ -223,9 +222,7 @@ pub fn render_right_window_controls(
                 .into_any_element(),
             )
         }
-        PlatformStyle::Windows => {
-            Some(platform_windows::WindowsWindowControls::new(height).into_any_element())
-        }
+        PlatformStyle::Windows => Some(platform_windows::WindowsWindowControls.into_any_element()),
         PlatformStyle::Mac => None,
     }
 }
@@ -234,7 +231,7 @@ impl Render for PlatformTitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let supported_controls = window.window_controls();
         let decorations = window.window_decorations();
-        let height = platform_title_bar_height(window);
+        let height = platform_title_bar_height(window, cx);
         let titlebar_color = self.title_bar_color(window, cx);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);

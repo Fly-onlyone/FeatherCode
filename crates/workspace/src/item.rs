@@ -31,7 +31,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use ui::{Color, Icon, IntoElement, Label, LabelCommon};
+use ui::{Color, Icon, IntoElement, Label, LabelCommon, Metrics};
 use util::ResultExt;
 
 pub const LEADER_UPDATE_THROTTLE: Duration = Duration::from_millis(200);
@@ -179,6 +179,8 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
 
         Label::new(text)
             .single_line()
+            // Feather: as large as the text of the other bars.
+            .size(Metrics::get(cx).bar_label_size())
             .color(params.text_color())
             .into_any_element()
     }

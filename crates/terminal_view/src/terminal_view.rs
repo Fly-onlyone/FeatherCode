@@ -1741,6 +1741,8 @@ impl Item for TerminalView {
                     .child(
                         Label::new(title)
                             .single_line()
+                            // Feather: as large as the text of the other bars.
+                            .size(ui::Metrics::get(cx).bar_label_size())
                             .color(params.text_color())
                             .when(self.is_renaming(), |this| this.alpha(0.)),
                     )

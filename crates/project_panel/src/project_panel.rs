@@ -63,9 +63,9 @@ use svg_preview::svg_preview_view::SvgPreviewView;
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
-    IndentGuideLayout, Indicator, KeyBinding, ListItem, ListItemSpacing, ProjectEmptyState,
-    ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar,
-    focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+    IndentGuideLayout, Indicator, KeyBinding, ListItem, Metrics, ProjectEmptyState, ScrollAxes,
+    ScrollableHandle, Scrollbars, StickyCandidate, Tooltip, WithScrollbar, focus_ring_color,
+    hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::{
     ResultExt, TryFutureExt,
@@ -6335,6 +6335,7 @@ impl ProjectPanel {
                     .to_string_lossy()
                     .into_owned()
             });
+        let row_height = Metrics::get(cx).framed_row_height(cx);
 
         div()
             .id(id.clone())
@@ -6725,9 +6726,11 @@ impl ProjectPanel {
                 ListItem::new(id)
                     .indent_level(depth)
                     .indent_step_size(px(settings.indent_size))
-                    .spacing(match settings.entry_spacing {
-                        ProjectPanelEntrySpacing::Comfortable => ListItemSpacing::Dense,
-                        ProjectPanelEntrySpacing::Standard => ListItemSpacing::ExtraDense,
+                    // Feather: the row of a JetBrains tree with the frame around it. The other
+                    // spacing takes two pixels from it.
+                    .height(match settings.entry_spacing {
+                        ProjectPanelEntrySpacing::Comfortable => row_height,
+                        ProjectPanelEntrySpacing::Standard => row_height - px(2.),
                     })
                     .selectable(false)
                     .when(
@@ -6756,7 +6759,6 @@ impl ProjectPanel {
                                 h_flex()
                                     .gap_1()
                                     .flex_none()
-                                    .pr_3()
                                     .when_some(diagnostic_count, |this, count| {
                                         this.when(count.error_count > 0, |this| {
                                             this.child(
@@ -6879,40 +6881,35 @@ impl ProjectPanel {
                         }
                     })
                     .child(if show_editor {
-                        h_flex().h_6().w_full().child(self.filename_editor.clone())
+                        h_flex().w_full().child(self.filename_editor.clone())
                     } else {
-                        h_flex()
-                            .h_6()
-                            .map(|this| match self.state.ancestors.get(&entry_id) {
-                                Some(folded_ancestors) => {
-                                    this.children(self.render_folder_elements(
-                                        folded_ancestors,
-                                        entry_id,
-                                        file_name,
-                                        path_style,
-                                        is_sticky,
-                                        kind.is_file(),
-                                        is_active || is_marked,
-                                        settings.drag_and_drop,
-                                        settings.bold_folder_labels,
-                                        item_colors.drag_over,
-                                        folded_directory_drag_target,
-                                        filename_text_color,
-                                        cx,
-                                    ))
-                                }
+                        h_flex().map(|this| match self.state.ancestors.get(&entry_id) {
+                            Some(folded_ancestors) => this.children(self.render_folder_elements(
+                                folded_ancestors,
+                                entry_id,
+                                file_name,
+                                path_style,
+                                is_sticky,
+                                kind.is_file(),
+                                is_active || is_marked,
+                                settings.drag_and_drop,
+                                settings.bold_folder_labels,
+                                item_colors.drag_over,
+                                folded_directory_drag_target,
+                                filename_text_color,
+                                cx,
+                            )),
 
-                                None => this.child(
-                                    Label::new(file_name)
-                                        .single_line()
-                                        .color(filename_text_color)
-                                        .when(
-                                            settings.bold_folder_labels && kind.is_dir(),
-                                            |this| this.weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .into_any_element(),
-                                ),
-                            })
+                            None => this.child(
+                                Label::new(file_name)
+                                    .single_line()
+                                    .color(filename_text_color)
+                                    .when(settings.bold_folder_labels && kind.is_dir(), |this| {
+                                        this.weight(FontWeight::SEMIBOLD)
+                                    })
+                                    .into_any_element(),
+                            ),
+                        })
                     })
                     .on_secondary_mouse_down(cx.listener(
                         move |this, event: &MouseDownEvent, window, cx| {
@@ -7931,8 +7928,8 @@ impl Render for ProjectPanel {
                                     .with_render_fn(
                                         cx.entity(),
                                         move |this, params, _, cx| {
-                                            const LEFT_OFFSET: Pixels =
-                                                ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                            let left_offset =
+                                                ui::list_item_indent_guide_left_offset(cx);
                                             const PADDING_Y: Pixels = px(4.);
                                             const HITBOX_OVERDRAW: Pixels = px(3.);
 
@@ -7958,7 +7955,7 @@ impl Render for ProjectPanel {
                                                     let bounds = Bounds::new(
                                                         point(
                                                             layout.offset.x * indent_size
-                                                                + LEFT_OFFSET,
+                                                                + left_offset,
                                                             layout.offset.y * item_height + offset,
                                                         ),
                                                         size(
@@ -8027,9 +8024,9 @@ impl Render for ProjectPanel {
                                         )
                                         .with_render_fn(
                                             cx.entity(),
-                                            move |_, params, _, _| {
-                                                const LEFT_OFFSET: Pixels =
-                                                    ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                                            move |_, params, _, cx| {
+                                                let left_offset =
+                                                    ui::list_item_indent_guide_left_offset(cx);
 
                                                 let indent_size = params.indent_size;
                                                 let item_height = params.item_height;
@@ -8041,7 +8038,7 @@ impl Render for ProjectPanel {
                                                         let bounds = Bounds::new(
                                                             point(
                                                                 layout.offset.x * indent_size
-                                                                    + LEFT_OFFSET,
+                                                                    + left_offset,
                                                                 layout.offset.y * item_height,
                                                             ),
                                                             size(

@@ -7,7 +7,7 @@ use settings::{Settings as _, SettingsStore};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use title_bar::platform_title_bar::TitleBarSettings;
-use ui::{PopoverMenu, Tooltip, prelude::*};
+use ui::{Metrics, PopoverMenu, Tooltip, prelude::*};
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::Workspace;
 
@@ -228,7 +228,7 @@ impl MainToolbar {
     /// the tasks for a project on another machine, where Feather reads no run configurations.
     fn render_run_target(&self, name: SharedString, cx: &App) -> AnyElement {
         let button = Button::new("main-toolbar-run-target", name)
-            .label_size(LabelSize::Small)
+            .for_main_toolbar(cx)
             .end_icon(
                 Icon::new(IconName::ChevronDown)
                     .size(IconSize::XSmall)
@@ -280,11 +280,11 @@ impl Render for MainToolbar {
 
         h_flex()
             .debug_selector(|| "main-toolbar".into())
-            .gap_1()
+            .gap(Metrics::get(cx).toolbar_gap.rems())
             .child(self.render_run_target(name, cx))
             .child(
                 IconButton::new("main-toolbar-run", IconName::PlayOutlined)
-                    .icon_size(IconSize::Small)
+                    .for_main_toolbar(cx)
                     .icon_color(Color::Success)
                     .tab_index(0isize)
                     .aria_label("Run")
@@ -293,7 +293,7 @@ impl Render for MainToolbar {
             )
             .child(
                 IconButton::new("main-toolbar-debug", IconName::Debug)
-                    .icon_size(IconSize::Small)
+                    .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .aria_label("Debug")
                     .disabled(!can_debug)
@@ -303,7 +303,7 @@ impl Render for MainToolbar {
             .when_some(stop, |this, stop| {
                 this.child(
                     IconButton::new("main-toolbar-stop", IconName::Stop)
-                        .icon_size(IconSize::Small)
+                        .for_main_toolbar(cx)
                         .icon_color(Color::Error)
                         .tab_index(0isize)
                         .aria_label("Stop")
@@ -313,7 +313,7 @@ impl Render for MainToolbar {
             })
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
-                    .icon_size(IconSize::Small)
+                    .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .aria_label("Search Everywhere")
                     .tooltip(action_tooltip(
@@ -324,7 +324,7 @@ impl Render for MainToolbar {
             )
             .child(
                 IconButton::new("main-toolbar-settings", IconName::Settings)
-                    .icon_size(IconSize::Small)
+                    .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .aria_label("Settings")
                     .tooltip(action_tooltip("Settings", settings_action))

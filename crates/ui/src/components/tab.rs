@@ -3,10 +3,7 @@ use std::cmp::Ordering;
 use gpui::{AnyElement, IntoElement, Stateful};
 use smallvec::SmallVec;
 
-use crate::{hover_state_layer, prelude::*};
-
-const START_TAB_SLOT_SIZE: Pixels = px(12.);
-const END_TAB_SLOT_SIZE: Pixels = px(14.);
+use crate::{Metrics, hover_state_layer, prelude::*};
 
 /// The position of a [`Tab`] within a list of tabs.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -79,11 +76,11 @@ impl Tab {
     }
 
     pub fn content_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx) - px(1.)
+        Self::container_height(cx) - px(1.)
     }
 
     pub fn container_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx)
+        Metrics::get(cx).tab_height.scaled(cx)
     }
 }
 
@@ -126,21 +123,32 @@ impl RenderOnce for Tab {
             ),
         };
 
-        let (start_slot, end_slot) = {
-            let start_slot = h_flex()
-                .size(START_TAB_SLOT_SIZE)
+        let metrics = Metrics::get(cx);
+        // Feather: the start slot holds the dot of a changed file. It lies in the inset, so that the
+        // tab has the insets of a JetBrains IDE and keeps its width when the dot comes and goes.
+        let indicator = self.start_slot.map(|slot| {
+            h_flex()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(metrics.tab_inset.rems())
                 .justify_center()
-                .children(self.start_slot);
-
-            let end_slot = h_flex()
-                .size(END_TAB_SLOT_SIZE)
+                .map(|this| match self.close_side {
+                    TabCloseSide::End => this.left_0(),
+                    TabCloseSide::Start => this.right_0(),
+                })
+                .child(slot)
+        });
+        let close_slot = self.end_slot.map(|slot| {
+            h_flex()
+                .flex_none()
+                .size(metrics.tab_slot.rems())
                 .justify_center()
-                .children(self.end_slot);
-
-            match self.close_side {
-                TabCloseSide::End => (start_slot, end_slot),
-                TabCloseSide::Start => (end_slot, start_slot),
-            }
+                .child(slot)
+        });
+        let (start_slot, end_slot) = match self.close_side {
+            TabCloseSide::End => (None, close_slot),
+            TabCloseSide::Start => (close_slot, None),
         };
 
         // Feather: a Material tab without hairlines between tabs. The side borders stay, transparent,
@@ -159,12 +167,13 @@ impl RenderOnce for Tab {
                     .group("")
                     .relative()
                     .h(Tab::content_height(cx))
-                    .px(DynamicSpacing::Base04.px(cx))
-                    .gap(DynamicSpacing::Base04.rems(cx))
+                    .px(metrics.tab_inset.rems())
+                    .gap(metrics.tab_gap.rems())
                     .text_color(text_color)
-                    .child(start_slot)
+                    .children(start_slot)
                     .children(self.children)
-                    .child(end_slot),
+                    .children(end_slot)
+                    .children(indicator),
             )
             // Feather: absolute, so that neither line moves the content. They reach over the
             // transparent side borders, so that neighboring tabs leave no gap.
@@ -176,7 +185,8 @@ impl RenderOnce for Tab {
                     .right(px(-1.))
                     .map(|this| {
                         if self.selected {
-                            this.h(px(2.)).bg(cx.theme().colors().text_accent)
+                            this.h(metrics.tab_underline.pixels())
+                                .bg(cx.theme().colors().text_accent)
                         } else {
                             this.h(px(1.)).bg(cx.theme().colors().border)
                         }

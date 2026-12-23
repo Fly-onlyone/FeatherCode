@@ -55,7 +55,7 @@ impl Render for IndentIndicator {
                 div()
                     .id("indent-indicator")
                     .px_1()
-                    .child(Label::new(text).size(LabelSize::Small))
+                    .child(Label::new(text).size(ui::Metrics::get(cx).bar_label_size()))
                     .tooltip(Tooltip::text("Indentation")),
             )
         })

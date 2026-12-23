@@ -4,7 +4,9 @@ use component::{Component, ComponentScope, example_group_with_title, single_exam
 use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, Role, px};
 use smallvec::SmallVec;
 
-use crate::{Disclosure, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer};
+use crate::{
+    Disclosure, Metrics, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
@@ -310,16 +312,28 @@ impl RenderOnce for ListItem {
             )
         };
 
+        let metrics = Metrics::get(cx);
+        // Feather: the row height of a JetBrains IDE. A minimum, because a row can hold two lines.
+        let has_row_height = self.spacing != ListItemSpacing::ExtraDense;
+
         h_flex()
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
             .w_full()
+            .when(has_row_height, |this| {
+                // Feather: with the usual line height, the line and the borders of the focus would
+                // be higher than a row of the compact density.
+                this.line_height(relative(1.5))
+                    .when(self.height.is_none(), |this| {
+                        this.min_h(metrics.row_height.rems())
+                    })
+            })
             .when_some(self.height, |this, height| this.h(height))
             .relative()
             // When an item is inset draw the indent spacing outside of the item
             .when(self.inset, |this| {
                 this.ml(self.indent_level as f32 * self.indent_step_size)
-                    .px(DynamicSpacing::Base04.rems(cx))
+                    .px(metrics.popup_inset.rems())
             })
             .when(!self.inset, |this| {
                 this.when_some(self.focused, |this, focused| {
@@ -373,13 +387,19 @@ impl RenderOnce for ListItem {
                     })
                     .group("list_item")
                     .w_full()
+                    // Feather: the whole height of the row takes the click and the fill.
+                    .self_stretch()
                     .relative()
-                    .gap_1()
-                    .px(DynamicSpacing::Base06.rems(cx))
+                    .gap(metrics.row_icon_gap.rems())
+                    .px(if self.inset {
+                        metrics.popup_inset.rems()
+                    } else {
+                        metrics.tree_inset.rems()
+                    })
                     .map(|this| match self.spacing {
                         ListItemSpacing::Dense => this,
                         ListItemSpacing::ExtraDense => this.py_neg_px(),
-                        ListItemSpacing::Sparse => this.py_1(),
+                        ListItemSpacing::Sparse => this.py(DynamicSpacing::Base02.rems(cx)),
                     })
                     .when(self.inset, |this| {
                         this.when_some(self.focused, |this, focused| {
@@ -440,7 +460,7 @@ impl RenderOnce for ListItem {
                             .flex_grow_1()
                             .flex_shrink_0()
                             .flex_basis(relative(0.25))
-                            .gap(DynamicSpacing::Base06.rems(cx))
+                            .gap(metrics.row_icon_gap.rems())
                             .map(|list_content| {
                                 if self.overflow_x {
                                     list_content

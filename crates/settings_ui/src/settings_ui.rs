@@ -605,6 +605,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::ShowCloseButton>(render_dropdown)
         .add_basic_renderer::<settings::FolderIndicator>(render_dropdown)
         .add_basic_renderer::<settings::ProjectPanelEntrySpacing>(render_dropdown)
+        .add_basic_renderer::<settings::UiDensity>(render_density_dropdown)
         .add_basic_renderer::<settings::ProjectPanelSortMode>(render_dropdown)
         .add_basic_renderer::<settings::ProjectPanelSortOrder>(render_dropdown)
         .add_basic_renderer::<settings::RewrapBehavior>(render_dropdown)
@@ -3154,10 +3155,9 @@ impl SettingsWindow {
             .aria_value(a11y_value)
             .track_focus(&self.search_bar.focus_handle(cx))
             .a11y_synthetic_children(a11y_text_runs)
-            .py_1()
             .pl_1p5()
             .pr_0p5()
-            .h_7()
+            .h(ui::Metrics::get(cx).control_height.rems())
             .mb_3()
             .gap_1p5()
             // Feather: a Material text field.
@@ -5401,6 +5401,59 @@ where
     .disabled(disabled)
     .tab_index(0)
     .title_case(should_do_titlecase)
+    .into_any_element()
+}
+
+/// Feather: the two densities of a JetBrains IDE. The third value of the setting has the measures of
+/// the default one, so it is not offered.
+fn render_density_dropdown(
+    field: SettingField<settings::UiDensity>,
+    file: SettingsUiFile,
+    _metadata: Option<&SettingsFieldMetadata>,
+    title: &'static str,
+    description: &'static str,
+    _window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    const DENSITIES: [settings::UiDensity; 2] =
+        [settings::UiDensity::Default, settings::UiDensity::Compact];
+    const LABELS: &[&str] = &["Default", "Compact"];
+
+    let (selected_index, disabled) =
+        get_current_value(&SettingsStore::global(cx), &file, &field, cx)
+            .map(|current| {
+                let index = DENSITIES
+                    .iter()
+                    .position(|density| density == current.value)
+                    .unwrap_or(0);
+                (index, current.disabled)
+            })
+            .unwrap_or((0, false));
+
+    EnumVariantDropdown::new_indexed("dropdown", selected_index, LABELS, {
+        move |index, window, cx| {
+            let Some(density) = DENSITIES.get(index).copied() else {
+                return;
+            };
+            if index == selected_index {
+                return;
+            }
+            update_settings_file(
+                file.clone(),
+                field.json_path,
+                window,
+                cx,
+                move |settings, app| {
+                    (field.write)(settings, Some(density), app);
+                },
+            )
+            .log_err(); // todo(settings_ui) don't log err
+        }
+    })
+    .aria_label(title)
+    .aria_description(description)
+    .disabled(disabled)
+    .tab_index(0)
     .into_any_element()
 }
 

@@ -140,9 +140,11 @@ impl Render for ZedPromptRenderer {
             }))
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap(ui::Metrics::get(cx).dialog_row_gap.rems())
                     .children(self.actions.iter().enumerate().map(|(ix, action)| {
                         Button::new(ix, action.clone())
+                            // Feather: the height of a button in a dialog.
+                            .for_dialog()
                             .full_width()
                             .style(ButtonStyle::Outlined)
                             .when(ix == self.active_action_id, |s| {

@@ -1,6 +1,6 @@
 use crate::{
-    ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, List, ListItem, ListItemSpacing,
-    ListSeparator, ListSubHeader, Tooltip,
+    ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
+    ListSeparator, ListSubHeader, Metrics, Tooltip,
     prelude::*,
     utils::{RetainedFocusExt as _, WithRemSize},
 };
@@ -2513,7 +2513,12 @@ impl Render for ContextMenu {
                             if only_embedded_views {
                                 this.children(items)
                             } else {
-                                this.child(List::new().children(items))
+                                this.child(
+                                    v_flex()
+                                        .w_full()
+                                        .py(Metrics::get(cx).menu_inset_y.rems())
+                                        .children(items),
+                                )
                             }
                         }),
                 )

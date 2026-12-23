@@ -181,7 +181,15 @@ impl RenderOnce for DropdownMenu {
         };
 
         let full_width = self.full_width;
-        let trigger_size = self.trigger_size;
+        // Feather: a dropdown with an edge stands in a dialog, where it is as high as a text field.
+        let trigger_size = match self.style {
+            DropdownStyle::Solid | DropdownStyle::Outlined
+                if self.trigger_size == ButtonSize::Default =>
+            {
+                ButtonSize::Medium
+            }
+            _ => self.trigger_size,
+        };
         // Ensure a handle exists so assistive technology can open/close the menu
         // via the Expand/Collapse accessibility actions (used by UIA on Windows
         // and AX on macOS; on Linux/AT-SPI the click action is used instead).

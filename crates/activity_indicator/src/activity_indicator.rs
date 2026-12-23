@@ -757,7 +757,7 @@ impl Render for ActivityIndicator {
                             content.message.clone()
                         }
                     })
-                    .label_size(LabelSize::Small)
+                    .label_size(ui::Metrics::get(cx).bar_label_size())
                     .tab_index(0isize)
                     .map(|this| match content.icon {
                         ActivityIcon::LoadingSpinner => this.loading(true),

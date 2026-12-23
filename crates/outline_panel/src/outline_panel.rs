@@ -47,8 +47,8 @@ use settings::{Settings, SettingsStore};
 use theme::{GlobalTheme, SyntaxTheme};
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, FluentBuilder, HighlightedLabel, IconButton, IconButtonShape, IndentGuideColors,
-    IndentGuideLayout, KeyBinding, ListItem, ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar,
+    ContextMenu, FluentBuilder, HighlightedLabel, IndentGuideColors, IndentGuideLayout, KeyBinding,
+    ListItem, Metrics, ScrollAxes, Scrollbars, ToolWindowHeader, Tooltip, WithScrollbar,
     focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
 };
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
@@ -3039,6 +3039,7 @@ impl OutlinePanel {
         cx: &mut Context<OutlinePanel>,
     ) -> Stateful<Div> {
         let settings = OutlinePanelSettings::get_global(cx);
+        let metrics = Metrics::get(cx);
         let is_deleted = match &rendered_entry {
             PanelEntry::Fs(FsEntry::File(file)) => file.is_deleted,
             _ => false,
@@ -3070,8 +3071,11 @@ impl OutlinePanel {
                     .indent_level(depth)
                     .indent_step_size(px(settings.indent_size))
                     .toggle_state(is_active)
+                    // Feather: the row of a JetBrains tree with the frame around it.
+                    .height(metrics.framed_row_height(cx))
                     .child(
                         h_flex()
+                            .gap(metrics.row_icon_gap.rems())
                             .child(
                                 h_flex()
                                     .min_w(px(16.))
@@ -3081,9 +3085,7 @@ impl OutlinePanel {
                             )
                             .child(
                                 h_flex()
-                                    .h_6()
                                     .child(label_element)
-                                    .ml_1()
                                     .when(is_deleted, |this| this.line_through())
                                     .debug_selector(|| "outline-panel-entry-label".to_owned()),
                             ),
@@ -5423,8 +5425,8 @@ impl OutlinePanel {
                                     smallvec::SmallVec::new()
                                 }
                             })
-                            .with_render_fn(cx.entity(), move |outline_panel, params, _, _| {
-                                const LEFT_OFFSET: Pixels = ui::LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET;
+                            .with_render_fn(cx.entity(), move |outline_panel, params, _, cx| {
+                                let left_offset = ui::list_item_indent_guide_left_offset(cx);
 
                                 let indent_size = params.indent_size;
                                 let item_height = params.item_height;
@@ -5440,7 +5442,7 @@ impl OutlinePanel {
                                     .map(|(ix, layout)| {
                                         let bounds = Bounds::new(
                                             point(
-                                                layout.offset.x * indent_size + LEFT_OFFSET,
+                                                layout.offset.x * indent_size + left_offset,
                                                 layout.offset.y * item_height,
                                             ),
                                             size(px(1.), layout.length * item_height),
@@ -5487,7 +5489,7 @@ impl OutlinePanel {
         v_flex().w_full().flex_1().overflow_hidden().child(contents)
     }
 
-    fn render_filter_footer(&mut self, pinned: bool, cx: &mut Context<Self>) -> Div {
+    fn render_filter_footer(&mut self, pinned: bool, cx: &mut Context<Self>) -> ToolWindowHeader {
         let (pin_button_id, icon, icon_tooltip) = if pinned {
             ("unpin_button", IconName::Unpin, "Unpin Outline")
         } else {
@@ -5503,68 +5505,48 @@ impl OutlinePanel {
             (IconName::FileCode, "Hide Symbols")
         };
 
-        h_flex()
-            .p_2()
-            .h(Tab::container_height(cx))
-            .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
+        ToolWindowHeader::new("outline-panel-header")
             .child(
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .child(
-                        Icon::new(IconName::MagnifyingGlass)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(self.filter_editor.clone()),
+                Icon::new(IconName::MagnifyingGlass)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
             )
-            .child(
-                h_flex()
-                    .when(has_query, |this| {
-                        this.child(
-                            IconButton::new("clear_filter", IconName::Close)
-                                .shape(IconButtonShape::Square)
-                                .tooltip(Tooltip::text("Clear Filter"))
-                                .on_click(cx.listener(|outline_panel, _, window, cx| {
-                                    outline_panel.filter_editor.update(cx, |editor, cx| {
-                                        editor.set_text("", window, cx);
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(show_symbols_toggle, |this| {
-                        this.child(
-                            IconButton::new("toggle_symbols", hide_symbols_icon)
-                                .shape(IconButtonShape::Square)
-                                .tooltip(Tooltip::for_action_title_in(
-                                    hide_symbols_tooltip,
-                                    &ToggleSymbols,
-                                    &self.focus_handle,
-                                ))
-                                .on_click(cx.listener(|outline_panel, _, window, cx| {
-                                    outline_panel.toggle_symbols(&ToggleSymbols, window, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        IconButton::new(pin_button_id, icon)
-                            .tooltip(Tooltip::for_action_title_in(
-                                icon_tooltip,
-                                &ToggleActiveEditorPin,
-                                &self.focus_handle,
-                            ))
-                            .shape(IconButtonShape::Square)
-                            .on_click(cx.listener(|outline_panel, _, window, cx| {
-                                outline_panel.toggle_active_editor_pin(
-                                    &ToggleActiveEditorPin,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
+            .child(div().flex_1().min_w_0().child(self.filter_editor.clone()))
+            .when(has_query, |this| {
+                this.action(
+                    ToolWindowHeader::button("clear_filter", IconName::Close)
+                        .tooltip(Tooltip::text("Clear Filter"))
+                        .on_click(cx.listener(|outline_panel, _, window, cx| {
+                            outline_panel.filter_editor.update(cx, |editor, cx| {
+                                editor.set_text("", window, cx);
+                            });
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(show_symbols_toggle, |this| {
+                this.action(
+                    ToolWindowHeader::button("toggle_symbols", hide_symbols_icon)
+                        .tooltip(Tooltip::for_action_title_in(
+                            hide_symbols_tooltip,
+                            &ToggleSymbols,
+                            &self.focus_handle,
+                        ))
+                        .on_click(cx.listener(|outline_panel, _, window, cx| {
+                            outline_panel.toggle_symbols(&ToggleSymbols, window, cx);
+                        })),
+                )
+            })
+            .action(
+                ToolWindowHeader::button(pin_button_id, icon)
+                    .tooltip(Tooltip::for_action_title_in(
+                        icon_tooltip,
+                        &ToggleActiveEditorPin,
+                        &self.focus_handle,
+                    ))
+                    .on_click(cx.listener(|outline_panel, _, window, cx| {
+                        outline_panel.toggle_active_editor_pin(&ToggleActiveEditorPin, window, cx);
+                    })),
             )
     }
 
@@ -5804,9 +5786,9 @@ impl Render for OutlinePanel {
             .when_some(search_query_text, |outline_panel, query_text| {
                 outline_panel.child(
                     h_flex()
-                        .py_1p5()
-                        .px_2()
-                        .h(Tab::container_height(cx))
+                        .flex_none()
+                        .px(Metrics::get(cx).header_inset.rems())
+                        .h(ToolWindowHeader::height(cx))
                         .gap_0p5()
                         .border_b_1()
                         .border_color(cx.theme().colors().border_variant)

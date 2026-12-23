@@ -7,7 +7,7 @@ use gpui::{
     Render, ScrollHandle, Stateful, Subscription, WeakEntity, Window, rems,
 };
 use project::ProjectPath;
-use ui::{Divider, ListItem, ListItemSpacing, prelude::*};
+use ui::{Divider, ListItem, ListItemSpacing, Metrics, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     ModalView, Workspace, dock::Dock, item::ItemHandle, notifications::NotifyTaskExt as _,
@@ -209,6 +209,7 @@ impl TwoColumns {
             Column::ToolWindows => ("feather-tool-windows", "No tool windows"),
             Column::Files => ("feather-files", "No files"),
         };
+        let metrics = Metrics::get(cx);
         let entries = self.column(column);
         let rows = entries
             .visible
@@ -242,13 +243,13 @@ impl TwoColumns {
             .collect::<Vec<_>>();
         let empty_label = rows.is_empty().then(|| {
             div()
-                .px_2()
+                .px(metrics.popup_inset.doubled().rems())
                 .child(Label::new(empty_text).color(Color::Muted))
         });
 
         v_flex()
             .id(id)
-            .p_1()
+            .py(metrics.popup_inset.rems())
             .max_h(rems(COLUMN_MAX_HEIGHT_REMS))
             .overflow_y_scroll()
             .track_scroll(&entries.scroll_handle)
@@ -487,7 +488,7 @@ impl Render for RecentFiles {
             .child(
                 h_flex()
                     .h_9()
-                    .px_2p5()
+                    .px(Metrics::get(cx).popup_inset.doubled().rems())
                     .child(div().flex_1().child(self.query_editor.clone())),
             )
             .child(Divider::horizontal())

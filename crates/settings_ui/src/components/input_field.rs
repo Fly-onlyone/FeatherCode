@@ -130,6 +130,7 @@ impl SettingsInputField {
 impl RenderOnce for SettingsInputField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl ui::IntoElement {
         let settings = ThemeSettings::get_global(cx);
+        let metrics = ui::Metrics::get(cx);
         let use_buffer_font = self.use_buffer_font;
         let color = self.color.map(|c| c.color(cx));
         let styles = TextStyleRefinement {
@@ -259,9 +260,8 @@ impl RenderOnce for SettingsInputField {
             })
             .group("settings-input-field-editor")
             .relative()
-            .py_1()
-            .px_2()
-            .h_8()
+            .px(metrics.control_inset.rems())
+            .h(metrics.control_height.rems())
             .min_w_64()
             // Feather: a Material text field.
             .map(|this| field_shape(this, is_editor_focused, cx))
@@ -278,7 +278,8 @@ impl RenderOnce for SettingsInputField {
             .child(
                 h_flex()
                     .absolute()
-                    .top_1()
+                    .top_0()
+                    .bottom_0()
                     .right_1()
                     .invisible()
                     .when(is_editor_focused, |this| this.visible())

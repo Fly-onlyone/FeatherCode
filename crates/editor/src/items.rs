@@ -828,6 +828,8 @@ impl Item for Editor {
                     )
                 })
                 .single_line()
+                // Feather: as large as the text of the other bars.
+                .size(ui::Metrics::get(cx).bar_label_size())
                 .color(label_color)
                 .when(params.truncate_title_middle, |this| {
                     this.truncate_middle().flex_1()

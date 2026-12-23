@@ -862,7 +862,7 @@ impl ThreadsArchiveView {
         } = SidebarWindowControls::new(AgentSettings::get_global(cx).sidebar_side(), window, cx);
         let title_bar_visible = TitleBarSettings::is_title_bar_visible(window, cx);
         let header_height = if title_bar_visible {
-            platform_title_bar_height(window)
+            platform_title_bar_height(window, cx)
         } else {
             Tab::container_height(cx)
         };

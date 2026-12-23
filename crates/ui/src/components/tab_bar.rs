@@ -1,8 +1,8 @@
 use gpui::{AnyElement, ScrollHandle};
 use smallvec::SmallVec;
 
-use crate::Tab;
 use crate::prelude::*;
+use crate::{Metrics, Tab};
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct TabBar {
@@ -91,6 +91,8 @@ impl ParentElement for TabBar {
 
 impl RenderOnce for TabBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let metrics = Metrics::get(cx);
+
         div()
             .id(self.id)
             .group("tab_bar")
@@ -103,8 +105,8 @@ impl RenderOnce for TabBar {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .gap(DynamicSpacing::Base04.rems(cx))
-                        .px(DynamicSpacing::Base06.rems(cx))
+                        .gap(metrics.action_gap.rems())
+                        .px(metrics.header_inset_end.rems())
                         .border_b_1()
                         .border_r_1()
                         .border_color(cx.theme().colors().border)
@@ -141,8 +143,8 @@ impl RenderOnce for TabBar {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .gap(DynamicSpacing::Base04.rems(cx))
-                        .px(DynamicSpacing::Base06.rems(cx))
+                        .gap(metrics.action_gap.rems())
+                        .px(metrics.header_inset_end.rems())
                         .border_color(cx.theme().colors().border)
                         .border_b_1()
                         .border_l_1()

@@ -20,8 +20,8 @@ use remote::RemoteConnectionIdentity;
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 use ui::{
-    AlertModal, Checkbox, FluentBuilder, KeyBinding, ListBulletItem, ToggleState, WithScrollbar,
-    prelude::*,
+    AlertModal, Checkbox, FluentBuilder, KeyBinding, ListBulletItem, Metrics, ToggleState,
+    WithScrollbar, prelude::*,
 };
 use ui_input::InputField;
 
@@ -115,6 +115,7 @@ impl Render for SecurityModal {
             .is_some()
             .then(|| self.trust_path_input.clone());
 
+        let metrics = Metrics::get(cx);
         AlertModal::new("security-modal")
             .width(rems(40.))
             .key_context("SecurityModal")
@@ -223,7 +224,7 @@ impl Render for SecurityModal {
                                     .items_start()
                                     .gap_1p5()
                                     .child(
-                                        h_flex().h_8().child(
+                                        h_flex().h(metrics.control_height.rems()).child(
                                         Checkbox::new(
                                             "trust-parents",
                                             ToggleState::from(self.trust_parents),
@@ -270,12 +271,13 @@ impl Render for SecurityModal {
             )
             .footer(
                 h_flex()
-                    .px_3()
-                    .pb_3()
-                    .gap_1()
+                    .px(metrics.dialog_inset_x.rems())
+                    .pb(metrics.dialog_inset_y.rems())
+                    .gap(metrics.dialog_button_gap.rems())
                     .justify_end()
                     .child(
                         Button::new("rm", "Stay in Restricted Mode")
+                            .for_dialog()
                             .key_binding(
                                 KeyBinding::for_action(
                                     &ToggleWorktreeSecurity,
@@ -290,6 +292,7 @@ impl Render for SecurityModal {
                     )
                     .child(
                         Button::new("tc", "Trust and Continue")
+                            .for_dialog()
                             .style(ButtonStyle::Filled)
                             .layer(ui::ElevationIndex::ModalSurface)
                             .key_binding(
