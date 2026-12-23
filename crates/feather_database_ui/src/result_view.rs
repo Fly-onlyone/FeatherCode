@@ -10,11 +10,11 @@ use crate::{
     AddRow, CancelCell, CancelStatement, Commit, ConfirmCell, ConfirmCellAndEditNext, CopyAsCsv,
     CopyAsInserts, CopyAsJson, CopyCells, DeleteRows, EditCell, Export, ExtendDown, ExtendLeft,
     ExtendRight, ExtendUp, FindInResult, FindNext, FindPrevious, FirstPage, FocusFilter, GoToDdl,
-    GoToReferencedRows, GoToReferencingRows, GoToRelatedRows, ImportCsv, LastPage, NextPage,
-    PageDown, PageUp, PreviewChanges, PreviousPage, Refresh, RevertChanges, RevertSelectedRows,
-    RollBack, SelectAll, SelectDown, SelectGridEnd, SelectGridStart, SelectLeft, SelectRight,
-    SelectRowEnd, SelectRowStart, SelectUp, SetDefault, SetNull, ShowValue, SubmitChanges,
-    ToggleRecordView, ToggleTranspose, UndoChange, describe_error,
+    GoToReferencedRows, GoToReferencingRows, GoToRelatedRows, LastPage, NextPage, PageDown, PageUp,
+    PreviewChanges, PreviousPage, Refresh, RevertChanges, RevertSelectedRows, RollBack, SelectAll,
+    SelectDown, SelectGridEnd, SelectGridStart, SelectLeft, SelectRight, SelectRowEnd,
+    SelectRowStart, SelectUp, SetDefault, SetNull, ShowValue, SubmitChanges, ToggleRecordView,
+    ToggleTranspose, UndoChange, describe_error,
     pending_changes::{ChangedRow, PendingChanges},
     result_grid::{CellText, CellTexts, ColumnLayout, row_height},
     results_panel::ResultsPanel,
@@ -217,7 +217,7 @@ impl ResultView {
                 .engine(&session.read(cx).source)
                 .unwrap_or(Engine::Sqlite);
             let filter_editor = toolbar::condition_editor(
-                "WHERE, such as id > 10",
+                "id > 10",
                 engine,
                 column_names.clone(),
                 false,
@@ -225,7 +225,7 @@ impl ResultView {
                 cx,
             );
             let order_editor = toolbar::condition_editor(
-                "ORDER BY, such as name DESC",
+                "name DESC",
                 engine,
                 column_names.clone(),
                 true,

@@ -95,6 +95,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// With the JetBrains keymap, Alt+Shift+click adds a caret, as in those IDEs. A column is
+    /// selected with the middle button, or with Ctrl+Shift held.
+    pub(crate) fn adds_caret_with_shift(modifiers: &Modifiers, cx: &App) -> bool {
+        *BaseKeymap::get_global(cx) == BaseKeymap::JetBrains
+            && modifiers.alt
+            && modifiers.shift
+            && modifiers.number_of_modifiers() == 2
+    }
+
     /// What a press of the left button with these modifiers starts.
     pub(crate) fn feather_columnar_mode(
         &self,
@@ -104,13 +113,7 @@ impl Editor {
         if self.feather_column_mode && !modifiers.modified() {
             return Some(ColumnarMode::FromMouse);
         }
-        // With the JetBrains keymap, Alt+Shift+click adds a caret, as in those IDEs. A column is
-        // selected with the middle button, or with Ctrl+Shift held.
-        if *BaseKeymap::get_global(cx) == BaseKeymap::JetBrains
-            && modifiers.alt
-            && modifiers.shift
-            && modifiers.number_of_modifiers() == 2
-        {
+        if Self::adds_caret_with_shift(modifiers, cx) {
             return None;
         }
         Self::columnar_selection_mode(modifiers, cx)

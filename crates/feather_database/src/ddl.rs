@@ -943,7 +943,7 @@ mod tests {
         );
         // A declared type of SQLite can be any text.
         assert_eq!(kind(Sqlite, Sqlite, "int, b text", false), "TEXT");
-        assert_eq!(kind(Sqlite, Sqlite, "int CHECK (a > 0)", false), "TEXT");
+        assert_eq!(kind(Sqlite, Sqlite, "int CHECK (a > 0)", false), "INTEGER");
         assert_eq!(
             copied_value(PostgreSql, Sqlite, "boolean", &CellValue::text("t")),
             Some(NewValue::Text("1".to_string()))

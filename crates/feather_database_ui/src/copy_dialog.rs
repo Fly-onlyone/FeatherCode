@@ -896,9 +896,21 @@ async fn insert_rows(
         Ok(_) => Ok(()),
         Err(SubmitError::Failed { change, error }) => {
             let row = change.map_or_else(String::new, |change| format!("Row {}: ", change + 1));
-            // A canceled statement can have been committed already.
-            let is_undone = error.kind != ErrorKind::Cancelled;
-            Err((format!("{row}{}", describe_error(&error)), is_undone))
+            let reason = format!("{row}{}", describe_error(&error));
+            match error.kind {
+                // A canceled statement can have been committed already.
+                ErrorKind::Cancelled => Err((reason, false)),
+                // So can a COMMIT whose answer never arrived, which names no row. A new table
+                // is dropped again, so this matters only for one that was there.
+                ErrorKind::ConnectionLost if change.is_none() && plan.new_table.is_none() => Err((
+                    format!(
+                        "{reason} Look whether the rows are in {} before you copy again.",
+                        plan.name
+                    ),
+                    false,
+                )),
+                _ => Err((reason, true)),
+            }
         }
         Err(error @ SubmitError::Conflicts(_)) => Err((error.to_string(), true)),
     }

@@ -13,8 +13,8 @@ use feather_database::{
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Render, ScrollWheelEvent,
-    SharedString, Window, canvas, point, px, size,
+    MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Render, ScrollEvent, SharedString,
+    Window, canvas, point, px, size,
 };
 use menu::Cancel;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
@@ -356,7 +356,7 @@ impl DiagramView {
         }
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(window.line_height());
         if event.modifiers.control {
             if delta.y > px(0.) {
