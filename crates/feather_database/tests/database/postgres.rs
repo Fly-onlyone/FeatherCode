@@ -568,7 +568,7 @@ fn an_analysis_runs_the_statement_unless_the_source_is_read_only() {
                 "DELETE FROM t WHERE id = 1",
             )
             .unwrap();
-            let mut read_only = settings.clone();
+            let mut read_only = settings;
             read_only.read_only = true;
             let read_only = open(read_only, password).await.unwrap();
             assert!(run(&read_only, &statement).await.is_err());
