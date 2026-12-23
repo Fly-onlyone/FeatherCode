@@ -2,39 +2,45 @@
 //! Nothing connects before the user opens a data source or runs something.
 
 use crate::{
-    CopyDefinition, CopyName, Disconnect, EditDataSource, Export, NewConsole, NewDataSource,
-    OpenConsole, OpenContextMenu, OpenTable, Refresh, RemoveDataSource, ToggleFocus,
+    CopyDefinition, CopyName, Disconnect, DropObject, EditDataSource, Export, GenerateSql, GoToDdl,
+    ImportCsv, ModifyTable, NewConsole, NewDataSource, NewObject, OpenConsole, OpenContextMenu,
+    OpenTable, Refresh, RemoveDataSource, RenameObject, SpeedSearchDelete, ToggleFocus,
+    TruncateTable,
     console::{open_console, open_console_file},
+    data_editor::{self, TableRequest},
     data_source_dialog::DataSourceDialog,
     database_settings::{DatabaseSettings, content_position},
-    describe_error,
+    describe_error, import_dialog,
     results_panel::ResultsPanel,
+    schema_changes,
+    schema_dialog::{Asked, SchemaDialog},
     session::{self, Session},
-    store::{DatabaseStore, Level, NOT_TRUSTED, Source, SourceId, StoreEvent},
+    store::{DatabaseStore, Level, NOT_TRUSTED, ShownSchemas, Source, SourceId, StoreEvent},
     update_in,
 };
 use anyhow::Result;
 use collections::HashSet;
 use feather_database::{
-    Engine, ExportFormat, Support, browse_statement,
+    DatabaseError, Engine, ExportFormat, SchemaChange, Support, browse_statement, change_statement,
+    row_count,
     schema::{Routine, RoutineKind, Schema, SchemaObject, Table, TableKind},
 };
 use feather_shell::{empty_state, tree_row, tree_side_padding};
 use gpui::{
     Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, ClipboardItem, Context,
-    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels, Point,
-    PromptLevel, Render, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, anchored, deferred, point, px, uniform_list,
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseDownEvent,
+    Pixels, Point, PromptLevel, Render, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, px, uniform_list,
 };
 use menu::{
-    Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
+    Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
 };
 use project::Project;
 use settings::{Settings as _, SettingsStore};
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 use ui::{
-    Banner, ContextMenu, ListItem, ListItemSpacing, Severity, ToolWindowHeader, Tooltip,
-    WithScrollbar as _, prelude::*,
+    Banner, ContextMenu, HighlightedLabel, ListItem, ListItemSpacing, Severity, ToolWindowHeader,
+    Tooltip, WithScrollbar as _, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -59,6 +65,8 @@ pub(crate) enum NodeKey {
     Schema(SourceId, String),
     Group(SourceId, String, Group),
     Table(SourceId, String, String),
+    /// By schema, table and name. A column can have the same name as an index.
+    Index(SourceId, String, String, String),
     /// With its arguments, because functions can share a name.
     Routine(SourceId, String, String, String),
     /// Something in a table or a group that cannot be opened.
@@ -86,6 +94,7 @@ impl NodeKey {
             | Self::Schema(source, _)
             | Self::Group(source, ..)
             | Self::Table(source, ..)
+            | Self::Index(source, ..)
             | Self::Routine(source, ..) => source,
             Self::Leaf(parent, _) | Self::Message(parent) => parent.source(),
         }
@@ -97,7 +106,11 @@ impl NodeKey {
             Self::Source(_) => Some(Level::Schemas),
             Self::Schema(_, schema) => Some(Level::Objects(schema.clone())),
             Self::Table(_, schema, table) => Some(Level::Table(schema.clone(), table.clone())),
-            Self::Group(..) | Self::Routine(..) | Self::Leaf(..) | Self::Message(_) => None,
+            Self::Group(..)
+            | Self::Index(..)
+            | Self::Routine(..)
+            | Self::Leaf(..)
+            | Self::Message(_) => None,
         }
     }
 }
@@ -113,6 +126,17 @@ struct TreeRow {
     color: Color,
     /// `None` for a row without children.
     is_open: Option<bool>,
+    /// How many of the schemas of a data source are shown.
+    badge: Option<SharedString>,
+}
+
+/// The object that the selected row stands for.
+enum Selected {
+    Schema(String),
+    Table(SourceId, String, String),
+    Column(String, String, String),
+    Index(String, String, String),
+    Routine(SourceId, String, String, String),
 }
 
 struct OpenMenu {
@@ -133,6 +157,8 @@ pub struct DatabasePanel {
     error: Option<SharedString>,
     menu: Option<OpenMenu>,
     scroll_handle: UniformListScrollHandle,
+    /// What was typed to find a row.
+    search: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -169,6 +195,7 @@ impl DatabasePanel {
                 error: None,
                 menu: None,
                 scroll_handle: UniformListScrollHandle::new(),
+                search: None,
                 _subscriptions: subscriptions,
             };
             this.rebuild(cx);
@@ -197,8 +224,10 @@ impl DatabasePanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let mut rows = Vec::new();
-        for source in self.store.read(cx).sources() {
-            self.add_source(source, &mut rows);
+        let store = self.store.read(cx);
+        for source in store.sources() {
+            let shown = store.options(&source.id).schemas;
+            self.add_source(source, &shown, &mut rows);
         }
         // The selection stays near when its row is gone.
         if let Some(selected) = &self.selected
@@ -213,7 +242,24 @@ impl DatabasePanel {
         cx.notify();
     }
 
-    fn add_source(&self, source: &Source, rows: &mut Vec<TreeRow>) {
+    /// The schemas of a data source that the user wants to see. All of them when the choice shows
+    /// none.
+    fn shown_schemas(source: &Source, shown: &ShownSchemas) -> Vec<Arc<Schema>> {
+        let snapshot = source.cache.snapshot();
+        let all: Vec<Arc<Schema>> = snapshot.schemas.iter().flatten().cloned().collect();
+        let chosen: Vec<Arc<Schema>> = all
+            .iter()
+            .filter(|schema| match shown {
+                ShownSchemas::All => true,
+                ShownSchemas::Chosen(names) => names.contains(&schema.name),
+                ShownSchemas::Default => snapshot.default_schema.as_ref() == Some(&schema.name),
+            })
+            .cloned()
+            .collect();
+        if chosen.is_empty() { all } else { chosen }
+    }
+
+    fn add_source(&self, source: &Source, shown: &ShownSchemas, rows: &mut Vec<TreeRow>) {
         let key = NodeKey::Source(source.id.clone());
         let (detail, is_open, color) = match &source.data.support {
             Support::Supported(settings) => {
@@ -226,7 +272,15 @@ impl DatabasePanel {
             }
             Support::Unsupported(reason) => (reason.clone(), None, Color::Disabled),
         };
+        let schemas = Self::shown_schemas(source, shown);
+        let badge = source
+            .cache
+            .snapshot()
+            .schemas
+            .as_ref()
+            .map(|all| SharedString::from(format!("{} of {}", schemas.len(), all.len())));
         rows.push(TreeRow {
+            badge,
             key: key.clone(),
             depth: 0,
             label: source.name(),
@@ -244,8 +298,7 @@ impl DatabasePanel {
             return;
         }
         self.add_message(source, &key, 1, rows);
-        let snapshot = source.cache.snapshot();
-        for schema in snapshot.schemas.iter().flatten() {
+        for schema in &schemas {
             self.add_schema(source, schema, rows);
         }
     }
@@ -264,6 +317,7 @@ impl DatabasePanel {
             return;
         };
         rows.push(TreeRow {
+            badge: None,
             key: NodeKey::Message(Box::new(key.clone())),
             depth,
             label,
@@ -280,6 +334,7 @@ impl DatabasePanel {
         let key = NodeKey::Schema(id.clone(), schema.name.clone());
         let is_open = self.open_nodes.contains(&key);
         rows.push(TreeRow {
+            badge: None,
             key: key.clone(),
             depth: 1,
             label: schema.name.clone().into(),
@@ -325,6 +380,7 @@ impl DatabasePanel {
             let key = NodeKey::Group(id.clone(), schema.name.clone(), group);
             let is_open = self.open_nodes.contains(&key);
             rows.push(TreeRow {
+                badge: None,
                 key: key.clone(),
                 depth: 2,
                 label: group.name().into(),
@@ -395,6 +451,7 @@ impl DatabasePanel {
             None => kind.to_string(),
         };
         rows.push(TreeRow {
+            badge: None,
             key: key.clone(),
             depth: 3,
             label: table.name.clone().into(),
@@ -445,7 +502,14 @@ impl DatabasePanel {
             } else {
                 format!("index, {}", one_comment(&index.definition))
             };
-            rows.push(leaf_row(&key, 4, &index.name, detail, IconName::ListTree));
+            let mut row = leaf_row(&key, 4, &index.name, detail, IconName::ListTree);
+            row.key = NodeKey::Index(
+                source.id.clone(),
+                schema.to_string(),
+                table.name.clone(),
+                index.name.clone(),
+            );
+            rows.push(row);
         }
     }
 
@@ -496,6 +560,7 @@ impl DatabasePanel {
                 NodeKey::Schema(_, schema)
                 | NodeKey::Group(_, schema, _)
                 | NodeKey::Table(_, schema, _)
+                | NodeKey::Index(_, schema, ..)
                 | NodeKey::Routine(_, schema, ..) => Some(schema.clone()),
                 NodeKey::Leaf(parent, _) | NodeKey::Message(parent) => schema_of(parent),
             }
@@ -510,19 +575,151 @@ impl DatabasePanel {
             key => key,
         };
         match key {
-            NodeKey::Table(source, schema, table) => {
+            NodeKey::Table(source, schema, table) | NodeKey::Index(source, schema, table, _) => {
                 Some((source.clone(), schema.clone(), table.clone()))
             }
             _ => None,
         }
     }
 
+    fn selected_object(&self) -> Option<Selected> {
+        match self.selected.as_ref()? {
+            NodeKey::Schema(_, schema) => Some(Selected::Schema(schema.clone())),
+            NodeKey::Table(source, schema, table) => Some(Selected::Table(
+                source.clone(),
+                schema.clone(),
+                table.clone(),
+            )),
+            NodeKey::Index(_, schema, table, index) => Some(Selected::Index(
+                schema.clone(),
+                table.clone(),
+                index.clone(),
+            )),
+            NodeKey::Routine(source, schema, name, arguments) => Some(Selected::Routine(
+                source.clone(),
+                schema.clone(),
+                name.clone(),
+                arguments.clone(),
+            )),
+            NodeKey::Leaf(parent, name) => match parent.as_ref() {
+                NodeKey::Table(_, schema, table) => Some(Selected::Column(
+                    schema.clone(),
+                    table.clone(),
+                    name.clone(),
+                )),
+                _ => None,
+            },
+            NodeKey::Source(_) | NodeKey::Group(..) | NodeKey::Message(_) => None,
+        }
+    }
+
+    fn table_kind(&self, source: &SourceId, schema: &str, table: &str, cx: &App) -> TableKind {
+        self.store
+            .read(cx)
+            .source(source)
+            .and_then(|source| {
+                let snapshot = source.cache.snapshot();
+                snapshot
+                    .table(Some(schema), table)
+                    .map(|(_, table)| table.kind)
+            })
+            .unwrap_or(TableKind::Table)
+    }
+
+    // Speed search
+
+    fn is_match(&self, row: &TreeRow) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|search| !matched_bytes(&row.label, search).is_empty())
+    }
+
+    /// Selects the next row that holds the typed text, from the selected one on.
+    fn select_match(&mut self, forward: bool, includes_selected: bool, cx: &mut Context<Self>) {
+        let count = self.rows.len();
+        if count == 0 {
+            return;
+        }
+        let start = self.selected_index().unwrap_or(0);
+        let first = usize::from(!includes_selected);
+        let found = (first..count)
+            .map(|step| {
+                if forward {
+                    (start + step) % count
+                } else {
+                    (start + count - step % count) % count
+                }
+            })
+            .find(|index| self.rows.get(*index).is_some_and(|row| self.is_match(row)));
+        if let Some(found) = found {
+            self.select_index(found, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn search_for(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.search.get_or_insert_default().push_str(text);
+        self.select_match(true, true, cx);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        if !self.focus_handle.is_focused(window)
+            || modifiers.control
+            || modifiers.alt
+            || modifiers.platform
+            || modifiers.function
+        {
+            return;
+        }
+        let Some(text) = event.keystroke.key_char.as_ref() else {
+            return;
+        };
+        // A space alone is no start of a name.
+        if text.chars().any(char::is_control) || self.search.is_none() && text.trim().is_empty() {
+            return;
+        }
+        self.search_for(text, cx);
+        cx.stop_propagation();
+    }
+
+    fn delete_from_search(
+        &mut self,
+        _: &SpeedSearchDelete,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(search) = &mut self.search {
+            search.pop();
+            if search.is_empty() {
+                self.search = None;
+            } else {
+                self.select_match(true, true, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn cancel_search(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return self.select_match(true, false, cx);
+        }
         let next = self.selected_index().map_or(0, |index| index + 1);
         self.select_index(next, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return self.select_match(false, false, cx);
+        }
         let previous = self
             .selected_index()
             .map_or(0, |index| index.saturating_sub(1));
@@ -608,7 +805,9 @@ impl DatabasePanel {
             return;
         };
         match &key {
-            NodeKey::Table(..) | NodeKey::Leaf(..) if self.selected_table().is_some() => {
+            NodeKey::Table(..) | NodeKey::Leaf(..) | NodeKey::Index(..)
+                if self.selected_table().is_some() =>
+            {
                 self.open_table(&OpenTable, window, cx)
             }
             // The message of an error: try again.
@@ -626,7 +825,7 @@ impl DatabasePanel {
                 }
             }
             NodeKey::Schema(..) | NodeKey::Group(..) => self.toggle(key, window, cx),
-            NodeKey::Table(..) | NodeKey::Routine(..) | NodeKey::Leaf(..) => {}
+            NodeKey::Table(..) | NodeKey::Index(..) | NodeKey::Routine(..) | NodeKey::Leaf(..) => {}
         }
     }
 
@@ -652,19 +851,28 @@ impl DatabasePanel {
         let Some((source, schema, table)) = self.selected_table() else {
             return;
         };
-        let has_row_ids = {
-            let store = self.store.read(cx);
-            store.engine(&source) == Some(Engine::Sqlite)
-                && store.source(&source).is_some_and(|source| {
-                    source
-                        .cache
-                        .snapshot()
-                        .table(Some(&schema), &table)
-                        .is_some_and(|(_, table)| table.kind == TableKind::Table)
+        let has_row_ids = self.store.read(cx).engine(&source) == Some(Engine::Sqlite)
+            && self.table_kind(&source, &schema, &table, cx) == TableKind::Table;
+        let workspace = self.workspace.clone();
+        let store = self.store.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    data_editor::open_table(
+                        workspace,
+                        &store,
+                        TableRequest {
+                            source,
+                            schema,
+                            name: table,
+                            has_row_ids,
+                            filter: None,
+                        },
+                        window,
+                        cx,
+                    );
                 })
-        };
-        self.with_results(window, cx, move |panel, window, cx| {
-            panel.open_table(source, schema, table, has_row_ids, window, cx)
+                .log_err();
         });
     }
 
@@ -733,7 +941,11 @@ impl DatabasePanel {
                     format!("{}.{}", engine.identifier(schema), engine.identifier(name))
                 })
             }
-            Some(NodeKey::Routine(_, _, name, _) | NodeKey::Leaf(_, name)) => Some(name.clone()),
+            Some(
+                NodeKey::Routine(_, _, name, _)
+                | NodeKey::Leaf(_, name)
+                | NodeKey::Index(_, _, _, name),
+            ) => Some(name.clone()),
             Some(NodeKey::Group(..) | NodeKey::Message(_)) | None => None,
         };
         if let Some(name) = name {
@@ -929,14 +1141,443 @@ impl DatabasePanel {
         });
     }
 
-    // The menu
+    // Changes to the database
 
-    fn open_context_menu(
-        &mut self,
-        _: &OpenContextMenu,
+    /// The schema that a new object goes into: the selected one, else the default one.
+    fn schema_for_new(&self, source: &SourceId, cx: &App) -> Option<String> {
+        self.selected_schema().or_else(|| {
+            self.store
+                .read(cx)
+                .source(source)?
+                .cache
+                .snapshot()
+                .default_schema
+                .clone()
+        })
+    }
+
+    /// The source and its engine when it can be changed. Says why when not.
+    fn writable_source(&mut self, cx: &mut Context<Self>) -> Option<(SourceId, Engine)> {
+        let Some(source) = self.selected_source() else {
+            self.fail("Select a data source first.", cx);
+            return None;
+        };
+        match schema_changes::writable(&self.store, &source, cx) {
+            Ok(engine) => Some((source, engine)),
+            Err(reason) => {
+                self.fail(reason, cx);
+                None
+            }
+        }
+    }
+
+    fn ask(
+        &self,
+        source: SourceId,
+        engine: Engine,
+        asked: Asked,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let workspace = self.workspace.clone();
+        let store = self.store.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    SchemaDialog::open(workspace, store, source, engine, asked, window, cx)
+                })
+                .log_err();
+        });
+    }
+
+    fn new_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((source, engine)) = self.writable_source(cx)
+            && let Some(schema) = self.schema_for_new(&source, cx)
+        {
+            self.ask(source, engine, Asked::NewTable { schema }, window, cx);
+        }
+    }
+
+    fn new_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((source, engine)) = self.writable_source(cx)
+            && let Some(schema) = self.schema_for_new(&source, cx)
+        {
+            self.ask(source, engine, Asked::NewView { schema }, window, cx);
+        }
+    }
+
+    fn new_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((source, engine)) = self.writable_source(cx) {
+            self.ask(source, engine, Asked::NewSchema, window, cx);
+        }
+    }
+
+    fn new_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((source, schema, table)) = self.selected_table()
+            && let Some((_, engine)) = self.writable_source(cx)
+        {
+            self.ask(
+                source,
+                engine,
+                Asked::NewColumn { schema, table },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn new_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((source, schema, table)) = self.selected_table()
+            && let Some((_, engine)) = self.writable_source(cx)
+        {
+            self.ask(
+                source,
+                engine,
+                Asked::NewIndex { schema, table },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn rename(&mut self, _: &RenameObject, window: &mut Window, cx: &mut Context<Self>) {
+        // The name of a data source is a field of its dialog.
+        if let Some(NodeKey::Source(source)) = self.selected.clone() {
+            self.open_dialog(Some(source), window, cx);
+            return;
+        }
+        let Some(object) = self.selected_object() else {
+            return;
+        };
+        let Some((source, engine)) = self.writable_source(cx) else {
+            return;
+        };
+        let change = match object {
+            Selected::Schema(schema) => SchemaChange::RenameSchema {
+                new_name: schema.clone(),
+                schema,
+            },
+            Selected::Table(source, schema, table) => SchemaChange::RenameTable {
+                kind: self.table_kind(&source, &schema, &table, cx),
+                new_name: table.clone(),
+                schema,
+                table,
+            },
+            Selected::Column(schema, table, column) => SchemaChange::RenameColumn {
+                new_name: column.clone(),
+                schema,
+                table,
+                column,
+            },
+            Selected::Index(schema, table, index) => SchemaChange::RenameIndex {
+                new_name: index.clone(),
+                schema,
+                table,
+                index,
+            },
+            Selected::Routine(..) => return,
+        };
+        // Asked before the dialog opens, so that no dialog is filled in for nothing.
+        if let Err(reason) = change_statement(engine, &change) {
+            self.fail(reason, cx);
+            return;
+        }
+        self.ask(source, engine, Asked::Rename(change), window, cx);
+    }
+
+    fn modify_table(&mut self, _: &ModifyTable, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((source, schema, table)) = self.selected_table() else {
+            return;
+        };
+        let Some((_, engine)) = self.writable_source(cx) else {
+            return;
+        };
+        let details = self.store.update(cx, |store, cx| {
+            store.table(&source, schema.clone(), table, window, cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let details = details.await;
+            update_in(&this, cx, |this, window, cx| match details {
+                Ok(table) => this.ask(
+                    source,
+                    engine,
+                    Asked::ModifyTable { schema, table },
+                    window,
+                    cx,
+                ),
+                Err(error) => this.fail(describe_error(&error), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn truncate(&mut self, _: &TruncateTable, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Selected::Table(source, schema, table)) = self.selected_object() else {
+            return;
+        };
+        if matches!(
+            self.table_kind(&source, &schema, &table, cx),
+            TableKind::View | TableKind::MaterializedView
+        ) {
+            self.fail("A view holds no rows of its own.", cx);
+            return;
+        }
+        let title = format!("Truncate the table “{table}”?");
+        let counted = Some((schema.clone(), table.clone()));
+        let change = SchemaChange::TruncateTable { schema, table };
+        self.confirm_change(change, title, counted, "Truncate", window, cx);
+    }
+
+    fn drop_selected(&mut self, _: &DropObject, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.selected, Some(NodeKey::Source(_))) {
+            self.remove_data_source(&RemoveDataSource, window, cx);
+            return;
+        }
+        let Some(object) = self.selected_object() else {
+            return;
+        };
+        let (change, title, counted) = match object {
+            Selected::Schema(schema) => (
+                SchemaChange::DropSchema {
+                    schema: schema.clone(),
+                },
+                format!("Drop the schema “{schema}”?"),
+                None,
+            ),
+            Selected::Table(source, schema, table) => {
+                let kind = self.table_kind(&source, &schema, &table, cx);
+                let is_view = matches!(kind, TableKind::View | TableKind::MaterializedView);
+                let word = if is_view { "view" } else { "table" };
+                (
+                    SchemaChange::DropTable {
+                        schema: schema.clone(),
+                        table: table.clone(),
+                        kind,
+                    },
+                    format!("Drop the {word} “{table}”?"),
+                    (!is_view).then_some((schema, table)),
+                )
+            }
+            Selected::Column(schema, table, column) => (
+                SchemaChange::DropColumn {
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    column: column.clone(),
+                },
+                format!("Drop the column “{column}” of “{table}”?"),
+                Some((schema, table)),
+            ),
+            Selected::Index(schema, table, index) => (
+                SchemaChange::DropIndex {
+                    schema,
+                    table,
+                    index: index.clone(),
+                },
+                format!("Drop the index “{index}”?"),
+                None,
+            ),
+            Selected::Routine(..) => {
+                self.fail("Feather does not drop routines. Use a console.", cx);
+                return;
+            }
+        };
+        self.confirm_change(change, title, counted, "Drop", window, cx);
+    }
+
+    /// Shows the statement and what it takes with it, and runs it after a yes.
+    fn confirm_change(
+        &mut self,
+        change: SchemaChange,
+        title: String,
+        counted: Option<(String, String)>,
+        verb: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((source, engine)) = self.writable_source(cx) else {
+            return;
+        };
+        let statement = match change_statement(engine, &change) {
+            Ok(statement) => statement,
+            Err(reason) => return self.fail(reason, cx),
+        };
+        let rows = counted.map(|(schema, table)| {
+            self.store.update(cx, |store, cx| {
+                store.with_schema_connection(&source, window, cx, async move |connection, _| {
+                    row_count(&connection, &schema, &table).await
+                })
+            })
+        });
+        let lost = match &change {
+            SchemaChange::DropSchema { schema } => {
+                let tables = self.store.read(cx).source(&source).and_then(|source| {
+                    let snapshot = source.cache.snapshot();
+                    Some(snapshot.schema(schema)?.objects.as_ref()?.tables.len())
+                });
+                match tables {
+                    Some(tables) => format!("It holds {tables} tables and views. "),
+                    None => "Everything in it goes with it. ".to_string(),
+                }
+            }
+            SchemaChange::DropIndex { .. } => "The rows stay. ".to_string(),
+            _ => String::new(),
+        };
+        let store = self.store.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let rows = match rows {
+                Some(rows) => match rows.await {
+                    Ok(rows) => format!("The table holds {rows} rows. "),
+                    Err(error) => format!("Feather could not count its rows: {}. ", error.message),
+                },
+                None => String::new(),
+            };
+            let detail = format!("{rows}{lost}This cannot be undone.\n\n{statement}");
+            let answer = cx.prompt(
+                PromptLevel::Warning,
+                &title,
+                Some(&detail),
+                &[verb, "Cancel"],
+            );
+            if answer.await != Ok(0) {
+                return;
+            }
+            let Ok(run) = cx.update(|window, cx| {
+                schema_changes::run_change(&store, source, vec![statement], window, cx)
+            }) else {
+                return;
+            };
+            if let Err(error) = run.await {
+                update_in(&this, cx, |this, _, cx| {
+                    this.fail(describe_error(&error), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn import_csv(&mut self, _: &ImportCsv, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((source, schema, table)) = self.selected_table() else {
+            return;
+        };
+        if self.writable_source(cx).is_none() {
+            return;
+        }
+        let import = import_dialog::open_import(
+            self.workspace.clone(),
+            self.store.clone(),
+            source,
+            schema,
+            table,
+            window,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(message) = import.await {
+                // The window was closed when this fails.
+                this.update(cx, |this, cx| this.fail(message, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn go_to_ddl(&mut self, _: &GoToDdl, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((source, schema, object, name)) = self.selected_definition(cx) else {
+            return;
+        };
+        let definition = self.store.update(cx, |store, cx| {
+            store.definition(&source, schema, object, window, cx)
+        });
+        self.open_statement(definition, format!("{name} (DDL)"), true, window, cx);
+    }
+
+    fn generate_sql(&mut self, _: &GenerateSql, window: &mut Window, cx: &mut Context<Self>) {
+        let (source, schema, object, name) = match self.selected_definition(cx) {
+            Some((source, schema, object, name)) => (source, schema, Some(object), name),
+            None => match self.selected.clone() {
+                Some(NodeKey::Schema(source, schema)) => (source, schema.clone(), None, schema),
+                _ => return,
+            },
+        };
+        let statements =
+            schema_changes::generate_sql(&self.store, &source, schema, object, window, cx);
+        self.open_statement(statements, format!("{name}.sql"), false, window, cx);
+    }
+
+    fn open_statement(
+        &mut self,
+        statement: Task<Result<String, DatabaseError>>,
+        title: String,
+        is_read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |this, cx| match statement.await {
+            Ok(text) => {
+                update_in(&workspace, cx, |workspace, window, cx| {
+                    schema_changes::open_text(workspace, title, text, is_read_only, window, cx)
+                });
+            }
+            Err(error) => {
+                update_in(&this, cx, |this, _, cx| {
+                    this.fail(describe_error(&error), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The object whose statement the selected row stands for, with its name.
+    fn selected_definition(&self, cx: &App) -> Option<(SourceId, String, SchemaObject, String)> {
+        if let Some(Selected::Routine(source, schema, name, arguments)) = self.selected_object() {
+            let kind = self
+                .store
+                .read(cx)
+                .source(&source)
+                .and_then(|source| {
+                    let snapshot = source.cache.snapshot();
+                    let objects = snapshot.schema(&schema)?.objects.clone()?;
+                    objects
+                        .routines
+                        .iter()
+                        .find(|routine| routine.name == name && routine.arguments == arguments)
+                        .map(|routine| routine.kind)
+                })
+                .unwrap_or(RoutineKind::Function);
+            let object = SchemaObject::Routine {
+                name: name.clone(),
+                kind,
+                arguments,
+            };
+            return Some((source, schema, object, name));
+        }
+        let (source, schema, table) = self.selected_table()?;
+        Some((source, schema, SchemaObject::Table(table.clone()), table))
+    }
+
+    // The menus
+
+    fn open_new_menu(&mut self, _: &NewObject, window: &mut Window, cx: &mut Context<Self>) {
+        let has_table = self.selected_table().is_some();
+        let engine = self
+            .selected_source()
+            .and_then(|source| self.store.read(cx).engine(&source));
+        let focus_handle = self.focus_handle.clone();
+        let view = cx.weak_entity();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            add_new_entries(
+                menu.context(focus_handle).header("New"),
+                has_table,
+                engine,
+                view,
+            )
+        });
+        let position = self.selection_position();
+        self.show_menu(menu, position, window, cx);
+    }
+
+    /// Where the selected row is, for a menu that the keyboard opens.
+    fn selection_position(&self) -> Point<Pixels> {
         let handle = self.scroll_handle.0.borrow().base_handle.clone();
         let bounds = handle.bounds();
         let row_height = self
@@ -949,10 +1590,19 @@ impl DatabasePanel {
             });
         let row = self.selected_index().unwrap_or(0);
         let y = bounds.origin.y + handle.offset().y + row_height * (row + 1);
-        let position = point(
+        point(
             bounds.origin.x + px(24.),
             y.max(bounds.origin.y).min(bounds.bottom()),
-        );
+        )
+    }
+
+    fn open_context_menu(
+        &mut self,
+        _: &OpenContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = self.selection_position();
         self.open_menu_at(position, window, cx);
     }
 
@@ -966,24 +1616,49 @@ impl DatabasePanel {
         let selected = self.selected.clone();
         let has_table = self.selected_table().is_some();
         let source = self.selected_source();
-        let is_supported = source
+        let engine = source
             .as_ref()
-            .is_some_and(|source| self.store.read(cx).engine(source).is_some());
+            .and_then(|source| self.store.read(cx).engine(source));
+        let is_supported = engine.is_some();
         let consoles = match &source {
             Some(source) if is_supported => self.store.read(cx).console_files(source),
             _ => Vec::new(),
         };
         let store = self.store.clone();
+        let view = cx.weak_entity();
+        let is_table = matches!(selected, Some(NodeKey::Table(..)));
+        let is_schema = matches!(selected, Some(NodeKey::Schema(..)));
+        let is_routine = matches!(selected, Some(NodeKey::Routine(..)));
+        let can_change = self.selected_object().is_some() && !is_routine;
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
-            let mut menu = menu.context(focus_handle);
+            let mut menu = menu.context(focus_handle.clone());
+            menu = menu
+                .submenu("New", move |menu, _, _| {
+                    add_new_entries(
+                        menu.context(focus_handle.clone()),
+                        has_table,
+                        engine,
+                        view.clone(),
+                    )
+                })
+                .separator();
             if has_table {
                 menu = menu
                     .action("Open Table", OpenTable.boxed_clone())
-                    .action("Export…", Export.boxed_clone())
-                    .separator();
+                    .action("Modify Table…", ModifyTable.boxed_clone());
+            }
+            if has_table || is_routine {
+                menu = menu.action("Go to DDL", GoToDdl.boxed_clone());
+            }
+            if has_table || is_routine || is_schema {
+                menu = menu.action("SQL Generator…", GenerateSql.boxed_clone());
+            }
+            if can_change || matches!(selected, Some(NodeKey::Source(_))) {
+                menu = menu.action("Rename…", RenameObject.boxed_clone());
             }
             if is_supported {
                 menu = menu
+                    .separator()
                     .action("Open Console", OpenConsole.boxed_clone())
                     .action("New Console", NewConsole.boxed_clone());
                 for path in consoles {
@@ -996,18 +1671,30 @@ impl DatabasePanel {
                         open_console_file(&store, path.clone(), window, cx);
                     });
                 }
-                menu = menu.separator().action("Refresh", Refresh.boxed_clone());
+            }
+            if has_table {
+                menu = menu
+                    .separator()
+                    .action("Import Data from CSV…", ImportCsv.boxed_clone())
+                    .action("Export…", Export.boxed_clone());
+            }
+            if is_table {
+                menu = menu.action("Truncate…", TruncateTable.boxed_clone());
+            }
+            if can_change {
+                menu = menu.action("Drop…", DropObject.boxed_clone());
+            }
+            menu = menu.separator();
+            if is_supported {
+                menu = menu.action("Refresh", Refresh.boxed_clone());
             }
             if matches!(selected, Some(ref key) if !matches!(key, NodeKey::Message(_) | NodeKey::Group(..)))
             {
                 menu = menu.action("Copy Name", CopyName.boxed_clone());
             }
-            if has_table || matches!(selected, Some(NodeKey::Routine(..))) {
+            if has_table || is_routine {
                 menu = menu.action("Copy Definition", CopyDefinition.boxed_clone());
             }
-            menu = menu
-                .separator()
-                .action("New Data Source…", NewDataSource.boxed_clone());
             if source.is_some() {
                 menu = menu.action("Properties…", EditDataSource.boxed_clone());
             }
@@ -1019,6 +1706,95 @@ impl DatabasePanel {
             }
             menu
         });
+        self.show_menu(menu, position, window, cx);
+    }
+
+    /// Which schemas of a data source the tree shows.
+    fn open_schema_menu(
+        &mut self,
+        source: SourceId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (options, all, shown) = {
+            let store = self.store.read(cx);
+            let options = store.options(&source);
+            let Some(found) = store.source(&source) else {
+                return;
+            };
+            let all: Vec<String> = found
+                .cache
+                .snapshot()
+                .schemas
+                .iter()
+                .flatten()
+                .map(|schema| schema.name.clone())
+                .collect();
+            let shown: Vec<String> = Self::shown_schemas(found, &options.schemas)
+                .iter()
+                .map(|schema| schema.name.clone())
+                .collect();
+            (options, all, shown)
+        };
+        let store = self.store.clone();
+        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            let choose = |schemas: ShownSchemas| {
+                let store = store.clone();
+                let source = source.clone();
+                let mut options = options.clone();
+                options.schemas = schemas;
+                move |_: &mut Window, cx: &mut App| {
+                    store.update(cx, |store, cx| {
+                        store.set_options(&source, options.clone(), cx)
+                    });
+                }
+            };
+            let mut menu = menu
+                .header("Schemas")
+                .toggleable_entry(
+                    "All Schemas",
+                    options.schemas == ShownSchemas::All,
+                    IconPosition::Start,
+                    None,
+                    choose(ShownSchemas::All),
+                )
+                .toggleable_entry(
+                    "Default Schema",
+                    options.schemas == ShownSchemas::Default,
+                    IconPosition::Start,
+                    None,
+                    choose(ShownSchemas::Default),
+                )
+                .separator();
+            for name in all {
+                let is_shown = shown.contains(&name);
+                let mut chosen = shown.clone();
+                if is_shown {
+                    chosen.retain(|other| *other != name);
+                } else {
+                    chosen.push(name.clone());
+                }
+                menu = menu.toggleable_entry(
+                    name,
+                    is_shown,
+                    IconPosition::Start,
+                    None,
+                    choose(ShownSchemas::Chosen(chosen)),
+                );
+            }
+            menu
+        });
+        self.show_menu(menu, position, window, cx);
+    }
+
+    fn show_menu(
+        &mut self,
+        menu: Entity<ContextMenu>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let menu_focus_handle = menu.focus_handle(cx);
         window.defer(cx, move |window, cx| window.focus(&menu_focus_handle, cx));
         let subscription =
@@ -1067,17 +1843,46 @@ impl DatabasePanel {
                     h_flex()
                         .min_w_0()
                         .gap_2()
-                        .child(Label::new(row.label.clone()).single_line().color(row.color))
+                        .child(
+                            HighlightedLabel::new(
+                                row.label.clone(),
+                                self.search.as_ref().map_or_else(Vec::new, |search| {
+                                    matched_bytes(&row.label, search)
+                                }),
+                            )
+                            .single_line()
+                            .color(row.color),
+                        )
                         .child(
                             Label::new(row.detail.clone())
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .single_line()
                                 .truncate(),
-                        ),
+                        )
+                        .children(row.badge.clone().map(|badge| {
+                            let source = row.key.source().clone();
+                            Button::new(("database-schemas", index), badge)
+                                .label_size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .tooltip(Tooltip::text("Schemas that are shown"))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        // The row behind the button would open or close.
+                                        cx.stop_propagation();
+                                        this.open_schema_menu(
+                                            source.clone(),
+                                            event.position(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                ))
+                        })),
                 )
                 .tooltip(Tooltip::text(tooltip))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.search = None;
                     this.select_index(index, cx);
                     window.focus(&this.focus_handle, cx);
                     if event.click_count() > 1 {
@@ -1119,8 +1924,8 @@ impl DatabasePanel {
             .action(button(
                 "new-data-source",
                 IconName::Plus,
-                "New Data Source…",
-                Box::new(NewDataSource),
+                "New",
+                Box::new(NewObject),
                 true,
             ))
             .action(button(
@@ -1240,12 +2045,74 @@ impl DatabasePanel {
     }
 }
 
+/// The bytes of `label` that hold the searched text, without regard to case. Empty when it is not
+/// in the label.
+fn matched_bytes(label: &str, search: &str) -> Vec<usize> {
+    let wanted: Vec<char> = search.chars().flat_map(char::to_lowercase).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    label
+        .char_indices()
+        .find_map(|(start, _)| {
+            let mut matched = Vec::new();
+            let mut left = wanted.iter();
+            for (offset, character) in label.get(start..)?.char_indices() {
+                for lower in character.to_lowercase() {
+                    if left.next() != Some(&lower) {
+                        return None;
+                    }
+                }
+                matched.push(start + offset);
+                if left.len() == 0 {
+                    return Some(matched);
+                }
+            }
+            None
+        })
+        .unwrap_or_default()
+}
+
+fn add_new_entries(
+    menu: ContextMenu,
+    has_table: bool,
+    engine: Option<Engine>,
+    view: WeakEntity<DatabasePanel>,
+) -> ContextMenu {
+    type Make = fn(&mut DatabasePanel, &mut Window, &mut Context<DatabasePanel>);
+    let mut menu = menu.action("Data Source…", NewDataSource.boxed_clone());
+    let Some(engine) = engine else {
+        return menu;
+    };
+    menu = menu
+        .action("Query Console", NewConsole.boxed_clone())
+        .separator();
+    let mut entries: Vec<(&'static str, Make)> = vec![("Table…", DatabasePanel::new_table)];
+    if has_table {
+        entries.push(("Column…", DatabasePanel::new_column));
+        entries.push(("Index…", DatabasePanel::new_index));
+    }
+    entries.push(("View…", DatabasePanel::new_view));
+    if engine != Engine::Sqlite {
+        entries.push(("Schema…", DatabasePanel::new_schema));
+    }
+    for (label, make) in entries {
+        let view = view.clone();
+        menu = menu.entry(label, None, move |window, cx| {
+            view.update(cx, |panel, cx| make(panel, window, cx))
+                .log_err();
+        });
+    }
+    menu
+}
+
 fn routine_row(source: &SourceId, schema: &str, routine: &Routine) -> TreeRow {
     let returns = match &routine.returns {
         Some(returns) => format!("({}) {returns}", routine.arguments),
         None => format!("({})", routine.arguments),
     };
     TreeRow {
+        badge: None,
         key: NodeKey::Routine(
             source.clone(),
             schema.to_string(),
@@ -1264,6 +2131,7 @@ fn routine_row(source: &SourceId, schema: &str, routine: &Routine) -> TreeRow {
 
 fn leaf_row(parent: &NodeKey, depth: usize, name: &str, detail: String, icon: IconName) -> TreeRow {
     TreeRow {
+        badge: None,
         key: NodeKey::Leaf(Box::new(parent.clone()), name.to_string()),
         depth,
         label: name.to_string().into(),
@@ -1337,8 +2205,39 @@ impl Render for DatabasePanel {
             .on_action(cx.listener(Self::remove_data_source))
             .on_action(cx.listener(Self::export))
             .on_action(cx.listener(Self::open_context_menu))
+            .on_action(cx.listener(Self::open_new_menu))
+            .on_action(cx.listener(Self::rename))
+            .on_action(cx.listener(Self::modify_table))
+            .on_action(cx.listener(Self::truncate))
+            .on_action(cx.listener(Self::drop_selected))
+            .on_action(cx.listener(Self::import_csv))
+            .on_action(cx.listener(Self::go_to_ddl))
+            .on_action(cx.listener(Self::generate_sql))
+            .on_action(cx.listener(Self::delete_from_search))
+            .on_action(cx.listener(Self::cancel_search))
+            .on_key_down(cx.listener(Self::key_down))
             .child(self.render_header(cx))
             .children(self.render_messages(cx))
+            .children(self.search.clone().map(|search| {
+                h_flex()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(Label::new(search).size(LabelSize::Small))
+                    .when(!self.rows.iter().any(|row| self.is_match(row)), |this| {
+                        this.child(
+                            Label::new("Nothing matches")
+                                .size(LabelSize::Small)
+                                .color(Color::Error),
+                        )
+                    })
+            }))
             .child(content)
             .children(self.menu.as_ref().map(|menu| {
                 deferred(

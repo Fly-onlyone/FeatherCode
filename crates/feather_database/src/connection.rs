@@ -81,6 +81,8 @@ pub struct RunOptions {
     pub max_bytes: usize,
     pub max_cell_bytes: usize,
     pub continue_after_error: bool,
+    /// Rows of each result that are read and not handed on, for a page further down.
+    pub skip_rows: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +259,7 @@ impl Default for RunOptions {
             max_bytes: 32 * 1024 * 1024,
             max_cell_bytes: 1024 * 1024,
             continue_after_error: false,
+            skip_rows: 0,
         }
     }
 }
@@ -269,6 +272,7 @@ impl RunOptions {
             max_bytes: usize::MAX,
             max_cell_bytes: usize::MAX,
             continue_after_error: false,
+            skip_rows: 0,
         }
     }
 }
@@ -660,6 +664,7 @@ pub(crate) struct ResultSink {
     batch: Vec<Row>,
     batch_bytes: usize,
     batch_started: Instant,
+    skipped: usize,
     rows: usize,
     bytes: usize,
     limit: Option<Limit>,
@@ -679,6 +684,7 @@ impl ResultSink {
             batch: Vec::new(),
             batch_bytes: 0,
             batch_started: Instant::now(),
+            skipped: 0,
             rows: 0,
             bytes: 0,
             limit: None,
@@ -701,6 +707,7 @@ impl ResultSink {
         self.batch.clear();
         self.batch_bytes = 0;
         self.batch_started = Instant::now();
+        self.skipped = 0;
         self.rows = 0;
         self.bytes = 0;
         self.limit = None;
@@ -732,6 +739,10 @@ impl ResultSink {
     pub async fn row(&mut self, row: Row) -> Flow {
         if self.is_cancelled() {
             return Flow::Stop;
+        }
+        if self.skipped < self.options.skip_rows {
+            self.skipped += 1;
+            return Flow::Continue;
         }
         let size: usize = row.iter().map(CellValue::size).sum();
         if self.rows >= self.options.max_rows {
@@ -1245,6 +1256,23 @@ mod tests {
             });
             assert_eq!(sink.row(vec![CellValue::Null]).await, Flow::Continue);
             assert_eq!(sink.limit, None);
+        });
+    }
+
+    #[test]
+    fn skipped_rows_do_not_count() {
+        futures::executor::block_on(async {
+            let (mut sink, _events, _cancel) = sink(RunOptions {
+                max_rows: 1,
+                skip_rows: 2,
+                ..RunOptions::default()
+            });
+            assert_eq!(sink.row(vec![CellValue::text("1")]).await, Flow::Continue);
+            assert_eq!(sink.row(vec![CellValue::text("2")]).await, Flow::Continue);
+            assert_eq!(sink.rows, 0);
+            assert_eq!(sink.row(vec![CellValue::text("3")]).await, Flow::Continue);
+            assert_eq!(sink.row(vec![CellValue::text("4")]).await, Flow::Stop);
+            assert_eq!((sink.rows, sink.limit), (1, Some(Limit::Rows)));
         });
     }
 

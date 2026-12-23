@@ -2,10 +2,13 @@
 //!
 //! Statements, passwords, connection strings and values never go into a log from here.
 
+mod browse;
 mod completion;
 mod connection;
 pub mod credentials;
 mod data_sources;
+mod ddl;
+mod delimited;
 mod edits;
 mod engine;
 mod error;
@@ -14,6 +17,8 @@ mod jdbc;
 mod lexer;
 mod mysql;
 mod network;
+mod parameters;
+mod plan;
 mod postgres;
 pub mod schema;
 mod settings;
@@ -23,6 +28,10 @@ mod statements;
 mod tls;
 mod value;
 
+pub use browse::{
+    Comparison, PageQuery, condition, count_rows, is_single_read, one_of, order_list,
+    statement_page, table_page,
+};
 pub use completion::{CompletionItem, CompletionKind, Completions, complete};
 pub use connection::{
     CancelHandle, Connection, Execution, ExecutionEvent, Limit, Notice, ResultSet, ResultSummary,
@@ -33,6 +42,11 @@ pub use data_sources::{
     DataSource, DataSourceDocuments, DataSourceStore, DialectMapping, Support, dialect_mappings,
     dialect_of_file, set_dialect,
 };
+pub use ddl::{
+    ForeignKey, NewColumn, SchemaChange, foreign_keys, related_condition, row_count,
+    statement as change_statement,
+};
+pub use delimited::{Field, parse_delimited};
 pub use edits::{
     ConflictKind, EditColumn, EditTarget, Editability, NewValue, RowChange, RowConflict,
     SubmitError, SubmittedRow, browse_statement, preview,
@@ -41,6 +55,8 @@ pub use engine::Engine;
 pub use error::{DatabaseError, ErrorKind};
 pub use export::{CsvOptions, CsvQuoting, ExportFormat, export_to_file, render_rows};
 pub use jdbc::{JdbcUrl, UnsupportedUrl};
+pub use parameters::{Bound, Placeholder, bind, placeholders, value_literal};
+pub use plan::{PlanNode, explain_statement, read_plan};
 pub use schema::{SchemaCache, SchemaSnapshot};
 pub use settings::{
     ConnectionSettings, DEFAULT_CONNECT_TIMEOUT, DEFAULT_KEEP_ALIVE, HostAddress, Location,

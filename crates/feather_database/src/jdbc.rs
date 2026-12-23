@@ -189,6 +189,19 @@ impl JdbcUrl {
             .map(Password::new)
     }
 
+    /// The same URL without a password, wherever it stood.
+    pub fn without_password(&self) -> Self {
+        let mut url = self.clone();
+        url.parameters
+            .retain(|parameter| !parameter.name.eq_ignore_ascii_case("password"));
+        if let Some(information) = url.user_information().map(str::to_string)
+            && let Some((user, _)) = information.split_once(':')
+        {
+            url.body = url.body.replacen(&information, user, 1);
+        }
+        url
+    }
+
     pub fn tls_mode(&self) -> Option<TlsMode> {
         let is_true = |name: &str| {
             self.parameter(name)
@@ -578,6 +591,10 @@ mod tests {
             assert!(!format!("{url:?}").contains("made-up"));
             url.set_location(server("other", None, Some("d")));
             assert_eq!(url.password(), Some(Password::new("made-up")));
+            let clean = url.without_password();
+            assert_eq!(clean.password(), None);
+            assert_eq!(clean.user().as_deref(), Some("anna"));
+            assert!(!clean.to_text().contains("made-up"), "{}", clean.to_text());
         }
     }
 }

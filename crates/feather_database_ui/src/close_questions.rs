@@ -15,8 +15,10 @@ pub fn init(cx: &mut App) {
 
 fn ask_for_items(items: &[EntityId], window: &mut Window, cx: &mut App) -> Option<Task<bool>> {
     let mut sessions = Vec::new();
+    let mut has_changes = false;
     for store in DatabaseStore::all(cx) {
-        for console in store.read(cx).consoles() {
+        let store = store.read(cx);
+        for console in store.consoles() {
             let console = console.read(cx);
             if let Some(session) = console.session()
                 && session.read(cx).transaction() != TransactionState::None
@@ -25,11 +27,22 @@ fn ask_for_items(items: &[EntityId], window: &mut Window, cx: &mut App) -> Optio
                 sessions.push(session.clone());
             }
         }
+        // A tab with a result takes its changes with it, and the connection of a table too.
+        for view in store.views_of_tabs(items) {
+            let view = view.read(cx);
+            has_changes |= view.has_changes();
+            sessions.extend(view.open_transaction(cx));
+        }
     }
-    if sessions.is_empty() {
+    if sessions.is_empty() && !has_changes {
         return None;
     }
-    Some(window.spawn(cx, async move |cx| settle_transactions(sessions, cx).await))
+    Some(window.spawn(cx, async move |cx| {
+        if has_changes && !may_drop_changes(cx).await {
+            return false;
+        }
+        settle_transactions(sessions, cx).await
+    }))
 }
 
 fn ask_for_project(

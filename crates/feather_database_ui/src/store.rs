@@ -15,8 +15,9 @@ use credentials_provider::CredentialsProvider;
 use db::kvp::KeyValueStore;
 use feather_database::{
     Connection, ConnectionSettings, DataSource, DataSourceStore, DatabaseError, Engine, ErrorKind,
-    Location, Password, SchemaCache, Support, TransactionState,
+    JdbcUrl, Location, Password, RunOptions, SchemaCache, Support, TransactionState,
     credentials::{self, is_same_server},
+    split_statements,
 };
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{
@@ -33,12 +34,17 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
 
 const PROJECT_FOLDER: &str = ".idea";
 const BINDINGS_NAMESPACE: &str = "feather_database_consoles";
+const LOCAL_NAMESPACE: &str = "feather_database_local";
+/// Statements of one data source that the history keeps.
+const KEPT_STATEMENTS: usize = 200;
+const LONGEST_KEPT_STATEMENT: usize = 20_000;
 pub const NOT_TRUSTED: &str =
     "This project is not trusted, so Feather connects to no database of it. Trust it first.";
 
@@ -72,9 +78,51 @@ pub struct Source {
     generation: usize,
 }
 
+/// Which schemas of a data source the tree shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShownSchemas {
+    /// The one where names without a schema are looked up.
+    #[default]
+    Default,
+    All,
+    Chosen(Vec<String>),
+}
+
+/// What this computer remembers about a data source. It is not part of the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceOptions {
+    #[serde(default)]
+    pub startup_script: String,
+    /// `None` for the usual interval, zero for none.
+    #[serde(default)]
+    pub keep_alive_seconds: Option<u64>,
+    #[serde(default)]
+    pub connect_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub manual_commit: bool,
+    #[serde(default)]
+    pub schemas: ShownSchemas,
+}
+
+/// Kept in the database of the application, never in a file of the project, because statements and
+/// values can quote rows.
+#[derive(Default, Serialize, Deserialize)]
+struct LocalState {
+    /// By the id of the data source.
+    #[serde(default)]
+    options: BTreeMap<String, SourceOptions>,
+    /// The newest last, by the id of the data source.
+    #[serde(default)]
+    history: BTreeMap<String, Vec<String>>,
+    /// The last value of each parameter, by its name.
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
+}
+
 struct Root {
     worktree_id: WorktreeId,
     path: Arc<Path>,
+    local: LocalState,
     sources: Vec<Source>,
     error: Option<SharedString>,
     is_loaded: bool,
@@ -88,6 +136,9 @@ pub struct Binding {
     pub source: String,
     #[serde(default)]
     pub schema: Option<String>,
+    /// Results go below the console instead of into the results window.
+    #[serde(default)]
+    pub in_editor_results: bool,
 }
 
 struct KnownPassword {
@@ -112,6 +163,8 @@ pub struct SaveRequest {
     /// As the password in the credential store knows them.
     pub previous: Option<ConnectionSettings>,
     pub password: PasswordChange,
+    /// The URL as the user typed it, when it says more than the settings do.
+    pub url: Option<JdbcUrl>,
 }
 
 pub enum StoreEvent {
@@ -130,6 +183,8 @@ pub struct DatabaseStore {
     credentials: Arc<dyn CredentialsProvider>,
     sessions: Vec<WeakEntity<Session>>,
     views: Vec<WeakEntity<ResultView>>,
+    /// The tabs of the editor area that hold a result, by the id of the tab.
+    editors: Vec<(EntityId, WeakEntity<ResultView>)>,
     /// By the buffer of the file.
     consoles: HashMap<EntityId, Entity<Console>>,
     bindings: BTreeMap<String, Binding>,
@@ -255,6 +310,7 @@ impl DatabaseStore {
             credentials: zed_credentials_provider::global(cx),
             sessions: Vec::new(),
             views: Vec::new(),
+            editors: Vec::new(),
             consoles: HashMap::default(),
             bindings: BTreeMap::new(),
             _subscriptions: subscriptions,
@@ -329,9 +385,17 @@ impl DatabaseStore {
                     serde_json::from_str::<BTreeMap<String, Binding>>(&text).log_err()
                 });
             self.bindings.extend(bindings.unwrap_or_default());
+            let local = KeyValueStore::global(cx)
+                .scoped(LOCAL_NAMESPACE)
+                .read(&path.to_string_lossy())
+                .log_err()
+                .flatten()
+                .and_then(|text| serde_json::from_str(&text).log_err())
+                .unwrap_or_default();
             self.roots.push(Root {
                 worktree_id,
                 path,
+                local,
                 sources: Vec::new(),
                 error: None,
                 is_loaded: false,
@@ -431,13 +495,20 @@ impl DatabaseStore {
                 settings,
                 previous,
                 password,
+                url,
             } = request;
             let files = files_of(&path);
             let id = cx
                 .background_spawn({
                     let settings = settings.clone();
                     let id = source.as_ref().map(|source| source.id.to_string());
-                    async move { files.save(id.as_deref(), &name, &settings) }
+                    async move {
+                        let id = files.save(id.as_deref(), &name, &settings)?;
+                        if let Some(url) = url {
+                            files.set_url(&id, &url)?;
+                        }
+                        anyhow::Ok(id)
+                    }
                 })
                 .await?;
             let user = settings.user.clone().unwrap_or_default();
@@ -485,6 +556,10 @@ impl DatabaseStore {
         let settings = self.source(id).and_then(Source::settings).cloned();
         self.disconnect(id, cx);
         self.passwords.retain(|known| known.source != *id);
+        self.change_local(id.worktree_id, cx, |local| {
+            local.options.remove(id.id.as_ref());
+            local.history.remove(id.id.as_ref());
+        });
         let provider = self.credentials.clone();
         let id = id.clone();
         cx.spawn(async move |this, cx| {
@@ -616,7 +691,18 @@ impl DatabaseStore {
             self.open_dialog(id.clone(), message, window, cx);
             return failed(ErrorKind::Settings, message);
         }
-        let settings = with_schema(settings, schema);
+        let mut settings = with_schema(settings, schema);
+        let options = self.options(id);
+        if let Some(seconds) = options.keep_alive_seconds {
+            settings.keep_alive = (seconds > 0).then(|| Duration::from_secs(seconds));
+        }
+        if let Some(seconds) = options
+            .connect_timeout_seconds
+            .filter(|seconds| *seconds > 0)
+        {
+            settings.connect_timeout = Duration::from_secs(seconds);
+        }
+        let startup_script = options.startup_script;
         let runtime = Tokio::handle(cx);
         let provider = self.credentials.clone();
         let question = self.question.clone();
@@ -652,6 +738,7 @@ impl DatabaseStore {
                                 .await
                                 .log_err();
                             }
+                            run_startup_script(&connection, &startup_script).await?;
                             return Ok(connection);
                         }
                         Err(error) => error,
@@ -910,11 +997,158 @@ impl DatabaseStore {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<String, DatabaseError>> {
-        let connection = self.schema_connection(id, window, cx);
-        cx.spawn(async move |_, _| {
-            let connection = connection.await?;
+        self.with_schema_connection(id, window, cx, async move |connection, _| {
             feather_database::schema::definition(&connection, &schema, &object).await
         })
+    }
+
+    /// Does something with the connection of the tree, and draws the tree again afterwards.
+    pub fn with_schema_connection<R: 'static>(
+        &mut self,
+        id: &SourceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl AsyncFnOnce(Connection, Arc<SchemaCache>) -> Result<R, DatabaseError> + 'static,
+    ) -> Task<Result<R, DatabaseError>> {
+        let connection = self.schema_connection(id, window, cx);
+        let Some(cache) = self.source(id).map(|source| source.cache.clone()) else {
+            return Task::ready(Err(closed()));
+        };
+        cx.spawn(async move |this, cx| {
+            let result = match connection.await {
+                Ok(connection) => work(connection, cache).await,
+                Err(error) => Err(error),
+            };
+            // The project was closed when this fails.
+            this.update(cx, |_, cx| cx.notify()).ok();
+            result
+        })
+    }
+
+    /// The columns, keys and indexes of one table, read again.
+    pub fn table(
+        &mut self,
+        id: &SourceId,
+        schema: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<feather_database::schema::Table>, DatabaseError>> {
+        self.with_schema_connection(id, window, cx, async move |connection, cache| {
+            if cache.snapshot().schemas.is_none() {
+                cache.load_schemas(&connection).await?;
+            }
+            cache.load_objects(&connection, &schema).await?;
+            cache.load_table(&connection, &schema, &name).await?;
+            cache
+                .snapshot()
+                .table(Some(&schema), &name)
+                .map(|(_, table)| table.clone())
+                .ok_or_else(|| {
+                    DatabaseError::new(ErrorKind::Statement, "There is no such table any more.")
+                })
+        })
+    }
+
+    // What this computer remembers
+
+    fn local(&self, worktree_id: WorktreeId) -> Option<&LocalState> {
+        self.roots
+            .iter()
+            .find(|root| root.worktree_id == worktree_id)
+            .map(|root| &root.local)
+    }
+
+    fn change_local(
+        &mut self,
+        worktree_id: WorktreeId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut LocalState),
+    ) {
+        let Some(root) = self
+            .roots
+            .iter_mut()
+            .find(|root| root.worktree_id == worktree_id)
+        else {
+            return;
+        };
+        change(&mut root.local);
+        if let Some(text) = serde_json::to_string(&root.local).log_err() {
+            let database = KeyValueStore::global(cx);
+            let key = root.path.to_string_lossy().into_owned();
+            db::write_and_log(cx, move || async move {
+                database.scoped(LOCAL_NAMESPACE).write(key, text).await
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn options(&self, id: &SourceId) -> SourceOptions {
+        self.local(id.worktree_id)
+            .and_then(|local| local.options.get(id.id.as_ref()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_options(&mut self, id: &SourceId, options: SourceOptions, cx: &mut Context<Self>) {
+        if self.options(id) == options {
+            return;
+        }
+        let key = id.id.to_string();
+        self.change_local(id.worktree_id, cx, |local| {
+            local.options.insert(key, options);
+        });
+    }
+
+    /// The statements that ran, the newest first.
+    pub fn history(&self, id: &SourceId) -> Vec<String> {
+        self.local(id.worktree_id)
+            .and_then(|local| local.history.get(id.id.as_ref()))
+            .map(|statements| statements.iter().rev().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Remembers a statement, unless it can hold a password.
+    pub fn add_history(&mut self, id: &SourceId, statement: &str, cx: &mut Context<Self>) {
+        let lowercase = statement.to_lowercase();
+        let holds_a_secret = ["password", "identified by", "identified with"]
+            .iter()
+            .any(|word| lowercase.contains(word));
+        if holds_a_secret || statement.len() > LONGEST_KEPT_STATEMENT {
+            return;
+        }
+        let key = id.id.to_string();
+        let statement = statement.to_string();
+        self.change_local(id.worktree_id, cx, |local| {
+            let statements = local.history.entry(key).or_default();
+            statements.retain(|known| *known != statement);
+            statements.push(statement);
+            let surplus = statements.len().saturating_sub(KEPT_STATEMENTS);
+            statements.drain(..surplus);
+        });
+    }
+
+    pub fn parameter_value(&self, worktree_id: WorktreeId, name: &str) -> Option<String> {
+        self.local(worktree_id)?.parameters.get(name).cloned()
+    }
+
+    pub fn set_parameter_values(
+        &mut self,
+        worktree_id: WorktreeId,
+        values: &[(String, String)],
+        cx: &mut Context<Self>,
+    ) {
+        let kept: Vec<_> = values
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.to_lowercase();
+                !["password", "secret", "token"]
+                    .iter()
+                    .any(|word| name.contains(word))
+            })
+            .cloned()
+            .collect();
+        self.change_local(worktree_id, cx, |local| local.parameters.extend(kept));
     }
 
     /// Closes the connections of a data source. Open transactions are rolled back, so ask first.
@@ -957,6 +1191,20 @@ impl DatabaseStore {
                 session.transaction() != TransactionState::None
                     && id.is_none_or(|id| session.source == *id)
             })
+            .collect()
+    }
+
+    pub fn add_editor(&mut self, tab: EntityId, view: WeakEntity<ResultView>) {
+        self.editors.retain(|(_, view)| view.upgrade().is_some());
+        self.editors.push((tab, view));
+    }
+
+    /// The results of these tabs.
+    pub fn views_of_tabs(&self, tabs: &[EntityId]) -> Vec<Entity<ResultView>> {
+        self.editors
+            .iter()
+            .filter(|(tab, _)| tabs.contains(tab))
+            .filter_map(|(_, view)| view.upgrade())
             .collect()
     }
 
@@ -1029,13 +1277,32 @@ impl DatabaseStore {
         schema: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let in_editor_results = self.shows_results_in_editor(path);
         self.bindings.insert(
             binding_key(path),
             Binding {
                 source: source.id.to_string(),
                 schema,
+                in_editor_results,
             },
         );
+        self.save_bindings(source.worktree_id, cx);
+        cx.notify();
+    }
+
+    pub fn shows_results_in_editor(&self, path: &Path) -> bool {
+        self.bindings
+            .get(&binding_key(path))
+            .is_some_and(|binding| binding.in_editor_results)
+    }
+
+    pub fn set_results_in_editor(&mut self, path: &Path, shows: bool, cx: &mut Context<Self>) {
+        let Some((source, _)) = self.binding(path) else {
+            return;
+        };
+        if let Some(binding) = self.bindings.get_mut(&binding_key(path)) {
+            binding.in_editor_results = shows;
+        }
         self.save_bindings(source.worktree_id, cx);
         cx.notify();
     }
@@ -1157,6 +1424,34 @@ fn with_schema(mut settings: ConnectionSettings, schema: Option<&str>) -> Connec
         Engine::Sqlite => {}
     }
     settings
+}
+
+/// Runs what the user wants to run on every new connection. A statement that needs a question is
+/// not run, because nobody is asked here.
+async fn run_startup_script(connection: &Connection, script: &str) -> Result<(), DatabaseError> {
+    let statements: Vec<String> = split_statements(script, connection.engine())
+        .iter()
+        .map(|statement| statement.text(script).to_string())
+        .collect();
+    if statements.is_empty() {
+        return Ok(());
+    }
+    let failed = |message: &str| {
+        DatabaseError::new(
+            ErrorKind::Settings,
+            format!("The startup script of the data source failed. {message}"),
+        )
+    };
+    let execution = connection
+        .execute(statements, RunOptions::default())
+        .map_err(|_| {
+            failed("It has a statement that can delete data, which Feather does not run by itself.")
+        })?;
+    execution
+        .collect()
+        .await
+        .map_err(|error| failed(&error.message))?;
+    Ok(())
 }
 
 async fn move_password(

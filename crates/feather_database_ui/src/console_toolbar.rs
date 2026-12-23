@@ -2,13 +2,15 @@
 //! transaction.
 
 use crate::{
-    CancelStatement, Execute,
+    CancelStatement, Execute, ExplainPlan, QueryHistory,
     console::{Console, attach, console_of},
     store::{Level, SourceId},
 };
 use editor::Editor;
 use feather_database::{TransactionMode, TransactionState};
-use gpui::{Anchor, App, Context, Entity, EventEmitter, Render, Subscription, WeakEntity, Window};
+use gpui::{
+    Action, Anchor, App, Context, Entity, EventEmitter, Render, Subscription, WeakEntity, Window,
+};
 use ui::{ContextMenu, Divider, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
@@ -261,6 +263,57 @@ impl Render for ConsoleToolbar {
         };
         let is_bound = session.is_some();
         let editor = self.editor.clone();
+        let is_in_editor = console.read(cx).shows_results_in_editor(cx);
+        // The actions of the console work on the active tab, so the editor gets the focus first.
+        let console_button = |id: &'static str,
+                              icon: IconName,
+                              label: &'static str,
+                              action: Box<dyn Action>,
+                              is_enabled: bool| {
+            let tooltip_action = action.boxed_clone();
+            let editor = editor.clone();
+            IconButton::new(id, icon)
+                .icon_size(IconSize::Small)
+                .aria_label(label)
+                .tab_index(0isize)
+                .disabled(!is_enabled)
+                .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
+                .on_click(move |_, window, cx| {
+                    if let Some(editor) = editor.as_ref().and_then(WeakEntity::upgrade) {
+                        let focus_handle = gpui::Focusable::focus_handle(&editor, cx);
+                        window.focus(&focus_handle, cx);
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    }
+                })
+        };
+        let explain = console_button(
+            "explain-statement",
+            IconName::ListTree,
+            "Explain Plan",
+            Box::new(ExplainPlan),
+            !is_busy,
+        );
+        let history = console_button(
+            "query-history",
+            IconName::HistoryRerun,
+            "Query History",
+            Box::new(QueryHistory),
+            true,
+        );
+        let in_editor = {
+            let console = weak_console.clone();
+            IconButton::new("in-editor-results", IconName::Split)
+                .icon_size(IconSize::Small)
+                .toggle_state(is_in_editor)
+                .aria_label("In-Editor Results")
+                .tab_index(0isize)
+                .tooltip(Tooltip::text("In-Editor Results"))
+                .on_click(move |_, _, cx| {
+                    console
+                        .update(cx, |console, cx| console.toggle_results_in_editor(cx))
+                        .log_err();
+                })
+        };
         let sources_menu = {
             let console = weak_console.clone();
             PopoverMenu::new("console-sources")
@@ -357,6 +410,9 @@ impl Render for ConsoleToolbar {
                             }
                         })),
                 )
+                .child(explain)
+                .child(history)
+                .child(in_editor)
                 .child(Divider::vertical())
                 .child(
                     PopoverMenu::new("console-modes")

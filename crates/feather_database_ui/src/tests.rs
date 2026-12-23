@@ -2,8 +2,9 @@
 //! so these tests wait for it in real time.
 
 use crate::{
-    DatabasePanel, Execute, ResultsPanel,
+    DataEditor, DatabasePanel, Execute, ResultsPanel,
     console::{self, Console, console_of},
+    console_dialogs::{HistoryDialog, ParameterDialog},
     console_toolbar::ConsoleToolbar,
     data_source_dialog::{DataSourceDialog, TextField},
     database_panel::{Group, NodeKey},
@@ -15,7 +16,7 @@ use crate::{
 };
 use collections::HashMap;
 use credentials_provider::test_support::FakeCredentialsProvider;
-use editor::{Editor, MultiBufferOffset};
+use editor::{Editor, MultiBufferOffset, RunMarkState};
 use feather_database::{
     CellValue, CsvOptions, Editability, Engine, ExportFormat, NewValue, Password, TransactionMode,
     TransactionState,
@@ -211,15 +212,39 @@ impl Fixture {
             panel.open_table(&crate::OpenTable, window, cx);
         });
         wait_until(cx, "the table is open", |cx| {
-            self.results.read_with(cx, |results, cx| {
-                results
-                    .active_result()
-                    .is_some_and(|view| view.read(cx).title() == name)
-            })
+            self.active_tab(cx)
+                .is_some_and(|view| view.read_with(cx, |view, _| view.title() == name))
         });
-        let view = self.active_result(cx);
+        let view = self.active_tab(cx).expect("the table is a tab");
         self.wait_for_rows(&view, cx);
         view
+    }
+
+    /// The result of the active tab of the editor area.
+    fn active_tab(&self, cx: &mut VisualTestContext) -> Option<Entity<ResultView>> {
+        self.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)?
+                .downcast::<DataEditor>()
+                .map(|tab| tab.read(cx).view().clone())
+        })
+    }
+
+    fn tabs(&self, cx: &mut VisualTestContext) -> usize {
+        self.workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<DataEditor>(cx).count()
+        })
+    }
+
+    /// Selects a row of the tree and gives the tree the keyboard.
+    fn select_in_tree(&self, key: NodeKey, cx: &mut VisualTestContext) {
+        self.panel.update(cx, |panel, cx| panel.select(key, cx));
+        let focus_handle = self.panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<DatabasePanel>(window, cx);
+            window.focus(&focus_handle, cx);
+        });
+        cx.run_until_parked();
     }
 
     fn active_result(&self, cx: &mut VisualTestContext) -> Entity<ResultView> {
@@ -810,7 +835,9 @@ async fn test_a_table_without_a_key_and_a_result_that_cannot_be_edited(cx: &mut 
         .await;
     fixture.run_at(&editor, "SELECT", cx);
     wait_until(cx, "the result is shown", |cx| {
-        fixture.active_result(cx) != view
+        fixture
+            .results
+            .read_with(cx, |results, _| results.active_result().is_some())
     });
     let counted = fixture.active_result(cx);
     fixture.wait_for_rows(&counted, cx);
@@ -822,7 +849,7 @@ async fn test_a_table_without_a_key_and_a_result_that_cannot_be_edited(cx: &mut 
 }
 
 #[gpui::test]
-async fn test_sorting_filtering_and_more_rows(cx: &mut TestAppContext) {
+async fn test_sorting_filtering_and_pages(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx).await;
     fixture.open_shop(cx);
     cx.update(|_, cx| {
@@ -834,15 +861,34 @@ async fn test_sorting_filtering_and_more_rows(cx: &mut TestAppContext) {
     });
     let view = fixture.open_table("customers", cx);
     assert_eq!(texts(&view, 1, cx), ["Anna", "Bob"]);
-    view.update_in(cx, |view, window, cx| view.more(window, cx));
+    view.update_in(cx, |view, window, cx| view.page(true, window, cx));
     fixture.wait_for_rows(&view, cx);
-    assert_eq!(texts(&view, 1, cx).len(), 3);
+    assert_eq!(texts(&view, 1, cx), ["Cleo"]);
+    view.update_in(cx, |view, window, cx| view.page(false, window, cx));
+    fixture.wait_for_rows(&view, cx);
+    assert_eq!(texts(&view, 1, cx), ["Anna", "Bob"]);
+
+    view.update_in(cx, |view, window, cx| view.count(false, window, cx));
+    wait_until(cx, "the rows are counted", |cx| {
+        view.read_with(cx, |view, _| view.total() == Some(3))
+    });
 
     for _ in 0..2 {
-        view.update_in(cx, |view, window, cx| view.sort(1, window, cx));
+        view.update_in(cx, |view, window, cx| view.sort(1, false, window, cx));
         fixture.wait_for_rows(&view, cx);
     }
-    assert_eq!(texts(&view, 1, cx), ["Cleo", "Bob", "Anna"]);
+    assert_eq!(texts(&view, 1, cx), ["Cleo", "Bob"]);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.order_field(cx)),
+        "name DESC"
+    );
+    // With Alt, another column sorts after the first one.
+    view.update_in(cx, |view, window, cx| view.sort(0, true, window, cx));
+    fixture.wait_for_rows(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.order_field(cx)),
+        "name DESC, id"
+    );
 
     view.update_in(cx, |view, window, cx| {
         view.set_filter("name <> 'Bob' -- not him", window, cx)
@@ -859,6 +905,279 @@ async fn test_sorting_filtering_and_more_rows(cx: &mut TestAppContext) {
         assert_eq!(texts(&view, 1, cx), ["Cleo", "Anna"]);
     }
     assert_eq!(fixture.count("customers"), 3);
+}
+
+#[gpui::test]
+async fn test_pasted_and_cloned_rows_are_written_only_on_submit(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let view = fixture.open_table("customers", cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx);
+        view.select(Cell { row: 2, column: 1 }, false, cx);
+    });
+    cx.run_until_parked();
+    // Two rows of two columns, so one row of them is new.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+        "Dora\tone\nEmil\ttwo\n".to_string(),
+    ));
+    cx.dispatch_action(crate::PasteCells);
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext, row: usize| {
+        view.read_with(cx, |view, _| view.text_of(row, 1).map(|cell| cell.text))
+    };
+    assert_eq!(shown(cx, 2).as_deref(), Some("Dora"));
+    assert_eq!(shown(cx, 3).as_deref(), Some("Emil"));
+    assert_eq!(fixture.name_of(3).as_deref(), Some("Cleo"), "nothing yet");
+
+    cx.dispatch_action(crate::UndoChange);
+    cx.run_until_parked();
+    assert_eq!(shown(cx, 2).as_deref(), Some("Cleo"));
+    assert!(!view.read_with(cx, |view, _| view.has_changes()));
+
+    view.update(cx, |view, cx| {
+        view.select(Cell { row: 0, column: 0 }, false, cx)
+    });
+    cx.dispatch_action(crate::CloneRow);
+    cx.run_until_parked();
+    // The key is left to the database.
+    assert_eq!(shown(cx, 3).as_deref(), Some("Anna"));
+    view.update_in(cx, |view, window, cx| {
+        view.submit(&crate::SubmitChanges, window, cx)
+    });
+    wait_until(cx, "the copy is written", |cx| {
+        view.read_with(cx, |view, _| !view.is_loading())
+    });
+    assert_eq!(fixture.count("customers WHERE name = 'Anna'"), 2);
+}
+
+#[gpui::test]
+async fn test_a_tab_with_changes_asks_before_it_closes(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let view = fixture.open_table("customers", cx);
+    // The same table opens in the tab that it has.
+    fixture.open_table("customers", cx);
+    assert_eq!(fixture.tabs(cx), 1);
+    view.update(cx, |view, cx| {
+        view.set_value(
+            Cell { row: 0, column: 1 },
+            NewValue::Text("Ann".to_string()),
+            cx,
+        )
+    });
+    fixture.close_tab(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(fixture.tabs(cx), 1);
+    fixture.close_tab(cx);
+    cx.simulate_prompt_answer("Drop Changes");
+    wait_until(cx, "the tab is closed", |cx| fixture.tabs(cx) == 0);
+    assert_eq!(fixture.name_of(1).as_deref(), Some("Anna"));
+}
+
+#[gpui::test]
+async fn test_drop_names_the_rows_and_asks(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let shop = fixture.shop(cx);
+    let key = NodeKey::Table(shop, "main".to_string(), "log".to_string());
+    for (answer, is_gone) in [("Cancel", false), ("Drop", true)] {
+        fixture.select_in_tree(key.clone(), cx);
+        cx.simulate_keystrokes("delete");
+        wait_until(cx, "the question is asked", |cx| cx.has_pending_prompt());
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert!(title.contains("log"), "{title}");
+        assert!(detail.contains("2 rows"), "{detail}");
+        assert!(detail.contains("DROP TABLE \"main\".\"log\""), "{detail}");
+        cx.simulate_prompt_answer(answer);
+        let tables = |fixture: &Fixture| {
+            fixture.count("sqlite_schema WHERE type = 'table' AND name = 'log'")
+        };
+        wait_until(cx, "the answer is taken", |cx| {
+            !cx.has_pending_prompt() && (tables(&fixture) == 0) == is_gone
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_the_statement_of_a_table_opens_read_only(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let shop = fixture.shop(cx);
+    fixture.select_in_tree(
+        NodeKey::Table(shop, "main".to_string(), "customers".to_string()),
+        cx,
+    );
+    cx.simulate_keystrokes("ctrl-b");
+    wait_until(cx, "the statement is shown", |cx| {
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .is_some_and(|editor| {
+                    let editor = editor.read(cx);
+                    editor.read_only(cx)
+                        && editor
+                            .buffer()
+                            .read(cx)
+                            .snapshot(cx)
+                            .text()
+                            .contains("CREATE TABLE customers")
+                })
+        })
+    });
+}
+
+#[gpui::test]
+async fn test_parameters_history_and_marks(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let statement = "SELECT name FROM customers WHERE id = :id";
+    let (editor, console) = fixture.open_console(statement, cx).await;
+    fixture.run_at(&editor, "SELECT", cx);
+    let dialog = fixture
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<ParameterDialog>(cx)
+        })
+        .expect("the values are asked for");
+    dialog.update_in(cx, |dialog, window, cx| dialog.answer(&["2"], window, cx));
+    wait_until(cx, "a result is shown", |cx| {
+        fixture
+            .results
+            .read_with(cx, |results, _| results.active_result().is_some())
+    });
+    let view = fixture.active_result(cx);
+    fixture.wait_for_rows(&view, cx);
+    assert_eq!(texts(&view, 0, cx), ["Bob"]);
+    wait_until(cx, "the statement is marked", |cx| {
+        console.read_with(cx, |console, _| {
+            console.marks() == [(statement.to_string(), RunMarkState::Passed)]
+        })
+    });
+
+    editor.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(crate::QueryHistory);
+    cx.run_until_parked();
+    let history = fixture
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<HistoryDialog>(cx)
+        })
+        .expect("the history is shown");
+    // The values of the parameters are not part of it.
+    assert_eq!(
+        history.read_with(cx, |history, _| history.statements().to_vec()),
+        [statement.to_string()]
+    );
+    assert!(!fixture.text_of_all_files().contains(statement));
+}
+
+#[gpui::test]
+async fn test_the_plan_of_a_statement_is_a_tree(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let (editor, _console) = fixture.open_console("DELETE FROM customers", cx).await;
+    editor.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(crate::ExplainPlan);
+    wait_until(cx, "the plan is shown", |cx| {
+        fixture
+            .results
+            .read_with(cx, |results, _| results.plan_text().is_some())
+    });
+    assert_eq!(fixture.count("customers"), 3, "nothing ran");
+}
+
+#[gpui::test]
+async fn test_results_of_a_console_can_go_below_it(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let (editor, console) = fixture.open_console("SELECT name FROM customers", cx).await;
+    console.update(cx, |console, cx| console.toggle_results_in_editor(cx));
+    fixture.run_at(&editor, "SELECT", cx);
+    wait_until(cx, "the result is a tab", |cx| fixture.tabs(cx) == 1);
+    assert!(
+        fixture
+            .results
+            .read_with(cx, |results, _| results.results().is_empty())
+    );
+    // The next run takes the place of this result.
+    fixture.run_at(&editor, "SELECT", cx);
+    wait_until(cx, "the run is over", |cx| {
+        fixture.store.read_with(cx, |store, cx| {
+            store
+                .sessions()
+                .iter()
+                .all(|session| !session.read(cx).is_busy())
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(fixture.tabs(cx), 1);
+}
+
+#[gpui::test]
+async fn test_the_url_and_the_fields_follow_each_other(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let dialog = fixture.open_dialog(None, cx);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.set_text(
+            TextField::Url,
+            "jdbc:postgresql://db.example.com:6000/shop?ApplicationName=x",
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let text = |field, cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |dialog, cx| dialog.text_of(field, cx))
+    };
+    assert_eq!(text(TextField::Host, cx), "db.example.com");
+    assert_eq!(text(TextField::Port, cx), "6000");
+    assert_eq!(text(TextField::Database, cx), "shop");
+
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.set_text(TextField::Port, "6001", window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        text(TextField::Url, cx),
+        "jdbc:postgresql://db.example.com:6001/shop?ApplicationName=x"
+    );
+    fixture.save_dialog(&dialog, cx);
+    fixture.wait_for_closed_dialog(cx);
+    assert!(
+        fixture
+            .text_of_all_files()
+            .contains("db.example.com:6001/shop?ApplicationName=x")
+    );
+}
+
+#[gpui::test]
+async fn test_a_data_source_can_be_duplicated(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let shop = fixture.shop(cx);
+    let dialog = fixture.open_dialog(Some(shop), cx);
+    dialog.update_in(cx, |dialog, window, cx| dialog.duplicate(window, cx));
+    cx.run_until_parked();
+    dialog.update_in(cx, |dialog, window, cx| dialog.apply(window, cx));
+    wait_until(cx, "the copy is saved", |cx| {
+        fixture
+            .store
+            .read_with(cx, |store, _| store.sources().count() == 3)
+            && dialog.read_with(cx, |dialog, _| dialog.source_id().is_some())
+    });
+    let files = fixture.text_of_all_files();
+    assert_eq!(
+        files.matches("jdbc:sqlite:$PROJECT_DIR$/shop.db").count(),
+        2
+    );
+    assert!(files.contains("shop copy"));
+    assert!(files.contains("<!-- keep me -->"));
 }
 
 #[gpui::test]

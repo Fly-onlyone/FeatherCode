@@ -162,6 +162,13 @@ impl fmt::Display for SubmitError {
 
 impl std::error::Error for SubmitError {}
 
+impl EditColumn {
+    /// Whether a file goes into the column as bytes rather than as a text.
+    pub fn is_binary(&self) -> bool {
+        self.is_binary
+    }
+}
+
 impl EditTarget {
     fn column(&self, result_index: usize) -> Result<&EditColumn> {
         self.columns
@@ -777,6 +784,58 @@ impl Connection {
                 "This result comes from a view or another object that is no table.".to_string(),
             ),
         })
+    }
+
+    /// How new rows go into a table, key or not. The columns are numbered as the table has them.
+    pub async fn insert_target(&self, schema: &str, table: &str) -> Result<Arc<EditTarget>> {
+        if self.is_read_only() {
+            return Err(DatabaseError::new(
+                ErrorKind::ReadOnly,
+                "This data source is read-only.",
+            ));
+        }
+        let engine = self.engine();
+        let found = match engine {
+            Engine::PostgreSql => {
+                let rows = self
+                    .fetch(format!(
+                        "SELECT c.oid FROM pg_catalog.pg_class c
+                        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = {} AND c.relname = {} AND c.relkind IN ('r', 'p')",
+                        engine.string_literal(schema),
+                        engine.string_literal(table)
+                    ))
+                    .await?;
+                let oid = rows
+                    .first()
+                    .and_then(|row| row.number(0))
+                    .and_then(|oid| u32::try_from(oid).ok());
+                match oid {
+                    Some(oid) => self.postgres_table(oid).await?,
+                    None => None,
+                }
+            }
+            Engine::MySql | Engine::MariaDb => self.mysql_table(Some(schema), table).await?,
+            Engine::Sqlite => self.sqlite_table(Some(schema), table).await?,
+        };
+        let found = found.ok_or_else(|| {
+            DatabaseError::new(ErrorKind::Statement, "There is no such table any more.")
+        })?;
+        Ok(Arc::new(EditTarget {
+            engine,
+            schema: found.schema,
+            table: found.name,
+            columns: found
+                .columns
+                .into_iter()
+                .enumerate()
+                .map(|(index, column)| EditColumn {
+                    result_index: index,
+                    ..column.edit
+                })
+                .collect(),
+            is_transactional: found.is_transactional,
+        }))
     }
 
     async fn postgres_table(&self, table: u32) -> Result<Option<Table>> {

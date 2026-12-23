@@ -14,10 +14,16 @@
       "f4": "feather_database::OpenTable",
       "f5": "feather_database::Refresh",
       "ctrl-f5": "feather_database::Refresh",
-      "delete": "feather_database::RemoveDataSource",
+      "delete": "feather_database::DropObject",
+      "shift-f6": "feather_database::RenameObject",
+      "ctrl-f6": "feather_database::ModifyTable",
+      "ctrl-b": "feather_database::GoToDdl",
+      "ctrl-alt-g": "feather_database::GenerateSql",
+      "backspace": "feather_database::SpeedSearchDelete",
+      "escape": "menu::Cancel",
       "ctrl-c": "feather_database::CopyName",
       "ctrl-shift-c": "feather_database::CopyDefinition",
-      "alt-insert": "feather_database::NewDataSource",
+      "alt-insert": "feather_database::NewObject",
       "shift-enter": "feather_database::EditDataSource",
       "ctrl-shift-f10": "feather_database::OpenConsole",
       "menu": "feather_database::OpenContextMenu",
@@ -31,6 +37,7 @@
     "bindings": {
       "ctrl-enter": "feather_database::Execute",
       "ctrl-f2": "feather_database::CancelStatement",
+      "ctrl-alt-e": "feather_database::QueryHistory",
     },
   },
   {
@@ -49,8 +56,14 @@
     "bindings": {
       "f5": "feather_database::Refresh",
       "ctrl-f5": "feather_database::Refresh",
-      "ctrl-f": "feather_database::FocusFilter",
+      "ctrl-f": "feather_database::FindInResult",
+      "f3": "feather_database::FindNext",
+      "shift-f3": "feather_database::FindPrevious",
+      "ctrl-alt-f": "feather_database::FocusFilter",
       "ctrl-enter": "feather_database::SubmitChanges",
+      "ctrl-b": "feather_database::GoToDdl",
+      "ctrl-alt-up": "feather_database::PreviousPage",
+      "ctrl-alt-down": "feather_database::NextPage",
     },
   },
   {
@@ -82,6 +95,11 @@
       "ctrl-alt-d": "feather_database::SetDefault",
       "alt-insert": "feather_database::AddRow",
       "delete": "feather_database::DeleteRows",
+      "ctrl-y": "feather_database::DeleteRows",
+      "ctrl-d": "feather_database::CloneRow",
+      "ctrl-v": "feather_database::PasteCells",
+      "ctrl-z": "feather_database::UndoChange",
+      "f4": "feather_database::GoToRelatedRows",
       "ctrl-alt-z": "feather_database::RevertSelectedRows",
       "menu": "feather_database::OpenContextMenu",
       "shift-f10": "feather_database::OpenContextMenu",
@@ -97,7 +115,8 @@
     },
   },
   {
-    "context": "DatabaseFilter > Editor",
+    // Enter takes a suggestion while the list of the column names is open.
+    "context": "DatabaseFilter > Editor && !showing_completions",
     "use_key_equivalents": true,
     "bindings": {
       "enter": "menu::Confirm",
@@ -105,13 +124,39 @@
     },
   },
   {
+    "context": "DatabaseFind > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "feather_database::FindNext",
+      "shift-enter": "feather_database::FindPrevious",
+      "escape": "menu::Cancel",
+    },
+  },
+  {
+    "context": "DatabaseHistoryDialog > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+    },
+  },
+  {
     // Tab goes through the fields. An editor would take it for itself.
-    "context": "DatabaseSourceDialog || (DatabaseSourceDialog > Editor) || DatabasePasswordPrompt || (DatabasePasswordPrompt > Editor) || DatabaseExportDialog || (DatabaseExportDialog > Editor)",
+    "context": "DatabaseSourceDialog || (DatabaseSourceDialog > Editor) || DatabasePasswordPrompt || (DatabasePasswordPrompt > Editor) || DatabaseExportDialog || (DatabaseExportDialog > Editor) || DatabaseImportDialog || DatabaseSchemaDialog || (DatabaseSchemaDialog > Editor) || DatabaseParameterDialog || (DatabaseParameterDialog > Editor)",
     "use_key_equivalents": true,
     "bindings": {
       "tab": "menu::SelectNext",
       "shift-tab": "menu::SelectPrevious",
       "ctrl-enter": "menu::SecondaryConfirm",
+    },
+  },
+  {
+    "context": "DatabaseSourceDialog || (DatabaseSourceDialog > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-insert": "feather_database::NewDataSource",
     },
   },
   {

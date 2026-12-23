@@ -1688,7 +1688,7 @@ pub struct DatabaseSettingsContent {
     ///
     /// Default: 320
     pub default_height: Option<PixelSetting>,
-    /// How many rows of a result are read at first. "Load More" reads the others.
+    /// How many rows a page of a result holds.
     ///
     /// Default: 500
     pub row_limit: Option<usize>,

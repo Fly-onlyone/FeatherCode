@@ -1,50 +1,56 @@
 //! One result: its rows in a grid, the changes the user makes in them, and the way back into the
 //! table.
 
+mod cells;
+mod grid;
+mod toolbar;
+mod views;
+
 use crate::{
     AddRow, CancelCell, CancelStatement, Commit, ConfirmCell, ConfirmCellAndEditNext, CopyAsCsv,
     CopyAsInserts, CopyAsJson, CopyCells, DeleteRows, EditCell, Export, ExtendDown, ExtendLeft,
-    ExtendRight, ExtendUp, FocusFilter, LoadMore, OpenContextMenu, PageDown, PageUp,
-    PreviewChanges, Refresh, RevertChanges, RevertSelectedRows, RollBack, SelectAll, SelectDown,
-    SelectGridEnd, SelectGridStart, SelectLeft, SelectRight, SelectRowEnd, SelectRowStart,
-    SelectUp, SetDefault, SetNull, ShowValue, SubmitChanges, describe_error,
+    ExtendRight, ExtendUp, FindInResult, FindNext, FindPrevious, FirstPage, FocusFilter, GoToDdl,
+    GoToReferencedRows, GoToReferencingRows, GoToRelatedRows, LastPage, NextPage, PageDown, PageUp,
+    PreviewChanges, PreviousPage, Refresh, RevertChanges, RevertSelectedRows, RollBack, SelectAll,
+    SelectDown, SelectGridEnd, SelectGridStart, SelectLeft, SelectRight, SelectRowEnd,
+    SelectRowStart, SelectUp, SetDefault, SetNull, ShowValue, SubmitChanges, ToggleRecordView,
+    ToggleTranspose, UndoChange, describe_error,
     pending_changes::{ChangedRow, PendingChanges},
-    result_grid::{CellStyle, CellText, CellTexts, ColumnLayout, row_height},
+    result_grid::{CellText, CellTexts, ColumnLayout, row_height},
+    results_panel::ResultsPanel,
+    schema_changes,
     session::{self, RunEnd, Session},
-    store::DatabaseStore,
+    store::{DatabaseStore, SourceId},
     update_in,
     value_dialog::{ShownValue, ValueDialog},
 };
+use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use feather_database::{
     CellValue, ColumnOrigin, CsvOptions, DatabaseError, EditTarget, Editability, Engine,
-    ExecutionEvent, ExportFormat, Limit, NewValue, ResultColumn, ResultSummary, Row, RunOptions,
-    StatementKind, SubmitError, TransactionState, browse_statement, classify, preview, render_rows,
-    split_statements,
+    ExecutionEvent, ExportFormat, Limit, NewValue, PageQuery, ResultColumn, ResultSummary, Row,
+    RunOptions, StatementKind, SubmitError, TransactionMode, TransactionState, classify,
+    count_rows, is_single_read, one_of, order_list, preview, render_rows, schema::SchemaObject,
+    statement_page, table_page,
 };
 use gpui::{
-    Action, Anchor, AnyElement, App, ClipboardItem, Context, DismissEvent, DragMoveEvent, Empty,
-    Entity, EntityId, FocusHandle, Focusable, Hsla, ListHorizontalSizingBehavior, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, PromptLevel, Render, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, deferred,
-    point, px, uniform_list,
+    Anchor, App, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle, Focusable,
+    MouseButton, Pixels, Point, PromptLevel, Render, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred,
 };
 use menu::{Cancel, Confirm};
-use std::{
-    collections::BTreeSet,
-    ops::{Range, RangeInclusive},
-    sync::Arc,
-};
-use ui::{
-    Banner, ContextMenu, Divider, Metrics, ScrollAxes, Scrollbars, Severity, ToolWindowHeader,
-    Tooltip, WithScrollbar as _, field_shape, focus_ring_color, prelude::*, tonal_fill,
-};
+use std::{cell::RefCell, collections::BTreeSet, ops::RangeInclusive, rc::Rc, sync::Arc};
+use ui::{ContextMenu, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
 
 /// Longer texts are edited in a dialog, where they can be seen.
 const LONGEST_INLINE_TEXT: usize = 500;
 const MOST_COPIED_CELLS: usize = 2_000_000;
+/// How far back the changes of a grid can be undone.
+const KEPT_UNDO_STEPS: usize = 100;
+/// A page that holds every row.
+const ALL_ROWS: usize = usize::MAX;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultOrigin {
@@ -62,7 +68,7 @@ pub enum ResultOrigin {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cell {
     pub row: usize,
     pub column: usize,
@@ -77,9 +83,18 @@ struct Sort {
 /// What the rows on the screen were read with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct View {
+    /// What stands in the WHERE field.
     filter: String,
-    sort: Option<Sort>,
-    max_rows: usize,
+    /// What was typed into the ORDER BY field, when no header sorts.
+    order_by: String,
+    /// The sorting of the headers, the first one first.
+    sort: Vec<Sort>,
+    /// The values that the filters of the headers let through.
+    column_filters: Vec<(usize, Vec<CellValue>)>,
+    /// The rows of a page.
+    page: usize,
+    /// The rows before this page.
+    offset: usize,
     max_bytes: usize,
     max_cell_bytes: usize,
 }
@@ -115,6 +130,14 @@ enum Move {
     GridEnd,
 }
 
+/// How the rows are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Table,
+    Tree,
+    Text,
+}
+
 pub struct ResultView {
     focus_handle: FocusHandle,
     workspace: WeakEntity<Workspace>,
@@ -130,8 +153,15 @@ pub struct ResultView {
     notice: Option<SharedString>,
     view: View,
     filter_editor: Entity<Editor>,
+    order_editor: Entity<Editor>,
+    /// For the completion of the two fields.
+    column_names: Rc<RefCell<Vec<String>>>,
+    /// How many rows there are, once that is known.
+    total: Option<u64>,
     editability: Option<Editability>,
     changes: PendingChanges,
+    /// The changes as they were before each step.
+    undo: Vec<PendingChanges>,
     layout: ColumnLayout,
     texts: CellTexts,
     cursor: Cell,
@@ -143,6 +173,21 @@ pub struct ResultView {
     scroll_handle: UniformListScrollHandle,
     /// Grows with each run, so that late answers are dropped.
     generation: usize,
+    mode: ViewMode,
+    is_transposed: bool,
+    shows_record: bool,
+    find_editor: Entity<Editor>,
+    is_finding: bool,
+    matches: Vec<Cell>,
+    matched: HashSet<Cell>,
+    text_editor: Entity<Editor>,
+    text_format: views::TextFormat,
+    /// What the text of the text view was made of.
+    text_state: Option<views::TextState>,
+    open_nodes: HashSet<String>,
+    tree_lines: Vec<views::TreeLine>,
+    tree_selected: usize,
+    tree_scroll_handle: UniformListScrollHandle,
     #[cfg(test)]
     pub rendered_cells: usize,
     _subscriptions: Vec<Subscription>,
@@ -161,12 +206,50 @@ impl ResultView {
         // A console starts the run before it makes the result.
         let is_loading = matches!(origin, ResultOrigin::Statement { .. });
         let view = cx.new(|cx| {
-            let filter_editor = cx.new(|cx| {
+            let column_names: Rc<RefCell<Vec<String>>> = Rc::default();
+            let engine = store
+                .read(cx)
+                .engine(&session.read(cx).source)
+                .unwrap_or(Engine::Sqlite);
+            let filter_editor = toolbar::condition_editor(
+                "WHERE, such as id > 10",
+                engine,
+                column_names.clone(),
+                false,
+                window,
+                cx,
+            );
+            let order_editor = toolbar::condition_editor(
+                "ORDER BY, such as name DESC",
+                engine,
+                column_names.clone(),
+                true,
+                window,
+                cx,
+            );
+            let find_editor = cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text("Filter by a condition, such as id > 10", window, cx);
+                editor.set_placeholder_text("Find on this page", window, cx);
                 editor
             });
-            let subscriptions = vec![cx.observe(&session, |_, _, cx| cx.notify())];
+            let text_editor = cx.new(|cx| {
+                let mut editor = Editor::multi_line(window, cx);
+                editor.set_show_gutter(false, cx);
+                editor.set_read_only(true);
+                editor
+            });
+            let subscriptions = vec![
+                cx.observe(&session, |_, _, cx| cx.notify()),
+                cx.subscribe(
+                    &find_editor,
+                    |this: &mut Self, _, event: &EditorEvent, cx| {
+                        if matches!(event, EditorEvent::BufferEdited) {
+                            this.update_matches(cx);
+                            cx.notify();
+                        }
+                    },
+                ),
+            ];
             let options = RunOptions::default();
             Self {
                 focus_handle: cx.focus_handle(),
@@ -183,14 +266,21 @@ impl ResultView {
                 notice: None,
                 view: View {
                     filter: String::new(),
-                    sort: None,
-                    max_rows: row_limit,
+                    order_by: String::new(),
+                    sort: Vec::new(),
+                    column_filters: Vec::new(),
+                    page: row_limit,
+                    offset: 0,
                     max_bytes: options.max_bytes,
                     max_cell_bytes: options.max_cell_bytes,
                 },
                 filter_editor,
+                order_editor,
+                column_names,
+                total: None,
                 editability: None,
                 changes: PendingChanges::default(),
+                undo: Vec::new(),
                 layout: ColumnLayout::default(),
                 texts: CellTexts::default(),
                 cursor: Cell::default(),
@@ -200,6 +290,20 @@ impl ResultView {
                 menu: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 generation: 0,
+                mode: ViewMode::Table,
+                is_transposed: false,
+                shows_record: false,
+                find_editor,
+                is_finding: false,
+                matches: Vec::new(),
+                matched: HashSet::default(),
+                text_editor,
+                text_format: views::TextFormat::Csv,
+                text_state: None,
+                open_nodes: HashSet::default(),
+                tree_lines: Vec::new(),
+                tree_selected: 0,
+                tree_scroll_handle: UniformListScrollHandle::new(),
                 #[cfg(test)]
                 rendered_cells: 0,
                 _subscriptions: subscriptions,
@@ -218,12 +322,58 @@ impl ResultView {
         self.title.clone()
     }
 
+    /// Where the rows come from, for the tooltip of a tab.
+    pub fn description(&self, cx: &App) -> SharedString {
+        let source = self
+            .store
+            .read(cx)
+            .source(&self.session.read(cx).source)
+            .map(|source| source.name());
+        let object = match &self.origin {
+            ResultOrigin::Table {
+                schema: Some(schema),
+                name,
+                ..
+            } => format!("{schema}.{name}"),
+            ResultOrigin::Table { name, .. } => name.clone(),
+            ResultOrigin::Statement { .. } => self.title.to_string(),
+        };
+        match source {
+            Some(source) => format!("{object} [{source}]").into(),
+            None => object.into(),
+        }
+    }
+
     pub fn session(&self) -> &Entity<Session> {
         &self.session
     }
 
     pub fn has_changes(&self) -> bool {
         !self.changes.is_empty() || self.editing.is_some()
+    }
+
+    /// The session of a table with a transaction that ends with the tab.
+    pub fn open_transaction(&self, cx: &App) -> Option<Entity<Session>> {
+        (matches!(self.origin, ResultOrigin::Table { .. })
+            && self.session.read(cx).transaction() != TransactionState::None)
+            .then(|| self.session.clone())
+    }
+
+    /// The buffer of the console that made this result.
+    pub fn console(&self) -> Option<EntityId> {
+        match &self.origin {
+            ResultOrigin::Statement { console, .. } => Some(*console),
+            ResultOrigin::Table { .. } => None,
+        }
+    }
+
+    pub fn shows_table(&self, source: &SourceId, schema: &str, name: &str, cx: &App) -> bool {
+        self.session.read(cx).source == *source
+            && matches!(
+                &self.origin,
+                ResultOrigin::Table { schema: other_schema, name: other_name, .. }
+                    if other_schema.as_deref() == Some(schema) && other_name == name
+            )
     }
 
     fn engine(&self, cx: &App) -> Engine {
@@ -233,10 +383,29 @@ impl ResultView {
             .unwrap_or(Engine::Sqlite)
     }
 
+    /// The table that the rows come from, once it is known.
+    fn table_of(&self) -> Option<(Option<String>, String)> {
+        match (&self.origin, &self.editability) {
+            (ResultOrigin::Table { schema, name, .. }, _) => Some((schema.clone(), name.clone())),
+            (_, Some(Editability::Editable(target))) => {
+                Some((target.schema.clone(), target.table.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn set_columns(&mut self, columns: Arc<[ResultColumn]>) {
+        *self.column_names.borrow_mut() = columns
+            .iter()
+            .map(|column| column.name.to_string())
+            .collect();
+        self.columns = columns;
+    }
+
     // The rows of a run that a console started
 
     pub fn start(&mut self, columns: Arc<[ResultColumn]>, cx: &mut Context<Self>) {
-        self.columns = columns;
+        self.set_columns(columns);
         self.layout = ColumnLayout::new(&self.columns, &[]);
         cx.notify();
     }
@@ -265,13 +434,21 @@ impl ResultView {
 
     // The query
 
-    /// The statement that the rows on the screen come from, with the filter and the sorting.
+    /// The statement that reads all rows that the filters let through, in their order.
     pub fn query(&self, cx: &App) -> String {
-        self.query_of(&self.view, cx)
+        self.query_of(&self.view, false, cx)
     }
 
-    fn query_of(&self, view: &View, cx: &App) -> String {
+    fn query_of(&self, view: &View, is_paged: bool, cx: &App) -> String {
         let engine = self.engine(cx);
+        let conditions: Vec<String> = view
+            .column_filters
+            .iter()
+            .filter_map(|(index, values)| {
+                let column = self.columns.get(*index)?;
+                one_of(engine, &column.name, values, column.is_numeric)
+            })
+            .collect();
         let direction = |sort: &Sort| if sort.is_descending { " DESC" } else { "" };
         match &self.origin {
             ResultOrigin::Table {
@@ -280,35 +457,55 @@ impl ResultView {
                 with_row_id,
                 ..
             } => {
-                let mut query = browse_statement(engine, schema.as_deref(), name, *with_row_id);
-                if !view.filter.is_empty() {
-                    // On lines of its own, because the condition can end with a comment.
-                    query.push_str(&format!(" WHERE (\n{}\n)", view.filter));
-                }
-                if let Some(sort) = &view.sort
-                    && let Some(column) = self.columns.get(sort.column)
-                {
-                    query.push_str(&format!(
-                        " ORDER BY {}{}",
-                        engine.quote_identifier(&column.name),
-                        direction(sort)
-                    ));
-                }
-                query
+                let order_by = if view.sort.is_empty() {
+                    view.order_by.clone()
+                } else {
+                    view.sort
+                        .iter()
+                        .filter_map(|sort| {
+                            let column = self.columns.get(sort.column)?;
+                            Some(format!(
+                                "{}{}",
+                                engine.quote_identifier(&column.name),
+                                direction(sort)
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let page = (is_paged && view.page != ALL_ROWS).then_some((view.page, view.offset));
+                table_page(
+                    engine,
+                    schema.as_deref(),
+                    name,
+                    *with_row_id,
+                    PageQuery {
+                        filter: &view.filter,
+                        conditions: &conditions,
+                        order_by: &order_by,
+                    },
+                    page,
+                )
             }
             ResultOrigin::Statement { text, .. } => {
-                if view.filter.is_empty() && view.sort.is_none() {
-                    return text.clone();
-                }
-                let mut query = format!("SELECT * FROM (\n{text}\n) AS feather_result");
-                if !view.filter.is_empty() {
-                    query.push_str(&format!(" WHERE (\n{}\n)", view.filter));
-                }
-                if let Some(sort) = &view.sort {
-                    // By number, because two columns of a result can have the same name.
-                    query.push_str(&format!(" ORDER BY {}{}", sort.column + 1, direction(sort)));
-                }
-                query
+                // By number, because two columns of a result can have the same name.
+                let order_by = if view.sort.is_empty() {
+                    view.order_by.clone()
+                } else {
+                    view.sort
+                        .iter()
+                        .map(|sort| format!("{}{}", sort.column + 1, direction(sort)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                statement_page(
+                    text,
+                    PageQuery {
+                        filter: &view.filter,
+                        conditions: &conditions,
+                        order_by: &order_by,
+                    },
+                )
             }
         }
     }
@@ -341,8 +538,8 @@ impl ResultView {
             );
             return;
         }
-        let query = self.query_of(&view, cx);
-        if split_statements(&query, self.engine(cx)).len() != 1 {
+        let query = self.query_of(&view, true, cx);
+        if !is_single_read(&query, self.engine(cx)) {
             self.error = Some("The filter has to be one condition.".into());
             cx.notify();
             return;
@@ -353,8 +550,14 @@ impl ResultView {
         self.error = None;
         self.notice = None;
         let session = self.session.clone();
+        let skip_rows = match self.origin {
+            // A table starts further down in its statement.
+            ResultOrigin::Table { .. } => 0,
+            ResultOrigin::Statement { .. } => view.offset,
+        };
         let options = RunOptions {
-            max_rows: view.max_rows,
+            max_rows: view.page,
+            skip_rows,
             max_bytes: view.max_bytes,
             max_cell_bytes: view.max_cell_bytes,
             ..RunOptions::default()
@@ -392,8 +595,20 @@ impl ResultView {
                 } else if result == Ok(RunEnd::Finished)
                     && let Some(columns) = columns
                 {
+                    let is_other_page = view.offset != this.view.offset;
+                    let is_other_set = view.filter != this.view.filter
+                        || view.column_filters != this.view.column_filters;
+                    if is_other_set {
+                        this.total = None;
+                    }
+                    if is_other_page {
+                        this.cursor.row = 0;
+                        this.anchor = this.cursor;
+                        this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                    }
                     this.view = view;
                     this.show(columns, rows, summary, window, cx);
+                    this.show_order(window, cx);
                 }
                 cx.notify();
             });
@@ -413,14 +628,36 @@ impl ResultView {
         if self.columns != columns || self.rows.is_empty() {
             self.layout = ColumnLayout::new(&columns, &rows);
         }
-        self.columns = columns;
+        self.set_columns(columns);
         self.rows = rows;
         self.summary = summary;
         self.changes.clear();
+        self.undo.clear();
         self.editing = None;
         self.texts.clear();
         self.keep_selection_inside();
+        self.update_matches(cx);
         self.find_edit_target(window, cx);
+    }
+
+    /// Writes the sorting of the headers into the ORDER BY field.
+    fn show_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.order_text(&self.view, cx);
+        self.order_editor
+            .update(cx, |editor, cx| editor.set_text(text, window, cx));
+    }
+
+    fn order_text(&self, view: &View, cx: &App) -> String {
+        if view.sort.is_empty() {
+            return view.order_by.clone();
+        }
+        order_list(
+            self.engine(cx),
+            view.sort.iter().filter_map(|sort| {
+                let column = self.columns.get(sort.column)?;
+                Some((column.name.as_ref(), sort.is_descending))
+            }),
+        )
     }
 
     fn find_edit_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,12 +697,15 @@ impl ResultView {
             .source(&self.session.read(cx).source)
             .and_then(|source| source.settings())
             .is_none_or(|settings| settings.read_only);
+        // The row ids are one more column, which would move those that are sorted or filtered.
+        let has_numbered_columns =
+            !self.view.sort.is_empty() || !self.view.column_filters.is_empty();
         match &mut self.origin {
             ResultOrigin::Table {
                 has_row_ids: true,
                 with_row_id,
                 ..
-            } if !*with_row_id && !is_read_only && self.view.sort.is_none() => {
+            } if !*with_row_id && !is_read_only && !has_numbered_columns => {
                 *with_row_id = true;
                 true
             }
@@ -500,63 +740,135 @@ impl ResultView {
         .detach();
     }
 
+    fn load_changed_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Self, &mut View, &App) + 'static,
+    ) {
+        self.after_dropping_changes(window, cx, move |this, window, cx| {
+            let mut view = this.view.clone();
+            change(this, &mut view, cx);
+            this.load(view, window, cx);
+        });
+    }
+
     fn refresh(&mut self, _: &Refresh, window: &mut Window, cx: &mut Context<Self>) {
+        self.total = None;
         self.after_dropping_changes(window, cx, |this, window, cx| this.reload(window, cx));
     }
 
-    fn load_more(&mut self, _: &LoadMore, window: &mut Window, cx: &mut Context<Self>) {
-        if self.limit().is_none() || self.is_loading {
-            return;
-        }
-        self.after_dropping_changes(window, cx, |this, window, cx| {
-            let mut view = this.view.clone();
-            view.max_rows = view.max_rows.max(this.rows.len()).saturating_mul(2);
-            if this.limit() == Some(Limit::Bytes) {
-                view.max_bytes = view.max_bytes.saturating_mul(2);
-            }
-            this.load(view, window, cx);
-        });
-    }
-
     fn load_whole_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_dropping_changes(window, cx, |this, window, cx| {
-            let mut view = this.view.clone();
+        self.load_changed_view(window, cx, |_, view, _| {
             view.max_cell_bytes = usize::MAX;
             view.max_bytes = usize::MAX;
-            this.load(view, window, cx);
         });
     }
 
-    fn sort_by(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_dropping_changes(window, cx, move |this, window, cx| {
-            let mut view = this.view.clone();
-            view.sort = match view.sort {
-                Some(sort) if sort.column == column && sort.is_descending => None,
-                Some(sort) if sort.column == column => Some(Sort {
-                    column,
-                    is_descending: true,
-                }),
-                _ => Some(Sort {
-                    column,
-                    is_descending: false,
-                }),
+    /// Sorts by a column: ascending, then descending, then not. With `adds`, the other columns
+    /// keep their places.
+    fn sort_by(&mut self, column: usize, adds: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_changed_view(window, cx, move |_, view, _| {
+            let ascending = Sort {
+                column,
+                is_descending: false,
             };
-            this.load(view, window, cx);
+            if adds {
+                match view.sort.iter().position(|sort| sort.column == column) {
+                    Some(place) => {
+                        if view.sort.get(place).is_some_and(|sort| sort.is_descending) {
+                            view.sort.remove(place);
+                        } else if let Some(sort) = view.sort.get_mut(place) {
+                            sort.is_descending = true;
+                        }
+                    }
+                    None => view.sort.push(ascending),
+                }
+            } else {
+                view.sort = match view.sort.as_slice() {
+                    [sort] if sort.column == column && sort.is_descending => Vec::new(),
+                    [sort] if sort.column == column => vec![Sort {
+                        column,
+                        is_descending: true,
+                    }],
+                    _ => vec![ascending],
+                };
+            }
+            view.order_by.clear();
+            view.offset = 0;
         });
     }
 
-    fn apply_filter(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.after_dropping_changes(window, cx, |this, window, cx| {
-            let mut view = this.view.clone();
-            view.filter = this.filter_editor.read(cx).text(cx).trim().to_string();
-            this.load(view, window, cx);
+    /// Lets a value through the filter of a column, or takes it out again.
+    fn toggle_column_value(
+        &mut self,
+        column: usize,
+        value: CellValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_changed_view(window, cx, move |_, view, _| {
+            let place = view
+                .column_filters
+                .iter()
+                .position(|(other, _)| *other == column);
+            match place {
+                Some(place) => {
+                    if let Some((_, values)) = view.column_filters.get_mut(place) {
+                        match values.iter().position(|other| *other == value) {
+                            Some(found) => {
+                                values.remove(found);
+                            }
+                            None => values.push(value),
+                        }
+                        if values.is_empty() {
+                            view.column_filters.remove(place);
+                        }
+                    }
+                }
+                None => view.column_filters.push((column, vec![value])),
+            }
+            view.offset = 0;
         });
     }
 
-    fn cancel_filter(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_column_filter(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_changed_view(window, cx, move |_, view, _| {
+            view.column_filters.retain(|(other, _)| *other != column);
+            view.offset = 0;
+        });
+    }
+
+    /// Puts a condition into the WHERE field and reads the rows with it.
+    pub fn set_where(&mut self, filter: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_editor
+            .update(cx, |editor, cx| editor.set_text(filter.clone(), window, cx));
+        self.load_changed_view(window, cx, move |_, view, _| {
+            view.filter = filter;
+            view.offset = 0;
+        });
+    }
+
+    /// Enter in the WHERE or the ORDER BY field.
+    fn apply_conditions(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let filter = self.filter_editor.read(cx).text(cx).trim().to_string();
+        let order_by = self.order_editor.read(cx).text(cx).trim().to_string();
+        self.load_changed_view(window, cx, move |this, view, cx| {
+            // A field that still shows the sorting of the headers keeps it.
+            if order_by != this.order_text(view, cx) {
+                view.sort.clear();
+                view.order_by = order_by;
+            }
+            view.filter = filter;
+            view.offset = 0;
+        });
+    }
+
+    fn cancel_conditions(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.view.filter.clone();
         self.filter_editor
             .update(cx, |editor, cx| editor.set_text(filter, window, cx));
+        self.show_order(window, cx);
         window.focus(&self.focus_handle, cx);
     }
 
@@ -564,8 +876,114 @@ impl ResultView {
         window.focus(&self.filter_editor.focus_handle(cx), cx);
     }
 
+    // The pages
+
     fn limit(&self) -> Option<Limit> {
         self.summary.as_ref()?.limit
+    }
+
+    fn has_next_page(&self) -> bool {
+        self.limit().is_some()
+    }
+
+    fn go_to_offset(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_loading {
+            return;
+        }
+        self.load_changed_view(window, cx, move |_, view, _| view.offset = offset);
+    }
+
+    fn first_page(&mut self, _: &FirstPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view.offset > 0 {
+            self.go_to_offset(0, window, cx);
+        }
+    }
+
+    fn previous_page(&mut self, _: &PreviousPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view.offset > 0 {
+            let offset = self.view.offset.saturating_sub(self.view.page);
+            self.go_to_offset(offset, window, cx);
+        }
+    }
+
+    fn next_page(&mut self, _: &NextPage, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_next_page() {
+            return;
+        }
+        // A page that was cut by its size goes on where it stopped.
+        let step = if self.limit() == Some(Limit::Bytes) {
+            self.rows.len()
+        } else {
+            self.view.page
+        };
+        let offset = self.view.offset.saturating_add(step);
+        self.go_to_offset(offset, window, cx);
+    }
+
+    fn last_page(&mut self, _: &LastPage, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_next_page() {
+            return;
+        }
+        match self.total {
+            Some(total) => {
+                let offset = last_offset(total, self.view.page);
+                self.go_to_offset(offset, window, cx);
+            }
+            None => self.count(true, window, cx),
+        }
+    }
+
+    fn set_page_size(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_changed_view(window, cx, move |_, view, _| {
+            view.page = page.max(1);
+            view.offset = 0;
+        });
+    }
+
+    /// Asks the server how many rows there are.
+    pub fn count(&mut self, goes_to_last: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_loading || !self.can_run_again(cx) {
+            return;
+        }
+        let query = self.query_of(&self.view, false, cx);
+        self.generation += 1;
+        let generation = self.generation;
+        self.is_loading = true;
+        self.error = None;
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let result = session::with_connection(
+                &session,
+                move |connection| {
+                    executor.spawn(async move { count_rows(&connection, &query).await })
+                },
+                cx,
+            )
+            .await;
+            update_in(&this, cx, |this, window, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.is_loading = false;
+                match result {
+                    Ok(total) => {
+                        this.total = Some(total);
+                        if goes_to_last {
+                            let offset = last_offset(total, this.view.page);
+                            this.go_to_offset(offset, window, cx);
+                        } else {
+                            // The count has taken the place of this question.
+                            this.find_edit_target(window, cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(describe_error(&error).into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     // The cells
@@ -637,31 +1055,11 @@ impl ResultView {
             self.anchor = cell;
         }
         self.keep_selection_inside();
+        let (line, field) = self.place_of(self.cursor);
         self.scroll_handle
-            .scroll_to_item(self.cursor.row, ScrollStrategy::Nearest);
-        self.scroll_to_column(self.cursor.column);
+            .scroll_to_item(line, ScrollStrategy::Nearest);
+        self.scroll_to_field(field);
         cx.notify();
-    }
-
-    fn scroll_to_column(&self, column: usize) {
-        let handle = self.scroll_handle.0.borrow().base_handle.clone();
-        let width = handle.bounds().size.width - self.gutter_width();
-        if width <= px(0.) {
-            return;
-        }
-        let offset = handle.offset();
-        let left = self.layout.left(column);
-        let right = left + self.layout.width(column);
-        let scrolled = -offset.x;
-        let wanted = if left < scrolled {
-            left
-        } else if right > scrolled + width {
-            // A column wider than the window starts at the left.
-            (right - width).min(left)
-        } else {
-            return;
-        };
-        handle.set_offset(point(-wanted, offset.y));
     }
 
     fn page_rows(&self, window: &Window, cx: &App) -> usize {
@@ -678,25 +1076,26 @@ impl ResultView {
             .max(1)
     }
 
+    /// Moves as the cells are on the screen, which is another way when they are transposed.
     fn move_cursor(&mut self, step: Move, extends: bool, cx: &mut Context<Self>) {
-        let last_row = self.row_count().saturating_sub(1);
-        let last_column = self.columns.len().saturating_sub(1);
-        let mut cell = self.cursor;
-        match step {
-            Move::Up(rows) => cell.row = cell.row.saturating_sub(rows),
-            Move::Down(rows) => cell.row = (cell.row + rows).min(last_row),
-            Move::Left => cell.column = cell.column.saturating_sub(1),
-            Move::Right => cell.column = (cell.column + 1).min(last_column),
-            Move::RowStart => cell.column = 0,
-            Move::RowEnd => cell.column = last_column,
-            Move::GridStart => cell = Cell::default(),
-            Move::GridEnd => {
-                cell = Cell {
-                    row: last_row,
-                    column: last_column,
-                }
-            }
+        if self.mode == ViewMode::Tree {
+            self.move_in_tree(step, cx);
+            return;
         }
+        let last_line = self.line_count().saturating_sub(1);
+        let last_field = self.field_count().saturating_sub(1);
+        let (mut line, mut field) = self.place_of(self.cursor);
+        match step {
+            Move::Up(lines) => line = line.saturating_sub(lines),
+            Move::Down(lines) => line = line.saturating_add(lines).min(last_line),
+            Move::Left => field = field.saturating_sub(1),
+            Move::Right => field = (field + 1).min(last_field),
+            Move::RowStart => field = 0,
+            Move::RowEnd => field = last_field,
+            Move::GridStart => (line, field) = (0, 0),
+            Move::GridEnd => (line, field) = (last_line, last_field),
+        }
+        let cell = self.cell_at(line, field);
         self.select(cell, extends, cx);
     }
 
@@ -756,7 +1155,35 @@ impl ResultView {
             .map_or_else(SharedString::default, |column| column.name.clone().into())
     }
 
+    /// Makes changes that can be undone as one step.
+    fn edit_changes(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.changes.clone();
+        change(self);
+        if self.changes != before {
+            self.undo.push(before);
+            let surplus = self.undo.len().saturating_sub(KEPT_UNDO_STEPS);
+            self.undo.drain(..surplus);
+        }
+    }
+
+    fn undo_change(&mut self, _: &UndoChange, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_loading {
+            return;
+        }
+        self.finish_editing(false, window, cx);
+        if let Some(changes) = self.undo.pop() {
+            self.changes = changes;
+            self.error = None;
+            self.keep_selection_inside();
+            cx.notify();
+        }
+    }
+
     pub fn edit_cell(&mut self, _: &EditCell, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == ViewMode::Tree {
+            self.toggle_selected_node(cx);
+            return;
+        }
         let cell = self.cursor;
         if self.row_count() == 0 {
             return;
@@ -770,7 +1197,7 @@ impl ResultView {
             (Some(NewValue::Null | NewValue::Default), _) => String::new(),
             (Some(NewValue::Binary(_)), _) | (None, Some(CellValue::Binary(_))) => {
                 self.show_notice(
-                    "A binary value cannot be typed here. Set it to NULL or DEFAULT, or use a statement.",
+                    "A binary value cannot be typed here. Use \"Load File\" in the menu of the cell, or set it to NULL or DEFAULT.",
                     cx,
                 );
                 return;
@@ -827,7 +1254,7 @@ impl ResultView {
         let text = editing.editor.read(cx).text(cx);
         // An untouched field changes nothing, so that NULL does not turn into an empty text.
         if takes_over && text != editing.initial_text {
-            self.set_value(editing.cell, NewValue::Text(text), cx);
+            self.edit_changes(|this| this.set_value(editing.cell, NewValue::Text(text), cx));
         }
         if editing.editor.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus_handle, cx);
@@ -873,11 +1300,13 @@ impl ResultView {
 
     fn set_selected(&mut self, value: NewValue, cx: &mut Context<Self>) {
         self.notice = None;
-        for row in self.selected_rows() {
-            for column in self.selected_columns() {
-                self.set_value(Cell { row, column }, value.clone(), cx);
+        self.edit_changes(|this| {
+            for row in this.selected_rows() {
+                for column in this.selected_columns() {
+                    this.set_value(Cell { row, column }, value.clone(), cx);
+                }
             }
-        }
+        });
     }
 
     pub fn add_row(&mut self, _: &AddRow, window: &mut Window, cx: &mut Context<Self>) {
@@ -889,7 +1318,7 @@ impl ResultView {
             return;
         }
         self.finish_editing(true, window, cx);
-        self.changes.add_row();
+        self.edit_changes(|this| this.changes.add_row());
         let cell = Cell {
             row: self.row_count().saturating_sub(1),
             column: self.cursor.column,
@@ -918,7 +1347,7 @@ impl ResultView {
         }
         self.finish_editing(true, window, cx);
         let (existing, inserted) = self.selected_by_kind();
-        self.changes.toggle_deleted(&existing, &inserted);
+        self.edit_changes(|this| this.changes.toggle_deleted(&existing, &inserted));
         self.keep_selection_inside();
         cx.notify();
     }
@@ -928,7 +1357,7 @@ impl ResultView {
             return;
         }
         self.finish_editing(false, window, cx);
-        self.changes.clear();
+        self.edit_changes(|this| this.changes.clear());
         self.error = None;
         self.keep_selection_inside();
         cx.notify();
@@ -945,7 +1374,7 @@ impl ResultView {
         }
         self.finish_editing(false, window, cx);
         let (existing, inserted) = self.selected_by_kind();
-        self.changes.revert(&existing, &inserted);
+        self.edit_changes(|this| this.changes.revert(&existing, &inserted));
         self.keep_selection_inside();
         cx.notify();
     }
@@ -1021,8 +1450,11 @@ impl ResultView {
                     &mut self.rows,
                     self.columns.len(),
                 );
+                self.undo.clear();
+                self.total = None;
                 self.texts.clear();
                 self.keep_selection_inside();
+                self.update_matches(cx);
                 if is_incomplete {
                     self.reload(window, cx);
                 }
@@ -1070,6 +1502,8 @@ impl ResultView {
                 self.changes.remove_row(row);
             }
         }
+        // The steps before name rows that may have moved.
+        self.undo.clear();
         self.texts.clear();
         if self.changes.conflicted_rows().is_empty() {
             self.error = None;
@@ -1121,7 +1555,7 @@ impl ResultView {
                         }
                         // The result was closed when this fails.
                         view.update(cx, |this, cx| {
-                            this.set_value(cell, NewValue::Text(text), cx)
+                            this.edit_changes(|this| this.set_value(cell, NewValue::Text(text), cx))
                         })
                         .ok();
                     }) as Box<dyn FnOnce(String, &mut Window, &mut App)>
@@ -1158,11 +1592,12 @@ impl ResultView {
     fn copy_cells(&mut self, _: &CopyCells, _: &mut Window, cx: &mut Context<Self>) {
         if self.cursor == self.anchor && self.row_count() > 0 {
             // As it is, without the marks that keep the cells of a table apart.
-            let text = match self.shown_value(self.cursor).display() {
+            let value = self.shown_value(self.cursor);
+            let text = match value.display() {
                 Some(text) => text.into_owned(),
                 None => "NULL".to_string(),
             };
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_to_clipboard(cells::clipboard_item(text, vec![vec![value]]));
             return;
         }
         self.copy_as(ExportFormat::Tsv { has_header: false }, cx);
@@ -1194,6 +1629,9 @@ impl ResultView {
                     .collect()
             })
             .collect();
+        // Cells that are pasted back keep what the text of them cannot say, such as NULL.
+        let exact = matches!(format, ExportFormat::Tsv { has_header: false })
+            .then(|| selected_rows.clone());
         let text =
             cx.background_spawn(
                 async move { render_rows(&format, &selected_columns, &selected_rows) },
@@ -1204,7 +1642,10 @@ impl ResultView {
             this.update(cx, |this, cx| match result {
                 Ok(text) => {
                     let text = text.trim_end_matches(['\r', '\n']).to_string();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(match exact {
+                        Some(exact) => cells::clipboard_item(text, exact),
+                        None => ClipboardItem::new_string(text),
+                    });
                 }
                 Err(error) => this.show_notice(error.message, cx),
             })
@@ -1216,13 +1657,8 @@ impl ResultView {
     /// The table that INSERT statements of this result name.
     pub fn insert_format(&self, cx: &App) -> ExportFormat {
         let engine = self.engine(cx);
-        let (schema, table) = match (&self.origin, &self.editability) {
-            (ResultOrigin::Table { schema, name, .. }, _) => (schema.clone(), name.clone()),
-            (_, Some(Editability::Editable(target))) => {
-                (target.schema.clone(), target.table.clone())
-            }
-            _ => self
-                .columns
+        let (schema, table) = self.table_of().unwrap_or_else(|| {
+            self.columns
                 .iter()
                 .find_map(|column| match &column.origin {
                     Some(ColumnOrigin::Named { schema, table, .. }) => Some((
@@ -1231,13 +1667,101 @@ impl ResultView {
                     )),
                     _ => None,
                 })
-                .unwrap_or((None, "result".to_string())),
-        };
+                .unwrap_or((None, "result".to_string()))
+        });
         ExportFormat::Inserts {
             engine,
             schema,
             table,
         }
+    }
+
+    fn export(&mut self, _: &Export, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_run_again(cx) {
+            return;
+        }
+        let label = self.title();
+        let statement = self.query(cx);
+        let inserts = self.insert_format(cx);
+        let session = self.session.clone();
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    // The results window shows how the export goes.
+                    workspace.open_panel::<ResultsPanel>(window, cx);
+                    if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.ask_for_export(label, statement, inserts, session, window, cx)
+                        });
+                    }
+                })
+                .log_err();
+        });
+    }
+
+    /// Opens the statement that makes the table of these rows.
+    fn go_to_ddl(&mut self, _: &GoToDdl, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((schema, name)) = self.table_of() else {
+            self.show_notice("These rows do not come from one table.", cx);
+            return;
+        };
+        let source = self.session.read(cx).source.clone();
+        let schema = schema.unwrap_or_else(|| {
+            self.store
+                .read(cx)
+                .source(&source)
+                .and_then(|source| source.cache.snapshot().default_schema.clone())
+                .unwrap_or_else(|| "main".to_string())
+        });
+        let object = SchemaObject::Table(name.clone());
+        let definition = self.store.update(cx, |store, cx| {
+            store.definition(&source, schema, object, window, cx)
+        });
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |this, cx| match definition.await {
+            Ok(text) => {
+                update_in(&workspace, cx, |workspace, window, cx| {
+                    schema_changes::open_text(
+                        workspace,
+                        format!("{name} (DDL)"),
+                        text,
+                        true,
+                        window,
+                        cx,
+                    )
+                });
+            }
+            Err(error) => {
+                update_in(&this, cx, |this, _, cx| {
+                    this.error = Some(describe_error(&error).into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    // Transactions
+
+    fn set_transaction_mode(
+        &mut self,
+        mode: TransactionMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = self
+            .session
+            .update(cx, |session, cx| session.set_mode(mode, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = change.await {
+                update_in(&this, cx, |this, _, cx| {
+                    this.error = Some(describe_error(&error).into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn end_transaction(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1261,794 +1785,6 @@ impl ResultView {
         .detach();
     }
 
-    // The menu
-
-    fn open_menu_at(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focus_handle = self.focus_handle.clone();
-        let is_editable = self.target().is_ok();
-        let has_cut_values = self.can_run_again(cx)
-            && self.rows.iter().any(|row| {
-                matches!(
-                    row.get(self.cursor.column),
-                    Some(CellValue::Truncated { .. })
-                )
-            });
-        let has_conflicts = !self.changes.conflicted_rows().is_empty();
-        let view = cx.weak_entity();
-        let menu = ContextMenu::build(window, cx, move |menu, _, _| {
-            let mut menu = menu
-                .context(focus_handle)
-                .action("Copy", CopyCells.boxed_clone())
-                .action("Copy as CSV", CopyAsCsv.boxed_clone())
-                .action("Copy as JSON", CopyAsJson.boxed_clone())
-                .action("Copy as INSERT", CopyAsInserts.boxed_clone())
-                .separator()
-                .action("Show Value", ShowValue.boxed_clone());
-            if has_cut_values {
-                let view = view.clone();
-                menu = menu.entry("Load Whole Values", None, move |window, cx| {
-                    view.update(cx, |this, cx| this.load_whole_values(window, cx))
-                        .log_err();
-                });
-            }
-            if is_editable {
-                let view = view.clone();
-                menu = menu
-                    .separator()
-                    .action("Edit", EditCell.boxed_clone())
-                    .action("Set NULL", SetNull.boxed_clone())
-                    .action("Set DEFAULT", SetDefault.boxed_clone())
-                    .entry("Set Empty Text", None, move |_, cx| {
-                        view.update(cx, |this, cx| {
-                            this.set_selected(NewValue::Text(String::new()), cx)
-                        })
-                        .log_err();
-                    })
-                    .separator()
-                    .action("Add Row", AddRow.boxed_clone())
-                    .action("Delete Rows", DeleteRows.boxed_clone())
-                    .action("Revert Rows", RevertSelectedRows.boxed_clone());
-            }
-            if has_conflicts {
-                for (label, keeps_changes) in
-                    [("Load the Rows Again", false), ("Keep My Changes", true)]
-                {
-                    let view = view.clone();
-                    menu = menu.entry(label, None, move |_, cx| {
-                        view.update(cx, |this, cx| this.resolve_conflicts(keeps_changes, cx))
-                            .log_err();
-                    });
-                }
-            }
-            menu.separator().action("Export…", Export.boxed_clone())
-        });
-        let menu_focus_handle = menu.focus_handle(cx);
-        window.defer(cx, move |window, cx| window.focus(&menu_focus_handle, cx));
-        let subscription =
-            cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
-                if menu.focus_handle(cx).contains_focused(window, cx) {
-                    window.focus(&this.focus_handle, cx);
-                }
-                this.menu = None;
-                cx.notify();
-            });
-        self.menu = Some(OpenMenu {
-            menu,
-            position,
-            _subscription: subscription,
-        });
-        cx.notify();
-    }
-
-    fn open_context_menu(
-        &mut self,
-        _: &OpenContextMenu,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.scroll_handle.0.borrow().base_handle.clone();
-        let bounds = handle.bounds();
-        let offset = handle.offset();
-        let x = bounds.origin.x
-            + (self.gutter_width() + self.layout.left(self.cursor.column) + offset.x)
-                .clamp(px(0.), bounds.size.width.max(px(0.)));
-        let y = bounds.origin.y
-            + (row_height(window, cx) * (self.cursor.row + 1) + offset.y)
-                .clamp(px(0.), bounds.size.height.max(px(0.)));
-        self.open_menu_at(point(x, y), window, cx);
-    }
-
-    // Drawing
-
-    fn gutter_width(&self) -> Pixels {
-        let digits = self.row_count().max(1).ilog10() + 1;
-        px(digits as f32 * 8. + 18.)
-    }
-
-    fn click_cell(
-        &mut self,
-        cell: Cell,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_editing(true, window, cx);
-        window.focus(&self.focus_handle, cx);
-        if event.click_count > 1 {
-            self.select(cell, false, cx);
-            self.edit_cell(&EditCell, window, cx);
-        } else {
-            self.is_selecting = true;
-            self.select(cell, event.modifiers.shift, cx);
-        }
-    }
-
-    fn right_click_cell(
-        &mut self,
-        cell: Cell,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_editing(true, window, cx);
-        window.focus(&self.focus_handle, cx);
-        let is_selected = self.selected_rows().contains(&cell.row)
-            && self.selected_columns().contains(&cell.column);
-        if !is_selected {
-            self.select(cell, false, cx);
-        }
-        self.open_menu_at(event.position, window, cx);
-    }
-
-    /// How far the grid is scrolled to the right, and how much of it is on the screen.
-    fn viewport(&self, window: &Window) -> (Pixels, Pixels) {
-        let handle = self.scroll_handle.0.borrow().base_handle.clone();
-        let width = handle.bounds().size.width;
-        let width = if width > px(0.) {
-            width
-        } else {
-            window.viewport_size().width
-        };
-        ((-handle.offset().x).max(px(0.)), width)
-    }
-
-    fn visible_columns(&self, window: &Window) -> Range<usize> {
-        let (scrolled, width) = self.viewport(window);
-        self.layout.visible(scrolled, width - self.gutter_width())
-    }
-
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (scrolled, _) = self.viewport(window);
-        let gutter = self.gutter_width();
-        let colors = cx.theme().colors();
-        let border = colors.border_variant;
-        let background = colors.surface_background;
-        let view_id = cx.entity_id();
-        let can_sort = self.can_run_again(cx);
-        let cells: Vec<AnyElement> = self
-            .visible_columns(window)
-            .filter_map(|index| {
-                let column = self.columns.get(index)?;
-                let arrow = self
-                    .view
-                    .sort
-                    .filter(|sort| sort.column == index)
-                    .map(|sort| {
-                        Icon::new(if sort.is_descending {
-                            IconName::ArrowDown
-                        } else {
-                            IconName::ArrowUp
-                        })
-                        .size(IconSize::XSmall)
-                        .color(Color::Accent)
-                    });
-                let type_name: SharedString = column
-                    .type_name
-                    .clone()
-                    .map_or_else(SharedString::default, Into::into);
-                let name: SharedString = column.name.clone().into();
-                Some(
-                    div()
-                        .id(("database-column", index))
-                        .absolute()
-                        .top_0()
-                        .left(gutter + self.layout.left(index) - scrolled)
-                        .w(self.layout.width(index))
-                        .h_full()
-                        .border_r_1()
-                        .border_color(border)
-                        .child(
-                            h_flex()
-                                .id("name")
-                                .size_full()
-                                .px_2()
-                                .gap_1()
-                                .overflow_hidden()
-                                .child(Label::new(name.clone()).single_line().truncate())
-                                .children(arrow)
-                                .tooltip(move |_, cx| {
-                                    Tooltip::with_meta(name.clone(), None, type_name.clone(), cx)
-                                })
-                                .when(can_sort, |this| {
-                                    this.cursor_pointer().on_click(cx.listener(
-                                        move |this, _, window, cx| this.sort_by(index, window, cx),
-                                    ))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("edge")
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .w(px(6.))
-                                .h_full()
-                                .cursor_col_resize()
-                                .occlude()
-                                .on_drag(
-                                    DraggedColumnEdge {
-                                        column: index,
-                                        view: view_id,
-                                    },
-                                    |_, _, _, cx| cx.new(|_| Empty),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            })
-            .collect();
-        div()
-            .id("database-header")
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(row_height(window, cx) + px(2.))
-            .overflow_hidden()
-            .bg(background)
-            .border_b_1()
-            .border_color(border)
-            .children(cells)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(gutter)
-                    .h_full()
-                    .bg(background)
-                    .border_r_1()
-                    .border_color(border),
-            )
-    }
-
-    fn drag_edge(&mut self, event: &DragMoveEvent<DraggedColumnEdge>, cx: &mut Context<Self>) {
-        let edge = event.drag(cx);
-        if edge.view != cx.entity_id() {
-            return;
-        }
-        let column = edge.column;
-        let offset = self.scroll_handle.0.borrow().base_handle.offset();
-        let position =
-            event.event.position.x - event.bounds.left() - self.gutter_width() - offset.x;
-        self.layout
-            .resize(column, position - self.layout.left(column));
-        cx.notify();
-    }
-
-    fn render_rows(
-        &mut self,
-        rows: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let columns = self.visible_columns(window);
-        #[cfg(test)]
-        {
-            self.rendered_cells += rows.len() * columns.len();
-        }
-        let is_focused = self.focus_handle.contains_focused(window, cx);
-        rows.map(|row| self.render_row(row, columns.clone(), is_focused, window, cx))
-            .collect()
-    }
-
-    fn render_row(
-        &self,
-        row: usize,
-        columns: Range<usize>,
-        is_focused: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let status = cx.theme().status();
-        let border = cx.theme().colors().border_variant;
-        let edit = self.changes.edit(row);
-        let is_inserted = self.inserted_index(row).is_some();
-        let is_deleted = edit.is_some_and(|edit| edit.is_deleted);
-        let is_conflicted = edit.is_some_and(|edit| edit.conflict.is_some());
-        let tint = if is_conflicted {
-            Some(status.conflict_background)
-        } else if is_deleted {
-            Some(status.deleted_background)
-        } else if is_inserted {
-            Some(status.created_background)
-        } else {
-            None
-        };
-        let modified = status.modified_background;
-        let mark = if is_conflicted {
-            Color::Conflict
-        } else if is_deleted {
-            Color::Deleted
-        } else if is_inserted {
-            Color::Created
-        } else if edit.is_some() {
-            Color::Modified
-        } else {
-            Color::Muted
-        };
-        let gutter = self.gutter_width();
-        let (scrolled, _) = self.viewport(window);
-        let gutter_background =
-            tonal_fill(tint.unwrap_or(cx.theme().colors().surface_background), cx);
-        let cells: Vec<AnyElement> = columns
-            .map(|column| {
-                self.render_cell(Cell { row, column }, is_deleted, is_focused, modified, cx)
-            })
-            .collect();
-        div()
-            .id(("database-row", row))
-            .relative()
-            .flex_none()
-            .h(row_height(window, cx))
-            .w(gutter + self.layout.total_width())
-            .border_b_1()
-            .border_color(border)
-            .when_some(tint, |this, tint| this.bg(tint))
-            .children(cells)
-            .child(
-                h_flex()
-                    .absolute()
-                    .top_0()
-                    .left(scrolled)
-                    .w(gutter)
-                    .h_full()
-                    .px_1()
-                    .justify_end()
-                    .bg(gutter_background)
-                    .border_r_1()
-                    .border_color(border)
-                    .child(
-                        Label::new((row + 1).to_string())
-                            .size(LabelSize::Small)
-                            .color(mark),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.finish_editing(true, window, cx);
-                            window.focus(&this.focus_handle, cx);
-                            let last = this.columns.len().saturating_sub(1);
-                            if !event.modifiers.shift {
-                                this.anchor = Cell { row, column: last };
-                            }
-                            this.cursor = Cell { row, column: 0 };
-                            this.anchor.column = last;
-                            this.keep_selection_inside();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_cell(
-        &self,
-        cell: Cell,
-        is_deleted: bool,
-        is_focused: bool,
-        modified: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colors = cx.theme().colors();
-        let border = colors.border_variant;
-        let muted = colors.text_muted;
-        let selected = colors.element_selected;
-        let base = div()
-            .absolute()
-            .top_0()
-            .left(self.gutter_width() + self.layout.left(cell.column))
-            .w(self.layout.width(cell.column))
-            .h_full()
-            .px_2()
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .border_r_1()
-            .border_color(border);
-        if let Some(editing) = self.editing.as_ref().filter(|editing| editing.cell == cell) {
-            return base
-                .bg(colors.editor_background)
-                .border_1()
-                .border_color(focus_ring_color(cx))
-                .child(editing.editor.clone())
-                .into_any_element();
-        }
-        let is_changed = self
-            .changes
-            .edit(cell.row)
-            .is_some_and(|edit| edit.values.contains_key(&cell.column));
-        let is_selected = self.selected_rows().contains(&cell.row)
-            && self.selected_columns().contains(&cell.column);
-        let is_number = self
-            .columns
-            .get(cell.column)
-            .is_some_and(|column| column.is_numeric)
-            || matches!(self.stored_value(cell), Some(CellValue::Number(_)));
-        let content = self.cell_text(cell).map(|cell| {
-            let is_special = cell.style != CellStyle::Plain;
-            div()
-                .when(is_special, |this| this.text_color(muted))
-                .when(
-                    matches!(cell.style, CellStyle::Null | CellStyle::Default),
-                    |this| this.italic(),
-                )
-                .when(is_deleted, |this| this.line_through())
-                .child(cell.text)
-        });
-        base.font_buffer(cx)
-            .text_ui_sm(cx)
-            .when(is_number, |this| this.justify_end())
-            .when(is_changed, |this| this.bg(modified))
-            .when(is_selected, |this| this.bg(selected))
-            .when(is_focused && self.cursor == cell, |this| {
-                this.border_1().border_color(focus_ring_color(cx))
-            })
-            .children(content)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.click_cell(cell, event, window, cx)
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.right_click_cell(cell, event, window, cx)
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                if this.is_selecting
-                    && event.pressed_button == Some(MouseButton::Left)
-                    && this.cursor != cell
-                {
-                    this.cursor = cell;
-                    cx.notify();
-                }
-            }))
-            .into_any_element()
-    }
-
-    fn status_text(&self) -> String {
-        if self.is_loading && self.rows.is_empty() {
-            return "Loading…".to_string();
-        }
-        let count = self.rows.len();
-        let rows = if count == 1 { "row" } else { "rows" };
-        match self.limit() {
-            Some(Limit::Rows) => format!("The first {count} {rows}, there are more"),
-            Some(Limit::Bytes) => {
-                format!("The first {count} {rows}, the rest is too large to load at once")
-            }
-            None => format!("{count} {rows}"),
-        }
-    }
-
-    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        let is_busy = session.is_busy();
-        let transaction = session.transaction();
-        let is_editable = self.target().is_ok();
-        let change_count = self.changes.len();
-        let can_run_again = self.can_run_again(cx);
-        let reason = match &self.editability {
-            Some(Editability::ReadOnly(reason)) => Some(SharedString::from(reason.clone())),
-            _ => None,
-        };
-        let filter_is_focused = self.filter_editor.focus_handle(cx).is_focused(window);
-        let button = |id: &'static str,
-                      icon: IconName,
-                      label: &'static str,
-                      action: Box<dyn Action>,
-                      is_enabled: bool| {
-            let tooltip_action = action.boxed_clone();
-            let focus_handle = self.focus_handle.clone();
-            ToolWindowHeader::button(id, icon)
-                .aria_label(label)
-                .tab_index(0isize)
-                .disabled(!is_enabled)
-                .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
-                .on_click(move |_, window, cx| focus_handle.dispatch_action(&*action, window, cx))
-        };
-        let metrics = Metrics::get(cx);
-        h_flex()
-            .flex_none()
-            .w_full()
-            .px(metrics.panel_toolbar_inset_x.rems())
-            .py(metrics.panel_toolbar_inset_y.rems())
-            .gap_1()
-            .flex_wrap()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(button(
-                "refresh-result",
-                IconName::RotateCw,
-                "Refresh",
-                Box::new(Refresh),
-                can_run_again && !is_busy,
-            ))
-            .when(is_busy, |this| {
-                this.child(button(
-                    "cancel-result",
-                    IconName::Stop,
-                    "Cancel Statement",
-                    Box::new(CancelStatement),
-                    true,
-                ))
-            })
-            .when(is_editable, |this| {
-                this.child(Divider::vertical())
-                    .child(button(
-                        "add-row",
-                        IconName::Plus,
-                        "Add Row",
-                        Box::new(AddRow),
-                        !self.is_loading,
-                    ))
-                    .child(button(
-                        "delete-rows",
-                        IconName::Trash,
-                        "Delete Rows",
-                        Box::new(DeleteRows),
-                        !self.is_loading && self.row_count() > 0,
-                    ))
-            })
-            .when(change_count > 0, |this| {
-                this.child(
-                    Button::new("preview-changes", "Preview")
-                        .tab_index(0isize)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.preview_changes(&PreviewChanges, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("submit-changes", format!("Submit ({change_count})"))
-                        .style(ButtonStyle::Filled)
-                        .tab_index(0isize)
-                        .disabled(self.is_loading)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.submit(&SubmitChanges, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("revert-changes", "Revert")
-                        .tab_index(0isize)
-                        .disabled(self.is_loading)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.revert(&RevertChanges, window, cx)
-                        })),
-                )
-            })
-            .when(transaction != TransactionState::None, |this| {
-                this.child(Divider::vertical())
-                    .child(
-                        Label::new("Transaction open")
-                            .size(LabelSize::Small)
-                            .color(Color::Warning),
-                    )
-                    .child(
-                        Button::new("commit-result", "Commit")
-                            .tab_index(0isize)
-                            .disabled(is_busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.end_transaction(true, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("roll-back-result", "Roll Back")
-                            .tab_index(0isize)
-                            .disabled(is_busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.end_transaction(false, window, cx)
-                            })),
-                    )
-            })
-            .child(Divider::vertical())
-            .child(button(
-                "export-result",
-                IconName::Download,
-                "Export…",
-                Box::new(Export),
-                can_run_again && !is_busy,
-            ))
-            .when(can_run_again, |this| {
-                this.child(
-                    field_shape(h_flex(), filter_is_focused, cx)
-                        .key_context("DatabaseFilter")
-                        .on_action(cx.listener(Self::apply_filter))
-                        .on_action(cx.listener(Self::cancel_filter))
-                        .flex_1()
-                        .min_w(px(160.))
-                        .min_h(metrics.control_height.rems())
-                        .px(metrics.control_inset.rems())
-                        .gap_1p5()
-                        .child(Icon::new(IconName::Filter).size(IconSize::Small).color(
-                            if self.view.filter.is_empty() {
-                                Color::Muted
-                            } else {
-                                Color::Accent
-                            },
-                        ))
-                        .child(div().flex_1().min_w_0().child(self.filter_editor.clone())),
-                )
-            })
-            .child(
-                Label::new(self.status_text())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
-            .when(self.limit().is_some() && can_run_again, |this| {
-                this.child(
-                    Button::new("load-more", "Load More")
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize)
-                        .disabled(self.is_loading)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.load_more(&LoadMore, window, cx)
-                            }),
-                        ),
-                )
-            })
-            .children(reason.map(|reason| {
-                h_flex()
-                    .id("read-only-reason")
-                    .gap_1()
-                    .child(
-                        Icon::new(IconName::Lock)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        Label::new("Read-only")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .tooltip(Tooltip::text(reason))
-            }))
-    }
-
-    fn render_messages(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut messages = Vec::new();
-        let has_conflicts = !self.changes.conflicted_rows().is_empty();
-        if let Some(error) = &self.error {
-            let actions = h_flex()
-                .gap_1()
-                .when(has_conflicts, |this| {
-                    this.child(
-                        Button::new("load-rows-again", "Load the Rows Again")
-                            .tab_index(0isize)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.resolve_conflicts(false, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("keep-my-changes", "Keep My Changes")
-                            .tab_index(0isize)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.resolve_conflicts(true, cx)),
-                            ),
-                    )
-                })
-                .child(
-                    IconButton::new("close-error", IconName::Close)
-                        .icon_size(IconSize::Small)
-                        .aria_label("Close")
-                        .tab_index(0isize)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.error = None;
-                            cx.notify();
-                        })),
-                );
-            messages.push(
-                Banner::new()
-                    .severity(Severity::Error)
-                    .child(Label::new(error.clone()))
-                    .action_slot(actions)
-                    .into_any_element(),
-            );
-        }
-        // Said for the row under the cursor, because each row can have a reason of its own.
-        if let Some(conflict) = self
-            .changes
-            .edit(self.cursor.row)
-            .and_then(|edit| edit.conflict.as_ref())
-        {
-            messages.push(
-                Banner::new()
-                    .severity(Severity::Warning)
-                    .child(Label::new(format!(
-                        "Row {}: {}{}",
-                        self.cursor.row + 1,
-                        conflict.kind.message(),
-                        self.describe_conflict(&conflict.current)
-                    )))
-                    .into_any_element(),
-            );
-        }
-        let warning = match &self.editability {
-            Some(Editability::Editable(target))
-                if !target.is_transactional && !self.changes.is_empty() =>
-            {
-                Some(SharedString::from(
-                    "This table cannot take changes back. When one of them fails, those before it stay.",
-                ))
-            }
-            _ => None,
-        };
-        for notice in self.notice.iter().cloned().chain(warning) {
-            messages.push(
-                div()
-                    .px(Metrics::get(cx).header_inset.rems())
-                    .py_1p5()
-                    .child(
-                        Label::new(notice)
-                            .size(LabelSize::Small)
-                            .color(Color::Warning),
-                    )
-                    .into_any_element(),
-            );
-        }
-        messages
-    }
-
-    /// The columns whose values are not the ones on the screen.
-    fn describe_conflict(&self, current: &Option<Vec<(usize, CellValue)>>) -> String {
-        let Some(current) = current else {
-            return String::new();
-        };
-        let names: Vec<String> = current
-            .iter()
-            .filter(|(column, value)| {
-                let cell = Cell {
-                    row: self.cursor.row,
-                    column: *column,
-                };
-                self.stored_value(cell).is_some_and(|seen| {
-                    !matches!(seen, CellValue::Truncated { .. }) && seen != value
-                })
-            })
-            .map(|(column, value)| {
-                format!(
-                    "{} is now {}",
-                    self.column_name(*column),
-                    CellText::of_value(value).text
-                )
-            })
-            .collect();
-        if names.is_empty() {
-            String::new()
-        } else {
-            format!(" {}.", names.join(", "))
-        }
-    }
-
     #[cfg(test)]
     pub fn rows(&self) -> &[Row] {
         &self.rows
@@ -2070,6 +1806,11 @@ impl ResultView {
     }
 
     #[cfg(test)]
+    pub fn total(&self) -> Option<u64> {
+        self.total
+    }
+
+    #[cfg(test)]
     pub fn text_of(&self, row: usize, column: usize) -> Option<CellText> {
         self.cell_text(Cell { row, column })
     }
@@ -2078,18 +1819,34 @@ impl ResultView {
     pub fn set_filter(&mut self, filter: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.filter_editor
             .update(cx, |editor, cx| editor.set_text(filter, window, cx));
-        self.apply_filter(&Confirm, window, cx);
+        self.apply_conditions(&Confirm, window, cx);
     }
 
     #[cfg(test)]
-    pub fn sort(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.sort_by(column, window, cx);
+    pub fn sort(&mut self, column: usize, adds: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sort_by(column, adds, window, cx);
     }
 
     #[cfg(test)]
-    pub fn more(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.load_more(&LoadMore, window, cx);
+    pub fn page(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forward {
+            self.next_page(&NextPage, window, cx);
+        } else {
+            self.previous_page(&PreviousPage, window, cx);
+        }
     }
+
+    #[cfg(test)]
+    pub fn order_field(&self, cx: &App) -> String {
+        self.order_editor.read(cx).text(cx)
+    }
+}
+
+/// Where the last page starts.
+fn last_offset(total: u64, page: usize) -> usize {
+    let page = page.max(1) as u64;
+    let offset = total.saturating_sub(1) / page * page;
+    usize::try_from(offset).unwrap_or(usize::MAX)
 }
 
 impl Focusable for ResultView {
@@ -2100,16 +1857,12 @@ impl Focusable for ResultView {
 
 impl Render for ResultView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let row_count = self.row_count();
-        let list = uniform_list(
-            "database-rows",
-            row_count,
-            cx.processor(|this, rows: Range<usize>, window, cx| this.render_rows(rows, window, cx)),
-        )
-        .size_full()
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .track_scroll(&self.scroll_handle);
-        let grid = v_flex()
+        let content = match self.mode {
+            ViewMode::Table => self.render_grid(window, cx),
+            ViewMode::Tree => self.render_tree(window, cx),
+            ViewMode::Text => self.render_text(window, cx),
+        };
+        let content = div()
             .id("database-grid")
             .key_context(if self.editing.is_some() {
                 "DatabaseGrid editing"
@@ -2118,8 +1871,8 @@ impl Render for ResultView {
             })
             .track_focus(&self.focus_handle)
             .flex_1()
-            .min_h_0()
-            .w_full()
+            .min_w_0()
+            .h_full()
             .overflow_hidden()
             .on_action(cx.listener(Self::edit_cell))
             .on_action(cx.listener(Self::confirm_cell))
@@ -2133,6 +1886,20 @@ impl Render for ResultView {
             )
             .on_action(cx.listener(Self::add_row))
             .on_action(cx.listener(Self::delete_rows))
+            .on_action(cx.listener(Self::clone_rows))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::undo_change))
+            .on_action(cx.listener(Self::load_file))
+            .on_action(cx.listener(Self::save_value))
+            .on_action(cx.listener(|this, _: &GoToRelatedRows, window, cx| {
+                this.go_to_related(None, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToReferencedRows, window, cx| {
+                this.go_to_related(Some(cells::Direction::Referenced), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToReferencingRows, window, cx| {
+                this.go_to_related(Some(cells::Direction::Referencing), window, cx)
+            }))
             .on_action(cx.listener(Self::show_value))
             .on_action(cx.listener(Self::copy_cells))
             .on_action(cx.listener(|this, _: &CopyAsCsv, _, cx| {
@@ -2205,35 +1972,31 @@ impl Render for ResultView {
             .on_drag_move::<DraggedColumnEdge>(cx.listener(
                 |this, event: &DragMoveEvent<DraggedColumnEdge>, _, cx| this.drag_edge(event, cx),
             ))
-            .child(self.render_header(window, cx))
-            .child(
-                div()
-                    .id("database-grid-body")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .relative()
-                    .child(list)
-                    .custom_scrollbars(
-                        Scrollbars::new(ScrollAxes::Both)
-                            .id("database-grid-scrollbars")
-                            .tracked_scroll_handle(&self.scroll_handle),
-                        window,
-                        cx,
-                    ),
-            );
+            .child(content);
         v_flex()
             .id("database-result")
             .key_context("DatabaseResult")
             .size_full()
             .overflow_hidden()
             .on_action(cx.listener(Self::refresh))
-            .on_action(cx.listener(Self::load_more))
             .on_action(cx.listener(Self::focus_filter))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::preview_changes))
             .on_action(cx.listener(Self::revert))
             .on_action(cx.listener(Self::revert_selected))
+            .on_action(cx.listener(Self::export))
+            .on_action(cx.listener(Self::go_to_ddl))
+            .on_action(cx.listener(Self::first_page))
+            .on_action(cx.listener(Self::previous_page))
+            .on_action(cx.listener(Self::next_page))
+            .on_action(cx.listener(Self::last_page))
+            .on_action(
+                cx.listener(|this, _: &FindInResult, window, cx| this.start_finding(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleTranspose, _, cx| this.toggle_transposed(cx)))
+            .on_action(cx.listener(|this, _: &ToggleRecordView, _, cx| this.toggle_record_view(cx)))
             .on_action(cx.listener(|this, _: &CancelStatement, _, cx| {
                 this.session.update(cx, |session, _| session.cancel());
             }))
@@ -2246,8 +2009,19 @@ impl Render for ResultView {
                 }),
             )
             .child(self.render_toolbar(window, cx))
+            .children(self.render_conditions(window, cx))
+            .children(self.render_find(window, cx))
             .children(self.render_messages(cx))
-            .child(grid)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_start()
+                    .child(content)
+                    .children(self.render_record_view(window, cx)),
+            )
+            .children(self.render_aggregates(cx))
             .children(self.menu.as_ref().map(|menu| {
                 deferred(
                     anchored()
