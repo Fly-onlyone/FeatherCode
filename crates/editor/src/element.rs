@@ -10056,7 +10056,14 @@ impl Element for EditorElement {
                     }
 
                     // Feather: "Run to Cursor" beside the line while the program stands still.
-                    if let Some(row) = self.editor.read(cx).run_to_cursor_row {
+                    let run_to_cursor_row = {
+                        let editor = self.editor.read(cx);
+                        // The program may have gone on since the pointer last moved.
+                        editor
+                            .run_to_cursor_row
+                            .filter(|_| editor.debugger_is_paused(cx))
+                    };
+                    if let Some(row) = run_to_cursor_row {
                         breakpoints.extend(self.layout_run_to_cursor(&gutter, row, window, cx));
                     }
 

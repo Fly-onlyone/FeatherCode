@@ -4790,7 +4790,8 @@ impl Editor {
         let breakpoint = Arc::from(breakpoint.clone());
 
         let alt_as_text = gpui::Keystroke {
-            modifiers: Modifiers::secondary_key(cx),
+            // Feather: Alt disables, as in JetBrains IDEs.
+            modifiers: Modifiers::alt(),
             ..Default::default()
         };
         let primary_action_text = "Unset breakpoint";

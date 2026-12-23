@@ -1080,10 +1080,9 @@ impl BreakpointState {
     #[inline]
     pub fn to_int(self) -> i32 {
         match self {
-            BreakpointState::Enabled => 0,
-            BreakpointState::Disabled => 1,
-            BreakpointState::Temporary => 2,
-            BreakpointState::DisabledTemporary => 3,
+            // Feather: `is_temporary` is stored beside this.
+            BreakpointState::Enabled | BreakpointState::Temporary => 0,
+            BreakpointState::Disabled | BreakpointState::DisabledTemporary => 1,
         }
     }
 }

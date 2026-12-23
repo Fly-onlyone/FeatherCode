@@ -2269,6 +2269,16 @@ impl Session {
             return;
         }
 
+        // Feather: a run to a line does not outlive a restart, which may keep the adapter and with
+        // it the breakpoints that were taken from it.
+        if let Some(path) = self
+            .as_running_mut()
+            .and_then(|local| local.tmp_breakpoint.take())
+            .map(|breakpoint| breakpoint.path)
+        {
+            self.restore_breakpoints_after_run(path, cx);
+        }
+
         let supports_dap_restart =
             self.capabilities.supports_restart_request.unwrap_or(false) && !self.is_terminated();
 

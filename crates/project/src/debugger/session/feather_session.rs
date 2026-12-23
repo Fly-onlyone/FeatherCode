@@ -246,8 +246,17 @@ impl Session {
                     })
                 })
             })?;
-            if let Some(request) = request {
-                request.await?;
+            if let Some(request) = request
+                && let Err(error) = request.await
+            {
+                // The program stays where it is, so it needs its breakpoints back.
+                this.update(cx, |session, cx| {
+                    if let Some(local) = session.as_running_mut() {
+                        local.tmp_breakpoint = None;
+                    }
+                    session.restore_breakpoints_after_run(path, cx);
+                })?;
+                return Err(error);
             }
             this.update(cx, |session, cx| {
                 session.continue_program(active_thread_id, cx);

@@ -4,8 +4,8 @@
 use collections::HashMap;
 use dap::debugger_settings::DebuggerSettings;
 use gpui::{
-    AnyElement, App, AvailableSpace, Context, IntoElement as _, MouseDownEvent, Pixels, Window,
-    anchored, deferred, point, px, size,
+    AnyElement, App, AvailableSpace, Context, IntoElement as _, MouseDownEvent, ParentElement as _,
+    Pixels, Window, anchored, deferred, point, px, size,
 };
 use multi_buffer::MultiBufferRow;
 use settings::Settings as _;
@@ -13,7 +13,9 @@ use text::Bias;
 use util::ResultExt as _;
 
 use super::{EditorElement, Gutter, LineNumberLayout, PositionMap, SplitSide};
-use crate::{Editor, EditorSnapshot, SelectionEffects, ToPoint as _, display_map::DisplayRow};
+use crate::{
+    Editor, EditorSnapshot, RowExt as _, SelectionEffects, ToPoint as _, display_map::DisplayRow,
+};
 
 impl EditorElement {
     /// The popup of [`Editor::show_popup_at_caret`] and of a breakpoint.
@@ -44,7 +46,7 @@ impl EditorElement {
     }
 
     /// The button that runs the paused program up to the line under the pointer. It stands before
-    /// the line numbers, beside the mark of a breakpoint.
+    /// the line numbers, after the mark of a breakpoint.
     pub(super) fn layout_run_to_cursor(
         &self,
         gutter: &Gutter<'_>,
@@ -52,7 +54,10 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        if self.split_side == Some(SplitSide::Left) || !gutter.range.contains(&row) {
+        if self.split_side == Some(SplitSide::Left)
+            || !gutter.range.contains(&row)
+            || gutter.dimensions.left_padding == Pixels::ZERO
+        {
             return None;
         }
         let mut button = self.editor.update(cx, |editor, cx| {
@@ -63,7 +68,16 @@ impl EditorElement {
             AvailableSpace::Definite(gutter.line_height),
         );
         let button_size = button.layout_as_root(available_space, window, cx);
-        let x = (gutter.dimensions.left_padding - button_size.width).max(Pixels::ZERO);
+        // A click must reach either this button or the mark of a breakpoint, which starts where
+        // `Gutter::prepaint_button` puts it.
+        let mark_end = Self::gutter_strip_width(gutter.line_height, cx)
+            + gutter
+                .dimensions
+                .git_blame_entries_width
+                .unwrap_or_default()
+            + px(2.)
+            + button_size.width;
+        let x = (gutter.dimensions.left_padding - button_size.width).max(mark_end);
         let y =
             Pixels::from((row.as_f64() - gutter.scroll_position.y) * f64::from(gutter.line_height))
                 + (gutter.line_height - button_size.height) / 2.;
