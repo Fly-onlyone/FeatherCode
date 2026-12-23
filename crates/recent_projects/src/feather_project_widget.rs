@@ -131,7 +131,7 @@ pub fn project_icon(name: &str) -> impl IntoElement + use<> {
         .flex()
         .items_center()
         .justify_center()
-        .size(rems_from_px(18.))
+        .size(rems_from_px(18_f32))
         .rounded_sm()
         .bg(rgb(icon_color(name)))
         .child(

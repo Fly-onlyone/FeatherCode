@@ -1,7 +1,7 @@
 //! Where a project goes that is opened from a window with a project: the question of a JetBrains
 //! IDE, "This Window" or "New Window".
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -336,10 +336,10 @@ impl Render for OpenProjectDialog {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, time::Duration};
+    use std::{path::Path, sync::Arc, time::Duration};
 
     use fs::FakeFs;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
     use project::{DisableAiSettings, Project};
     use serde_json::json;
     use settings::SettingsStore;

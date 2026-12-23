@@ -5,7 +5,7 @@ use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use editor::Editor;
 use fs::FakeFs;
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use language::{Capability, FakeLspAdapter, rust_lang};
 use project::{Project, ProjectEntryId};
 use serde_json::json;

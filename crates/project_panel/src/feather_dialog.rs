@@ -155,9 +155,10 @@ impl TransferDialog {
         cx: &mut App,
     ) {
         if let (Some(field), Some(name)) = (&self.name, name) {
-            field.read(cx).set_text(name, window, cx);
+            field.update(cx, |field, cx| field.set_text(name, window, cx));
         }
-        self.directory.read(cx).set_text(directory, window, cx);
+        self.directory
+            .update(cx, |field, cx| field.set_text(directory, window, cx));
     }
 }
 
