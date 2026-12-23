@@ -825,7 +825,9 @@ fn abbreviated_commands(commands: &[Command], query: &str, cx: &App) -> Vec<Stri
             let target: &str = target.as_ref();
             let position = commands
                 .iter()
-                .position(|command| command.action.name() == target)?;
+                .position(|command| {
+                    matches!(&command.kind, CommandKind::Action(action) if action.name() == target)
+                })?;
             Some((abbreviation.to_lowercase() != query, position))
         })
         .collect();

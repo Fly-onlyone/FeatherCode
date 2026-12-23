@@ -128,7 +128,10 @@ mod tests {
                 .items
                 .first()
                 .and_then(|found| delegate.commands.get(found.candidate_id))
-                .map(|command| command.action.name());
+                .and_then(|command| match &command.kind {
+                    crate::sources::CommandKind::Action(action) => Some(action.name()),
+                    crate::sources::CommandKind::Switch(_) => None,
+                });
             assert_eq!(first, Some("feather_search::ToggleSwitcher"));
         });
     }
