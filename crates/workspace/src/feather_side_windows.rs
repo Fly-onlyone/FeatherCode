@@ -277,7 +277,7 @@ impl Workspace {
     pub(crate) fn main_id(&self) -> EntityId {
         self.side_window_of
             .as_ref()
-            .map_or(self.weak_self.entity_id(), WeakEntity::entity_id)
+            .map_or(self.weak_self.entity_id(), |main| main.entity_id())
     }
 
     /// Whether the main window deals with an event of the project that would be asked or said
