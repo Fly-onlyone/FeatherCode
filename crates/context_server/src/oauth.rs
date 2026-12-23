@@ -37,7 +37,7 @@ use url::Url;
 pub const CIMD_URL: &str = "https://zed.dev/oauth/client-metadata.json";
 /// Feather: the document above belongs to another product, whose name the sign-in page would show.
 /// Feather has none of its own, so it registers itself instead.
-const HAS_CLIENT_METADATA_DOCUMENT: bool = cfg!(test);
+const HAS_CLIENT_METADATA_DOCUMENT: bool = cfg!(any(test, feature = "test-support"));
 
 /// Validate that a URL is safe to use as an OAuth endpoint.
 ///

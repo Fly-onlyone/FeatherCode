@@ -7,8 +7,8 @@ use agent_ui::{
 };
 use feather_terminal_agents::ReportedState;
 use gpui::{
-    SystemNotification, SystemNotificationResponse, TestAppContext, UpdateGlobal as _,
-    VisualTestContext,
+    AppContext as _, SystemNotification, SystemNotificationResponse, TestAppContext,
+    UpdateGlobal as _, VisualTestContext,
 };
 use serde_json::json;
 use settings::SettingsStore;
@@ -136,9 +136,9 @@ impl TestProject {
         state: Option<ReportedState>,
         cx: &mut TestAppContext,
     ) -> TerminalId {
-        let terminal_id = self
-            .window
-            .update(cx, |_, window, cx| {
+        // As in the program, the window's own view is free while the panel changes.
+        let terminal_id = cx
+            .update_window(self.window.into(), |_, window, cx| {
                 self.panel.update(cx, |panel, cx| {
                     panel.insert_test_agent_terminal("claude", "Fix it", window, cx)
                 })
@@ -153,13 +153,12 @@ impl TestProject {
     }
 
     fn report(&self, terminal_id: TerminalId, state: ReportedState, cx: &mut TestAppContext) {
-        self.window
-            .update(cx, |_, window, cx| {
-                self.panel.update(cx, |panel, cx| {
-                    panel.report_test_agent(terminal_id, state, window, cx);
-                });
-            })
-            .unwrap();
+        cx.update_window(self.window.into(), |_, window, cx| {
+            self.panel.update(cx, |panel, cx| {
+                panel.report_test_agent(terminal_id, state, window, cx);
+            });
+        })
+        .unwrap();
         cx.run_until_parked();
     }
 
