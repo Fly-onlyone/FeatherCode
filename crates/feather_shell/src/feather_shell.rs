@@ -51,8 +51,6 @@ mod tests {
     use util::path;
     use workspace::MultiWorkspace;
 
-    use super::*;
-
     /// What hints and tooltips say in an empty editor area, with the JetBrains keymap.
     #[gpui::test]
     async fn the_shown_shortcuts_are_the_expected_ones(cx: &mut TestAppContext) {
