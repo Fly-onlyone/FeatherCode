@@ -1971,8 +1971,11 @@ function Invoke-BackgroundGroup {
         $since = [System.Diagnostics.Stopwatch]::StartNew()
         $command = [int](Get-GuestText "$($script:agentFolder)\left.pid").Trim()
         $closed = Close-AgentWindow
+        Add-ToastPicture "agents-toast-at-close"
+        # The notification about the command comes when the idle time has passed, and does not stay.
+        Hold-For ([math]::Max(0, 61 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the app's idle time of 60 s passes while the command runs"
         Add-ToastPicture "agents-toast-command"
-        Hold-For ([math]::Max(0, 70 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the app's idle time of 60 s passes while the command runs"
+        Hold-For ([math]::Max(0, 70 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the command still runs after the idle time"
         $running = @(Get-AppProcesses)
         $main = @($running | Where-Object { $_.Main })
         $sleeper = @($running | Where-Object { $_.Name -eq "powershell.exe" -and $_.Command -match 'Start-Sleep 600' })
