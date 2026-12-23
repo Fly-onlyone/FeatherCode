@@ -176,15 +176,13 @@ fn was_made_on(patch: &FilePatch, content: &[u8]) -> bool {
             .lines
             .iter()
             .filter(|line| line.kind != PatchLineKind::Added);
-        let mut position = hunk.old_start;
-        for old in old_lines {
+        for (position, old) in (hunk.old_start..).zip(old_lines) {
             let is_same = lines.get(position).is_some_and(|line| {
                 line.text == old.text && line.ending.is_empty() != old.has_break
             });
             if !is_same {
                 return false;
             }
-            position += 1;
         }
         true
     })
