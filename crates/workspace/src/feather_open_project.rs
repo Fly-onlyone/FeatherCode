@@ -339,7 +339,7 @@ mod tests {
     use std::{path::Path, sync::Arc, time::Duration};
 
     use fs::FakeFs;
-    use gpui::{BorrowAppContext as _, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use project::{DisableAiSettings, Project};
     use serde_json::json;
     use settings::SettingsStore;
