@@ -413,8 +413,8 @@ impl Render for MainToolbar {
                         .on_click(move |_, window, cx| stop(window, cx)),
                 )
             })
-use feather_run_window::RunPanel;
-use gpui::{Action, Anchor, AnyView, Entity, Focusable as _, Global, Subscription, WeakEntity};
+            .children(self.render_more(cx))
+            .children(new_session)
             .child(
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
                     .for_main_toolbar(cx)
