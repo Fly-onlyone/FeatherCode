@@ -12,15 +12,23 @@ use anyhow::{Context as _, Result};
 use collections::HashMap;
 use gpui::{Context, Task};
 use std::{
-    io::{ErrorKind, Read as _},
+    io::{ErrorKind, PipeReader, Read as _},
     path::PathBuf,
     process::{ExitStatus, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use task::SpawnInTerminal;
 
-const STATUS_INTERVAL: Duration = Duration::from_millis(20);
+/// Pauses between two looks into a pipe that holds nothing. The short one keeps a program that writes
+/// much from waiting for the pipe to be emptied, which takes little on Windows.
+const SHORTEST_PAUSE: Duration = Duration::from_millis(1);
+const LONGEST_PAUSE: Duration = Duration::from_millis(20);
+/// A process that the program left running holds the pipe for as long as it lives. After the end of
+/// the program, the run ends when nothing has come for the first time, and at the latest after the
+/// second one.
+const QUIET_AFTER_EXIT: Duration = Duration::from_millis(200);
+const LONGEST_AFTER_EXIT: Duration = Duration::from_secs(2);
 
 /// Gets the output as it comes and gives what the terminal shows of it. It is called once more, with
 /// nothing, when the output has ended.
@@ -85,6 +93,8 @@ pub(crate) fn spawn_filtered(
         command.current_dir(directory);
     }
     let (mut reader, writer) = std::io::pipe().context("no pipe for the output")?;
+    #[cfg(unix)]
+    do_not_wait(&reader)?;
     let error_writer = writer.try_clone().context("no pipe for the output")?;
     let child = util::process::Child::spawn(
         command,
@@ -94,7 +104,8 @@ pub(crate) fn spawn_filtered(
     )?;
     let child = Arc::new(parking_lot::Mutex::new(Some(child)));
 
-    // A thread, because the pipe can only be read by waiting for it.
+    // A thread of its own, which looks into the pipe and never waits in a read: a process that
+    // outlives the program would keep it there for ever.
     std::thread::Builder::new()
         .name("test-output".to_string())
         .spawn({
@@ -113,19 +124,49 @@ pub(crate) fn spawn_filtered(
                         .ok();
                 };
                 let mut buffer = [0u8; 8192];
+                let mut pause = SHORTEST_PAUSE;
+                let mut is_open = true;
+                // How the program ended, and when that was seen.
+                let mut exit: Option<(Option<ExitStatus>, Instant)> = None;
+                let mut last_output = Instant::now();
                 loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(count) => show(filter(buffer.get(..count).unwrap_or_default())),
-                        Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                        Err(error) => {
-                            log::warn!("failed to read the output of a task: {error}");
-                            break;
+                    if exit.is_none()
+                        && let Some(status) = exit_status(&child)
+                    {
+                        last_output = Instant::now();
+                        exit = Some((status, last_output));
+                    }
+                    let mut count = 0;
+                    if is_open {
+                        match read_available(&mut reader, &mut buffer) {
+                            Ok(Some(0)) => is_open = false,
+                            Ok(read) => count = read.unwrap_or_default(),
+                            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                            Err(error) => {
+                                log::warn!("failed to read the output of a task: {error}");
+                                is_open = false;
+                            }
                         }
+                    }
+                    if count > 0 {
+                        show(filter(buffer.get(..count).unwrap_or_default()));
+                        last_output = Instant::now();
+                        pause = SHORTEST_PAUSE;
+                    }
+                    if let Some((_, ended_at)) = exit
+                        && (!is_open
+                            || ended_at.elapsed() >= LONGEST_AFTER_EXIT
+                            || count == 0 && last_output.elapsed() >= QUIET_AFTER_EXIT)
+                    {
+                        break;
+                    }
+                    if count == 0 {
+                        std::thread::sleep(pause);
+                        pause = (pause * 2).min(LONGEST_PAUSE);
                     }
                 }
                 show(filter(&[]));
-                let event = match wait_for_exit(&child) {
+                let event = match exit.and_then(|(status, _)| status) {
                     Some(status) => TerminalBackendEvent::ChildExit(status),
                     None => TerminalBackendEvent::Exit,
                 };
@@ -142,16 +183,132 @@ pub(crate) fn spawn_filtered(
     })
 }
 
-fn wait_for_exit(child: &parking_lot::Mutex<Option<util::process::Child>>) -> Option<ExitStatus> {
-    loop {
-        let status = child.lock().as_mut()?.try_status();
-        match status {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => std::thread::sleep(STATUS_INTERVAL),
-            Err(error) => {
-                log::warn!("failed to get the exit status of a task: {error}");
-                return None;
-            }
+/// `None` while the program runs, and `Some(None)` when nobody can tell how it ended.
+fn exit_status(
+    child: &parking_lot::Mutex<Option<util::process::Child>>,
+) -> Option<Option<ExitStatus>> {
+    let mut child = child.lock();
+    let Some(child) = child.as_mut() else {
+        return Some(None);
+    };
+    match child.try_status() {
+        Ok(status) => status.map(Some),
+        Err(error) => {
+            log::warn!("failed to get the exit status of a task: {error}");
+            Some(None)
         }
+    }
+}
+
+/// Reads what the pipe holds now. `None` when that is nothing and more can come, and no bytes when
+/// nobody can write into it anymore.
+#[cfg(windows)]
+fn read_available(reader: &mut PipeReader, buffer: &mut [u8]) -> std::io::Result<Option<usize>> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::{
+        Foundation::{ERROR_BROKEN_PIPE, HANDLE},
+        System::Pipes::PeekNamedPipe,
+    };
+
+    let mut available = 0;
+    // SAFETY: the handle is that of `reader`, which lives through the call, and only `available`
+    // is written.
+    let looked = unsafe {
+        PeekNamedPipe(
+            HANDLE(reader.as_raw_handle()),
+            None,
+            0,
+            None,
+            Some(&mut available),
+            None,
+        )
+    };
+    match looked {
+        Ok(()) if available == 0 => Ok(None),
+        Ok(()) => reader.read(buffer).map(Some),
+        Err(error) if error.code() == ERROR_BROKEN_PIPE.to_hresult() => Ok(Some(0)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+fn read_available(reader: &mut PipeReader, buffer: &mut [u8]) -> std::io::Result<Option<usize>> {
+    match reader.read(buffer) {
+        Ok(count) => Ok(Some(count)),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn do_not_wait(reader: &PipeReader) -> Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    let descriptor = reader.as_raw_fd();
+    // SAFETY: the descriptor is that of `reader`, and these commands take and give only numbers.
+    let result = unsafe {
+        let flags = libc::fcntl(descriptor, libc::F_GETFL);
+        libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK)
+    };
+    anyhow::ensure!(result != -1, "the pipe for the output cannot be set up");
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::terminal_settings::{AlternateScroll, CursorShape};
+    use gpui::{AppContext as _, TestAppContext};
+    use task::Shell;
+    use util::paths::PathStyle;
+
+    #[gpui::test]
+    async fn a_run_ends_although_a_program_that_it_left_holds_the_output(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        // The second `ping` writes on for a minute into the same pipe, after `cmd` has ended.
+        let shell = Shell::WithArguments {
+            program: "cmd.exe".to_string(),
+            args: vec![
+                "/C".to_string(),
+                "start /B ping -n 60 127.0.0.1 & echo left behind".to_string(),
+            ],
+            title_override: None,
+        };
+        let mode = TerminalMode::filtered_task(
+            SpawnInTerminal::default(),
+            Box::new(|output| output.to_vec()),
+        );
+        let started_at = Instant::now();
+        let builder = cx
+            .update(|cx| {
+                TerminalBuilder::new(
+                    None,
+                    mode,
+                    shell,
+                    HashMap::default(),
+                    CursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    Vec::new(),
+                    Duration::ZERO,
+                    false,
+                    0,
+                    cx,
+                    Vec::new(),
+                    PathStyle::local(),
+                )
+            })
+            .await;
+        let builder = match builder {
+            Ok(builder) => builder,
+            Err(error) => panic!("the program did not start: {error:#}"),
+        };
+        let terminal = cx.new(|cx| builder.subscribe(cx));
+
+        let exit = terminal.read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx));
+        assert_eq!(exit.await.and_then(|status| status.code()), Some(0));
+        assert!(started_at.elapsed() < Duration::from_secs(30));
+        let content = terminal.update(cx, |terminal, _| terminal.get_content());
+        assert!(content.contains("left behind"), "{content}");
     }
 }
