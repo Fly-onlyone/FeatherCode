@@ -885,8 +885,9 @@ async fn test_closing_a_console_with_an_open_transaction_asks(cx: &mut TestAppCo
             .workspace
             .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
     });
-    // The window keeps what it has drawn until it draws again.
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // The workspace holds a changed editor in the queue that saves it for a restart.
+    cx.executor()
+        .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME);
     wait_until(cx, "the console is closed", |cx| !fixture.has_console(cx));
 }
 
