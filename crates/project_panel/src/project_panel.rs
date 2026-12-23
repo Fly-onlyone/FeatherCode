@@ -2,6 +2,23 @@
 mod feather_header;
 // Feather: "New" with the file templates.
 mod feather_new;
+// Feather: the Project tool window of a JetBrains IDE.
+mod feather_code;
+mod feather_dialog;
+mod feather_menu;
+mod feather_nodes;
+mod feather_speed_search;
+mod feather_transfer;
+mod feather_views;
+
+pub use feather_menu::{MenuSlot, MenuTarget, SlotEntry, add_menu_provider};
+
+use feather_code::{
+    CompareWith, CopyFileName, CopyPathFromRepositoryRoot, OpenInBrowser, OptimizeImports,
+    ReformatFiles, ReloadFromDisk, ReplaceInDirectory, ToggleFileBookmark,
+};
+use feather_transfer::{CopyFiles, FindUsagesOfFile, MoveFiles, SafeDelete, TransferKind};
+use feather_views::{FeatherState, ProjectView};
 pub mod project_panel_settings;
 mod undo;
 mod utils;
@@ -47,8 +64,8 @@ use rayon::slice::ParallelSliceMut;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
-    DockSide, ProjectPanelEntrySpacing, Settings, SettingsStore, ShowDiagnostics, ShowIndentGuides,
-    update_settings_file,
+    DockSide, ProjectPanelEntrySpacing, ProjectPanelTimeSort, Settings, SettingsStore,
+    ShowDiagnostics, ShowIndentGuides, update_settings_file,
 };
 use smallvec::SmallVec;
 use std::{
@@ -64,10 +81,11 @@ use std::{
 use svg_preview::svg_preview_view::SvgPreviewView;
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
-    IndentGuideLayout, Indicator, KeyBinding, ListItem, Metrics, PopoverMenuHandle,
-    ProjectEmptyState, ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip,
-    WithScrollbar, focus_ring_color, hover_state_layer, prelude::*, pressed_state_layer,
+    ContextMenu, DecoratedIcon, HighlightedLabel, IconDecoration, IconDecorationKind,
+    IndentGuideColors, IndentGuideLayout, Indicator, KeyBinding, ListItem, Metrics,
+    PopoverMenuHandle, ProjectEmptyState, ScrollAxes, ScrollableHandle, Scrollbars,
+    StickyCandidate, Tooltip, WithScrollbar, focus_ring_color, hover_state_layer, prelude::*,
+    pressed_state_layer,
 };
 use util::{
     ResultExt, TryFutureExt,
@@ -119,6 +137,9 @@ struct State {
     temporarily_unfolded_pending_state: Option<TemporaryUnfoldedPendingState>,
     unfolded_dir_ids: HashSet<ProjectEntryId>,
     expanded_dir_ids: HashMap<WorktreeId, Vec<ProjectEntryId>>,
+    // Feather: the folders that a view which opens all folders has opened already, so that one
+    // that was closed by hand stays closed.
+    view_seen_dirs: HashSet<ProjectEntryId>,
 }
 
 impl State {
@@ -140,6 +161,7 @@ impl State {
             temporarily_unfolded_pending_state: None,
             unfolded_dir_ids: old.unfolded_dir_ids.clone(),
             expanded_dir_ids: old.expanded_dir_ids.clone(),
+            view_seen_dirs: old.view_seen_dirs.clone(),
         }
     }
 }
@@ -178,6 +200,8 @@ pub struct ProjectPanel {
     update_visible_entries_task: UpdateVisibleEntriesTask,
     undo_manager: UndoManager,
     state: State,
+    // Feather: the views, the search of the tree and the nodes after the files.
+    feather: FeatherState,
 }
 
 struct UpdateVisibleEntriesTask {
@@ -735,9 +759,31 @@ impl ProjectPanel {
         let project = workspace.project().clone();
         let git_store = project.read(cx).git_store().clone();
         let path_style = project.read(cx).path_style(cx);
+        // Feather: the view of the open files follows the tabs.
+        let workspace_entity = cx.entity();
         let project_panel = cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             cx.on_focus(&focus_handle, window, Self::focus_in).detach();
+            // Feather: the search of the tree ends when the tree loses the focus.
+            cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, cx| {
+                this.end_speed_search(cx);
+            })
+            .detach();
+            let tabs_subscription = cx.subscribe_in(
+                &workspace_entity,
+                window,
+                |this: &mut Self, _, event, window, cx| {
+                    let tabs_changed = matches!(
+                        event,
+                        workspace::Event::ItemAdded { .. }
+                            | workspace::Event::ItemRemoved { .. }
+                            | workspace::Event::ActiveItemChanged
+                    );
+                    if tabs_changed && this.feather.view == ProjectView::OpenFiles {
+                        this.refresh_open_files(window, cx);
+                    }
+                },
+            );
 
             cx.subscribe_in(
                 &git_store,
@@ -893,6 +939,15 @@ impl ProjectPanel {
                     if project_panel_settings.sort_order != new_settings.sort_order {
                         this.update_visible_entries(None, false, false, window, cx);
                     }
+                    // Feather: the settings of the additions.
+                    if project_panel_settings.sort_by_time != new_settings.sort_by_time
+                        || project_panel_settings.external_libraries
+                            != new_settings.external_libraries
+                        || project_panel_settings.scratches_and_consoles
+                            != new_settings.scratches_and_consoles
+                    {
+                        this.update_visible_entries(None, false, false, window, cx);
+                    }
                     if project_panel_settings.sticky_scroll && !new_settings.sticky_scroll {
                         this.sticky_items_count = 0;
                     }
@@ -941,6 +996,11 @@ impl ProjectPanel {
                     ancestors: Default::default(),
                     expanded_dir_ids: Default::default(),
                     unfolded_dir_ids: Default::default(),
+                    view_seen_dirs: Default::default(),
+                },
+                feather: FeatherState {
+                    _subscriptions: vec![tabs_subscription],
+                    ..FeatherState::default()
                 },
                 update_visible_entries_task: Default::default(),
                 undo_manager: UndoManager::new(
@@ -1166,212 +1226,8 @@ impl ProjectPanel {
             entry_id,
         });
 
-        if let Some((worktree, entry)) = self.selected_sub_entry(cx) {
-            let auto_fold_dirs = ProjectPanelSettings::get_global(cx).auto_fold_dirs;
-            let worktree = worktree.read(cx);
-            let is_root = Some(entry) == worktree.root_entry();
-            let is_dir = entry.is_dir();
-            let is_foldable = auto_fold_dirs && self.is_foldable(entry, worktree);
-            let is_unfoldable = auto_fold_dirs && self.is_unfoldable(entry, worktree);
-            let is_read_only = project.is_read_only(cx);
-            let is_remote = project.is_remote();
-            let is_collab = project.is_via_collab();
-            let is_local = project.is_local() || project.is_via_wsl_with_host_interop(cx);
-            let file_name = Path::new(entry_file_name(entry, worktree.root_name()));
-            let is_markdown =
-                !is_dir && MarkdownPreviewView::is_markdown_path(file_name, project.languages());
-            let is_svg = !is_dir && SvgPreviewView::is_svg_path(file_name);
-
-            let settings = ProjectPanelSettings::get_global(cx);
-            let visible_worktrees_count = project.visible_worktrees(cx).count();
-            let should_hide_rename = is_root
-                && (cfg!(target_os = "windows")
-                    || (settings.hide_root && visible_worktrees_count == 1));
-            let should_show_compare = !is_dir && self.file_abs_paths_to_diff(cx).is_some();
-
-            let (has_git_repo, has_history) = {
-                let project_path = project::ProjectPath {
-                    worktree_id,
-                    path: entry.path.clone(),
-                };
-                let git_store = project.git_store().read(cx);
-                let has_git_repo = git_store
-                    .repository_and_path_for_project_path(&project_path, cx)
-                    .is_some();
-                let has_history = has_git_repo
-                    && !git_store
-                        .project_path_git_status(&project_path, cx)
-                        .is_some_and(|status| status.is_created());
-                (has_git_repo, has_history)
-            };
-
-            // Feather: the submenu of Local History.
-            let has_local_history = project::feather_local_history::is_available(project, cx);
-            let has_pasteable_content = self.has_pasteable_content(cx);
-            // Feather: "New" offers the file templates next to files and folders.
-            let new_submenu = feather_new::NewSubmenu::new(self, worktree_id, entry, cx);
-            let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
-                menu.context(self.focus_handle.clone()).map(|menu| {
-                    if is_read_only {
-                        menu.when(is_markdown, |menu| {
-                            menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
-                        })
-                        .when(is_svg, |menu| {
-                            menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
-                        })
-                        .when(is_dir, |menu| {
-                            menu.action("Search Inside", Box::new(NewSearchInDirectory))
-                        })
-                    } else {
-                        new_submenu
-                            .add_to(menu)
-                            .separator()
-                            .when(is_local, |menu| {
-                                menu.action(
-                                    ui::utils::reveal_in_file_manager_label(is_remote),
-                                    Box::new(RevealInFileManager),
-                                )
-                            })
-                            .when(is_local, |menu| {
-                                menu.action("Open in Default App", Box::new(OpenWithSystem))
-                            })
-                            .when(self.quick_look_entry(window, cx).is_some(), |menu| {
-                                menu.action("Quick Look", Box::new(QuickLook))
-                            })
-                            .action("Open in Terminal", Box::new(OpenInTerminal))
-                            .when(is_markdown, |menu| {
-                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
-                            })
-                            .when(is_svg, |menu| {
-                                menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
-                            })
-                            .when(is_dir, |menu| {
-                                menu.separator()
-                                    .action("Find in Folder…", Box::new(NewSearchInDirectory))
-                            })
-                            .when(is_unfoldable, |menu| {
-                                menu.action("Unfold Directory", Box::new(UnfoldDirectory))
-                            })
-                            .when(is_foldable, |menu| {
-                                menu.action("Fold Directory", Box::new(FoldDirectory))
-                            })
-                            .when(should_show_compare, |menu| {
-                                menu.separator()
-                                    .action("Compare Marked Files", Box::new(CompareMarkedFiles))
-                            })
-                            .separator()
-                            .action("Cut", Box::new(Cut))
-                            .action("Copy", Box::new(Copy))
-                            .action("Duplicate", Box::new(Duplicate))
-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
-                            .when(!is_collab, |menu| {
-                                let can_undo = self.undo_manager.can_undo();
-                                let can_redo = self.undo_manager.can_redo();
-
-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
-                            })
-                            .when(is_remote, |menu| {
-                                menu.separator()
-                                    .action("Download...", Box::new(DownloadFromRemote))
-                            })
-                            .separator()
-                            .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
-                            .action(
-                                "Copy Relative Path",
-                                Box::new(zed_actions::workspace::CopyRelativePath),
-                            )
-                            .when(has_git_repo, |menu| {
-                                menu.separator()
-                                    .when(!is_dir && self.has_git_changes(entry_id), |menu| {
-                                        menu.action(
-                                            "Restore File",
-                                            Box::new(git::RestoreFile { skip_prompt: false }),
-                                        )
-                                    })
-                                    .action("Add to .gitignore", Box::new(git::AddToGitignore))
-                                    .action(
-                                        "Add to .git/info/exclude",
-                                        Box::new(git::AddToGitInfoExclude),
-                                    )
-                                    .when(has_history, |menu| {
-                                        menu.action("View History", Box::new(git::FileHistory))
-                                    })
-                                    .when(!is_dir, |menu| {
-                                        menu.action(
-                                            "Open File Permalink",
-                                            git::OpenFilePermalink.boxed_clone(),
-                                        )
-                                        .action(
-                                            "Copy File Permalink",
-                                            git::CopyFilePermalink.boxed_clone(),
-                                        )
-                                    })
-                            })
-                            .when(has_local_history, |menu| {
-                                let focus = self.focus_handle.clone();
-                                menu.separator()
-                                    .submenu("Local History", move |menu, _, _| {
-                                        menu.context(focus.clone())
-                                            .action(
-                                                "Show History",
-                                                Box::new(zed_actions::local_history::ShowHistory {
-                                                    entry_id: Some(entry_id.to_proto()),
-                                                }),
-                                            )
-                                            .action(
-                                                "Show Project History",
-                                                Box::new(
-                                                    zed_actions::local_history::ShowProjectHistory,
-                                                ),
-                                            )
-                                            .separator()
-                                            .action(
-                                                "Recently Deleted\u{2026}",
-                                                Box::new(
-                                                    zed_actions::local_history::RecentlyDeleted,
-                                                ),
-                                            )
-                                            .action(
-                                                "Put Label\u{2026}",
-                                                Box::new(zed_actions::local_history::PutLabel),
-                                            )
-                                    })
-                            })
-                            .when(!should_hide_rename, |menu| {
-                                menu.separator().action("Rename", Box::new(Rename))
-                            })
-                            .when(!is_root && !is_collab, |menu| {
-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
-                            })
-                            .when(!is_root, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
-                            })
-                            .when(!is_collab && is_root, |menu| {
-                                menu.separator()
-                                    .action(
-                                        "Add Folders to Project…",
-                                        Box::new(workspace::AddFolderToProject),
-                                    )
-                                    .action("Remove from Project", Box::new(RemoveFromProject))
-                            })
-                            .when(is_dir && !is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
-                                    .action(
-                                        "Collapse All",
-                                        Box::new(CollapseSelectedEntryAndChildren),
-                                    )
-                            })
-                            .when(is_dir && is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandAllEntries))
-                                    .action("Collapse All", Box::new(CollapseAllEntries))
-                            })
-                    }
-                })
-            });
-
+        // Feather: the menu of a JetBrains IDE.
+        if let Some(context_menu) = self.feather_context_menu(worktree_id, entry_id, window, cx) {
             let (position, anchor) = match placement {
                 ContextMenuPlacement::AtMouse(mouse_position) => (mouse_position, None),
                 ContextMenuPlacement::AtEntry => match self.scroll_selection_into_view() {
@@ -1445,12 +1301,8 @@ impl ProjectPanel {
 
     /// The height of a single row in the entries list, as measured by the list during its last layout.
     fn entry_row_height(&self) -> Option<Pixels> {
-        let item_count: usize = self
-            .state
-            .visible_entries
-            .iter()
-            .map(|worktree| worktree.entries.len())
-            .sum();
+        // Feather: the nodes after the files are rows of the list too.
+        let item_count = self.entry_row_count() + self.feather.extra.rows.len();
         if item_count == 0 {
             return None;
         }
@@ -1543,6 +1395,11 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: the arrows end the search of the tree, and work on the nodes too.
+        self.end_speed_search(cx);
+        if self.expand_selected_node(cx) {
+            return;
+        }
         if let Some((worktree, entry)) = self.selected_entry(cx) {
             if let Some(folded_ancestors) = self.state.ancestors.get_mut(&entry.id)
                 && folded_ancestors.current_ancestor_depth > 0
@@ -1584,6 +1441,11 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: the arrows end the search of the tree, and work on the nodes too.
+        self.end_speed_search(cx);
+        if self.collapse_selected_node(cx) {
+            return;
+        }
         let Some((worktree, entry)) = self.selected_entry_handle(cx) else {
             return;
         };
@@ -1958,6 +1820,10 @@ impl ProjectPanel {
             });
             return;
         }
+        // Feather: the next match of the search, or one of the nodes after the files.
+        if self.speed_search_next(false, cx) || self.step_through_nodes(false, cx) {
+            return;
+        }
         if let Some(previous_selection) = self.selection {
             let (mut worktree_ix, mut entry_ix, _) = self
                 .index_for_selection(previous_selection)
@@ -2110,6 +1976,11 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: Enter ends the search of the tree and opens what it found.
+        self.end_speed_search(cx);
+        if self.open_selected_node(window, cx) {
+            return;
+        }
         if let Some((_, entry)) = self.selected_entry(cx) {
             if entry.is_file() {
                 if split_direction.is_some() {
@@ -2469,6 +2340,10 @@ impl ProjectPanel {
             self.clear_drag_state(cx);
             return;
         }
+        // Feather: Escape ends the search of the tree, and the one for usages, first.
+        if self.end_speed_search(cx) || self.cancel_usage_search() {
+            return;
+        }
         self.marked_entries.clear();
         cx.notify();
         self.discard_edit_state(window, cx);
@@ -2681,6 +2556,7 @@ impl ProjectPanel {
     }
 
     fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_speed_search(cx);
         self.rename_impl(None, window, cx);
     }
 
@@ -2963,8 +2839,21 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<ProjectPanel>,
     ) {
+        self.end_speed_search(cx);
+        let items_to_delete = self.disjoint_effective_entries_excluding_roots(cx);
+        self.remove_entries(items_to_delete, trash, skip_prompt, window, cx);
+    }
+
+    // Feather: Safe Delete removes the entries that it searched, not those selected by then.
+    fn remove_entries(
+        &mut self,
+        items_to_delete: BTreeSet<SelectedEntry>,
+        trash: bool,
+        skip_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<ProjectPanel>,
+    ) {
         maybe!({
-            let items_to_delete = self.disjoint_effective_entries_excluding_roots(cx);
             if items_to_delete.is_empty() {
                 return None;
             }
@@ -3318,6 +3207,10 @@ impl ProjectPanel {
             });
             return;
         }
+        // Feather: the next match of the search, or one of the nodes after the files.
+        if self.speed_search_next(true, cx) || self.step_through_nodes(true, cx) {
+            return;
+        }
         if let Some(previous_selection) = self.selection {
             let (mut worktree_ix, mut entry_ix, _) = self
                 .index_for_selection(previous_selection)
@@ -3627,6 +3520,18 @@ impl ProjectPanel {
                     cx.notify();
                 }
             }
+        }
+    }
+
+    // Feather: the last row can be a node after the files.
+    fn select_last_row(
+        &mut self,
+        action: &SelectLast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.select_last_node(cx) {
+            self.select_last(action, window, cx);
         }
     }
 
@@ -4685,9 +4590,14 @@ impl ProjectPanel {
         let now = Instant::now();
         let settings = ProjectPanelSettings::get_global(cx);
         let auto_collapse_dirs = settings.auto_fold_dirs;
-        let hide_gitignore = settings.hide_gitignore;
+        // Feather: the view decides what is listed. An open file shows even when it is ignored.
+        let view_filter = self.view_filter();
+        let expands_everything = self.feather.view.expands_everything();
+        let shows_open_files = self.feather.view == ProjectView::OpenFiles;
+        let hide_gitignore = settings.hide_gitignore && !shows_open_files;
         let sort_mode = settings.sort_mode;
         let sort_order = settings.sort_order;
+        let sort_by_time = settings.sort_by_time;
         let project = self.project.read(cx);
         let repo_snapshots = project.git_store().read(cx).display_repo_snapshots(cx);
 
@@ -4709,7 +4619,7 @@ impl ProjectPanel {
             })
             .collect();
         let hide_root = settings.hide_root && visible_worktrees.len() == 1;
-        let hide_hidden = settings.hide_hidden;
+        let hide_hidden = settings.hide_hidden && !shows_open_files;
 
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
             let new_state = cx
@@ -4747,6 +4657,16 @@ impl ProjectPanel {
                                     new_entry_parent_id = None;
                                 }
                                 entry_iter.advance();
+                                continue;
+                            }
+                            // Feather: what the view does not list is skipped with its content.
+                            if let Some(view_filter) = &view_filter
+                                && Some(entry.entry) != worktree_snapshot.root_entry()
+                                && !view_filter.includes(worktree_id, entry)
+                            {
+                                if !entry_iter.advance_to_sibling() {
+                                    entry_iter.advance();
+                                }
                                 continue;
                             }
                             if auto_collapse_dirs && entry.kind.is_dir() {
@@ -4912,6 +4832,18 @@ impl ProjectPanel {
                                 }
                             }
 
+                            // Feather: the view of a few files starts with its folders open.
+                            if expands_everything
+                                && entry.is_dir()
+                                && new_state.view_seen_dirs.insert(entry.id)
+                            {
+                                let expanded =
+                                    new_state.expanded_dir_ids.entry(worktree_id).or_default();
+                                if let Err(index) = expanded.binary_search(&entry.id) {
+                                    expanded.insert(index, entry.id);
+                                }
+                            }
+
                             let expanded_dir_ids =
                                 match new_state.expanded_dir_ids.entry(worktree_id) {
                                     hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -4939,6 +4871,18 @@ impl ProjectPanel {
                             sort_mode,
                             sort_order,
                         );
+                        // Feather: "Modification Time" of the options.
+                        if sort_by_time != ProjectPanelTimeSort::Off {
+                            visible_worktree_entries.par_sort_by(|left, right| {
+                                feather_views::compare_by_time(
+                                    left,
+                                    right,
+                                    sort_mode,
+                                    sort_order,
+                                    sort_by_time == ProjectPanelTimeSort::NewestFirst,
+                                )
+                            });
+                        }
                         new_state.visible_entries.push(VisibleEntriesForWorktree {
                             worktree_id,
                             entries: visible_worktree_entries,
@@ -5000,6 +4944,7 @@ impl ProjectPanel {
                     this.autoscroll(cx);
                 }
                 this.preload_initial_entry_icons(window, cx);
+                this.rebuild_extra_rows(cx);
                 cx.notify();
             })
             .ok();
@@ -5356,6 +5301,17 @@ impl ProjectPanel {
             for entry_id in root_entries {
                 self.move_worktree_root(entry_id, target_entry_id, cx);
             }
+            return;
+        }
+
+        // Feather: a JetBrains IDE asks before it moves or copies.
+        if feather_transfer::confirms_drop(cx) {
+            let kind = if Self::is_copy_modifier_set(&window.modifiers()) {
+                TransferKind::Copy
+            } else {
+                TransferKind::Move
+            };
+            self.ask_before_drop(entries, target_entry_id, kind, window, cx);
             return;
         }
 
@@ -6617,6 +6573,8 @@ impl ProjectPanel {
                         project_panel.mouse_down = false;
                     }
                     cx.stop_propagation();
+                    // Feather: a click ends the search of the tree.
+                    project_panel.end_speed_search(cx);
 
                     if let Some(selection) =
                         project_panel.selection.filter(|_| event.modifiers().shift)
@@ -6909,14 +6867,18 @@ impl ProjectPanel {
                                 cx,
                             )),
 
+                            // Feather: the letters that the search of the tree found.
                             None => this.child(
-                                Label::new(file_name)
-                                    .single_line()
-                                    .color(filename_text_color)
-                                    .when(settings.bold_folder_labels && kind.is_dir(), |this| {
-                                        this.weight(FontWeight::SEMIBOLD)
-                                    })
-                                    .into_any_element(),
+                                HighlightedLabel::new(
+                                    file_name.clone(),
+                                    self.speed_search_positions(&file_name),
+                                )
+                                .single_line()
+                                .color(filename_text_color)
+                                .when(settings.bold_folder_labels && kind.is_dir(), |this| {
+                                    this.weight(FontWeight::SEMIBOLD)
+                                })
+                                .into_any_element(),
                             ),
                         })
                     })
@@ -6987,6 +6949,24 @@ impl ProjectPanel {
         let active_index = folded_ancestors.active_index();
         let components_len = components.len();
         let delimiter = SharedString::new(path_style.primary_separator());
+        // Feather: the letters that the search of the tree found, in each part of the name.
+        let found = self.speed_search_positions(&file_name);
+        let mut end = 0;
+        let found_in_components: Vec<Vec<usize>> = components
+            .iter()
+            .map(|component| {
+                let start = file_name
+                    .get(end..)
+                    .and_then(|rest| rest.find(component.as_str()))
+                    .map_or(end, |offset| end + offset);
+                end = start + component.len();
+                found
+                    .iter()
+                    .filter(|position| (start..end).contains(*position))
+                    .map(|position| position - start)
+                    .collect()
+            })
+            .collect();
 
         let path_component_elements =
             components
@@ -7095,15 +7075,18 @@ impl ProjectPanel {
                         )
                         .debug_selector(|| format!("project_panel_path_component_{component}"))
                         .child(
-                            Label::new(component)
-                                .single_line()
-                                .color(filename_text_color)
-                                .when(bold_folder_labels && !is_file, |this| {
-                                    this.weight(FontWeight::SEMIBOLD)
-                                })
-                                .when(index == active_index && is_active_or_marked, |this| {
-                                    this.underline()
-                                }),
+                            HighlightedLabel::new(
+                                component,
+                                found_in_components.get(index).cloned().unwrap_or_default(),
+                            )
+                            .single_line()
+                            .color(filename_text_color)
+                            .when(bold_folder_labels && !is_file, |this| {
+                                this.weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(index == active_index && is_active_or_marked, |this| {
+                                this.underline()
+                            }),
                         )
                         .into_any()
                 });
@@ -7357,6 +7340,10 @@ impl ProjectPanel {
         };
 
         dispatch_context.add(identifier);
+        // Feather: keys that only work while the tree is searched.
+        if self.feather.speed_search.is_some() {
+            dispatch_context.add("speed_search");
+        }
         // Only the highest-priority binding for a key is displayed. Scoping a key like
         // Space to files keeps it showing as the shortcut for its other action on folders.
         if self.quick_look_entry(window, cx).is_some() {
@@ -7658,7 +7645,9 @@ impl Render for ProjectPanel {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_tree(window, cx)),
+                    .relative()
+                    .child(self.render_tree(window, cx))
+                    .children(self.render_speed_search(cx)),
             )
     }
 }
@@ -7697,12 +7686,8 @@ impl ProjectPanel {
         let is_local = project.is_local();
 
         if has_worktree {
-            let item_count = self
-                .state
-                .visible_entries
-                .iter()
-                .map(|worktree| worktree.entries.len())
-                .sum();
+            // Feather: the nodes after the files are rows of the list too.
+            let item_count = self.entry_row_count() + self.feather.extra.rows.len();
 
             fn handle_drag_move<T: 'static>(
                 this: &mut ProjectPanel,
@@ -7801,7 +7786,7 @@ impl ProjectPanel {
                 .on_action(cx.listener(Self::select_next))
                 .on_action(cx.listener(Self::select_previous))
                 .on_action(cx.listener(Self::select_first))
-                .on_action(cx.listener(Self::select_last))
+                .on_action(cx.listener(Self::select_last_row))
                 .on_action(cx.listener(Self::select_parent))
                 .on_action(cx.listener(Self::select_next_git_entry))
                 .on_action(cx.listener(Self::select_prev_git_entry))
@@ -7837,6 +7822,18 @@ impl ProjectPanel {
                 .on_action(cx.listener(Self::compare_marked_files))
                 .on_action(cx.listener(Self::open_context_menu))
                 .on_action(cx.listener(Self::focus_header))
+                // Feather: what a JetBrains IDE has in its Project window.
+                .on_action(cx.listener(Self::speed_search_backspace))
+                .on_action(cx.listener(Self::speed_search_space))
+                .on_action(cx.listener(Self::select_next_view))
+                .on_action(cx.listener(Self::select_previous_view))
+                .on_action(cx.listener(Self::copy_file_name))
+                .on_action(cx.listener(Self::copy_path_from_repository_root))
+                .on_action(cx.listener(Self::open_in_browser))
+                .on_action(cx.listener(Self::compare_with))
+                .on_action(cx.listener(Self::find_usages_of_file))
+                .on_action(cx.listener(Self::toggle_file_bookmark))
+                .on_key_down(cx.listener(Self::speed_search_key_down))
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))
                         .on_action(cx.listener(Self::new_directory))
@@ -7849,6 +7846,14 @@ impl ProjectPanel {
                         .on_action(cx.listener(Self::paste))
                         .on_action(cx.listener(Self::duplicate))
                         .on_action(cx.listener(Self::restore_file))
+                        // Feather: what changes files.
+                        .on_action(cx.listener(Self::move_files))
+                        .on_action(cx.listener(Self::copy_files))
+                        .on_action(cx.listener(Self::safe_delete))
+                        .on_action(cx.listener(Self::reformat_files))
+                        .on_action(cx.listener(Self::optimize_imports))
+                        .on_action(cx.listener(Self::replace_in_directory))
+                        .on_action(cx.listener(Self::reload_from_disk))
                         .on_action(cx.listener(Self::add_to_gitignore))
                         .on_action(cx.listener(Self::add_to_git_info_exclude))
                         .when(!is_collab, |el| el.on_action(cx.listener(Self::trash)))
@@ -7880,7 +7885,7 @@ impl ProjectPanel {
                                     let marked_selections: Arc<[SelectedEntry]> =
                                         Arc::from(this.marked_entries.clone());
                                     this.for_each_visible_entry(
-                                        range,
+                                        range.clone(),
                                         window,
                                         cx,
                                         &mut |id, details, window, cx| {
@@ -7893,6 +7898,15 @@ impl ProjectPanel {
                                             ));
                                         },
                                     );
+                                    // Feather: the nodes after the files.
+                                    let entry_count = this.entry_row_count();
+                                    for index in range.start.max(entry_count)..range.end {
+                                        items.extend(this.render_node_row(
+                                            index - entry_count,
+                                            window,
+                                            cx,
+                                        ));
+                                    }
                                     items
                                 })
                             })
@@ -8215,6 +8229,8 @@ impl ProjectPanel {
                                     cx.stop_propagation();
                                     this.selection = None;
                                     this.marked_entries.clear();
+                                    this.feather.extra.selected = None;
+                                    this.end_speed_search(cx);
                                     this.focus_handle(cx).focus(window, cx);
                                 }))
                                 .on_mouse_down(
@@ -8579,6 +8595,9 @@ fn explain_move_error(err: anyhow::Error, names: Option<&(String, String)>) -> a
     }
 }
 
+// Feather: the tests of the additions.
+#[cfg(test)]
+mod feather_tests;
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;

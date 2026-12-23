@@ -62,6 +62,10 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: existing_window
     pub default_open_behavior: Option<DefaultOpenBehavior>,
+    /// Where a project goes that is opened from a window with a project.
+    ///
+    /// Default: ask
+    pub open_project_in: Option<OpenProjectIn>,
     /// Whether to attempt to restore previous file's state when opening it again.
     /// The state is stored per pane.
     /// When disabled, defaults are applied instead of the state restoration.
@@ -930,6 +934,74 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: false
     pub git_status_indicator: Option<bool>,
+    /// Whether to ask before a drag and drop moves or copies files.
+    ///
+    /// Default: true
+    pub confirm_move: Option<bool>,
+    /// Whether files are sorted by the time they were changed instead of by their name.
+    ///
+    /// Default: off
+    pub sort_by_time: Option<ProjectPanelTimeSort>,
+    /// Whether the Project view ends with the external libraries of the project.
+    ///
+    /// Default: true
+    pub external_libraries: Option<bool>,
+    /// Whether the Project view ends with the scratch files.
+    ///
+    /// Default: true
+    pub scratches_and_consoles: Option<bool>,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    Debug,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPanelTimeSort {
+    /// Sort by the name.
+    #[default]
+    Off,
+    /// The file that changed last comes first.
+    NewestFirst,
+    /// The file that did not change for the longest time comes first.
+    OldestFirst,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    Debug,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenProjectIn {
+    /// Ask each time.
+    #[default]
+    Ask,
+    /// Replace the project of the window.
+    ThisWindow,
+    /// Open a new window.
+    NewWindow,
+    /// Keep the project of the window and add the other one next to it.
+    Attach,
 }
 
 /// Controls the width of the git diff hunk indicators in the gutter.

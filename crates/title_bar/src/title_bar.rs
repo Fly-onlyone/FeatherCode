@@ -903,24 +903,50 @@ impl TitleBar {
                 ))
             })
             .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .for_main_toolbar(cx)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
+                // Feather: the button has the icon of the project.
+                self.project_widget_button(display_name, is_project_selected, cx),
                 move |_window, cx| {
                     Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
                 },
             )
             .anchor(gpui::Anchor::TopLeft)
             .into_any_element()
+    }
+
+    // Feather: as `Button` cannot show the icon of a project, the widget builds its button itself.
+    fn project_widget_button(
+        &self,
+        display_name: String,
+        has_project: bool,
+        cx: &App,
+    ) -> ButtonLike {
+        let metrics = Metrics::get(cx);
+        let has_several_folders = self.worktree_count(cx) > 1;
+        ButtonLike::new("project_name_trigger")
+            .size(ButtonSize::Medium)
+            .height(metrics.toolbar_button.rems().into())
+            .tab_index(0isize)
+            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+            .child(
+                h_flex()
+                    .px_1()
+                    .gap_1p5()
+                    .when(has_project, |this| {
+                        this.child(recent_projects::project_icon(&display_name))
+                    })
+                    .child(
+                        Label::new(display_name)
+                            .size(metrics.bar_label_size())
+                            .when(!has_project, |label| label.color(Color::Muted)),
+                    )
+                    .when(has_several_folders, |this| {
+                        this.child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    }),
+            )
     }
 
     fn render_recent_projects_popover(
@@ -955,18 +981,8 @@ impl TitleBar {
                 ))
             })
             .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .for_main_toolbar(cx)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
+                // Feather: the button has the icon of the project.
+                self.project_widget_button(display_name, is_project_selected, cx),
                 move |_window, cx| {
                     Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
                 },

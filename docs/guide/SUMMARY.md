@@ -8,6 +8,7 @@
   * [Updating](getting-started/updating.md)
 * [The window](the-window/README.md)
   * [Tool windows](the-window/tool-windows.md)
+  * [Project window](the-window/project-window.md)
   * [Search Everywhere and actions](the-window/search.md)
   * [Themes, fonts and density](the-window/themes-and-density.md)
   * [Keyboard shortcuts](the-window/shortcuts.md)

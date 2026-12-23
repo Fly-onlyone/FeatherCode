@@ -410,6 +410,7 @@ const SYSTEM: &[&str] = &[
     "restore_on_startup",
     "cli_default_open_behavior",
     "default_open_behavior",
+    "open_project_in",
     "restore_on_file_reopen",
     "reveal_if_open",
     "when_closing_with_no_tabs",

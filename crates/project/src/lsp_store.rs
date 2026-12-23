@@ -12361,6 +12361,30 @@ impl LspStore {
         })
     }
 
+    // Feather: the Move dialog offers to search for references only where that does something.
+    pub fn updates_references_on_rename(
+        &self,
+        worktree_id: WorktreeId,
+        path: &Path,
+        is_dir: bool,
+    ) -> bool {
+        let Some(local_store) = self.as_local() else {
+            return false;
+        };
+        let Ok(uri) = lsp::Uri::from_file_path(path) else {
+            return false;
+        };
+        let uri = uri.to_string();
+        local_store
+            .language_servers_for_worktree(worktree_id)
+            .any(|language_server| {
+                local_store
+                    .language_server_paths_watched_for_rename
+                    .get(&language_server.server_id())
+                    .is_some_and(|filter| filter.should_send_will_rename(&uri, is_dir))
+            })
+    }
+
     pub(super) fn did_rename_entry(
         &self,
         worktree_id: WorktreeId,
