@@ -2016,30 +2016,31 @@ function Invoke-BackgroundGroup {
         $command = [int](Get-GuestText "$($script:agentFolder)\left.pid").Trim()
         Open-InApp "$($session.Project)\src\main.rs"
         $hasServer = Wait-Step "the language server runs" 15 { @(Get-AppProcesses | Where-Object { $_.Command -match 'feather-vm-language-server' }).Count }
-        # Notepad is found by its name too: Windows may start it outside the terminal's tree.
-        $notepads = @'
-Get-CimInstance Win32_Process -Filter "Name='notepad.exe'" | ForEach-Object { 'notepad={0}|{1}' -f $_.ProcessId, $_.CreationDate.ToFileTimeUtc() }
+        # A classic program. Notepad and other apps of the Store start outside of every job of their
+        # caller, so they outlive the IDE.
+        $windowed = @'
+Get-CimInstance Win32_Process -Filter "Name='winver.exe'" | ForEach-Object { 'winver={0}|{1}' -f $_.ProcessId, $_.CreationDate.ToFileTimeUtc() }
 'listed'
 '@
-        $old = Invoke-GuestCode -Code $notepads -InProcess
+        $old = Invoke-GuestCode -Code $windowed -InProcess
         Send-Keys "alt+f12"
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the terminal and its shell"
-        Send-Text "start notepad; ping -t localhost"
+        Send-Text "start winver; ping -t localhost"
         Send-Keys "enter"
         $script:new = @()
-        $started = Wait-Step "ping and notepad run" 15 {
-            $script:new = @([regex]::Matches((Invoke-GuestCode -Code $notepads -InProcess), 'notepad=(\d+)\|(\d+)') | Where-Object { $old -notmatch [regex]::Escape($_.Value) })
+        $started = Wait-Step "ping and winver run" 15 {
+            $script:new = @([regex]::Matches((Invoke-GuestCode -Code $windowed -InProcess), 'winver=(\d+)\|(\d+)') | Where-Object { $old -notmatch [regex]::Escape($_.Value) })
             $script:new.Count -and @(Get-AppProcesses | Where-Object { $_.Name -eq "PING.EXE" }).Count
         }
         Add-Picture "agents-terminal-before-kill"
         $processes = @(Get-AppProcesses)
-        $processes += @($script:new | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Groups[1].Value; Started = $_.Groups[2].Value; Main = $false; Name = "Notepad"; Command = "started from the terminal" } } |
+        $processes += @($script:new | ForEach-Object { [pscustomobject]@{ Id = [int]$_.Groups[1].Value; Started = $_.Groups[2].Value; Main = $false; Name = "winver"; Command = "started from the terminal" } } |
                 Where-Object { $processes.Id -notcontains $_.Id })
         $main = @($processes | Where-Object { $_.Main })
         if ($main.Count -ne 1) { throw "IDE processes before the end: $($main.Count)" }
         $have = [ordered]@{
             ping              = @($processes | Where-Object { $_.Name -eq "PING.EXE" }).Count -ge 1
-            notepad           = $script:new.Count -ge 1
+            winver            = $script:new.Count -ge 1
             "language server" = $hasServer
             agent             = @($processes | Where-Object { $_.Id -eq $session.AgentId }).Count -eq 1
             "agent's command" = @($processes | Where-Object { $_.Id -eq $command }).Count -eq 1
