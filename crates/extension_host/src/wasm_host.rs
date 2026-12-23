@@ -39,10 +39,7 @@ use std::{
 };
 use task::{DebugScenario, SpawnInTerminal, TaskTemplate, ZedDebugConfig};
 use util::paths::SanitizedPath;
-use wasmtime::{
-    CacheStore, Engine, Store,
-    component::{Component, ResourceTable},
-};
+use wasmtime::{CacheStore, Engine, Store, component::ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wit::Extension;
 
@@ -651,12 +648,21 @@ impl WasmHost {
         let compile_task = {
             let manifest_id = manifest.id.clone();
             let engine = this.engine.clone();
+            // Feather: beside the folder that the extension itself can write to.
+            let compiled_dir = (!this.fs.is_fake()).then(|| {
+                this.work_dir
+                    .with_file_name("compiled")
+                    .join(manifest_id.as_ref())
+            });
 
             executor.spawn(async move {
                 let zed_api_version = parse_wasm_extension_version(&manifest_id, &wasm_bytes)?;
-                let component = Component::from_binary(&engine, &wasm_bytes)
-                    .map_err(anyhow::Error::from)
-                    .context("failed to compile wasm component")?;
+                let component = crate::feather_compiled::load_component(
+                    &engine,
+                    &wasm_bytes,
+                    compiled_dir.as_deref(),
+                )
+                .context("failed to compile wasm component")?;
 
                 anyhow::Ok((zed_api_version, component))
             })

@@ -6313,6 +6313,7 @@ dependencies = [
  "serde_json",
  "serde_json_lenient",
  "settings",
+ "sha2 0.10.9",
  "task",
  "telemetry",
  "tempfile",

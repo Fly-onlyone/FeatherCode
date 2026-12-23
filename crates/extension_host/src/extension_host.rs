@@ -1,5 +1,6 @@
 mod capability_granter;
 pub mod extension_settings;
+mod feather_compiled;
 mod feather_install;
 mod feather_registry;
 pub mod headless_host;
