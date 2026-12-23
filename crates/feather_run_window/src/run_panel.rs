@@ -22,7 +22,7 @@ use std::{process::ExitStatus, time::Duration};
 use task::{RevealStrategy, Shell, ShellKind, SpawnInTerminal};
 use terminal::OutputFilter;
 use terminal_view::{TerminalView, terminal_panel::prepare_task_for_spawn};
-use ui::{ToolWindowHeader, Tooltip, prelude::*};
+use ui::{ToolWindowHeader, prelude::*};
 use workspace::{
     Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
