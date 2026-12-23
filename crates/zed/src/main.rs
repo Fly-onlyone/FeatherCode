@@ -1033,14 +1033,17 @@ fn main() {
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
             let restore_finished = restore_finished.clone();
-            async move |_cx| {
+            async move |cx| {
                 restore_finished.await;
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
                     &current_session_id,
                     last_session_id.as_deref(),
                 )
-                .await
+                .await?;
+                // Feather: the windows with tabs of a project that is gone.
+                cx.update(workspace::feather_side_windows::collect_garbage)
+                    .await
             }
         })
         .detach_and_log_err(cx);

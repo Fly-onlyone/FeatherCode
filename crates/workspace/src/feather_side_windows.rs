@@ -1,6 +1,6 @@
 //! Feather: editor tabs in a window of their own. Such a side window has a reduced [`Workspace`] on
 //! the project of its main window: the same buffers, breakpoints and repositories, but no tool
-//! windows, no place in the database, and never another project. What a project asks or says once
+//! windows, and never another project. What a project asks or says once
 //! is for its main window.
 //!
 //! The windows of a project find each other here and not through the other `Workspace`, which can
@@ -10,14 +10,16 @@
 mod closing;
 mod opening;
 mod passing_on;
+mod saved;
 
 use crate::{MultiWorkspace, Pane, Workspace, project_window_title};
+pub use closing::close_hidden_side_windows;
 use closing::{AskingWindow, WindowPane};
 pub(crate) use closing::{
     close, close_side_windows, close_side_windows_of, is_in_another_window, may_close_family,
     may_close_side_window, save_other_windows,
 };
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, WeakEntity, Window,
     WindowHandle, WindowId,
@@ -26,6 +28,8 @@ pub(crate) use opening::reason_to_stay;
 pub use opening::{DockTabs, OpenInNewWindow};
 pub use passing_on::pass_on;
 pub(crate) use passing_on::{capture_passed_on, window_of_passed_on_action};
+pub use saved::collect_garbage;
+pub(crate) use saved::save_tabs;
 
 struct SideWindow {
     window: WindowHandle<MultiWorkspace>,
@@ -41,6 +45,8 @@ struct SideWindows {
     /// The panes of every workspace, which each workspace writes itself.
     panes: HashMap<EntityId, Vec<WeakEntity<Pane>>>,
     asking: HashMap<EntityId, AskingWindow>,
+    /// The main workspaces that close next with their texts in the database.
+    putting_away: HashSet<EntityId>,
 }
 
 impl Global for SideWindows {}
@@ -66,15 +72,8 @@ impl SideWindows {
             .find(|side_window| side_window.window.window_id() == window)
     }
 
-    fn windows_where(
-        matches: impl Fn(&SideWindow) -> bool,
-        cx: &App,
-    ) -> Vec<WindowHandle<MultiWorkspace>> {
-        Self::windows(cx)
-            .iter()
-            .filter(|side_window| matches(side_window))
-            .map(|side_window| side_window.window)
-            .collect()
+    fn workspace_in(window: WindowId, cx: &App) -> Option<Entity<Workspace>> {
+        Self::find(window, cx)?.workspace.upgrade()
     }
 
     fn forget(window: WindowId, cx: &mut App) -> Option<SideWindow> {
@@ -192,6 +191,36 @@ pub fn main_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
         .filter(|window| !is_side_window(window.window_id(), cx))
         .filter_map(|window| window.downcast::<MultiWorkspace>())
         .collect()
+}
+
+/// The side windows of a main window.
+pub fn side_windows_of(
+    main_window: WindowHandle<MultiWorkspace>,
+    cx: &App,
+) -> Vec<WindowHandle<MultiWorkspace>> {
+    SideWindows::windows(cx)
+        .iter()
+        .filter(|side_window| side_window.main_window == Some(main_window))
+        .map(|side_window| side_window.window)
+        .collect()
+}
+
+/// These windows and the side windows of those that are main windows, each one once.
+pub(crate) fn with_side_windows(
+    windows: &[WindowHandle<MultiWorkspace>],
+    cx: &App,
+) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut all = windows.to_vec();
+    for side_window in SideWindows::windows(cx) {
+        if side_window
+            .main_window
+            .is_some_and(|main_window| windows.contains(&main_window))
+            && !all.contains(&side_window.window)
+        {
+            all.push(side_window.window);
+        }
+    }
+    all
 }
 
 /// Where a project opens that was asked for in this window.

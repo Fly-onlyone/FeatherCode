@@ -8,8 +8,8 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 use util::path;
 use workspace::{
-    AppState, CloseWindow, MultiWorkspace, OpenMode, OpenOptions, Workspace,
-    feather_side_windows::open_for_test,
+    AppState, CloseWindow, MultiWorkspace, OpenMode, OpenOptions, SplitDirection, Workspace,
+    feather_side_windows::{OpenInNewWindow, main_windows, open_for_test},
 };
 
 struct Family {
@@ -321,4 +321,246 @@ async fn the_next_start_brings_back_what_only_a_side_window_showed(cx: &mut Test
         texts,
         [("of main".to_string(), true), ("of side".to_string(), true)]
     );
+}
+
+struct OpenProject {
+    window: WindowHandle<MultiWorkspace>,
+    workspace: Entity<Workspace>,
+}
+
+impl OpenProject {
+    async fn new(app_state: &Arc<AppState>, cx: &mut TestAppContext) -> Self {
+        let paths = [PathBuf::from(path!("/shop"))];
+        let window = cx
+            .update(|cx| {
+                workspace::open_paths(
+                    &paths,
+                    app_state.clone(),
+                    OpenOptions {
+                        open_mode: OpenMode::NewWindow,
+                        ..OpenOptions::default()
+                    },
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .window;
+        settle(cx);
+        let workspace = window
+            .read_with(cx, |window, _| window.workspace().clone())
+            .unwrap();
+        Self { window, workspace }
+    }
+
+    async fn open(&self, path: &str, cx: &mut TestAppContext) -> Entity<Editor> {
+        let opened = self
+            .window
+            .update(cx, |_, window, cx| {
+                self.workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+                })
+            })
+            .unwrap();
+        let editor = opened.await.unwrap().downcast::<Editor>().unwrap();
+        settle(cx);
+        editor
+    }
+
+    /// Moves the tab that is shown.
+    fn to_new_window(&self, cx: &mut TestAppContext) -> OpenProject {
+        let before = cx.windows();
+        cx.dispatch_action(self.window.into(), OpenInNewWindow);
+        settle(cx);
+        side_windows(cx)
+            .into_iter()
+            .find(|side| !before.contains(&side.window.into()))
+            .expect("the tab has a window of its own")
+    }
+
+    fn texts(&self, cx: &TestAppContext) -> Vec<(String, bool)> {
+        let mut texts = self.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .items_of_type::<Editor>(cx)
+                .map(|editor| {
+                    let editor = editor.read(cx);
+                    (editor.text(cx), editor.buffer().read(cx).is_dirty(cx))
+                })
+                .collect::<Vec<_>>()
+        });
+        texts.sort();
+        texts
+    }
+}
+
+/// Lets everything write to the database that waits before it does.
+fn settle(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+fn side_windows(cx: &mut TestAppContext) -> Vec<OpenProject> {
+    let main_windows = cx.update(|cx| main_windows(cx));
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter(|window| !main_windows.contains(window))
+        .map(|window| OpenProject {
+            window,
+            workspace: window
+                .read_with(cx, |window, _| window.workspace().clone())
+                .unwrap(),
+        })
+        .collect()
+}
+
+async fn shop(cx: &mut TestAppContext) -> Arc<AppState> {
+    let app_state = init_test(cx);
+    cx.update(super::init);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/shop"),
+            json!({ "a.txt": "a", "b.txt": "b", "c.txt": "c", "d.txt": "d" }),
+        )
+        .await;
+    app_state
+}
+
+fn unsaved(text: &str) -> (String, bool) {
+    (text.to_string(), true)
+}
+
+fn clean(text: &str) -> (String, bool) {
+    (text.to_string(), false)
+}
+
+#[gpui::test]
+async fn side_windows_come_back_with_their_project(cx: &mut TestAppContext) {
+    let app_state = shop(cx).await;
+    let project = OpenProject::new(&app_state, cx).await;
+    project.open(path!("/shop/a.txt"), cx).await;
+    let editor = project.open(path!("/shop/b.txt"), cx).await;
+    type_in(project.window, &editor, "changed b", cx);
+    let first = project.to_new_window(cx);
+    assert_eq!(first.texts(cx), [unsaved("changed b")]);
+    // It gets a split with another file.
+    first
+        .window
+        .update(cx, |_, window, cx| {
+            first.workspace.update(cx, |workspace, cx| {
+                let pane = workspace.active_pane().clone();
+                workspace.split_pane(pane, SplitDirection::Right, window, cx);
+            });
+        })
+        .unwrap();
+    first.open(path!("/shop/c.txt"), cx).await;
+    project.open(path!("/shop/d.txt"), cx).await;
+    let second = project.to_new_window(cx);
+    assert_eq!(second.texts(cx), [clean("d")]);
+    assert_eq!(project.texts(cx), [clean("a")]);
+
+    close(project.window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+    assert_eq!(
+        app_state
+            .fs
+            .load(path!("/shop/b.txt").as_ref())
+            .await
+            .unwrap(),
+        "b"
+    );
+
+    let project = OpenProject::new(&app_state, cx).await;
+    assert_eq!(project.texts(cx), [clean("a")]);
+    let mut windows = side_windows(cx);
+    assert_eq!(windows.len(), 2);
+    windows.sort_by_key(|side| side.texts(cx).len());
+    assert_eq!(windows[0].texts(cx), [clean("d")]);
+    assert_eq!(windows[1].texts(cx), [clean("c"), unsaved("changed b")]);
+    windows[1].workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.panes().len(), 2);
+        assert_eq!(workspace.main_workspace(), Some(project.workspace.clone()));
+    });
+
+    // The user closes one, and it stays away.
+    let closed = windows.remove(0);
+    close(closed.window, cx);
+    settle(cx);
+    close(project.window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+    let _project = OpenProject::new(&app_state, cx).await;
+    let windows = side_windows(cx);
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].texts(cx), [clean("c"), unsaved("changed b")]);
+}
+
+#[gpui::test]
+async fn a_docked_tab_does_not_come_back_in_a_window(cx: &mut TestAppContext) {
+    let app_state = shop(cx).await;
+    let project = OpenProject::new(&app_state, cx).await;
+    project.open(path!("/shop/a.txt"), cx).await;
+    let editor = project.open(path!("/shop/b.txt"), cx).await;
+    type_in(project.window, &editor, "changed b", cx);
+    let side = project.to_new_window(cx);
+    cx.dispatch_action(
+        side.window.into(),
+        workspace::feather_side_windows::DockTabs,
+    );
+    settle(cx);
+    assert!(side_windows(cx).is_empty());
+    assert_eq!(project.texts(cx), [clean("a"), unsaved("changed b")]);
+
+    close(project.window, cx);
+    let project = OpenProject::new(&app_state, cx).await;
+    assert_eq!(project.texts(cx), [clean("a"), unsaved("changed b")]);
+    assert!(side_windows(cx).is_empty());
+}
+
+#[gpui::test]
+async fn exit_keeps_a_file_that_both_windows_show(cx: &mut TestAppContext) {
+    let app_state = shop(cx).await;
+    let project = OpenProject::new(&app_state, cx).await;
+    project.open(path!("/shop/a.txt"), cx).await;
+    let side = project.to_new_window(cx);
+    let editor = project.open(path!("/shop/a.txt"), cx).await;
+    type_in(project.window, &editor, "changed a", cx);
+    assert_eq!(side.texts(cx), [unsaved("changed a")]);
+
+    let windows = [project.window];
+    let prepared = cx.update(|cx| {
+        cx.spawn(async move |cx| workspace::prepare_windows_to_quit(&windows, cx).await)
+    });
+    settle(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(prepared.await);
+    // The program ends here.
+    for window in cx.windows() {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
+    // The side window lost its main window and asks. In the program nobody is left to ask.
+    settle(cx);
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Cancel");
+        settle(cx);
+    }
+    for window in cx.windows() {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
+    settle(cx);
+
+    let project = OpenProject::new(&app_state, cx).await;
+    assert_eq!(project.texts(cx), [unsaved("changed a")]);
+    let windows = side_windows(cx);
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].texts(cx), [unsaved("changed a")]);
 }

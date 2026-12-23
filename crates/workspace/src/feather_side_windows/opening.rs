@@ -5,6 +5,7 @@
 use super::{
     SideWindows,
     closing::{Tab, context_of, copy_into, holds_text_of},
+    saved,
 };
 use crate::{
     MultiWorkspace, Pane, Toast, Workspace, item::ItemHandle, notifications::NotificationId,
@@ -118,6 +119,7 @@ impl Workspace {
                 .await;
             let moved = match side_window {
                 Ok(side_window) => {
+                    keep_place(side_window, cx).await.log_err();
                     let moved = move_into(tab, side_window, cx).await;
                     if moved.is_err() {
                         remove_when_empty(side_window, cx);
@@ -200,11 +202,19 @@ impl Workspace {
         // Later, because a tab that moves to another split is in none for a moment.
         cx.defer_in(window, |workspace, window, cx| {
             if workspace.items(cx).next().is_none() {
+                let this = cx.entity();
+                // This workspace is in an update.
+                cx.defer(move |cx| saved::remove(&this, cx));
                 SideWindows::forget(window.window_handle().window_id(), cx);
                 window.remove_window();
             }
         });
     }
+}
+
+async fn keep_place(side_window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
+    let side = side_window.read_with(cx, |side_window, _| side_window.workspace().clone())?;
+    saved::add(&side, cx).await
 }
 
 async fn move_into(
@@ -260,8 +270,9 @@ fn remove_when_empty(side_window: WindowHandle<MultiWorkspace>, cx: &mut AsyncAp
     cx.update(|cx| {
         side_window
             .update(cx, |side_window, window, cx| {
-                let workspace = side_window.workspace().read(cx);
-                if workspace.items(cx).next().is_none() {
+                let workspace = side_window.workspace().clone();
+                if workspace.read(cx).items(cx).next().is_none() {
+                    saved::remove(&workspace, cx);
                     SideWindows::forget(window.window_handle().window_id(), cx);
                     window.remove_window();
                 }

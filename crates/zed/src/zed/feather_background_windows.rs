@@ -29,6 +29,7 @@ use util::ResultExt as _;
 use workspace::{
     AppState, MultiWorkspace, MultiWorkspaceEvent, OpenOptions, PathList, Workspace,
     feather_hidden_windows::{self, HiddenWindowHooks},
+    feather_side_windows::{close_hidden_side_windows, side_windows_of},
     notifications::DetachAndPromptErr as _,
     session_tabs_enabled,
 };
@@ -161,10 +162,16 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
         cx,
     );
 
-    cx.observe_new(|_: &mut MultiWorkspace, window, cx| {
+    cx.observe_new(|multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
             return;
         };
+        #[cfg(target_os = "windows")]
+        if multi_workspace.is_side_window(cx) {
+            native_windows::mark_side_window(window).log_err();
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = multi_workspace;
         // Code that knows nothing of hidden windows can activate one.
         cx.observe_window_activation(window, |_, window, cx| {
             let handle = window.window_handle();
@@ -494,6 +501,9 @@ fn keep_alive(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<bool> 
             log::error!("could not hide a window whose agent works: {error:#}");
             return false;
         }
+        for side_window in cx.update(|cx| side_windows_of(window, cx)) {
+            visibility.hide(side_window, cx).log_err();
+        }
         cx.update(|cx| window_was_hidden(window, &sessions, cx));
         true
     })
@@ -656,6 +666,10 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
 
     cx.spawn(async move |cx| {
         if let Some(visibility) = visibility {
+            // The main window comes last, in front of the others.
+            for side_window in cx.update(|cx| side_windows_of(window, cx)) {
+                visibility.show(side_window, cx).log_err();
+            }
             visibility.show(window, cx).log_err();
         }
         cx.update(|cx| {
@@ -847,8 +861,12 @@ async fn take_step(
 
 async fn close_hidden_window(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) {
     workspace::flush_windows_serialization(&[window], cx).await;
+    // The user can have opened the window while it was saved.
+    if !cx.update(|cx| feather_hidden_windows::is_hidden(window.window_id(), cx)) {
+        return;
+    }
+    close_hidden_side_windows(window, cx).await;
     cx.update(|cx| {
-        // The user can have opened the window while it was saved.
         if !feather_hidden_windows::unmark_hidden(window, cx) {
             return;
         }
@@ -1311,16 +1329,18 @@ fn native_visibility() -> Option<Rc<dyn WindowVisibility>> {
 mod native_windows {
     use super::WindowVisibility;
     use anyhow::{Result, anyhow, bail};
-    use gpui::{AsyncApp, WindowHandle};
+    use gpui::{AsyncApp, Window, WindowHandle};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use util::ResultExt as _;
     use windows::Win32::{
-        Foundation::HWND,
+        Foundation::{HANDLE, HWND},
         Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow},
         UI::WindowsAndMessaging::{
-            GetWindowPlacement, SW_HIDE, SW_SHOW, SetWindowPlacement, ShowWindow, WINDOWPLACEMENT,
+            GetWindowPlacement, SW_HIDE, SW_SHOW, SetPropW, SetWindowPlacement, ShowWindow,
+            WINDOWPLACEMENT,
         },
     };
+    use windows::core::HSTRING;
     use workspace::MultiWorkspace;
 
     pub(super) struct NativeWindows;
@@ -1359,10 +1379,26 @@ mod native_windows {
         Ok(())
     }
 
+    /// The tray leaves this window out when it closes the IDE: it closes with its main window.
+    pub(super) fn mark_side_window(window: &Window) -> Result<()> {
+        let handle = handle_of(window)?;
+        // The value only has to be something. Windows removes it with the window.
+        unsafe {
+            SetPropW(
+                handle,
+                &HSTRING::from(feather_background::SIDE_WINDOW_PROPERTY),
+                Some(HANDLE(1 as *mut _)),
+            )?;
+        }
+        Ok(())
+    }
+
     fn native_handle(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<HWND> {
-        let handle = window.update(cx, |_, window, _| {
-            HasWindowHandle::window_handle(&*window).map(|handle| handle.as_raw())
-        })?;
+        window.update(cx, |_, window, _| handle_of(window))?
+    }
+
+    fn handle_of(window: &Window) -> Result<HWND> {
+        let handle = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
         match handle.map_err(|error| anyhow!("the window has no native handle: {error}"))? {
             RawWindowHandle::Win32(handle) => Ok(HWND(handle.hwnd.get() as *mut _)),
             handle => bail!("unexpected native handle {handle:?}"),

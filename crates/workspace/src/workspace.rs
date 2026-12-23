@@ -4022,7 +4022,7 @@ impl Workspace {
         if self.is_side_window() {
             let this = cx.entity();
             return cx.spawn_in(window, async move |_, cx| {
-                feather_side_windows::may_close_side_window(&this, cx).await
+                feather_side_windows::may_close_side_window(&this, false, cx).await
             });
         }
         let active_call = self.active_global_call();
@@ -8178,8 +8178,8 @@ impl Workspace {
     }
 
     fn save_window_bounds(&self, window: &mut Window, cx: &mut App) -> Task<()> {
-        // Feather: a side window would become the place of the next new window.
-        if self.is_side_window() {
+        // Feather: a side window without a row would become the place of the next new window.
+        if self.is_side_window() && self.database_id.is_none() {
             return Task::ready(());
         }
         let Some(display) = window.display(cx) else {
@@ -8191,7 +8191,7 @@ impl Workspace {
 
         let window_bounds = window.inner_window_bounds();
         let database_id = self.database_id;
-        let has_paths = !self.root_paths(cx).is_empty();
+        let has_paths = !self.root_paths(cx).is_empty() || self.is_side_window();
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
         let native_window_state = if database_id.is_some() {
@@ -8348,10 +8348,6 @@ impl Workspace {
     }
 
     fn serialize_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Feather: the main window saves what belongs to the project.
-        if self.is_side_window() {
-            return;
-        }
         if self._schedule_serialize_workspace.is_none() {
             self._schedule_serialize_workspace =
                 Some(cx.spawn_in(window, async move |this, cx| {
@@ -8403,6 +8399,12 @@ impl Workspace {
             cx: &mut App,
         ) -> DockStructure {
             this.capture_dock_state(window, cx)
+        }
+
+        // Feather: the main window saves what belongs to the project.
+        if self.is_side_window() {
+            let tabs = build_serialized_pane_group(&self.center.root, window, cx);
+            return feather_side_windows::save_tabs(database_id, tabs, cx);
         }
 
         match self.workspace_location(cx) {
@@ -8505,6 +8507,10 @@ impl Workspace {
     }
 
     fn update_history(&self, cx: &mut App) {
+        // Feather: the project is in the history with its main window.
+        if self.is_side_window() {
+            return;
+        }
         let Some(id) = self.database_id() else {
             return;
         };
@@ -10383,6 +10389,13 @@ fn finish_opening_items(
         for (ix, path_open_result) in tasks.await.into_iter().flatten() {
             opened_items[ix] = Some(path_open_result);
         }
+
+        // Feather: the windows with more tabs of this project.
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.restore_side_windows(window, cx);
+            })
+            .log_err();
 
         Ok(opened_items)
     })
@@ -13076,7 +13089,10 @@ pub async fn flush_windows_serialization(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
     cx: &mut AsyncApp,
 ) {
-    let flush_tasks = collect_flush_tasks(workspace_windows, cx);
+    // Feather: with their side windows.
+    let workspace_windows =
+        cx.update(|cx| feather_side_windows::with_side_windows(workspace_windows, cx));
+    let flush_tasks = collect_flush_tasks(&workspace_windows, cx);
     futures::future::join_all(flush_tasks).await;
 }
 

@@ -5,11 +5,10 @@
 //! - The main window asks for itself and for its side windows together. All questions come first,
 //!   then the files are saved, and only then something is discarded. After a Cancel, or when a file
 //!   cannot be saved, no window closes and nothing is discarded.
-//! - Where the main window puts its texts away for the next start, it does so with those of its
-//!   side windows: they open in it.
+//! - Where the main window puts its texts away for the next start, its side windows do so too.
 //! - A side window that goes away in any other way leaves its texts to the main window.
 
-use super::{SideWindow, SideWindows};
+use super::{SideWindow, SideWindows, saved};
 use crate::{
     Event, MultiWorkspace, Pane, SaveIntent, Toast, Workspace, feather_close_questions,
     item::{ItemBufferKind, ItemHandle, SaveOptions},
@@ -441,35 +440,22 @@ struct PutAway {
 }
 
 impl PutAway {
-    /// Writes the texts of the main window and those that only its side windows show. The latter get
-    /// a tab in the main window, because side windows are not restored. Returns the tabs and buffers
-    /// that are safe.
+    /// Writes the texts of these windows, each in the place of its window. A text of a side window
+    /// that has none gets a tab in the main window. Returns the tabs and buffers that are safe.
     async fn write_texts(
         &mut self,
         main: &Entity<Workspace>,
         closing: &[WindowPane],
         cx: &mut AsyncWindowContext,
     ) -> Result<HashSet<EntityId>> {
+        let mut kept = write_own_texts(Some(main), closing, cx).await?;
         let main_window = cx.window_handle();
-        let mut kept = HashSet::default();
-        let (own, others): (Vec<Tab>, Vec<Tab>) = cx.update(|_, cx| {
-            tabs_in(closing, cx)
-                .into_iter()
-                .filter(|tab| tab.item.is_dirty(cx))
-                .partition(|tab| tab.window == main_window)
+        let left = cx.update(|_, cx| {
+            let mut tabs = tabs_to_ask_about(tabs_in(closing, cx), &kept, cx);
+            tabs.retain(|tab| tab.window != main_window);
+            tabs
         })?;
-        for tab in own {
-            if write_text(main, tab.item.as_ref(), cx).await {
-                kept.insert(tab.item.item_id());
-                cx.update(|_, cx| {
-                    if is_file(tab.item.as_ref(), cx) {
-                        kept.extend(unsaved_buffers(tab.item.as_ref(), cx));
-                    }
-                })?;
-            }
-        }
-        let others = cx.update(|_, cx| tabs_to_ask_about(others, &kept, cx))?;
-        for tab in others {
+        for tab in left {
             let Some((pane, copy)) = copy_into(main, tab.item.as_ref(), false, cx).await? else {
                 continue;
             };
@@ -492,6 +478,38 @@ impl PutAway {
     }
 }
 
+/// Writes what is not saved in these windows, each in the place of its own window. `main` is the
+/// workspace of a window that is not a side window. Returns the tabs and buffers that are safe.
+async fn write_own_texts(
+    main: Option<&Entity<Workspace>>,
+    panes: &[WindowPane],
+    cx: &mut AsyncWindowContext,
+) -> Result<HashSet<EntityId>> {
+    let mut kept = HashSet::default();
+    let tabs = cx.update(|_, cx| {
+        let mut tabs = tabs_in(panes, cx);
+        tabs.retain(|tab| tab.item.is_dirty(cx));
+        tabs
+    })?;
+    for tab in tabs {
+        let workspace = cx
+            .update(|_, cx| SideWindows::workspace_in(tab.window.window_id(), cx))?
+            .or_else(|| main.cloned());
+        let Some(workspace) = workspace else {
+            continue;
+        };
+        if write_text(&workspace, tab.item.as_ref(), cx).await {
+            kept.insert(tab.item.item_id());
+            cx.update(|_, cx| {
+                if is_file(tab.item.as_ref(), cx) {
+                    kept.extend(unsaved_buffers(tab.item.as_ref(), cx));
+                }
+            })?;
+        }
+    }
+    Ok(kept)
+}
+
 fn remove_copy(pane: &Entity<Pane>, item: EntityId, cx: &mut AsyncWindowContext) {
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
@@ -501,7 +519,7 @@ fn remove_copy(pane: &Entity<Pane>, item: EntityId, cx: &mut AsyncWindowContext)
     .log_err();
 }
 
-async fn write_text(
+pub(super) async fn write_text(
     workspace: &Entity<Workspace>,
     item: &dyn ItemHandle,
     cx: &mut AsyncWindowContext,
@@ -603,9 +621,18 @@ pub(crate) async fn may_close_family(
     };
     let mut put_away = PutAway::default();
     let may_close = settle_family(main, &project, puts_away, &mut put_away, cx).await;
+    let is_put_away = puts_away && matches!(may_close, Ok(true));
     if !matches!(may_close, Ok(true)) {
         put_away.take_back(cx);
     }
+    cx.update(|_, cx| {
+        let putting_away = &mut SideWindows::state(cx).putting_away;
+        if is_put_away {
+            putting_away.insert(main.entity_id());
+        } else {
+            putting_away.remove(&main.entity_id());
+        }
+    })?;
     may_close
 }
 
@@ -643,9 +670,11 @@ async fn settle_family(
     }
 }
 
-/// Asks about the texts of a side window that no other window of the project shows.
+/// Asks about the texts of a side window that no other window of the project shows. `puts_away` is
+/// whether it comes back with its project, so that the database keeps them.
 pub(crate) async fn may_close_side_window(
     side: &Entity<Workspace>,
+    puts_away: bool,
     cx: &mut AsyncWindowContext,
 ) -> Result<bool> {
     let window = cx.window_handle();
@@ -680,9 +709,16 @@ pub(crate) async fn may_close_side_window(
                 .map(|pane| (window, pane.clone()))
                 .collect::<Vec<_>>()
         });
+        let written = if puts_away {
+            write_own_texts(None, &closing, cx).await?
+        } else {
+            HashSet::default()
+        };
         let tabs = cx.update(|_, cx| {
             let others = SideWindows::panes_of_other_windows(side_id, cx);
-            tabs_to_ask_about(tabs_in(&closing, cx), &buffers_shown_in(&others, cx), cx)
+            let mut kept = buffers_shown_in(&others, cx);
+            kept.extend(written);
+            tabs_to_ask_about(tabs_in(&closing, cx), &kept, cx)
         })?;
         if tabs.is_empty() {
             return Ok(true);
@@ -701,25 +737,57 @@ pub(crate) async fn close(
     side_window: WindowHandle<MultiWorkspace>,
     cx: &mut AsyncApp,
 ) -> Result<bool> {
-    let (side, mut window_cx) = side_window.update(cx, |side_window, window, cx| {
-        (side_window.workspace().clone(), window.to_async(cx))
-    })?;
-    if !may_close_side_window(&side, &mut window_cx).await? {
+    let (side, mut window_cx) = workspace_and_context(side_window, cx)?;
+    if !may_close_side_window(&side, false, &mut window_cx).await? {
         return Ok(false);
     }
     cx.update(|cx| {
-        // Its texts are settled, so nothing goes to the main window.
-        SideWindows::forget(side_window.window_id(), cx);
-        side_window.update(cx, |_, window, _| window.remove_window())
+        saved::remove(&side, cx);
+        remove_window(side_window, cx)
     })?;
     Ok(true)
 }
 
-/// Closes these side windows before their main window. They were prepared with it, so this asks only
-/// about what the user typed since. `false` when one stays open.
-async fn close_all(side_windows: Vec<WindowHandle<MultiWorkspace>>, cx: &mut AsyncApp) -> bool {
-    for side_window in side_windows {
-        match close(side_window, cx).await {
+/// Closes a side window that comes back with its project.
+async fn close_until_next_time(
+    side_window: WindowHandle<MultiWorkspace>,
+    puts_away: bool,
+    cx: &mut AsyncApp,
+) -> Result<bool> {
+    let (side, mut window_cx) = workspace_and_context(side_window, cx)?;
+    if !may_close_side_window(&side, puts_away, &mut window_cx).await? {
+        return Ok(false);
+    }
+    window_cx
+        .update(|window, cx| side.update(cx, |side, cx| side.flush_serialization(window, cx)))?
+        .await;
+    cx.update(|cx| remove_window(side_window, cx))?;
+    Ok(true)
+}
+
+fn workspace_and_context(
+    side_window: WindowHandle<MultiWorkspace>,
+    cx: &mut AsyncApp,
+) -> Result<(Entity<Workspace>, AsyncWindowContext)> {
+    side_window.update(cx, |side_window, window, cx| {
+        (side_window.workspace().clone(), window.to_async(cx))
+    })
+}
+
+/// Its texts are settled, so nothing goes to the main window.
+fn remove_window(side_window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Result<()> {
+    SideWindows::forget(side_window.window_id(), cx);
+    side_window.update(cx, |_, window, _| window.remove_window())
+}
+
+/// Closes the side windows of these projects before the projects close. They were prepared with
+/// them, so this asks only about what the user typed since. `false` when one stays open.
+async fn close_all(
+    side_windows: Vec<(WindowHandle<MultiWorkspace>, bool)>,
+    cx: &mut AsyncApp,
+) -> bool {
+    for (side_window, puts_away) in side_windows {
+        match close_until_next_time(side_window, puts_away, cx).await {
             Ok(true) => {}
             Ok(false) => return false,
             Err(error) => {
@@ -734,13 +802,60 @@ async fn close_all(side_windows: Vec<WindowHandle<MultiWorkspace>>, cx: &mut Asy
     true
 }
 
+fn prepared_windows(
+    matches: impl Fn(&SideWindow) -> bool,
+    cx: &App,
+) -> Vec<(WindowHandle<MultiWorkspace>, bool)> {
+    let Some(state) = cx.try_global::<SideWindows>() else {
+        return Vec::new();
+    };
+    state
+        .windows
+        .iter()
+        .filter(|side_window| matches(side_window))
+        .map(|side_window| {
+            let puts_away = state.putting_away.contains(&side_window.main.entity_id());
+            (side_window.window, puts_away)
+        })
+        .collect()
+}
+
 pub(crate) async fn close_side_windows(
     main_window: WindowHandle<MultiWorkspace>,
     cx: &mut AsyncApp,
 ) -> bool {
-    let side_windows = cx
-        .update(|cx| SideWindows::windows_where(|side| side.main_window == Some(main_window), cx));
+    let side_windows =
+        cx.update(|cx| prepared_windows(|side| side.main_window == Some(main_window), cx));
     close_all(side_windows, cx).await
+}
+
+/// Closes the side windows of a hidden window, where nobody can answer a question. As in the main
+/// window, the database keeps the texts.
+pub async fn close_hidden_side_windows(
+    main_window: WindowHandle<MultiWorkspace>,
+    cx: &mut AsyncApp,
+) {
+    for side_window in cx.update(|cx| super::side_windows_of(main_window, cx)) {
+        close_hidden(side_window, cx)
+            .await
+            .context("closing a hidden side window")
+            .log_err();
+    }
+}
+
+async fn close_hidden(side_window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
+    let (side, mut window_cx) = workspace_and_context(side_window, cx)?;
+    let panes = side.read_with(cx, |side, _| {
+        side.panes
+            .iter()
+            .map(|pane| (AnyWindowHandle::from(side_window), pane.clone()))
+            .collect::<Vec<_>>()
+    });
+    write_own_texts(None, &panes, &mut window_cx).await?;
+    window_cx
+        .update(|window, cx| side.update(cx, |side, cx| side.flush_serialization(window, cx)))?
+        .await;
+    cx.update(|cx| remove_window(side_window, cx))
 }
 
 pub(crate) async fn close_side_windows_of(
@@ -748,7 +863,7 @@ pub(crate) async fn close_side_windows_of(
     cx: &mut AsyncApp,
 ) -> bool {
     let side_windows = cx.update(|cx| {
-        SideWindows::windows_where(
+        prepared_windows(
             |side| {
                 workspaces
                     .iter()
@@ -761,14 +876,14 @@ pub(crate) async fn close_side_windows_of(
 }
 
 /// The main window went away without its side windows. Each of them asks for itself and closes, and
-/// stays open when the user cancels.
+/// stays open when the user cancels. They come back with the project.
 pub(super) fn close_orphans(side_windows: Vec<WindowHandle<MultiWorkspace>>, cx: &mut App) {
     if side_windows.is_empty() {
         return;
     }
     cx.spawn(async move |cx| {
         for side_window in side_windows {
-            close(side_window, cx)
+            close_until_next_time(side_window, false, cx)
                 .await
                 .context("closing a side window without its main window")
                 .log_err();
@@ -785,6 +900,10 @@ pub(super) fn bring_texts_back(side_window: SideWindow, cx: &mut App) {
     };
     // The workspace can be in the middle of an update.
     cx.defer(move |cx| {
+        // Without its main window it comes back with the project.
+        if side_window.main_window.is_some() {
+            saved::remove(&side, cx);
+        }
         let window = AnyWindowHandle::from(side_window.window);
         let (project, panes) = {
             let side = side.read(cx);

@@ -1005,22 +1005,34 @@ async fn a_window_that_hides_keeps_the_texts_of_its_side_windows(cx: &mut TestAp
     assert!(
         cx.update(|cx| { feather_hidden_windows::is_hidden(family.main_window.window_id(), cx) })
     );
-    assert!(!family.is_open(Side, cx));
-    assert_eq!(family.tabs(Main, cx), ["of main", "of side"]);
+    // The side window hides too, and keeps its tab.
+    assert!(family.is_open(Side, cx));
+    assert!(cx.update(|cx| {
+        feather_hidden_windows::is_hidden(family.side_window.window_id(), cx)
+            && feather_hidden_windows::visible_windows(cx).is_empty()
+    }));
+    assert_eq!(family.tabs(Side, cx), ["of side"]);
     assert_eq!(state(&of_main, cx), has("of main", "old"));
     assert_eq!(state(&of_side, cx), ("of side".to_string(), None));
 
     // Windows closes a side window of a window that is hidden.
-    let (side_window, side) = open_for_test(family.main_window, cx);
-    let late = family.untitled("late", &[], cx);
-    show_in(side_window, &side, &late, cx);
-    side_window
+    family
+        .side_window
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
     let mut tabs = family.tabs(Main, cx);
     tabs.sort();
-    assert_eq!(tabs, ["late", "of main", "of side"]);
+    assert_eq!(tabs, ["of main", "of side"]);
+
+    // Whichever window is asked for, all of them come back.
+    let (side_window, _) = open_for_test(family.main_window, cx);
+    cx.update(|cx| feather_hidden_windows::show(side_window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| feather_hidden_windows::visible_windows(cx).len()),
+        2
+    );
 }
 
 #[gpui::test]
