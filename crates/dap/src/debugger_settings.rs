@@ -27,6 +27,10 @@ pub struct DebuggerSettings {
     ///
     /// Default: true
     pub format_dap_log_messages: bool,
+    /// Feather: the upstream panes instead of the two tabs.
+    pub pane_layout: bool,
+    /// Feather: a click on a line number runs to that line.
+    pub run_to_cursor_on_line_number_click: bool,
     /// The dock position of the debug panel
     ///
     /// Default: Bottom
@@ -53,6 +57,8 @@ impl Settings for DebuggerSettings {
             timeout: content.timeout.unwrap(),
             log_dap_communications: content.log_dap_communications.unwrap(),
             format_dap_log_messages: content.format_dap_log_messages.unwrap(),
+            pane_layout: content.pane_layout.unwrap(),
+            run_to_cursor_on_line_number_click: content.run_to_cursor_on_line_number_click.unwrap(),
             dock: content.dock.unwrap(),
             default_width: content.default_width.unwrap().into_gpui(),
             default_height: content.default_height.unwrap().into_gpui(),

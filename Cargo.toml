@@ -97,6 +97,8 @@ members = [
     "crates/feather_welcome",
     "crates/feather_run",
     "crates/feather_run_window",
+    # Feather: the windows of the debugger.
+    "crates/feather_debug",
     "crates/feather_search",
     "crates/feather_sessions",
     "crates/feather_shell",
@@ -393,6 +395,8 @@ feather_notifications = { path = "crates/feather_notifications" }
 feather_welcome = { path = "crates/feather_welcome" }
 feather_run = { path = "crates/feather_run" }
 feather_run_window = { path = "crates/feather_run_window" }
+# Feather: the windows of the debugger.
+feather_debug = { path = "crates/feather_debug" }
 feather_search = { path = "crates/feather_search" }
 feather_sessions = { path = "crates/feather_sessions" }
 feather_shell = { path = "crates/feather_shell" }

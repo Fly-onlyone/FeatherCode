@@ -3,6 +3,8 @@ use crate::persistence::DebuggerPaneItem;
 use crate::session::DebugSession;
 use crate::session::running::RunningState;
 use crate::session::running::breakpoint_list::BreakpointList;
+// Feather: whether the tabs or the panes are shown.
+use crate::session::running::feather_view;
 
 use crate::{
     ClearAllBreakpoints, Continue, ContinueThread, CopyDebugAdapterArguments, Detach,
@@ -48,6 +50,9 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
 };
 use zed_actions::debug_panel::ToggleFocus;
+
+// Feather: the tabs of the sessions and the toolbar of the Debug window.
+pub(crate) mod feather_toolbar;
 
 pub struct DebuggerHistoryFeatureFlag;
 
@@ -131,6 +136,12 @@ impl DebugPanel {
         let Some(session) = self.active_session.clone() else {
             return;
         };
+        // Feather: with the tabs there are no panes to focus.
+        if feather_view::uses_tabs(cx) {
+            let running = session.read(cx).running_state().clone();
+            running.update(cx, |running, cx| running.focus_feather_tab(window, cx));
+            return;
+        }
         let active_pane = session
             .read(cx)
             .running_state()
@@ -174,10 +185,16 @@ impl DebugPanel {
                         |breakpoint_store, cx| {
                             breakpoint_store.clear_breakpoints(cx);
                         },
-                    )
+                    );
+                    // Feather
+                    let store = workspace.project().read(cx).breakpoint_store();
+                    let key = feather_debug::function_breakpoints::key(workspace);
+                    feather_debug::function_breakpoints::set(&store, key, Vec::new(), cx);
                 });
 
                 workspace.set_debugger_provider(DebuggerProvider(debug_panel.clone()));
+                // Feather: function breakpoints are there before the first session starts.
+                feather_debug::function_breakpoints::load(workspace, cx);
 
                 debug_panel
             })
@@ -361,6 +378,13 @@ impl DebugPanel {
         cx: &mut AsyncWindowContext,
     ) -> Result<Entity<DebugSession>> {
         let debug_session = register_session_inner(&this, session, cx).await?;
+        // Feather: the key that opens the list of threads opens the one above the frames.
+        let thread_menu = this.read_with(cx, |this, _| this.thread_picker_menu_handle.clone())?;
+        debug_session.update(cx, |debug_session, cx| {
+            debug_session.running_state().update(cx, |running, _| {
+                running.feather.thread_menu = thread_menu;
+            });
+        });
 
         let workspace = this.update_in(cx, |this, window, cx| {
             if focus {
@@ -1643,13 +1667,25 @@ impl Render for DebugPanel {
         v_flex()
             .size_full()
             .key_context("DebugPanel")
-            // Feather: the header that every tool window has.
-            .child(
-                ToolWindowHeader::new("debug-header")
-                    .title("Debug")
-                    .action(workspace::tool_window_actions(cx.entity_id(), cx)),
+            // Feather: a tab for each session and the toolbar in the order of JetBrains IDEs, or the
+            // header that every tool window has.
+            .when(
+                !feather_view::uses_tabs(cx) || self.active_session.is_none(),
+                |this| {
+                    this.child(
+                        ToolWindowHeader::new("debug-header")
+                            .title("Debug")
+                            .action(workspace::tool_window_actions(cx.entity_id(), cx)),
+                    )
+                },
             )
-            .child(h_flex().children(self.top_controls_strip(window, cx)))
+            .child(h_flex().children(
+                if feather_view::uses_tabs(cx) && self.active_session.is_some() {
+                    self.render_feather_header(window, cx)
+                } else {
+                    self.top_controls_strip(window, cx)
+                },
+            ))
             .track_focus(&self.focus_handle(cx))
             .on_action({
                 let this = this.clone();

@@ -114,6 +114,8 @@ pub fn init(cx: &mut App) {
     workspace::FollowableViewRegistry::register::<DebugSession>(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, _| {
+        // Feather: the windows of the debugger.
+        debugger_panel::feather_toolbar::register(workspace);
         workspace
             .register_action(spawn_task_or_modal)
             .register_action(|workspace, _: &ToggleFocus, window, cx| {

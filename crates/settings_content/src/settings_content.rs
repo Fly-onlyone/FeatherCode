@@ -865,6 +865,15 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: true
     pub format_dap_log_messages: Option<bool>,
+    /// Feather: whether the Debug window shows the panes of upstream, which can be rearranged,
+    /// instead of the "Threads & Variables" and "Console" tabs.
+    ///
+    /// Default: false
+    pub pane_layout: Option<bool>,
+    /// Feather: whether a click on a line number runs the paused program up to that line.
+    ///
+    /// Default: false
+    pub run_to_cursor_on_line_number_click: Option<bool>,
     /// The dock position of the debug panel
     ///
     /// Default: Bottom
