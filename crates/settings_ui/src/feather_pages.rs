@@ -1160,13 +1160,9 @@ mod tests {
     const INITIAL: &str = "{\n  \"vim_mode\": false\n}\n";
 
     /// The dialog with its real pages.
-    async fn open_dialog<'a>(
-        cx: &'a mut TestAppContext,
-    ) -> (
-        Arc<FakeFs>,
-        Entity<SettingsWindow>,
-        &'a mut VisualTestContext,
-    ) {
+    async fn open_dialog(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<SettingsWindow>, &mut VisualTestContext) {
         let fs = FakeFs::new(cx.executor());
         fs.create_dir(paths::config_dir().as_path())
             .await
