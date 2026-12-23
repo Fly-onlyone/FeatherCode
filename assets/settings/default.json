@@ -431,7 +431,10 @@
   //   "off" (default)
   // 2. Display a single-letter badge, colorized based on the active syntax theme:
   //   "symbol"
-  "completion_menu_item_kind": "off",
+  // 3. Display an icon for the kind, in one colour per group of kinds:
+  //   "icon"
+  // Feather: icons, as in JetBrains.
+  "completion_menu_item_kind": "icon",
   // How to display diffs in the editor.
   //
   // Default: split
@@ -1926,6 +1929,14 @@
       // Start, saving, updates, windows, and which files are scanned.
       "system": true,
     },
+  },
+  // Code Vision: a line above each declaration of a file.
+  "code_vision": {
+    // Count the usages of the declaration. The language server is asked only for
+    // the declarations on the screen.
+    "usages": true,
+    // Name the author of the last change of the declaration, from Git.
+    "author": true,
   },
   // Local History keeps older versions of the files of the open projects on this
   // computer, also without Git: at each save, at each change from outside, and

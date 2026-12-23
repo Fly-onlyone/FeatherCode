@@ -1,10 +1,13 @@
-//! Split Line and Complete Current Statement.
+//! Split Line, Complete Current Statement and Move Statement.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
-use editor::{Editor, EditorMode, MultiBufferSnapshot, ToPoint as _, actions::Newline};
+use editor::{
+    Editor, EditorMode, MultiBufferSnapshot, ToPoint as _,
+    actions::{MoveLineDown, MoveLineUp, Newline},
+};
 use gpui::{App, Context, Window};
-use language::Point;
+use language::{Node, Point, ToTreeSitterPoint as _};
 use multi_buffer::MultiBufferRow;
 
 /// How far above the cursor the brackets of a statement are looked for.
@@ -435,4 +438,278 @@ fn is_within(
 fn line_text(snapshot: &MultiBufferSnapshot, row: u32) -> String {
     let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
     snapshot.text_for_range(Point::new(row, 0)..end).collect()
+}
+
+/// The lines that move together: a statement, or one with the comments and attributes right above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unit {
+    first_row: usize,
+    last_row: usize,
+}
+
+struct StatementSwap {
+    range: Range<Point>,
+    text: String,
+    /// How many rows the moved statement travels, negative upwards.
+    rows_moved: i64,
+}
+
+/// Whether the named children of a node of this kind are statements, or items of a list.
+fn holds_statements(kind: &str) -> bool {
+    kind.ends_with("_list")
+        || kind.ends_with("_file")
+        || kind.contains("block")
+        || kind.contains("body")
+        || matches!(
+            kind,
+            "module"
+                | "program"
+                | "translation_unit"
+                | "compilation_unit"
+                | "compound_statement"
+                | "arguments"
+                | "parameters"
+                | "formal_parameters"
+                | "object"
+                | "array"
+                | "dictionary"
+                | "list"
+                | "document"
+                | "stylesheet"
+                | "table"
+        )
+}
+
+fn is_attached_above(kind: &str) -> bool {
+    kind.contains("comment") || kind.contains("attribute_item") || kind == "decorator"
+}
+
+/// Whether nothing else is written on the first and last line of the node.
+fn owns_its_lines(node: Node<'_>, lines: &[&str]) -> bool {
+    let start = node.start_position();
+    let end = node.end_position();
+    let Some(before) = lines
+        .get(start.row)
+        .and_then(|line| line.get(..start.column))
+    else {
+        return false;
+    };
+    // A node that ends with its line break has nothing after it on its own lines.
+    let after = if end.column == 0 && end.row > start.row {
+        ""
+    } else {
+        lines
+            .get(end.row)
+            .and_then(|line| line.get(end.column..))
+            .unwrap_or_default()
+            .trim_start_matches([',', ';'])
+            .trim_start()
+    };
+    before.trim().is_empty()
+        && (after.is_empty() || after.starts_with("//") || after.starts_with('#'))
+}
+
+fn last_row_of(node: Node<'_>) -> usize {
+    let end = node.end_position();
+    // A node that ends with its line break ends on the line before the one its end names.
+    if end.column == 0 && end.row > node.start_position().row {
+        end.row - 1
+    } else {
+        end.row
+    }
+}
+
+/// The units among the children of `parent`, in order.
+fn units_of(parent: Node<'_>, lines: &[&str]) -> Vec<Unit> {
+    let mut cursor = parent.walk();
+    let mut units = Vec::new();
+    let mut attached: Option<Unit> = None;
+    for child in parent.named_children(&mut cursor) {
+        if !owns_its_lines(child, lines) {
+            attached = None;
+            continue;
+        }
+        let mut unit = Unit {
+            first_row: child.start_position().row,
+            last_row: last_row_of(child),
+        };
+        if let Some(above) = attached.take() {
+            if above.last_row + 1 == unit.first_row {
+                unit.first_row = above.first_row;
+            } else {
+                units.push(above);
+            }
+        }
+        if is_attached_above(child.kind()) {
+            attached = Some(unit);
+        } else {
+            units.push(unit);
+        }
+    }
+    units.extend(attached);
+    units
+}
+
+/// The statement to move for the line at `row`: the innermost node that has its lines to itself
+/// and stands among other statements.
+fn statement_at<'tree>(root: Node<'tree>, row: usize, lines: &[&str]) -> Option<Node<'tree>> {
+    // A blank line is a line of its own, not a part of what surrounds it.
+    let line = lines.get(row).filter(|line| !line.trim().is_empty())?;
+    let column = line.len() - line.trim_start().len();
+    let point = Point::new(row as u32, column as u32).to_ts_point();
+    let mut node = root.named_descendant_for_point_range(point, point)?;
+    loop {
+        let parent = node.parent()?;
+        if holds_statements(parent.kind()) && owns_its_lines(node, lines) {
+            return Some(node);
+        }
+        node = parent;
+    }
+}
+
+/// How to exchange the statement of the rows `first_row..=last_row` with its neighbor. `None`
+/// when there is no neighbor on that side.
+fn statement_swap(
+    root: Node<'_>,
+    text: &str,
+    first_row: usize,
+    last_row: usize,
+    up: bool,
+) -> Option<Option<StatementSwap>> {
+    let lines = text.split('\n').collect::<Vec<_>>();
+    let statement = statement_at(root, first_row, &lines)?;
+    let parent = statement.parent()?;
+    let units = units_of(parent, &lines);
+    let first = units.iter().position(|unit| {
+        unit.first_row <= statement.start_position().row
+            && statement.start_position().row <= unit.last_row
+    })?;
+    // A selection over several statements of one block moves them together.
+    let last = units
+        .iter()
+        .rposition(|unit| unit.first_row <= last_row.max(first_row))
+        .map_or(first, |last| last.max(first));
+    let moved = Unit {
+        first_row: units.get(first)?.first_row,
+        last_row: units.get(last)?.last_row,
+    };
+    let neighbor = if up {
+        first.checked_sub(1).and_then(|index| units.get(index))
+    } else {
+        units.get(last + 1)
+    };
+    let Some(neighbor) = neighbor.copied() else {
+        return Some(None);
+    };
+    let (upper, lower) = if up {
+        (neighbor, moved)
+    } else {
+        (moved, neighbor)
+    };
+    if upper.last_row >= lower.first_row {
+        return Some(None);
+    }
+    let rows = |unit: Unit| -> Option<Vec<String>> {
+        Some(
+            lines
+                .get(unit.first_row..=unit.last_row)?
+                .iter()
+                .map(|line| line.to_string())
+                .collect(),
+        )
+    };
+    let mut upper_lines = rows(upper)?;
+    let mut lower_lines = rows(lower)?;
+    // In a list the last item may have no comma, which the item that moves there takes over.
+    let ends_with_comma = |lines: &[String]| {
+        lines
+            .last()
+            .is_some_and(|line| line.trim_end().ends_with(','))
+    };
+    if ends_with_comma(&upper_lines) && !ends_with_comma(&lower_lines) {
+        if let Some(line) = upper_lines.last_mut() {
+            line.truncate(line.trim_end().len().saturating_sub(1));
+        }
+        if let Some(line) = lower_lines.last_mut() {
+            line.push(',');
+        }
+    }
+    let between = lines
+        .get(upper.last_row + 1..lower.first_row)?
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let rows_moved = if up {
+        upper.first_row as i64 - lower.first_row as i64
+    } else {
+        (lower.last_row - lower.first_row + 1 + between.len()) as i64
+    };
+    let end_column = lines.get(lower.last_row)?.len();
+    let text = lower_lines
+        .into_iter()
+        .chain(between)
+        .chain(upper_lines)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(Some(StatementSwap {
+        range: Point::new(upper.first_row as u32, 0)
+            ..Point::new(lower.last_row as u32, end_column as u32),
+        text,
+        rows_moved,
+    }))
+}
+
+/// Moves the statement or method at the caret over its neighbor, so that the code stays whole.
+/// A file without a syntax tree moves the line.
+pub(crate) fn move_statement(
+    editor: &mut Editor,
+    up: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if !can_edit_lines(editor, cx) {
+        return;
+    }
+    let display_snapshot = editor.display_snapshot(cx);
+    let selection = editor.selections.newest::<Point>(&display_snapshot);
+    let snapshot = editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .map(|buffer| buffer.read(cx).snapshot());
+    let swap = snapshot.as_ref().and_then(|snapshot| {
+        let layer = snapshot.syntax_layer_at(selection.start)?;
+        let text = snapshot.text();
+        // A selection that ends at the start of a line does not take that line along.
+        let last_row = if selection.end.column == 0 && selection.end.row > selection.start.row {
+            selection.end.row - 1
+        } else {
+            selection.end.row
+        };
+        statement_swap(
+            layer.node(),
+            &text,
+            selection.start.row as usize,
+            last_row as usize,
+            up,
+        )
+    });
+    let swap = match swap {
+        Some(Some(swap)) => swap,
+        // There is nothing on that side of the statement.
+        Some(None) => return,
+        None if up => return editor.move_line_up(&MoveLineUp, window, cx),
+        None => return editor.move_line_down(&MoveLineDown, window, cx),
+    };
+    let moved_row = |row: u32| (i64::from(row) + swap.rows_moved).max(0) as u32;
+    let start = Point::new(moved_row(selection.start.row), selection.start.column);
+    let end = Point::new(moved_row(selection.end.row), selection.end.column);
+    let reversed = selection.reversed;
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.edit([(swap.range, swap.text)], cx);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            let (from, to) = if reversed { (end, start) } else { (start, end) };
+            selections.select_ranges([from..to])
+        });
+    });
 }

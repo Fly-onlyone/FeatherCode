@@ -507,6 +507,9 @@ pub struct SettingsContent {
     /// Keeps older versions of the files of the open projects, also without Git.
     pub local_history: Option<LocalHistorySettingsContent>,
 
+    /// The line above a declaration with its usages and the author of its last change.
+    pub code_vision: Option<CodeVisionSettingsContent>,
+
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
 
@@ -603,7 +606,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         journal, log, line_indicator_format, language_models, copilot, outline_panel, todo,
         bookmarks_panel, database, http_client, project_panel,
         node, proxy, reduce_motion, server_url, credentials_url, session, telemetry, terminal,
-        title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history,
+        title_bar, vim_mode, calls, efficiency_mode, backup_and_sync, local_history, code_vision,
         which_key, vim, modeline_lines, feature_flags, instrumentation,
     },
     // A malformed permission policy must not be dropped in favor of default allowances.
@@ -977,6 +980,22 @@ pub struct BackupAndSyncSettingsContent {
 
     /// Which settings are synced.
     pub categories: Option<BackupAndSyncCategoriesContent>,
+}
+
+/// Configuration of Code Vision.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct CodeVisionSettingsContent {
+    /// Whether a line above each declaration counts its usages. The language server is asked
+    /// only for the declarations on the screen.
+    ///
+    /// Default: true
+    pub usages: Option<bool>,
+
+    /// Whether that line names the author of the last change of the declaration, from Git.
+    ///
+    /// Default: true
+    pub author: Option<bool>,
 }
 
 /// Configuration of Local History.

@@ -1579,6 +1579,9 @@ fn initialize_pane(
             // Feather: the environment and the run buttons of a request file.
             let http_toolbar = cx.new(|_| feather_http_ui::HttpToolbar::new());
             toolbar.add_item(http_toolbar, window, cx);
+            // Feather: says why a very large file has no highlighting.
+            let large_file_notice = cx.new(|_| feather_editor::LargeFileNotice::default());
+            toolbar.add_item(large_file_notice, window, cx);
         })
     });
 }
@@ -2451,6 +2454,7 @@ pub fn load_default_keymap(cx: &mut App) {
         "keymaps/feather/templates.json",
         "keymaps/feather/database.json",
         "keymaps/feather/http_client.json",
+        "keymaps/feather/editor.json",
     ] {
         if let Some(key_bindings) =
             KeymapFile::load_asset(asset_path, Some(KeybindSource::Default), cx).log_err()

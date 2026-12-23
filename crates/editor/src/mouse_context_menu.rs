@@ -175,6 +175,26 @@ pub fn deploy_context_menu(
             return;
         };
         menu
+    } else if let Some(build) = cx
+        .try_global::<crate::FeatherContextMenu>()
+        .map(|menu| menu.0)
+    {
+        // Feather: the menu of the application, in JetBrains' order, replaces the one below.
+        if !editor.mode().is_full() || editor.project.is_none() {
+            return;
+        }
+        // The actions of the menu work where the click was.
+        let display_map = editor.display_snapshot(cx);
+        let anchor = display_map
+            .buffer_snapshot()
+            .anchor_before(point.to_point(&display_map));
+        if !display_ranges(&display_map, &editor.selections).any(|range| range.contains(&point)) {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.clear_disjoint();
+                selections.set_pending_anchor_range(anchor..anchor, SelectMode::Character);
+            });
+        }
+        build(editor, window, cx)
     } else {
         // Don't show context menu for inline editors (only applies to default menu)
         if !editor.mode().is_full() {

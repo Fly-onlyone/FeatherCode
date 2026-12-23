@@ -3663,7 +3663,14 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Pane>,
     ) -> TabBar {
+        // Feather: what another crate puts before the buttons at the right end, see
+        // `feather_tab_bar`.
+        let feather_end = cx
+            .try_global::<crate::feather_tab_bar::TabBarEnd>()
+            .map(|end| end.0)
+            .and_then(|end| end(self, window, cx));
         tab_bar
+            .end_children(feather_end)
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
                 |tab_bar| {

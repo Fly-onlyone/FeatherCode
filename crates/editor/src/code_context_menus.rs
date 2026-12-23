@@ -1158,6 +1158,18 @@ impl CompletionsMenu {
 
                         let kind_letter_slot = match completion_menu_item_kind {
                             CompletionMenuItemKind::Off => None,
+                            // Feather: an icon in place of the letter. A completion that brings its
+                            // own icon, such as a path, keeps only that one.
+                            CompletionMenuItemKind::Icon => {
+                                completion.icon_path.is_none().then(|| {
+                                    crate::feather_symbol_icons::render_symbol_icon(
+                                        completion.kind(),
+                                        completion_kind_name,
+                                        item_ix,
+                                        cx,
+                                    )
+                                })
+                            }
                             CompletionMenuItemKind::Symbol => Some(render_completion_kind_letter(
                                 completion.kind(),
                                 item_ix,

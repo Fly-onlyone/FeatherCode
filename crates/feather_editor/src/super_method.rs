@@ -2,6 +2,8 @@
 //! a trait implementation leads to the trait's method. The LSP has no request for this, and the
 //! project layer has no type hierarchy to build it from.
 
+use std::borrow::Cow;
+
 use editor::{Editor, hover_links::HoverLink};
 use gpui::{App, Context, Entity, TaskExt as _, WeakEntity, Window};
 use language::{Anchor, Buffer, Point, ToOffset as _};
@@ -94,15 +96,16 @@ fn contains(link: &LocationLink, buffer: &Entity<Buffer>, position: Anchor, cx: 
     (start..=end).contains(&offset)
 }
 
-fn show_notice(
+pub(crate) fn show_notice(
     workspace: Option<WeakEntity<Workspace>>,
-    message: &'static str,
+    message: impl Into<Cow<'static, str>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let Some(workspace) = workspace else {
         return;
     };
+    let message = message.into();
     // Deferred because the workspace may not be updated while one of its items is.
     window.defer(cx, move |_, cx| {
         workspace

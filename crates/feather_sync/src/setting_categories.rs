@@ -200,6 +200,8 @@ const CODE_EDITING: &[&str] = &[
     "completion_menu_scrollbar",
     "completion_detail_alignment",
     "completion_menu_item_kind",
+    // The line above declarations.
+    "code_vision",
     "diff_view_style",
     "minimum_split_diff_width",
 ];

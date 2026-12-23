@@ -30,9 +30,11 @@ mod feather_bracket_scope;
 mod feather_component;
 pub mod feather_git_menu;
 mod feather_gutter_checks;
+mod feather_hooks;
 mod feather_indent_backgrounds;
 mod feather_review;
 mod feather_run_marks;
+mod feather_symbol_icons;
 mod feather_usages;
 mod fold;
 mod folding_ranges;
@@ -122,6 +124,7 @@ pub use element::{
 };
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
 pub use feather_gutter_checks::GutterChecks;
+pub use feather_hooks::{DocumentationFontSize, FeatherContextMenu, FeatherDocumentation};
 pub use feather_review::{ReviewComment, ReviewLocation};
 pub use feather_run_marks::{RunMark, RunMarkState};
 pub use feather_usages::{Usages, UsagesKind, UsagesPresenter};
@@ -1032,6 +1035,12 @@ pub struct Editor {
     inline_diagnostics_update: Task<()>,
     inline_diagnostics_enabled: bool,
     diagnostics_enabled: bool,
+    /// Feather: the problems shown in this editor, when the user chose them for this file.
+    feather_highlight_limit: Option<DiagnosticSeverity>,
+    /// Feather: whether a drag selects a rectangle.
+    feather_column_mode: bool,
+    /// Feather: the problems under the pointer on the error stripe.
+    feather_stripe_tooltip: Option<SharedString>,
     word_completions_enabled: bool,
     inline_diagnostics: Vec<(Anchor, InlineDiagnostic)>,
     soft_wrap_mode_override: Option<language_settings::SoftWrap>,
@@ -2527,6 +2536,9 @@ impl Editor {
             },
             inline_diagnostics_enabled: full_mode,
             diagnostics_enabled: full_mode,
+            feather_highlight_limit: None,
+            feather_column_mode: false,
+            feather_stripe_tooltip: None,
             word_completions_enabled: full_mode,
             inline_value_cache: InlineValueCache::new(inlay_hint_settings.show_value_hints),
             gutter_hovered: false,
@@ -10447,9 +10459,8 @@ impl Editor {
         self.bracket_scope_settings_changed(cx);
 
         if self.diagnostics_enabled() {
-            let new_severity = EditorSettings::get_global(cx)
-                .diagnostics_max_severity
-                .unwrap_or(DiagnosticSeverity::Hint);
+            // Feather: a choice made for this file stays when the settings change.
+            let new_severity = self.feather_shown_severity(cx);
             self.set_max_diagnostics_severity(new_severity, cx);
         }
         self.refresh_runnables(None, window, cx);

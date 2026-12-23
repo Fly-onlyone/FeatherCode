@@ -201,6 +201,7 @@ impl VsCodeSettings {
             efficiency_mode: None,
             backup_and_sync: None,
             local_history: None,
+            code_vision: None,
             experimental: Default::default(),
             extension: ExtensionSettingsContent::default(),
             call_hierarchy: None,

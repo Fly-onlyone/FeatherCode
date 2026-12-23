@@ -751,7 +751,8 @@ impl EditorElement {
         }
 
         let position = point_for_position.nearest_valid;
-        if let Some(mode) = Editor::columnar_selection_mode(&modifiers, cx) {
+        // Feather: column selection mode, and Alt+Shift+click adds a caret.
+        if let Some(mode) = editor.feather_columnar_mode(&modifiers, cx) {
             editor.select(
                 SelectPhase::BeginColumnar {
                     position,
@@ -1166,6 +1167,13 @@ impl EditorElement {
                 _ => {}
             }
         } else {
+            // Feather: a drag with Alt selects a rectangle.
+            editor.feather_drag_rectangle(
+                event.modifiers,
+                point_for_position.nearest_valid,
+                window,
+                cx,
+            );
             editor.select(
                 SelectPhase::Update {
                     position: point_for_position.nearest_valid,

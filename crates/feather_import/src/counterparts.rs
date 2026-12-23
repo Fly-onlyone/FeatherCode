@@ -252,12 +252,58 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "MoveStatementUp",
         &["control shift UP"],
-        &[target(IN_EDITOR, "editor::MoveLineUp")],
+        &[target(IN_EDITOR, "feather_editor::MoveStatementUp")],
     ),
     entry(
         "MoveStatementDown",
         &["control shift DOWN"],
-        &[target(IN_EDITOR, "editor::MoveLineDown")],
+        &[target(IN_EDITOR, "feather_editor::MoveStatementDown")],
+    ),
+    // Refactorings, Generate, Quick Definition and column selection.
+    entry(
+        "Refactorings.QuickListPopupAction",
+        &["control alt shift T"],
+        &[target(IN_FULL_EDITOR, "feather_editor::RefactorThis")],
+    ),
+    entry(
+        "IntroduceVariable",
+        &["control alt V"],
+        &[target(IN_FULL_EDITOR, "feather_editor::ExtractVariable")],
+    ),
+    entry(
+        "ExtractMethod",
+        &["control alt M"],
+        &[target(IN_FULL_EDITOR, "feather_editor::ExtractMethod")],
+    ),
+    entry(
+        "IntroduceConstant",
+        &["control alt C"],
+        &[target(IN_FULL_EDITOR, "feather_editor::ExtractConstant")],
+    ),
+    entry(
+        "IntroduceParameter",
+        &["control alt P"],
+        &[target(IN_FULL_EDITOR, "feather_editor::ExtractParameter")],
+    ),
+    entry(
+        "Inline",
+        &["control alt N"],
+        &[target(IN_FULL_EDITOR, "feather_editor::Inline")],
+    ),
+    entry(
+        "Generate",
+        &["alt INSERT"],
+        &[target(IN_FULL_EDITOR, "feather_editor::Generate")],
+    ),
+    entry(
+        "QuickImplementations",
+        &["control shift I"],
+        &[target(IN_FULL_EDITOR, "feather_editor::QuickDefinition")],
+    ),
+    entry(
+        "EditorToggleColumnMode",
+        &["alt shift INSERT"],
+        &[target(IN_FULL_EDITOR, "feather_editor::ToggleColumnMode")],
     ),
     entry(
         "SelectNextOccurrence",

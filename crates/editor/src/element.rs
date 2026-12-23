@@ -6382,6 +6382,17 @@ impl EditorElement {
                 }
 
                 editor.update(cx, |editor, cx| {
+                    // Feather: the tooltip of the problems on the error stripe.
+                    let on_stripe = scrollbars_layout
+                        .get_hovered_axis(window)
+                        .filter(|(_, axis)| *axis == ScrollbarAxis::Vertical && !event.dragging())
+                        .map(|(layout, _)| {
+                            (
+                                event.position.y - layout.hitbox.origin.y,
+                                layout.text_unit_size,
+                            )
+                        });
+                    editor.feather_stripe_moved(on_stripe, window, cx);
                     if let Some((scrollbar_layout, axis)) = event
                         .pressed_button
                         .filter(|button| *button == MouseButton::Left)
@@ -6482,6 +6493,18 @@ impl EditorElement {
                     };
 
                     editor.update(cx, |editor, cx| {
+                        // Feather: a click on a mark of the error stripe goes to its problem.
+                        if axis == ScrollbarAxis::Vertical
+                            && editor.feather_stripe_clicked(
+                                event.position.y - hitbox.origin.y,
+                                *text_unit_size,
+                                window,
+                                cx,
+                            )
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
                         editor
                             .scroll_manager
                             .set_dragged_scroll_thumb_axis(axis, cx);
@@ -6556,6 +6579,8 @@ impl EditorElement {
             }
 
             let scrollbar_layout = scrollbar_layout.clone();
+            // Feather: the error stripe follows the highlighting level chosen for the file.
+            let problem_limit = editor.feather_highlight_limit;
             let background_highlights = editor.background_highlights.clone();
             let snapshot = layout.position_map.snapshot.clone();
             let theme = cx.theme().clone();
@@ -6650,6 +6675,13 @@ impl EditorElement {
                                 let diagnostics = snapshot
                                     .buffer_snapshot()
                                     .diagnostics_in_range::<Point>(Point::zero()..max_point)
+                                    .filter(|diagnostic| {
+                                        problem_limit.is_none_or(|limit| {
+                                            limit.into_lsp().is_some_and(|limit| {
+                                                diagnostic.diagnostic.severity <= limit
+                                            })
+                                        })
+                                    })
                                     // Don't show diagnostics the user doesn't care about
                                     .filter(|diagnostic| {
                                         match (
@@ -9965,6 +9997,24 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
+
+                    // Feather: the tooltip of the error stripe.
+                    if let Some(vertical) = scrollbars_layout.as_ref().and_then(|layout| {
+                        layout
+                            .iter_scrollbars()
+                            .find(|(_, axis)| *axis == ScrollbarAxis::Vertical)
+                    }) && let Some(text) = self.editor.read(cx).feather_stripe_tooltip.clone()
+                    {
+                        let hitbox = vertical.0.hitbox.clone();
+                        let view = ui::Tooltip::simple(text, cx);
+                        window.set_tooltip(gpui::AnyTooltip {
+                            view,
+                            mouse_position: window.mouse_position(),
+                            check_visible_and_update: Rc::new(move |_, window, _| {
+                                hitbox.is_hovered(window)
+                            }),
+                        });
+                    }
 
                     let gutter_settings = EditorSettings::get_global(cx).gutter;
 

@@ -172,6 +172,10 @@ pub use worktree::{
     UpdatedEntriesSet, UpdatedGitRepositoriesSet, Worktree, WorktreeId, WorktreeSettings,
 };
 
+/// Feather: a file over this size opens as plain text, so that neither a grammar nor a language
+/// server works on it, as JetBrains does above 2500 KB.
+pub const FEATHER_LARGE_FILE_BYTES: usize = 2500 * 1024;
+
 const SERVER_LAUNCHING_BEFORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SERVER_PROGRESS_THROTTLE_TIMEOUT: Duration = Duration::from_millis(100);
 const WORKSPACE_DIAGNOSTICS_TOKEN_START: &str = "id:";
@@ -6076,6 +6080,10 @@ impl LspStore {
         let Some(file) = buffer.file() else {
             return;
         };
+        // Feather: see `FEATHER_LARGE_FILE_BYTES`. A language picked by hand still applies.
+        if buffer.len() > FEATHER_LARGE_FILE_BYTES {
+            return;
+        }
         let content = buffer.as_rope();
         let modeline_settings = buffer.modeline().map(Arc::as_ref);
 
