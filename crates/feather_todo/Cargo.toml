@@ -41,6 +41,9 @@ serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 theme = { workspace = true, features = ["test-support"] }
 theme_settings = { workspace = true, features = ["test-support"] }
+# The other test features turn on `remote/test-support`, with which the title bar of the shell
+# compiles only when it has its own.
+title_bar = { workspace = true, features = ["test-support"] }
 tree-sitter-python.workspace = true
 tree-sitter-typescript.workspace = true
 util = { workspace = true, features = ["test-support"] }

@@ -167,15 +167,20 @@ impl BookmarksPanel {
             let bookmark_store = project.read(cx).bookmark_store();
             let marks = Marks::of(&project, cx);
             let subscriptions = vec![
-                cx.subscribe(&marks, |this, _, _: &MarksChanged, cx| this.refresh(cx)),
+                cx.subscribe(&marks, |this: &mut Self, _, _: &MarksChanged, cx| {
+                    this.refresh(cx);
+                }),
                 cx.subscribe(&filter_editor, |this: &mut Self, _, event, cx| {
                     if let EditorEvent::BufferEdited = event {
                         this.show(cx);
                     }
                 }),
-                cx.subscribe(&bookmark_store, |this, _, _: &BookmarkStoreEvent, cx| {
-                    this.refresh(cx);
-                }),
+                cx.subscribe(
+                    &bookmark_store,
+                    |this: &mut Self, _, _: &BookmarkStoreEvent, cx| {
+                        this.refresh(cx);
+                    },
+                ),
                 cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
             ];
 

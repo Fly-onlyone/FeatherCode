@@ -59,12 +59,16 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use editor::Editor;
-    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{
+        AppContext as _, Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext,
+    };
     use language::Point;
     use picker::Picker;
     use project::{Project, ProjectPath};
     use serde_json::json;
-    use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile};
+    use settings::{
+        AutosaveSetting, DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore,
+    };
     use terminal_view::terminal_panel::TerminalPanel;
     use util::{path, rel_path::rel_path};
     use workspace::{AppState, ModalView, MultiWorkspace, Workspace};
@@ -389,6 +393,49 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_delete_in_recent_files_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "", "two.txt": "" }), cx).await;
+        // With the shipped autosave the file would be saved on closing, without a question.
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(AutosaveSetting::Off);
+                });
+            });
+        });
+        open_file("one.txt", &workspace, cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert("unsaved", window, cx);
+        });
+        open_file("two.txt", &workspace, cx).await;
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.items(cx).count(), 2);
+        });
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "unsaved"));
+        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            let names = recent_files.columns.files.visible_names();
+            assert!(names.contains(&"one.txt".to_string()), "{names:?}");
+        });
+    }
+
+    #[gpui::test]
     async fn test_edited_files_and_places(cx: &mut TestAppContext) {
         let text = (1..=60)
             .map(|line| format!("line {line}\n"))
@@ -433,6 +480,52 @@ mod tests {
             let (title, code) = &shown[0];
             assert_eq!(title, "notes.txt:31");
             assert_eq!(code, "line 29\nline 30\nedited line 31\nline 32\nline 33");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_recent_locations_goes_back_to_a_line(cx: &mut TestAppContext) {
+        let text = (1..=60)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        let (workspace, cx) = open_project(json!({ "notes.txt": text, "other.txt": "" }), cx).await;
+        open_file("notes.txt", &workspace, cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_point(Point::new(30, 0), window, cx);
+        });
+        open_file("other.txt", &workspace, cx).await;
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            toggle_recent_locations(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        active_modal::<RecentLocations>(&workspace, cx).read_with(cx, |popup, cx| {
+            let shown = popup.picker.read(cx).delegate.shown();
+            assert_eq!(
+                shown.first().map(|(title, _)| title.as_str()),
+                Some("notes.txt:31")
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an editor is active")
+        });
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.title(cx), "notes.txt");
+            let cursor = editor
+                .selections
+                .newest::<Point>(&editor.display_snapshot(cx))
+                .head();
+            assert_eq!(cursor.row, 30);
         });
     }
 

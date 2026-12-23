@@ -446,13 +446,23 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-enter");
         cx.assert_editor_state("(one)\nˇ");
 
-        for chord in ["ctrl-alt-t", "ctrl-j", "ctrl-shift-v", "ctrl-shift-e"] {
+        for chord in ["ctrl-alt-t", "ctrl-j", "ctrl-shift-v"] {
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
             active_popup(&workspace, &mut cx.cx);
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         }
+
+        // Recent Locations is one of the search popups, not a `ChoicePopup`.
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        cx.cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                assert!(workspace.has_active_modal(window, cx));
+                assert!(workspace.active_modal::<ChoicePopup>(cx).is_none());
+            });
+        });
     }
 
     #[gpui::test]

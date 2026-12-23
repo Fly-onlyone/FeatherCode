@@ -141,7 +141,7 @@ fn place_in(buffer: &Buffer, project_path: ProjectPath, row: u32, cx: &App) -> P
             },
         ) {
             match chunk.syntax_highlight_id.and_then(|id| theme.get(id)) {
-                Some(style) => code.push_styled(chunk.text, style.clone()),
+                Some(style) => code.push_styled(chunk.text, *style),
                 None => code.push_plain(chunk.text),
             }
         }
