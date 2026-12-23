@@ -1118,6 +1118,7 @@ struct SearchKeyLUTEntry {
 
 struct SubPage {
     link: SubPageLink,
+    #[expect(dead_code, reason = "Feather: the path in the banner leaves out the section")]
     section_header: SharedString,
     scroll_handle: ScrollHandle,
 }

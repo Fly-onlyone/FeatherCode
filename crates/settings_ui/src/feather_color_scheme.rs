@@ -278,7 +278,6 @@ pub(crate) fn render(
                 ))
                 .on_click({
                     let name = name.clone();
-                    let writes = writes.clone();
                     cx.listener(move |_, _, window, cx| {
                         duplicate_scheme(name.clone(), writes.clone(), window, cx)
                     })
