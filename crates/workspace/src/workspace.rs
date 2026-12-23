@@ -4915,6 +4915,10 @@ impl Workspace {
             dock.update(cx, |dock, cx| {
                 dock.set_open(false, window, cx);
             });
+            // Feather: `on_focus_lost` moves the focus only after the next frame, and the first
+            // shortcut after the panel closed went to nothing.
+            let focus_handle = self.fallback_focus_handle(window, cx);
+            window.focus(&focus_handle, cx);
             return true;
         }
         false
@@ -16760,6 +16764,35 @@ mod tests {
             let right_dock = workspace.dock_at_position(DockPosition::Right);
             assert!(!left_dock.read(cx).is_open());
             assert!(right_dock.read(cx).is_open());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_active_dock_focuses_the_center_at_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            workspace.toggle_panel_focus::<TestPanel>(window, cx);
+            panel
+        });
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(panel.focus_handle(cx).contains_focused(window, cx));
+            assert!(workspace.close_active_dock(window, cx));
+            assert!(!workspace.left_dock().read(cx).is_open());
+            assert_eq!(
+                window.focused(cx),
+                Some(workspace.active_pane().focus_handle(cx))
+            );
         });
     }
 

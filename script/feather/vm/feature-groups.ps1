@@ -1007,12 +1007,23 @@ New-Item -ItemType Directory -Force (Join-Path $project 'data') | Out-Null
 '@.Replace('__PROJECT__', $Project).Replace('__DATABASE__', $script:databaseName).Replace('__PASSWORD__', $script:databasePassword)
 }
 
-# The guest's database, read on the host from a fresh copy.
+# The guest's database, read on the host from a fresh copy. The app has the file
+# open for writing, so the guest first copies it with a handle that allows that.
 function Get-GuestRows {
     param([Parameter(Mandatory)][string]$Sql)
     $copy = Join-Path $logs "database\read.db"
     Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
-    Copy-FromGuest -GuestPath $script:guestDatabase -Destination $copy
+    $shared = "C:\vmtest\db-export\read.db"
+    $code = @'
+$from = [IO.File]::Open('__FROM__', 'Open', 'Read', 'ReadWrite, Delete')
+try {
+    $to = [IO.File]::Create('__TO__')
+    try { $from.CopyTo($to) } finally { $to.Dispose() }
+} finally { $from.Dispose() }
+'copied'
+'@.Replace('__FROM__', $script:guestDatabase).Replace('__TO__', $shared)
+    if ((Invoke-GuestCode -Code $code -InProcess) -notmatch 'copied') { throw "the guest did not copy its database" }
+    Copy-FromGuest -GuestPath $shared -Destination $copy
     Get-DatabaseRows -Python $script:python -Path $copy -Sql $Sql
 }
 
@@ -1088,7 +1099,7 @@ function Invoke-DatabaseGroup {
     }
 
     Invoke-Step -Id "T11.2" -Title "Edit a cell, preview and submit" -Expect "the name of the first item changes in the file" -LimitSec 60 {
-        Show-DatabaseResults
+        # The table that T11.1 opened last has the focus: the toggle would close it.
         Send-Keys "ctrl+home", "right", "enter"
         Send-Text "vm-edited-name"
         Send-Keys "enter"
