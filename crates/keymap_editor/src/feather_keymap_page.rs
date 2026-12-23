@@ -1218,7 +1218,7 @@ impl KeymapPage {
                     }
                 })),
             )
-            .when_some(active.clone(), |this, active| {
+            .when_some(active, |this, active| {
                 this.child(button("keymap-rename", "Rename").on_click(cx.listener({
                     let active = active.clone();
                     move |this, _, window, cx| {
