@@ -8,7 +8,8 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 use util::path;
 use workspace::{
-    AppState, MultiWorkspace, OpenMode, OpenOptions, Workspace, feather_side_windows::open_for_test,
+    AppState, CloseWindow, MultiWorkspace, OpenMode, OpenOptions, Workspace,
+    feather_side_windows::open_for_test,
 };
 
 struct Family {
