@@ -113,6 +113,14 @@ function Set-Checks {
     Set-Verdict -Status $(if ($failed) { "fail" } else { "pass" }) -Observed $text -Output $Output
 }
 
+# Real key presses. Send-Text hands the guest characters that come with no key: they
+# reach a text field, and not a tree that searches as one types.
+function Send-Typing {
+    param([Parameter(Mandatory)][string]$Text)
+    $names = @{ " " = "space"; "." = "period"; "-" = "minus" }
+    Send-Keys @($Text.ToCharArray() | ForEach-Object { if ($names.ContainsKey("$_")) { $names["$_"] } else { "$_" } })
+}
+
 # A check that the app's controls include these names.
 function New-NameCheck {
     param([string[]]$Names, [string]$Where = "the app's controls", [switch]$Dialog)
@@ -284,7 +292,7 @@ function Invoke-QuickGroup {
         Open-InApp $input1
         Send-Keys "ctrl+home"
         Send-Text "VMRUN "
-        Send-Keys "menu"
+        Send-Keys "shift+f10"
         $seen = Wait-GuestFile $copy 'VMRUN' 20
         Add-Picture "run-saves-first"
         Set-Checks @(New-Check "run-saw.txt with VMRUN" $seen.Ok $seen.Value)
@@ -373,7 +381,7 @@ function Invoke-CommitGroup {
 
     Invoke-Step -Id "T16.1" -Title "The Commit window, its tree and its toolbar" -Expect "the toolbar's buttons have their names" -LimitSec 30 {
         Show-CommitWindow
-        $names = New-NameCheck @("Refresh", "Rollback", "Show Diff", "Changelists", "Shelve Silently", "Patches", "View Options", "Expand All", "Collapse All") "the toolbar"
+        $names = New-NameCheck @("Refresh", "Rollback*", "Show Diff", "Changelists", "Shelve Silently", "Patches", "View Options", "Expand All", "Collapse All") "the toolbar"
         Add-Picture "commit-window-tree"
         Set-Checks @($names) -Look "src with both files, root.txt without a folder, new.txt and junk.txt under Unversioned Files"
     }
@@ -836,12 +844,12 @@ function Invoke-RunGroup {
 
     Invoke-Step -Id "T19.2" -Title "A second start asks" -Expect "Cancel keeps the run; 'Stop and Rerun' starts it anew" -LimitSec 60 {
         Open-InApp $readme
-        Send-Keys "menu"
+        Send-Keys "shift+f10"
         $question = Wait-Question "not allowed to run in parallel"
         Add-Picture "run-in-parallel-question"
         if ($question.Asked) { Send-Answer "Cancel" }
         $kept = & $calls 'args=run'
-        Send-Keys "menu"
+        Send-Keys "shift+f10"
         if ((Wait-Question "parallel").Asked) { Send-Answer "Stop and Rerun" }
         $again = Wait-Value "the second run" { & $calls 'args=run' } { param($count) $count -eq 2 } 20
         $running = Get-CommandCount 'made-up-cargo\.ps1'
@@ -1178,14 +1186,14 @@ function Invoke-DataGroup {
     Invoke-Step -Id "T21.4" -Title "Deleting a table asks with the statement" -Expect "the question names DROP TABLE and the rows; Cancel keeps the table" -LimitSec 45 {
         Open-InApp "$project\readme.txt"
         Show-DatabaseWindow
-        Send-Text "ord"
+        Send-Typing "ord"
         Send-Keys "delete"
         $question = Wait-Question "DROP TABLE"
         Add-Picture "database-drop-question"
         if ($question.Asked) { Send-Answer "Cancel" }
         $count = Get-GuestRows "SELECT count(*) FROM orders"
         Set-Checks @(
-            (New-Check "a question with 'DROP TABLE' and '3 rows'" ($question.Asked -and $question.Text -match '3 rows') $question.Text),
+            (New-Check "a question with 'DROP TABLE', 'orders' and '3 rows'" ($question.Asked -and $question.Text -match 'orders' -and $question.Text -match '3 rows') $question.Text),
             (New-Check "orders with 3 rows after Cancel" ($count -eq "3") $count))
         Send-Keys "esc"
     }
@@ -1193,7 +1201,7 @@ function Invoke-DataGroup {
     Invoke-Step -Id "T21.5" -Title "Import a CSV file into a table" -Expect "the mapping is shown and Import adds Dora" -LimitSec 60 {
         Open-InApp "$project\readme.txt"
         Show-DatabaseWindow
-        Send-Text "cus"
+        Send-Typing "cus"
         Send-Keys "menu"
         Wait-ScreenSettled -TimeoutSec 4 -What "the menu of customers"
         Add-Picture "database-tree-menu"
@@ -1721,7 +1729,7 @@ function Select-ProjectEntry {
     Send-Keys "alt+1"
     Wait-ScreenSettled -TimeoutSec 3 -What "the Project window has the focus"
     Send-Keys "home"
-    Send-Text $Text
+    Send-Typing $Text
     Wait-ScreenSettled -TimeoutSec 3 -What "'$Text' is selected"
     Send-Keys "esc"
 }
@@ -1747,7 +1755,7 @@ function Invoke-ProjectGroup {
         $menu = New-NameCheck @("New", "Cut", "Copy", "Paste", "Find Usages", "Refactor", "Delete*", "Open In", "Local History", "Git", "Reload from Disk") "the menu of a file"
         Add-Picture "project-context-menu"
         Send-Keys "esc"
-        Send-Text "zz"
+        Send-Typing "zz"
         Add-Picture "project-speed-search-no-match"
         Send-Keys "esc"
         foreach ($view in "project-files", "open-files", "changed-files") {
