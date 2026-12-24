@@ -341,7 +341,7 @@ mod tests {
             let metadata = store.read(cx).entry(terminal_id).cloned().unwrap();
             assert_eq!(metadata.custom_title, Some("My cart".into()));
             assert_eq!(metadata.working_directory, Some(session.folder.clone()));
-            let agent = metadata.agent.clone().unwrap();
+            let agent = metadata.agent.unwrap();
             assert_eq!(agent.id, CLAUDE_IN_TERMINAL);
             assert_eq!(agent.conversation, Some("one".into()));
 

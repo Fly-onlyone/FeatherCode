@@ -299,7 +299,7 @@ impl OutsideSessions {
                 listed.project.folders.paths().len(),
                 listed.folder.clone(),
                 listed.project.folders.paths().to_vec(),
-                listed.project.host.clone().map(|host| host.to_string()),
+                listed.project.host.as_ref().map(ToString::to_string),
             )
         });
         if self.listed_folders == folders {
@@ -337,6 +337,7 @@ impl OutsideSessions {
         let (events, watcher) = fs.watch(&sessions_folder, LATENCY).await;
         watcher.add(&running_folder).log_err();
         let mut events = events.fuse();
+        let mut last_look = cx.background_executor().now();
         let mut changes = Changes {
             everything: true,
             files: HashSet::default(),
@@ -355,6 +356,7 @@ impl OutsideSessions {
 
             let changes_now = std::mem::take(&mut changes);
             if changes_now.running {
+                last_look = cx.background_executor().now();
                 let reading = cx.background_spawn({
                     let fs = fs.clone();
                     let running_folder = running_folder.clone();
@@ -423,6 +425,9 @@ impl OutsideSessions {
                         changes = this.read_with(cx, |this, _| {
                             this.changes_of(&batch, &sessions_folder, &running_folder)
                         })?;
+                        // Files that change all the time must not keep the other look away.
+                        let now = cx.background_executor().now();
+                        changes.running |= now.duration_since(last_look) >= RECHECK;
                     }
                 }
                 _ = recheck => changes.running = true,
@@ -624,7 +629,7 @@ impl OutsideSessions {
         found.sort_by_cached_key(|found| {
             (
                 std::cmp::Reverse(found.session.time),
-                found.session.session_id.clone().to_string(),
+                found.session.session_id.to_string(),
             )
         });
         if self.found != found {

@@ -17,7 +17,7 @@ use agent_ui::{
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use fs::{FakeFs, Fs, RemoveOptions};
-use gpui::{Entity, TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _, VisualTestContext};
 use project::{AgentId, Project, WorktreePaths};
 use serde_json::{Value, json};
 use settings::SettingsStore;
