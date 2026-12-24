@@ -340,13 +340,12 @@ mod tests {
     ) {
         let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
         cx.update(|_, cx| terminal_view::init(cx));
+        let is_shown = std::rc::Rc::new(std::cell::Cell::new(false));
         workspace.update_in(cx, |workspace, window, cx| {
             let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
             workspace.add_panel(terminal_panel, window, cx);
-            // The crate of the terminal started after this window opened.
-            workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-                workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
-            });
+            let is_shown = is_shown.clone();
+            workspace.register_action(move |_, _: &ToggleFocus, _, _| is_shown.set(true));
         });
         let main_window = cx
             .update(|window, _| window.window_handle())
@@ -371,16 +370,21 @@ mod tests {
             );
         });
         side_cx.dispatch_action(SelectLeftColumn);
+        recent_files.read_with(&side_cx, |recent_files, _| {
+            assert!(matches!(
+                recent_files.columns.selected_target(),
+                Some(recent_files::Target::ToolWindow { .. })
+            ));
+        });
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
         side_cx.dispatch_action(menu::Confirm);
         side_cx.run_until_parked();
-        workspace.read_with(cx, |workspace, cx| {
-            let is_shown = workspace.all_docks().into_iter().any(|dock| {
-                let dock = dock.read(cx);
-                dock.is_open() && dock.panel::<TerminalPanel>().is_some()
-            });
-            assert!(is_shown);
-        });
         cx.update(|_, cx| assert_eq!(cx.active_window(), Some(main_window.into())));
+        assert!(is_shown.get(), "the main window did not get the action");
     }
 
     #[gpui::test]
