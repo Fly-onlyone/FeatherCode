@@ -21,6 +21,10 @@ use serde_json::Value;
 pub const WINDOW: u64 = 64 * 1024;
 const LONGEST_FOLDER_NAME: usize = 200;
 const LONGEST_TITLE: usize = 200;
+/// How `claude -p` marks each line of its sessions. The SDKs have `sdk-ts` and `sdk-py`, and the
+/// chats of other editors are among theirs. It is not documented. `claude-agent-acp` names it in
+/// `src/v1/session-writers.ts`.
+const WITHOUT_TERMINAL: &str = "sdk-cli";
 
 /// What a session file says about its session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +45,7 @@ struct Line {
     is_sidechain: Option<bool>,
     is_meta: Option<bool>,
     is_compact_summary: Option<bool>,
+    entrypoint: Option<String>,
     timestamp: Option<DateTime<Utc>>,
     git_branch: Option<String>,
     cwd: Option<String>,
@@ -134,8 +139,8 @@ pub fn session_id_of(file: &Path) -> Option<String> {
     is_uuid.then(|| id.to_string())
 }
 
-/// Reads a session file. `None` for one without a conversation, for the work of a subagent, and for
-/// content that is not known.
+/// Reads a session file. `None` for one without a conversation, for the work of a subagent, for a run
+/// of `claude -p`, and for content that is not known.
 pub fn read_session(file: &mut (impl Read + Seek + ?Sized)) -> io::Result<Option<SavedSession>> {
     let length = file.seek(SeekFrom::End(0))?;
     file.rewind()?;
@@ -163,6 +168,10 @@ fn session_of(head: &str, tail: &str) -> Option<SavedSession> {
         .filter(|line| line.contains("\"isSidechain\""))
         .find_map(parse);
     if first_message.is_some_and(|line| line.is_sidechain == Some(true)) {
+        return None;
+    }
+
+    if ran_without_terminal(head, tail) {
         return None;
     }
 
@@ -221,6 +230,20 @@ fn session_of(head: &str, tail: &str) -> Option<SavedSession> {
         created_at,
         last_message_at,
     })
+}
+
+/// Claude Code leaves these sessions out of its own list, and a script can make very many. One that
+/// the user went on with in a terminal, or began there, is theirs.
+fn ran_without_terminal(head: &str, tail: &str) -> bool {
+    let first = head
+        .lines()
+        .filter(|line| line.contains("\"entrypoint\""))
+        .find_map(|line| parse(line)?.entrypoint)
+        // The last line can be cut after it.
+        .or_else(|| text_after(head.lines().next_back()?, "\"entrypoint\":"));
+    let last = last_in(tail, "\"entrypoint\"", |line| line.entrypoint);
+    let mut found = first.iter().chain(&last).peekable();
+    found.peek().is_some() && found.all(|entrypoint| entrypoint == WITHOUT_TERMINAL)
 }
 
 fn parse(line: &str) -> Option<Line> {
@@ -540,6 +563,49 @@ mod tests {
         values[0]["isSidechain"] = json!(true);
         values.insert(0, json!({ "type": "mode" }));
         assert_eq!(read(&lines(&values)), None);
+    }
+
+    #[test]
+    fn test_a_run_of_claude_without_a_terminal_shows_nothing() {
+        let is_shown = |marks: [Option<&str>; 2]| {
+            let mut values = conversation();
+            for (value, mark) in values.iter_mut().zip(marks) {
+                if let Some(mark) = mark {
+                    value["entrypoint"] = json!(mark);
+                }
+            }
+            // Such a run begins with a line that has no mark.
+            values.insert(
+                0,
+                json!({ "type": "queue-operation", "operation": "enqueue" }),
+            );
+            read(&lines(&values)).is_some()
+        };
+        assert!(!is_shown([Some("sdk-cli"), Some("sdk-cli")]));
+        assert!(!is_shown([Some("sdk-cli"), None]));
+        for mark in ["cli", "claude-vscode", "sdk-ts", "sdk-py", "new"] {
+            assert!(is_shown([Some(mark), Some(mark)]), "{mark}");
+        }
+        assert!(is_shown([None, None]));
+        // A script asked something in a session of the user, and the user went on with one of a
+        // script.
+        assert!(is_shown([Some("cli"), Some("sdk-cli")]));
+        assert!(is_shown([Some("sdk-cli"), Some("cli")]));
+
+        // The mark counts where it stands in the line, and not in a text.
+        let mut values = conversation();
+        values[0]["message"]["content"] = json!("What is \"entrypoint\":\"sdk-cli\"?");
+        assert!(read(&lines(&values)).is_some());
+    }
+
+    #[test]
+    fn test_a_long_run_without_a_terminal_shows_nothing() {
+        let mut first = message("user", "", "2026-03-01T10:00:00.000Z");
+        first["message"]["content"] = json!("A".repeat(2 * WINDOW as usize));
+        let first = first
+            .to_string()
+            .replacen('{', "{\"entrypoint\":\"sdk-cli\",", 1);
+        assert_eq!(read(&format!("{first}\n")), None);
     }
 
     #[test]
