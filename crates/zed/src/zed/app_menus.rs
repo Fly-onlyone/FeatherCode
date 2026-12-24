@@ -354,7 +354,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Edit Configurations…", feather_run::EditConfigurations),
                 MenuItem::separator(),
                 MenuItem::action(
-                    "Spawn Task",
+                    "Run Task…",
                     zed_actions::Spawn::ViaModal {
                         reveal_target: None,
                     },

@@ -2,7 +2,7 @@
 //! for each result.
 
 use crate::{
-    CancelStatement, CloseResult, NextResult, PreviousResult, ShowOutput, ToggleResults,
+    CancelStatement, CloseResult, NextResult, PreviousResult, ShowOutput, ToggleResults, count_of,
     data_editor,
     database_settings::{DatabaseSettings, content_position},
     describe_error,
@@ -444,11 +444,14 @@ impl ResultsPanel {
                 if progress.current.is_some() {
                     texts.push(match summary.limit {
                         Some(Limit::Rows) => {
-                            format!("The first {} rows, there are more", summary.rows)
+                            format!(
+                                "The first {}, there are more",
+                                count_of("row", summary.rows as u64)
+                            )
                         }
                         Some(Limit::Bytes) => format!(
-                            "The first {} rows, the rest is too large to load at once",
-                            summary.rows
+                            "The first {}, the rest is too large to load at once",
+                            count_of("row", summary.rows as u64)
                         ),
                         None => count_of("row", summary.rows as u64),
                     });
@@ -1303,14 +1306,6 @@ pub async fn may_drop_changes(cx: &mut AsyncWindowContext) -> bool {
         &["Drop Changes", "Cancel"],
     );
     answer.await == Ok(0)
-}
-
-fn count_of(noun: &str, count: u64) -> String {
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
 }
 
 fn shown_duration(duration: Duration) -> String {

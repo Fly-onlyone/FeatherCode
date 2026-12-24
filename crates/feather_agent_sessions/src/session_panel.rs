@@ -992,7 +992,16 @@ impl AgentSessionsPanel {
                     .child(
                         h_flex()
                             .min_w_0()
-                            .gap_2()
+                            .gap_x_2()
+                            // That the project is open is said only when the words fit whole: they
+                            // go into a second line otherwise, which is not shown. The open folder
+                            // marks the row all the same.
+                            .when(is_current, |this| {
+                                this.flex_wrap()
+                                    .h(rems(1.25))
+                                    .line_height(rems(1.25))
+                                    .overflow_hidden()
+                            })
                             // The note gives way first: the name is what the row is for.
                             .child(
                                 div()
@@ -1009,7 +1018,7 @@ impl AgentSessionsPanel {
                                         .size(LabelSize::Small)
                                         .color(color)
                                         .single_line()
-                                        .truncate(),
+                                        .when(!is_current, |label| label.truncate()),
                                 )
                             }),
                     )
@@ -1032,7 +1041,10 @@ impl AgentSessionsPanel {
             Row::ShowMore { hidden, .. } => (
                 tree_row(ListItem::new(("agent-session-row", index)), 1, cx)
                     .aria_role(Role::TreeItem)
-                    .aria_label(format!("Show more, {hidden} sessions are not shown"))
+                    .aria_label(match hidden {
+                        1 => "Show more, 1 session is not shown".to_string(),
+                        hidden => format!("Show more, {hidden} sessions are not shown"),
+                    })
                     .child(Label::new("Show more…").color(Color::Muted)),
                 false,
             ),

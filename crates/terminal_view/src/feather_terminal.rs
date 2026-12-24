@@ -272,7 +272,7 @@ pub(crate) fn new_session_menu(
                     });
                 }
                 menu.separator()
-                    .action("Spawn Task", zed_actions::Spawn::modal().boxed_clone())
+                    .action("Run Task…", zed_actions::Spawn::modal().boxed_clone())
                     .action(
                         "Settings",
                         zed_actions::OpenSettingsAt {

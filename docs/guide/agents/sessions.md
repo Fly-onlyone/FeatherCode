@@ -31,7 +31,7 @@ Right-click a session for more:
 | **Mark as Unread** | Counts it as not read again. |
 | **Archive** | Takes it out of the list. **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
 | **Delete…** | Deletes the session. Feather asks first. A session that was started elsewhere is only hidden. |
-| **Copy Session Id** | Copies the id under which the agent knows the conversation. |
+| **Copy Session ID** | Copies the ID under which the agent knows the conversation. |
 
 **View Options** also hides the cost or the changed lines, groups by state, and sets the number of rows for each project.
 

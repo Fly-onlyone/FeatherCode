@@ -9,7 +9,7 @@ use crate::{
     copy_dialog::CopyDialog,
     data_source_dialog::{DataSourceDialog, TextField},
     database_panel::{Group, NodeKey},
-    diagram_view::DiagramView,
+    diagram_view::{DiagramView, offset_in_view},
     password_prompt::PasswordPrompt,
     result_grid::CellStyle,
     result_view::{Cell, ResultView},
@@ -1812,4 +1812,18 @@ async fn test_a_diagram_is_drawn_and_saved_as_svg(cx: &mut TestAppContext) {
         svg.contains("customers") && svg.contains("x=\"400\""),
         "{svg}"
     );
+}
+
+#[test]
+fn a_moved_diagram_stays_in_view() {
+    // The picture is 200 wide and the window 500.
+    assert_eq!(offset_in_view(100., 0., 200., 500.), 100.);
+    assert_eq!(offset_in_view(-1000., 0., 200., 500.), -136.);
+    assert_eq!(offset_in_view(1000., 0., 200., 500.), 436.);
+}
+
+#[test]
+fn one_thing_has_no_plural() {
+    assert_eq!(crate::count_of("row", 1), "1 row");
+    assert_eq!(crate::count_of("row", 0), "0 rows");
 }

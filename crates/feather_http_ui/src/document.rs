@@ -6,15 +6,15 @@ use crate::{
     semantics::HttpSemantics,
     store::{HttpStore, SendRequest, StoreEvent},
 };
-use editor::{Addon, Editor, RunMark, RunMarkState};
+use editor::{Addon, Editor, HighlightKey, RunMark, RunMarkState};
 use feather_http::{
     DescribedVariable, GrpcService, HttpFile, KnownVariable, RequestKind, RunRequest, RunTarget,
     Selection, Severity, Step, environment_names, parse,
 };
 use futures::{FutureExt as _, future::Shared};
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, KeyContext, SharedString, Subscription, Task,
-    WeakEntity,
+    App, AppContext as _, Context, Entity, EntityId, HighlightStyle, KeyContext, SharedString,
+    Subscription, Task, WeakEntity,
 };
 use gpui_tokio::Tokio;
 use language::{
@@ -29,6 +29,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use ui::ActiveTheme as _;
 
 /// Late enough that typing stays smooth.
 const REFRESH_DELAY: Duration = Duration::from_millis(150);
@@ -52,6 +53,8 @@ struct Problem {
     range: Range<usize>,
     severity: Severity,
     message: String,
+    /// A variable without a value, which is red in the text.
+    is_unresolved: bool,
 }
 
 pub struct HttpDocument {
@@ -176,7 +179,11 @@ pub fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let document = HttpDocument::of_buffer(&store, &buffer, path, cx);
     let weak_editor = cx.weak_entity();
-    document.update(cx, |document, _| document.editors.push(weak_editor));
+    document.update(cx, |document, cx| {
+        document.editors.push(weak_editor);
+        // Also an editor that comes later gets what was found in the text.
+        document.refresh(Duration::ZERO, cx);
+    });
     let document = document.downgrade();
     editor.register_addon(HttpAddon {
         document: document.clone(),
@@ -413,6 +420,7 @@ impl HttpDocument {
                             range: problem.place.range,
                             severity: Severity::Warning,
                             message: problem.message,
+                            is_unresolved: true,
                         }));
                     }
                     Err(error) => environment_error = Some(error.to_string()),
@@ -487,8 +495,49 @@ impl HttpDocument {
         if problems != self.problems || !problems.is_empty() {
             self.show_problems(&problems, &snapshot, cx);
         }
+        self.mark_unresolved(&problems, &snapshot, cx);
         self.problems = problems;
         self.redraw_editors(cx);
+    }
+
+    fn mark_unresolved(
+        &self,
+        problems: &[Problem],
+        snapshot: &BufferSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let style = HighlightStyle {
+            color: Some(cx.theme().status().error),
+            ..HighlightStyle::default()
+        };
+        let unresolved: Vec<_> = problems
+            .iter()
+            .filter(|problem| problem.is_unresolved)
+            .map(|problem| {
+                snapshot.anchor_after(snapshot.clip_offset(problem.range.start, Bias::Left))
+                    ..snapshot.anchor_before(snapshot.clip_offset(problem.range.end, Bias::Right))
+            })
+            .collect();
+        for editor in &self.editors {
+            // An editor that is gone needs nothing.
+            editor
+                .update(cx, |editor, cx| {
+                    let buffer = editor.buffer().read(cx).snapshot(cx);
+                    let ranges = unresolved
+                        .iter()
+                        .filter_map(|range| {
+                            buffer.buffer_anchor_range_to_anchor_range(range.clone())
+                        })
+                        .collect();
+                    editor.highlight_text(
+                        HighlightKey::FeatherUnresolvedVariable,
+                        ranges,
+                        style,
+                        cx,
+                    );
+                })
+                .ok();
+        }
     }
 
     fn show_problems(
@@ -622,6 +671,7 @@ fn problems_of(parsed: &HttpFile, curl: Option<&Range<usize>>) -> Vec<Problem> {
         .map(|diagnostic| Problem {
             range: diagnostic.range.clone(),
             severity: diagnostic.severity,
+            is_unresolved: false,
             message: diagnostic.message.clone(),
         })
         .collect();
@@ -629,6 +679,7 @@ fn problems_of(parsed: &HttpFile, curl: Option<&Range<usize>>) -> Vec<Problem> {
         problems.push(Problem {
             range: curl.clone(),
             severity: Severity::Error,
+            is_unresolved: false,
             message: "This is a cURL command. “Convert cURL” above the text makes a request of it."
                 .to_string(),
         });
