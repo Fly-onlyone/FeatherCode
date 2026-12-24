@@ -23,8 +23,8 @@ use futures::{FutureExt as _, future::LocalBoxFuture};
 use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, AsyncApp, AsyncWindowContext, Bounds, Context,
     Entity, EntityId, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    SharedString, Size, StyleRefinement, Styled as _, WeakEntity, Window, WindowBounds,
-    WindowHandle, div, prelude::FluentBuilder as _, px,
+    SharedString, Size, StyleRefinement, Styled as _, TaskExt as _, WeakEntity, Window,
+    WindowBounds, WindowHandle, div, prelude::FluentBuilder as _, px,
 };
 use settings::Settings as _;
 use std::{rc::Rc, sync::Arc};

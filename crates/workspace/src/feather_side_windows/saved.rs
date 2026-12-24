@@ -241,7 +241,7 @@ async fn restore(
     let side_window = cx
         .open_window(options, {
             let main = main.clone();
-            move |window, cx| build_side_window(&main, main_window, window, cx)
+            move |window, cx| build_side_window(&main, main_window, None, window, cx)
         })
         .await?;
     let side = side_window.read_with(cx, |side_window, _| side_window.workspace().clone())?;
