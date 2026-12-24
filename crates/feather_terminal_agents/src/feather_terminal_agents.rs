@@ -185,6 +185,11 @@ impl TerminalAgent {
         self.kind == Kind::Copilot
     }
 
+    /// Whether the agent can plan work for later, which it brings back with its conversation.
+    pub fn plans_jobs(&self) -> bool {
+        self.kind == Kind::Claude
+    }
+
     /// The settings file for one run. The settings and hooks of the user stay in force, because
     /// Claude Code merges the hooks of all its settings.
     pub fn settings(&self, reporter: &Path) -> Result<Option<String>> {

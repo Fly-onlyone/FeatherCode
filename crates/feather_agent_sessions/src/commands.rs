@@ -14,6 +14,7 @@ use agent_ui::{
 };
 use chrono::Utc;
 use editor::{Editor, EditorEvent};
+use feather_schedules::ScheduledJob;
 use git_ui_core::feather_session_records::session_at;
 use gpui::{
     AnyWindowHandle, App, ClipboardItem, Context, DismissEvent, Entity, Focusable as _,
@@ -339,19 +340,36 @@ impl AgentSessionsPanel {
             .iter()
             .filter(|conversation| list.session(**conversation).is_some_and(Session::is_busy))
             .count();
-        if !archive || busy == 0 {
+        let waiting = targets
+            .iter()
+            .filter(|conversation| {
+                !list.session(**conversation).is_some_and(Session::is_busy)
+                    && !list.waiting_jobs(**conversation).is_empty()
+            })
+            .count();
+        if !archive || busy + waiting == 0 {
             self.set_archived(targets, archive, window, cx);
             return;
         }
-        let question = if busy == 1 {
-            "An agent is still working. Archive and stop it?".to_string()
-        } else {
-            format!("{busy} agents are still working. Archive and stop them?")
+        let question = match (busy, waiting) {
+            (1, 0) => "An agent is still working. Archive and stop it?".to_string(),
+            (_, 0) => format!("{busy} agents are still working. Archive and stop them?"),
+            (0, 1) => {
+                "An agent waits for its next scheduled run. Archive and end its jobs?".to_string()
+            }
+            (0, _) => format!(
+                "{waiting} agents wait for their next scheduled runs. Archive and end their jobs?"
+            ),
+            _ => format!(
+                "{} agents are still working or have scheduled jobs. Archive and stop them?",
+                busy + waiting
+            ),
         };
+        let detail = jobs_detail(&self.jobs_of(&targets, cx));
         let answer = window.prompt(
             PromptLevel::Warning,
             &question,
-            None,
+            detail.as_deref(),
             &["Archive", "Cancel"],
             cx,
         );
@@ -364,6 +382,15 @@ impl AgentSessionsPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    /// What ends with these sessions.
+    fn jobs_of(&self, targets: &[SessionConversation], cx: &App) -> Vec<ScheduledJob> {
+        let list = self.list.read(cx);
+        targets
+            .iter()
+            .flat_map(|conversation| list.waiting_jobs(*conversation))
+            .collect()
     }
 
     fn set_archived(
@@ -385,13 +412,19 @@ impl AgentSessionsPanel {
             let list = self.list.read(cx);
             let is_terminal = matches!(conversation, SessionConversation::Terminal(_));
             let is_busy = list.session(conversation).is_some_and(Session::is_busy);
+            let has_jobs = !list.waiting_jobs(conversation).is_empty();
             // An archived session does not go on unseen. Its conversation is kept.
             if archive
-                && (is_terminal || is_busy)
+                && (is_terminal || is_busy || has_jobs)
                 && let Some((panel, handle)) = list.loaded_panel(conversation, cx)
             {
                 in_window_of(handle, window, cx, move |window, cx| {
-                    panel.update(cx, |panel, cx| panel.stop_session(conversation, window, cx));
+                    panel.update(cx, |panel, cx| {
+                        panel.stop_session(conversation, window, cx);
+                        if has_jobs && let SessionConversation::Thread(thread_id) = conversation {
+                            panel.end_thread(thread_id, window, cx);
+                        }
+                    });
                 });
             }
             match conversation {
@@ -543,7 +576,8 @@ impl AgentSessionsPanel {
         let has_worktree = targets
             .iter()
             .any(|conversation| self.worktree_of(*conversation, cx).is_some());
-        let detail = delete_detail(&sessions, has_worktree);
+        let jobs = self.jobs_of(&targets, cx);
+        let detail = delete_detail(&sessions, &jobs, has_worktree);
         let answer = window.prompt(
             PromptLevel::Warning,
             &question,
@@ -1436,7 +1470,22 @@ fn open_folders(
     opened.detach_and_notify_err(workspace, window, cx);
 }
 
-fn delete_detail(sessions: &[&Session], has_worktree: bool) -> String {
+/// `None` without jobs.
+fn jobs_detail(jobs: &[ScheduledJob]) -> Option<String> {
+    let now = feather_schedules::now();
+    let names = jobs
+        .iter()
+        .map(|job| format!("{}, {}", job.prompt, job.when(now)))
+        .collect::<Vec<_>>();
+    (!names.is_empty()).then(|| format!("Scheduled jobs end: {}.", names.join("; ")))
+}
+
+pub(crate) fn delete_detail(
+    sessions: &[&Session],
+    jobs: &[ScheduledJob],
+    has_worktree: bool,
+) -> String {
+    let jobs = jobs_detail(jobs).map(|jobs| format!(" {jobs}"));
     const HIDDEN: &str = "Feather only takes it off the list, because it was not started in \
                           Feather. Its agent keeps it, and no file is deleted.";
     if sessions.iter().all(|session| began_elsewhere(session)) {
@@ -1444,6 +1493,7 @@ fn delete_detail(sessions: &[&Session], has_worktree: bool) -> String {
         if sessions.iter().any(|session| session.is_busy()) {
             detail.push_str(" An agent is still working and is stopped.");
         }
+        detail.extend(jobs);
         return detail;
     }
     let is_mixed = sessions.iter().any(|session| began_elsewhere(session));
@@ -1472,6 +1522,7 @@ fn delete_detail(sessions: &[&Session], has_worktree: bool) -> String {
     if sessions.iter().any(|session| session.is_busy()) {
         detail.push_str(" An agent is still working and is stopped.");
     }
+    detail.extend(jobs);
     detail.push_str(" Files that an agent changed stay as they are.");
     if has_worktree {
         detail.push_str(" A worktree of a session stays on the disk.");

@@ -7,6 +7,7 @@ mod background_projects;
 use super::*;
 use crate::{
     ThreadWork,
+    feather_outside_sessions::is_claude,
     feather_session_store::{CostSource, SESSION_TABS_TABLE, SessionStore, StoredCost},
 };
 use acp_thread::SessionCost;
@@ -29,6 +30,8 @@ const PANEL_TURNED_OFF: &str =
     "The agent panel is turned off. Turn on AI features in the settings first.";
 const PROJECT_CLOSED: &str = "The project of this session was closed, and its agent ended with it.";
 const SESSION_GONE: &str = "This session is no longer there.";
+const RUNS_ELSEWHERE: &str =
+    "Another program has this session open. Close it there first, or messages can get lost.";
 
 /// The project that a session belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +58,20 @@ impl SessionProject {
 pub struct SessionTabHeader(pub fn(Entity<AgentSessionTab>, &mut Window, &mut App) -> AnyView);
 
 impl gpui::Global for SessionTabHeader {}
+
+/// Says whether another program has a session of Claude Code open. Set by the crate that reads the
+/// files of Claude Code.
+pub struct RunsElsewhere(pub fn(SharedString, &App) -> Task<bool>);
+
+impl gpui::Global for RunsElsewhere {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// Nobody was asked whether to open a session that another program has open.
+    Checked,
+    /// The user wants it here, whatever other programs do.
+    Wanted,
+}
 
 type Loading = Shared<Task<Result<(), SharedString>>>;
 
@@ -93,6 +110,8 @@ pub struct AgentSessionTab {
     /// The project left the window while the tab was open, and its agents ended with it.
     is_project_closed: bool,
     is_closing: bool,
+    /// The session was left alone, because another program has it open.
+    runs_elsewhere: bool,
     was_shown: bool,
     header: Option<AnyView>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -178,6 +197,7 @@ impl AgentSessionTab {
             is_archived: is_archived(session, cx),
             is_project_closed: false,
             is_closing: false,
+            runs_elsewhere: false,
             was_shown: false,
             header: None,
             menu_handle: PopoverMenuHandle::default(),
@@ -234,7 +254,12 @@ impl AgentSessionTab {
 
     /// Loads the session, with its project when that is not open. Returns `None` when the session
     /// is there already.
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Loading> {
+    fn open(
+        &mut self,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Loading> {
         if matches!(self.state, TabState::Open) {
             return None;
         }
@@ -242,25 +267,46 @@ impl AgentSessionTab {
             return Some(loading.clone());
         }
         self.state = TabState::Loading;
+        self.runs_elsewhere = false;
         cx.notify();
 
-        let project = load_project(self.project.clone(), window, cx);
+        let session = self.session;
+        let project = self.project.clone();
+        let is_checked = opening == Opening::Checked && !is_loaded(session, window, cx);
+        let loading_project = (!is_checked).then(|| load_project(project.clone(), window, cx));
         let loading = cx
             .spawn_in(window, async move |this, cx| {
-                let result = Self::load(&this, project, cx)
-                    .await
-                    .map_err(|error| SharedString::from(format!("{error:#}")));
+                let result = async {
+                    let loading_project = match loading_project {
+                        Some(loading_project) => loading_project,
+                        None => {
+                            wait_for_saved_sessions(cx).await?;
+                            let check = cx.update(|_, cx| check_runs_elsewhere(session, cx))?;
+                            if check.await {
+                                return Ok(true);
+                            }
+                            cx.update(|window, cx| load_project(project, window, cx))?
+                        }
+                    };
+                    Self::load(&this, loading_project, cx).await?;
+                    anyhow::Ok(false)
+                }
+                .await
+                .map_err(|error| SharedString::from(format!("{error:#}")));
                 // Without the tab, nobody waits for the session.
                 this.update(cx, |this, cx| {
                     this.loading = None;
-                    if let Err(message) = &result {
-                        this.state = TabState::Failed(message.clone());
-                        cx.emit(ItemEvent::UpdateTab);
-                        cx.notify();
-                    }
+                    this.state = match &result {
+                        Ok(false) => return,
+                        Ok(true) => TabState::Ended,
+                        Err(message) => TabState::Failed(message.clone()),
+                    };
+                    this.runs_elsewhere = result.is_ok();
+                    cx.emit(ItemEvent::UpdateTab);
+                    cx.notify();
                 })
                 .ok();
-                result
+                result.map(|_| ())
             })
             .shared();
         self.loading = Some(loading.clone());
@@ -412,8 +458,13 @@ impl AgentSessionTab {
 
     fn continue_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        let opening = if self.runs_elsewhere {
+            Opening::Wanted
+        } else {
+            Opening::Checked
+        };
         // What went wrong is in the tab.
-        drop(self.open(window, cx));
+        drop(self.open(opening, window, cx));
     }
 
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,12 +654,16 @@ impl AgentSessionTab {
                     && self.look.icon == IconName::Terminal;
                 let message = if self.is_project_closed {
                     PROJECT_CLOSED
+                } else if self.runs_elsewhere {
+                    RUNS_ELSEWHERE
                 } else if is_plain_terminal {
                     "The terminal of this session has ended."
                 } else {
                     "The agent of this session has ended."
                 };
-                let action = if is_plain_terminal {
+                let action = if self.runs_elsewhere {
+                    "Continue Anyway"
+                } else if is_plain_terminal {
                     "Open Again"
                 } else {
                     "Continue"
@@ -660,7 +715,7 @@ impl Render for AgentSessionTab {
         if matches!(self.state, TabState::Saved) {
             cx.defer_in(window, |this, window, cx| {
                 // What goes wrong is in the tab.
-                drop(this.open(window, cx));
+                drop(this.open(Opening::Checked, window, cx));
             });
         }
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
@@ -1059,7 +1114,7 @@ fn open_session_here(
         return Task::ready(Err(anyhow!(SESSION_GONE)));
     }
     let tab = existing_tab.unwrap_or_else(|| new_tab(session, project, window, cx));
-    let loading = tab.update(cx, |tab, cx| tab.open(window, cx));
+    let loading = tab.update(cx, |tab, cx| tab.open(Opening::Wanted, window, cx));
     displayed.update(cx, |displayed, cx| {
         displayed.show_session_tab(Box::new(tab.clone()), focus, window, cx);
     });
@@ -1199,7 +1254,7 @@ fn continue_shown_sessions(window: &mut Window, cx: &mut App) {
             tab.update(cx, |tab, cx| {
                 if matches!(tab.state, TabState::Ended) {
                     // What goes wrong is in the tab.
-                    drop(tab.open(window, cx));
+                    drop(tab.open(Opening::Checked, window, cx));
                 }
             });
         }
@@ -1258,6 +1313,30 @@ async fn wait_for_saved_sessions(cx: &mut AsyncWindowContext) -> Result<()> {
         terminals.await;
     }
     Ok(())
+}
+
+/// Only Claude Code says which sessions it has open.
+fn check_runs_elsewhere(session: SessionConversation, cx: &App) -> Task<bool> {
+    let claude_session = || match session {
+        SessionConversation::Thread(thread_id) => {
+            let store = ThreadMetadataStore::try_global(cx)?.read(cx);
+            let thread = store.entry(thread_id)?;
+            let is_here = thread.remote_connection.is_none() && is_claude(thread.agent_id.as_ref());
+            let session_id = thread.session_id.as_ref().filter(|_| is_here)?;
+            Some(SharedString::from(session_id.0.to_string()))
+        }
+        SessionConversation::Terminal(terminal_id) => {
+            let store = TerminalThreadMetadataStore::try_global(cx)?.read(cx);
+            let terminal = store.entry(terminal_id)?;
+            let agent = terminal.agent.as_ref()?;
+            let is_here = terminal.remote_connection.is_none() && is_claude(&agent.id);
+            agent.conversation.clone().filter(|_| is_here)
+        }
+    };
+    match (cx.try_global::<RunsElsewhere>(), claude_session()) {
+        (Some(check), Some(session_id)) => check.0(session_id, cx),
+        _ => Task::ready(false),
+    }
 }
 
 /// Only for a session that no panel holds: one that has just begun may not be saved yet.

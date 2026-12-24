@@ -46,8 +46,9 @@ pub use feather_agent_terminals::TerminalAgentState;
 pub(crate) use feather_agent_terminals::remove_old_reports;
 use feather_agent_terminals::{TerminalAgentEntries, TerminalAgents};
 pub use feather_background::PanelSession;
+pub(crate) use feather_jobs::{last_use_of_thread, remember_changed_jobs, restore_jobs_of_history};
 pub use feather_session_tab::{
-    AgentSessionTab, SessionProject, SessionTabHeader, load_project, open_session,
+    AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
 };
 pub(crate) use feather_session_tab::{activate_for_session, mark_unread, report_thread_cost};
 pub use feather_sessions::{SessionConversation, TextDelivery};

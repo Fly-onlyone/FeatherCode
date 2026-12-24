@@ -4,7 +4,7 @@
 
 use crate::is_conversation_id;
 use anyhow::{Context as _, Result, ensure};
-use feather_schedules::{MOST_JOBS, ScheduledJob};
+use feather_schedules::{MOST_JOBS, ScheduledJob, keep_planning_times};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -49,7 +49,8 @@ pub struct AgentReport {
     /// https://code.claude.com/docs/en/statusline
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
-    /// The jobs that waited when the last turn ended. `None` before the first end of a turn.
+    /// The jobs that waited when the last turn ended. `None` while they are not known: the agent
+    /// names them only at the end of a turn, and has brought back those of its conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<ScheduledJob>>,
 }
@@ -116,9 +117,17 @@ impl AgentReport {
         let mut has_conversation = true;
         let mut jobs = previous.and_then(|report| report.jobs.clone());
         match event.hook_event_name.as_str() {
-            "Stop" => jobs = Some(event.session_crons.as_ref().map_or_else(Vec::new, jobs_of)),
+            "Stop" => {
+                let mut listed = event.session_crons.as_ref().map_or_else(Vec::new, jobs_of);
+                keep_planning_times(&mut listed, jobs.as_deref().unwrap_or_default());
+                jobs = Some(listed);
+            }
             "SessionEnd" => jobs = Some(Vec::new()),
-            "SessionStart" if event.source.as_deref() == Some("clear") => jobs = Some(Vec::new()),
+            "SessionStart" => match event.source.as_deref() {
+                Some("startup" | "clear") => jobs = Some(Vec::new()),
+                Some("resume" | "fork") => jobs = None,
+                _ => {}
+            },
             _ => {}
         }
         let state =
@@ -484,6 +493,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cleared.jobs, Some(Vec::new()));
+    }
+
+    #[test]
+    fn test_the_jobs_of_a_conversation_that_goes_on_are_not_known() {
+        let start = |source: &str, previous: Option<&AgentReport>| {
+            let event = json!({
+                "hook_event_name": "SessionStart",
+                "source": source,
+                "session_id": "two",
+            });
+            next(event, previous).unwrap().jobs
+        };
+        let with_job = stop(json!([cron("one", "23 * * * *", true)]), None);
+        assert_eq!(start("startup", None), Some(Vec::new()));
+        assert_eq!(start("resume", None), None);
+        assert_eq!(start("resume", Some(&with_job)), None);
+    }
+
+    #[test]
+    fn test_a_job_keeps_its_age() {
+        let mut first = stop(json!([cron("one", "23 * * * *", true)]), None);
+        let planned_at = feather_schedules::now() - chrono::TimeDelta::days(20);
+        for job in first.jobs.iter_mut().flatten() {
+            job.planned_at = Some(planned_at);
+        }
+        let second = stop(json!([cron("one", "23 * * * *", true)]), Some(&first));
+        assert_eq!(second.jobs.unwrap()[0].planned_at, Some(planned_at));
     }
 
     #[test]

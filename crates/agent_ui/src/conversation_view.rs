@@ -86,7 +86,10 @@ use crate::agent_connection_store::{
     AgentConnectedState, AgentConnectionEntryEvent, AgentConnectionStore,
 };
 use crate::agent_diff::AgentDiff;
-use crate::agent_panel::{activate_for_session, mark_unread, report_thread_cost};
+use crate::agent_panel::{
+    activate_for_session, last_use_of_thread, mark_unread, remember_changed_jobs,
+    report_thread_cost, restore_jobs_of_history,
+};
 use crate::completion_provider::{AgentContextSelection, AvailableSkill};
 use crate::entry_view_state::{EntryViewEvent, ViewEvent};
 use crate::message_editor::{InputAttempt, MessageEditor, MessageEditorEvent};
@@ -1508,8 +1511,14 @@ impl ConversationView {
             }
 
             let mut resumed_without_history = false;
-            let Some(recovering) = this
-                .read_with(cx, |this, _| this.recovery.is_some())
+            // Feather: `last_used` tells how old the jobs in the history can be.
+            let Some((recovering, last_used)) = this
+                .read_with(cx, |this, cx| {
+                    (
+                        this.recovery.is_some(),
+                        last_use_of_thread(this.thread_id, cx),
+                    )
+                })
                 .log_err()
             else {
                 return;
@@ -1581,6 +1590,10 @@ impl ConversationView {
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(thread) => {
+                        // Feather: see `feather_jobs`.
+                        if resume_session_id.is_some() && !resumed_without_history {
+                            restore_jobs_of_history(&thread, last_used, cx);
+                        }
                         if let Some(recovery) = &this.recovery {
                             thread.update(cx, |thread, cx| {
                                 thread.set_draft_prompt(Some(recovery.draft.clone()), cx);
@@ -2198,6 +2211,10 @@ impl ConversationView {
                     });
                 }
                 self.dismiss_notification_if_resumed(false, cx);
+                // Feather: see `feather_jobs`.
+                if !is_subagent {
+                    remember_changed_jobs(thread, cx);
+                }
                 // Feather: a new run can fail anew, and an agent can report that it waits
                 // for the user without sending a request.
                 if !is_subagent

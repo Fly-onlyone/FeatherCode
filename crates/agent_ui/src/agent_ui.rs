@@ -77,8 +77,8 @@ use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, AgentSessionTab, PanelSession,
-    SessionConversation, SessionProject, SessionTabHeader, TerminalAgentState, TerminalId,
-    TextDelivery, ThreadTitleRegenerationResult, load_project, open_session,
+    RunsElsewhere, SessionConversation, SessionProject, SessionTabHeader, TerminalAgentState,
+    TerminalId, TextDelivery, ThreadTitleRegenerationResult, load_project, open_session,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::feather_session_store::{

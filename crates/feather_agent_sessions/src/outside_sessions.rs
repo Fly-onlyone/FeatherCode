@@ -3,6 +3,7 @@
 //! away from the main thread. It never starts a program and never writes to a file of an agent.
 
 use std::{
+    ffi::OsStr,
     io::Read as _,
     path::{Path, PathBuf},
     rc::Rc,
@@ -530,15 +531,10 @@ impl OutsideSessions {
 
     /// Whether another program has the session of Claude Code open right now.
     pub fn check_running(&self, session_id: SharedString, cx: &App) -> Task<Option<Running>> {
-        let Some(fs) = self.fs.clone().filter(|_| self.is_on) else {
-            return Task::ready(None);
-        };
-        let folder = claude_folder(cx).join("sessions");
-        cx.background_spawn(async move {
-            read_running(fs.as_ref(), &folder)
-                .await
-                .remove(session_id.as_ref())
-        })
+        match self.fs.clone() {
+            Some(fs) => check_running(fs, session_id, cx),
+            None => Task::ready(None),
+        }
     }
 
     /// Asks the agents for their sessions, each once while the list is shown.
@@ -600,16 +596,40 @@ impl OutsideSessions {
     fn resolve(&mut self, cx: &mut Context<Self>) {
         let mut found = Vec::<Found>::new();
         let mut positions = HashMap::<SessionConversation, usize>::default();
-        let sessions = self
-            .files
-            .values()
-            .filter_map(|file| self.found_in_file(file))
-            .chain(self.by_agents.values().flat_map(|listed| {
-                listed
-                    .sessions
+        // Thousands of sessions are in a few folders, and to compare folders takes time.
+        let mut places_by_name = HashMap::<&OsStr, Vec<&Place>>::default();
+        let mut sessions = Vec::new();
+        for file in self.files.values() {
+            let Some(name) = file.on_disk.path.parent().and_then(Path::file_name) else {
+                continue;
+            };
+            let places = places_by_name.entry(name).or_insert_with(|| {
+                let name = name.to_string_lossy();
+                self.places
                     .iter()
-                    .filter_map(|session| self.found_at_agent(listed, session))
-            }));
+                    .filter(|place| place.has_sessions_in(&name))
+                    .collect()
+            });
+            sessions.extend(found_in_file(file, &name.to_string_lossy(), places));
+        }
+        for listed in self.by_agents.values() {
+            let mut places = HashMap::<&Path, Option<Place>>::default();
+            for session in &listed.sessions {
+                let Some(folder) = session
+                    .work_dirs
+                    .as_ref()
+                    .and_then(|folders| folders.ordered_paths().next())
+                else {
+                    continue;
+                };
+                let place = places
+                    .entry(folder.as_path())
+                    .or_insert_with(|| self.place_at_agent(listed, folder));
+                if let Some(place) = place {
+                    sessions.push(found_at_agent(listed, session, place));
+                }
+            }
+        }
         for session in sessions {
             match positions.get(&session.session.conversation) {
                 // A session that was moved can have a file in both folders.
@@ -638,93 +658,103 @@ impl OutsideSessions {
         }
     }
 
-    fn found_in_file(&self, file: &KnownFile) -> Option<Found> {
-        let session = file.session.as_ref()?;
-        let name = file.on_disk.path.parent()?.file_name()?.to_string_lossy();
-        let mut places = self
-            .places
-            .iter()
-            .filter(|place| place.has_sessions_in(&name));
-        let place = match &session.folder {
-            Some(folder) => places.clone().find(|place| place.is(folder)).or_else(|| {
-                // Two folders can have the same name there, and then the session is of the
-                // other one. A folder with another name is one of another computer, or one that
-                // was renamed.
-                places
-                    .next()
-                    .filter(|_| !is_sessions_folder_of(&name, folder))
-            })?,
-            None => places.next()?,
-        };
-        let modified = DateTime::<Utc>::from(file.on_disk.modified.timestamp_for_user());
-        Some(Found {
-            project: place.project.clone(),
-            session: Rc::new(OutsideSession {
-                conversation: SessionConversation::Thread(outside_thread_id(
-                    CLAUDE_AGENT_ID,
-                    &file.on_disk.id,
-                )),
-                agent_id: AgentId::new(CLAUDE_AGENT_ID),
-                session_id: file.on_disk.id.clone().into(),
-                title: session.title.clone().map(SharedString::from),
-                folder: place.folder.clone(),
-                main_folder: place.main_folder.clone(),
-                remote: None,
-                branch: session.branch.clone().map(SharedString::from),
-                created_at: session.created_at,
-                time: session.last_message_at.unwrap_or(modified),
-            }),
-        })
-    }
-
-    fn found_at_agent(&self, listed: &ListedByAgent, session: &AgentSessionInfo) -> Option<Found> {
-        let folder = session.work_dirs.as_ref()?.ordered_paths().next()?;
+    /// The folder of the list in which a session of an agent stands.
+    fn place_at_agent(&self, listed: &ListedByAgent, folder: &Path) -> Option<Place> {
         let host = ProjectKey::new(PathList::default(), listed.remote.as_ref()).host;
-        let (project, main_folder, folder) = self
-            .listed_folders
+        self.listed_folders
             .iter()
             .find(|known| known.project.host == host && is_same_folder(&known.folder, folder))
-            .map(|known| {
-                (
-                    known.project.clone(),
-                    known.folder.clone(),
-                    known.folder.clone(),
-                )
+            .map(|known| Place {
+                project: known.project.clone(),
+                main_folder: known.folder.clone(),
+                folder: known.folder.clone(),
+                resolved: known.folder.clone(),
             })
             .or_else(|| {
-                let place = self
-                    .places
+                self.places
                     .iter()
-                    .find(|place| host.is_none() && place.is(folder))?;
-                Some((
-                    place.project.clone(),
-                    place.main_folder.clone(),
-                    place.folder.clone(),
-                ))
-            })?;
-        Some(Found {
-            project,
-            session: Rc::new(OutsideSession {
-                conversation: SessionConversation::Thread(outside_thread_id(
-                    listed.agent_id.as_ref(),
-                    &session.session_id.0,
-                )),
-                agent_id: listed.agent_id.clone(),
-                session_id: session.session_id.0.to_string().into(),
-                title: session.title.clone(),
-                folder,
-                main_folder,
-                remote: listed.remote.clone(),
-                branch: None,
-                created_at: session.created_at,
-                // Without a time, it stands below those that have one.
-                time: session
-                    .updated_at
-                    .or(session.created_at)
-                    .unwrap_or(DateTime::UNIX_EPOCH),
-            }),
-        })
+                    .find(|place| host.is_none() && place.is(folder))
+                    .cloned()
+            })
     }
+}
+
+/// `places` are those whose sessions are in folders with this name.
+fn found_in_file(file: &KnownFile, name: &str, places: &[&Place]) -> Option<Found> {
+    let session = file.session.as_ref()?;
+    let first = places.first().copied();
+    let place = match &session.folder {
+        Some(folder) => places
+            .iter()
+            .copied()
+            .find(|place| place.is(folder))
+            // Two folders can have the same name there, and then the session is of the other one.
+            // A folder with another name is one of another computer, or one that was renamed.
+            .or_else(|| first.filter(|_| !is_sessions_folder_of(name, folder)))?,
+        None => first?,
+    };
+    let modified = DateTime::<Utc>::from(file.on_disk.modified.timestamp_for_user());
+    Some(Found {
+        project: place.project.clone(),
+        session: Rc::new(OutsideSession {
+            conversation: SessionConversation::Thread(outside_thread_id(
+                CLAUDE_AGENT_ID,
+                &file.on_disk.id,
+            )),
+            agent_id: AgentId::new(CLAUDE_AGENT_ID),
+            session_id: file.on_disk.id.clone().into(),
+            title: session.title.clone().map(SharedString::from),
+            folder: place.folder.clone(),
+            main_folder: place.main_folder.clone(),
+            remote: None,
+            branch: session.branch.clone().map(SharedString::from),
+            created_at: session.created_at,
+            time: session.last_message_at.unwrap_or(modified),
+        }),
+    })
+}
+
+fn found_at_agent(listed: &ListedByAgent, session: &AgentSessionInfo, place: &Place) -> Found {
+    Found {
+        project: place.project.clone(),
+        session: Rc::new(OutsideSession {
+            conversation: SessionConversation::Thread(outside_thread_id(
+                listed.agent_id.as_ref(),
+                &session.session_id.0,
+            )),
+            agent_id: listed.agent_id.clone(),
+            session_id: session.session_id.0.to_string().into(),
+            title: session.title.clone(),
+            folder: place.folder.clone(),
+            main_folder: place.main_folder.clone(),
+            remote: listed.remote.clone(),
+            branch: None,
+            created_at: session.created_at,
+            // Without a time, it stands below those that have one.
+            time: session
+                .updated_at
+                .or(session.created_at)
+                .unwrap_or(DateTime::UNIX_EPOCH),
+        }),
+    }
+}
+
+fn check_running(fs: Arc<dyn Fs>, session_id: SharedString, cx: &App) -> Task<Option<Running>> {
+    if !OutsideSessionsSettings::get_global(cx).is_on {
+        return Task::ready(None);
+    }
+    let folder = claude_folder(cx).join("sessions");
+    cx.background_spawn(async move {
+        read_running(fs.as_ref(), &folder)
+            .await
+            .remove(session_id.as_ref())
+    })
+}
+
+/// For the tabs of sessions, which can be there before any list.
+pub(crate) fn runs_elsewhere(session_id: SharedString, cx: &App) -> Task<bool> {
+    let check = check_running(<dyn Fs>::global(cx), session_id, cx);
+    cx.background_spawn(async move { check.await.is_some() })
 }
 
 async fn scan(fs: &dyn Fs, sessions_folder: &Path, listed: Vec<ListedFolder>) -> Scan {

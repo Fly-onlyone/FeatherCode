@@ -1943,6 +1943,8 @@ fn quit(_: &Quit, cx: &mut App) {
         }
 
         if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
+            // Feather: the exit does not happen.
+            cx.update(feather_background_windows::forget_exit_answers);
             return Ok(());
         }
 
