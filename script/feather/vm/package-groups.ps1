@@ -3409,6 +3409,9 @@ function Invoke-OverlayGroup {
         $kept = [bool](& $header)
         Send-Click -X $editorAfter.X -Y $editorAfter.Y
         Wait-ScreenSettled -TimeoutSec 4 -What "the click in the editor"
+        # A window that is still there shows "Hide" only for the pointer, once the editor has the keyboard.
+        Move-Pointer -X ($wide.X - 100) -Y $wide.Y
+        Wait-ScreenSettled -TimeoutSec 3 -What "the pointer over the header's place"
         $hidden = -not (Get-ControlPoint "Hide" 3)
         Send-Keys "alt+1"
         Wait-ScreenSettled -TimeoutSec 4 -What "the window is back"
@@ -3433,10 +3436,11 @@ function Invoke-OverlayGroup {
         Send-Text "VMFLOAT"
         Send-Keys "ctrl+s"
         $typed = Wait-GuestFile $notes 'VMFLOAT' 10
-        $stays = [bool](& $header)
         Add-Picture "tool-window-float-typed"
-        # The header's buttons show for the pointer, or while the window has the keyboard.
+        # The header's buttons, "Hide" too, show for the pointer or while the window has the keyboard.
         Move-Pointer -X ($card.X - 150) -Y $card.Y
+        Wait-ScreenSettled -TimeoutSec 3 -What "the header's buttons"
+        $stays = [bool](& $header)
         $button = Get-ControlPoint "Select Opened File"
         if (-not $button) { throw "the header of the floating Project window has no 'Select Opened File'" }
         Send-Drag -FromX ($button.X - 25) -FromY $button.Y -ToX ($button.X + 125) -ToY ($button.Y + 80)
