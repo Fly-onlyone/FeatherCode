@@ -4,6 +4,7 @@
 use std::{cmp::Ordering, sync::Arc};
 
 use collections::{HashMap, HashSet};
+use db::kvp::KeyValueStore;
 use git::status::GitSummary;
 use gpui::{Anchor, Context, Div, Subscription, Task, Window, actions};
 use project::{GitEntry, GitEntryRef, ProjectEntryId, WorktreeId};
@@ -128,6 +129,8 @@ pub(crate) fn compare_by_time(
 #[derive(Default)]
 pub(crate) struct FeatherState {
     pub view: ProjectView,
+    /// Set once a view was chosen or the kept one was read.
+    pub view_restored: bool,
     pub view_menu_handle: PopoverMenuHandle<ContextMenu>,
     /// The open folders of the other views, while a view is shown that opens all folders.
     pub stashed_expanded_dir_ids: Option<HashMap<WorktreeId, Vec<ProjectEntryId>>>,
@@ -160,6 +163,8 @@ impl ProjectPanel {
             return;
         }
         let previous = std::mem::replace(&mut self.feather.view, view);
+        self.feather.view_restored = true;
+        self.keep_view(cx);
         if view.expands_everything() {
             if !previous.expands_everything() {
                 self.feather.stashed_expanded_dir_ids = Some(self.state.expanded_dir_ids.clone());
@@ -176,6 +181,56 @@ impl ProjectPanel {
             self.update_visible_entries(None, false, false, window, cx);
         }
         cx.notify();
+    }
+
+    /// Where the view of this project is kept: under its folders.
+    fn view_key(&self, cx: &App) -> Option<String> {
+        let mut folders: Vec<String> = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
+            .collect();
+        if folders.is_empty() {
+            return None;
+        }
+        folders.sort();
+        Some(format!("feather-project-view:{}", folders.join("\n")))
+    }
+
+    fn keep_view(&self, cx: &mut Context<Self>) {
+        // Tests without a database of their own would share one, and so each other's views.
+        if !cx.has_global::<db::AppDatabase>() {
+            return;
+        }
+        let Some(key) = self.view_key(cx) else {
+            return;
+        };
+        let store = KeyValueStore::global(cx);
+        let view = self.feather.view.label().to_string();
+        db::write_and_log(cx, move || async move { store.write_kvp(key, view).await });
+    }
+
+    /// Shows the view that this project was left in, once its folders are known.
+    pub(crate) fn restore_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.feather.view_restored || !cx.has_global::<db::AppDatabase>() {
+            return;
+        }
+        let Some(key) = self.view_key(cx) else {
+            return;
+        };
+        let kept = KeyValueStore::global(cx)
+            .read_kvp(&key)
+            .log_err()
+            .flatten()
+            .and_then(|label| {
+                ProjectView::ALL
+                    .into_iter()
+                    .find(|view| view.label() == label)
+            });
+        if let Some(view) = kept {
+            self.set_view(view, window, cx);
+        }
     }
 
     /// Reads which files are open, after the workspace is free to be read.

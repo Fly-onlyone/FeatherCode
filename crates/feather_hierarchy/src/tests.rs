@@ -99,7 +99,7 @@ async fn test_server_without_type_hierarchy_says_so(cx: &mut TestAppContext) {
     let (mut cx, panel) = open(Default::default(), cx).await;
     // A real server answers so. The fake one leaves a request without a handler unanswered.
     cx.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>(|_, _, _| async move {
-        Err(anyhow::anyhow!("Unrecognized method"))
+        Err(lsp::ResponseError::method_not_found("textDocument/prepareTypeHierarchy").into())
     });
 
     cx.dispatch_action(TypeHierarchy);
@@ -112,6 +112,191 @@ async fn test_server_without_type_hierarchy_says_so(cx: &mut TestAppContext) {
             "The language server of this file has no type hierarchy."
         );
     });
+}
+
+#[gpui::test]
+async fn test_a_busy_server_is_not_called_one_without_type_hierarchy(cx: &mut TestAppContext) {
+    let (mut cx, panel) = open(Default::default(), cx).await;
+    cx.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>(|_, _, _| async move {
+        Err(anyhow::anyhow!("content modified"))
+    });
+
+    cx.dispatch_action(TypeHierarchy);
+    cx.run_until_parked();
+
+    panel.read_with(&cx.cx.cx, |panel, _| {
+        assert_eq!(
+            panel.sentence(),
+            "The language server did not answer: content modified"
+        );
+    });
+}
+
+/// A server like rust-analyzer: symbols, definitions and implementations, no type hierarchy.
+async fn open_without_type_hierarchy(
+    cx: &mut TestAppContext,
+) -> (EditorLspTestContext, Entity<HierarchyPanel>) {
+    let (cx, panel) = open(
+        lsp::ServerCapabilities {
+            document_symbol_provider: Some(lsp::OneOf::Left(true)),
+            definition_provider: Some(lsp::OneOf::Left(true)),
+            implementation_provider: Some(lsp::ImplementationProviderCapability::Simple(true)),
+            ..Default::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>(|_, _, _| async move {
+        Err(lsp::ResponseError::method_not_found("textDocument/prepareTypeHierarchy").into())
+    });
+    cx.set_request_handler::<lsp::request::DocumentSymbolRequest, _, _>(|_, _, _| async move {
+        Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![
+            symbol("Shape", lsp::SymbolKind::INTERFACE, 0, 6, 11),
+            symbol("Square", lsp::SymbolKind::STRUCT, 1, 7, 13),
+        ])))
+    });
+    cx.set_request_handler::<lsp::request::GotoImplementation, _, _>(|uri, _, _| async move {
+        Ok(Some(lsp::GotoDefinitionResponse::Array(vec![
+            lsp::Location {
+                uri,
+                range: lsp::Range::new(lsp::Position::new(2, 15), lsp::Position::new(2, 21)),
+            },
+        ])))
+    });
+    (cx, panel)
+}
+
+#[allow(deprecated)]
+fn symbol(
+    name: &str,
+    kind: lsp::SymbolKind,
+    line: u32,
+    start: u32,
+    end: u32,
+) -> lsp::DocumentSymbol {
+    let range = lsp::Range::new(
+        lsp::Position::new(line, start),
+        lsp::Position::new(line, end),
+    );
+    lsp::DocumentSymbol {
+        name: name.to_string(),
+        detail: None,
+        kind,
+        tags: None,
+        deprecated: None,
+        range,
+        selection_range: range,
+        children: None,
+    }
+}
+
+#[gpui::test]
+async fn test_implementations_stand_in_for_a_type_hierarchy(cx: &mut TestAppContext) {
+    let (mut cx, panel) = open_without_type_hierarchy(cx).await;
+
+    cx.dispatch_action(TypeHierarchy);
+    cx.run_until_parked();
+
+    let rows = shown(&panel, &mut cx);
+    assert_eq!(rows.first(), Some(&("Square".to_string(), 0)), "{rows:?}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[1].0.starts_with("impl Shape for Square"), "{rows:?}");
+    panel.read_with(&cx.cx.cx, |panel, _| {
+        assert!(panel.tab().is_some_and(|tab| tab.from_implementations));
+    });
+}
+
+#[gpui::test]
+async fn test_a_trait_named_in_an_impl_is_the_top(cx: &mut TestAppContext) {
+    let (mut cx, panel) = open_without_type_hierarchy(cx).await;
+    cx.set_state("trait Shape {}\nstruct Square;\nimpl Shˇape for Square {}\nfn main() {}\n");
+    cx.set_request_handler::<lsp::request::GotoDefinition, _, _>(|uri, _, _| async move {
+        Ok(Some(lsp::GotoDefinitionResponse::Scalar(lsp::Location {
+            uri,
+            range: lsp::Range::new(lsp::Position::new(0, 6), lsp::Position::new(0, 11)),
+        })))
+    });
+
+    cx.dispatch_action(TypeHierarchy);
+    cx.run_until_parked();
+
+    let rows = shown(&panel, &mut cx);
+    assert_eq!(rows.first(), Some(&("Shape".to_string(), 0)), "{rows:?}");
+}
+
+#[gpui::test]
+async fn test_inherited_members_are_those_the_class_does_not_have(cx: &mut TestAppContext) {
+    let (mut cx, _panel) = open(
+        lsp::ServerCapabilities {
+            document_symbol_provider: Some(lsp::OneOf::Left(true)),
+            ..Default::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_request_handler::<lsp::request::DocumentSymbolRequest, _, _>(|_, _, _| async move {
+        let mut shape = symbol("Shape", lsp::SymbolKind::INTERFACE, 0, 6, 11);
+        shape.children = Some(vec![
+            symbol("area", lsp::SymbolKind::METHOD, 0, 12, 13),
+            symbol("sides", lsp::SymbolKind::FIELD, 0, 13, 14),
+        ]);
+        let mut square = symbol("Square", lsp::SymbolKind::STRUCT, 1, 7, 13);
+        square.children = Some(vec![symbol("area", lsp::SymbolKind::METHOD, 1, 13, 14)]);
+        Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![
+            shape, square,
+        ])))
+    });
+    cx.set_request_handler::<lsp::request::TypeHierarchyPrepare, _, _>(
+        |uri, params, _| async move {
+            let line = params.text_document_position_params.position.line;
+            let name = if line == 0 { "Shape" } else { "Square" };
+            Ok(Some(vec![type_item(name, uri, line)]))
+        },
+    );
+    cx.set_request_handler::<lsp::request::TypeHierarchySupertypes, _, _>(
+        |uri, params, _| async move {
+            // The name of the trait, as its document symbol has it.
+            let mut shape = type_item("Shape", uri, 0);
+            shape.selection_range =
+                lsp::Range::new(lsp::Position::new(0, 6), lsp::Position::new(0, 11));
+            Ok((params.item.name == "Square").then(|| vec![shape]))
+        },
+    );
+
+    let project = cx.update_workspace(|workspace, _, _| workspace.project().clone());
+    let buffer = cx.update_editor(|editor, _, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("a single file")
+    });
+    let inherited = cx
+        .cx
+        .cx
+        .spawn(|mut cx| async move { queries::inherited(&project, buffer, &mut cx).await })
+        .await
+        .expect("the server answers");
+
+    let found = inherited
+        .iter()
+        .map(|group| {
+            let members = group
+                .members
+                .iter()
+                .map(|member| member.name.to_string())
+                .collect::<Vec<_>>();
+            (group.class.to_string(), group.from.to_string(), members)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [(
+            "Square".to_string(),
+            "Shape".to_string(),
+            vec!["sides".to_string()]
+        )]
+    );
 }
 
 #[gpui::test]

@@ -7831,6 +7831,8 @@ impl ThreadView {
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
+                // Feather: see `expand_restored_edits`.
+                this.build_restored_edit(index, window, cx);
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
                     let rendered = this.render_entry(index, entries.len(), entry, window, cx);
@@ -8126,7 +8128,10 @@ impl ThreadView {
                             }
                         });
                     if !has_visible_content {
-                        return Empty.into_any();
+                        // Feather: the stop is worth a line, also without the call.
+                        return self
+                            .render_stop(entry_ix, cx)
+                            .unwrap_or_else(|| Empty.into_any());
                     }
                 }
 
@@ -8231,6 +8236,16 @@ impl ThreadView {
         };
 
         let thread = self.thread.clone();
+
+        // Feather: see `render_stop`.
+        let primary = match self.render_stop(entry_ix, cx) {
+            Some(stop) => v_flex()
+                .w_full()
+                .child(primary)
+                .child(stop)
+                .into_any_element(),
+            None => primary,
+        };
 
         let primary = if is_indented {
             let line_top = if is_first_indented {
@@ -9814,7 +9829,10 @@ impl ThreadView {
                     || output.exit_status.signal.is_some()
             });
 
-        let time_elapsed = if let Some(output) = output {
+        let time_elapsed = if needs_confirmation {
+            // Feather: a command that waits for the user does not run yet.
+            Duration::ZERO
+        } else if let Some(output) = output {
             output.ended_at.duration_since(started_at)
         } else {
             started_at.elapsed()

@@ -107,6 +107,68 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_an_abbreviation_finds_its_action(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.command_aliases.insert(
+                    "zzq".to_string(),
+                    settings::CommandAliasTarget::new("feather_search::ToggleSwitcher"),
+                );
+            });
+        });
+        let picker = open_search_everywhere(&workspace, cx);
+
+        set_query("zzq", &picker, cx);
+
+        picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            let first = delegate
+                .actions
+                .items
+                .first()
+                .and_then(|found| delegate.commands.get(found.candidate_id))
+                .and_then(|command| match &command.kind {
+                    crate::sources::CommandKind::Action(action) => Some(action.name()),
+                    crate::sources::CommandKind::Switch(_) => None,
+                });
+            assert_eq!(first, Some("feather_search::ToggleSwitcher"));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_settings_are_listed_from_the_first_search_on(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "other.txt": "" }), cx).await;
+        cx.update(|_, cx| {
+            cx.set_global(settings::SettingsDialogCatalog(|_| {
+                settings::SettingsDialogContents {
+                    pages: vec!["Keymap"],
+                    switches: Vec::new(),
+                }
+            }));
+        });
+        let picker = open_search_everywhere(&workspace, cx);
+        let settings_commands = |delegate: &SearchEverywhereDelegate| {
+            delegate
+                .commands
+                .iter()
+                .filter(|command| command.name.as_ref() == "Settings: Keymap")
+                .count()
+        };
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(settings_commands(&picker.delegate), 0);
+        });
+
+        set_query("Settings: Keymap", &picker, cx);
+        set_query("Keymap", &picker, cx);
+
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(settings_commands(&picker.delegate), 1);
+            assert!(!picker.delegate.actions.items.is_empty());
+        });
+    }
+
+    #[gpui::test]
     async fn test_search_everywhere_tab_filters_sections(cx: &mut TestAppContext) {
         let (workspace, cx) =
             open_project(json!({ "toggle_notes.md": "", "other.txt": "" }), cx).await;
@@ -195,6 +257,30 @@ mod tests {
         cx.simulate_input("one");
         recent_files.read_with(cx, |recent_files, _| {
             assert_eq!(recent_files.columns.files.visible_names(), ["one.txt"]);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_delete_in_the_switcher_closes_the_tab(cx: &mut TestAppContext) {
+        let (workspace, cx) =
+            open_project(json!({ "1.txt": "", "2.txt": "", "3.txt": "" }), cx).await;
+        for file in ["1.txt", "2.txt", "3.txt"] {
+            open_file(file, &workspace, cx).await;
+        }
+
+        cx.simulate_modifiers_change(Modifiers::control());
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+        cx.dispatch_action(RemoveRecentEntry);
+        cx.run_until_parked();
+
+        // The Switcher stays, without the closed file.
+        let switcher = active_modal::<Switcher>(&workspace, cx);
+        switcher.read_with(cx, |switcher, _| {
+            assert_eq!(switcher.columns.files.visible_names(), ["1.txt", "3.txt"]);
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.items(cx).count(), 2);
         });
     }
 
@@ -479,6 +565,16 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
 
+        // The choice is kept for the next popup, as for the one after a restart.
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            assert!(recent_files.edited_only);
+            assert_eq!(recent_files.columns.files.visible_names(), ["notes.txt"]);
+        });
+        cx.simulate_keystrokes("escape");
+
         workspace.update_in(cx, |workspace, window, cx| {
             toggle_recent_locations(workspace, window, cx);
         });
@@ -569,11 +665,34 @@ mod tests {
     }
 
     #[test]
-    fn test_the_settings_pages_listed_exist() {
-        let dialog = include_str!("../../settings_ui/src/settings_dialog.rs");
-        for page in crate::sources::SETTINGS_PAGES {
-            assert!(dialog.contains(&format!("\"{page}\"")), "{page}");
-        }
+    fn test_switches_are_told_apart_by_their_sections() {
+        let switch = |title, page, section| settings::SettingSwitch {
+            title,
+            page,
+            section,
+            pick: |_| None,
+            write: |_, _, _| {},
+        };
+        let names = crate::sources::switch_names(&[
+            switch("Show Line Numbers", "Editor Appearance", "Gutter"),
+            switch("Enabled", "Version Control", "Git Gutter"),
+            switch("File Icons", "Tool Windows", "Project Panel"),
+            switch("File Icons", "Tool Windows", "Structure"),
+            switch("Starts Open", "Tool Windows", "Database"),
+            switch("Starts Open", "Terminal", "Database"),
+        ]);
+        let names = names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Show Line Numbers",
+                "Git Gutter: Enabled",
+                "Project Panel: File Icons",
+                "Structure: File Icons",
+                "Tool Windows, Database: Starts Open",
+                "Terminal, Database: Starts Open",
+            ]
+        );
     }
 
     fn bind_keymaps(cx: &mut App) {
@@ -600,6 +719,8 @@ mod tests {
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let app_state: Arc<AppState> = cx.update(|cx| {
             let app_state = AppState::test(cx);
+            // Every test has its own, as the popups keep their choices there.
+            cx.set_global(db::AppDatabase::test_new());
             init(cx);
             editor::init(cx);
             bind_keymaps(cx);

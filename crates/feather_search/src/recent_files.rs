@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
 use fuzzy_nucleo::{StringMatchCandidate, StringMatchOptions};
 use gpui::{
@@ -26,6 +27,8 @@ use crate::{
 pub(crate) const POPUP_WIDTH_REMS: f32 = 44.;
 const TOOL_WINDOW_COLUMN_WIDTH_REMS: f32 = 15.;
 const COLUMN_MAX_HEIGHT_REMS: f32 = 30.;
+/// "Show edited only" stays as it was, over a restart too.
+const EDITED_ONLY_KEY: &str = "feather_recent_files_edited_only";
 
 #[derive(Clone)]
 pub(crate) enum Target {
@@ -521,6 +524,19 @@ impl Focusable for RecentFiles {
     }
 }
 
+/// The files that are listed, of all the recent ones.
+fn shown_files(files: &[Entry], edited_only: bool, cx: &App) -> Vec<Entry> {
+    if !edited_only {
+        return files.to_vec();
+    }
+    let edited = edited_files(cx);
+    files
+        .iter()
+        .filter(|entry| matches!(&entry.target, Target::File(path) if edited.contains(path)))
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|_, _: &ToggleRecentFiles, window, cx| {
         let workspace = cx.entity();
@@ -555,6 +571,12 @@ impl RecentFiles {
         });
         let files = file_entries(workspace.read(cx), cx);
         let weak_workspace = workspace.downgrade();
+        let edited_only = KeyValueStore::global(cx)
+            .read_kvp(EDITED_ONLY_KEY)
+            .log_err()
+            .flatten()
+            .is_some_and(|value| value == "1");
+        let shown = shown_files(&files, edited_only, cx);
 
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, move |window, cx| {
@@ -575,9 +597,9 @@ impl RecentFiles {
                 );
                 RecentFiles {
                     workspace: weak_workspace,
-                    all_files: files.clone(),
-                    columns: TwoColumns::new(tool_windows, files),
-                    edited_only: false,
+                    all_files: files,
+                    columns: TwoColumns::new(tool_windows, shown),
+                    edited_only,
                     query_editor,
                     _query_subscription: query_subscription,
                 }
@@ -587,18 +609,14 @@ impl RecentFiles {
 
     fn toggle_edited_only(&mut self, cx: &mut Context<Self>) {
         self.edited_only = !self.edited_only;
-        let files = if self.edited_only {
-            let edited = edited_files(cx);
-            self.all_files
-                .iter()
-                .filter(
-                    |entry| matches!(&entry.target, Target::File(path) if edited.contains(path)),
-                )
-                .cloned()
-                .collect()
-        } else {
-            self.all_files.clone()
-        };
+        let store = KeyValueStore::global(cx);
+        let value = if self.edited_only { "1" } else { "0" };
+        db::write_and_log(cx, move || async move {
+            store
+                .write_kvp(EDITED_ONLY_KEY.to_string(), value.to_string())
+                .await
+        });
+        let files = shown_files(&self.all_files, self.edited_only, cx);
         let query = self.query_editor.read(cx).text(cx);
         self.columns.set_files(files, &query);
         cx.notify();

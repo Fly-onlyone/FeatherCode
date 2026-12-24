@@ -110,6 +110,7 @@ fn test_paths(name: &str) -> LocalPaths {
         debug_scenarios: config.join("debug.json"),
         snippets: config.join("snippets"),
         themes: config.join("themes"),
+        keymaps: config.join("keymaps"),
         state: folder.join("data").join("backup_and_sync.json"),
     }
 }
@@ -299,6 +300,20 @@ async fn test_two_computers_converge(cx: &mut TestAppContext) {
         assert!(report.applied.is_empty() && report.uploaded.is_empty());
     }
     assert_eq!(archive_bytes(&first.fs).await, archive);
+}
+
+#[gpui::test]
+async fn test_copied_keymaps_are_synced(cx: &mut TestAppContext) {
+    let (first, second) = two_computers("{}", cx).await;
+    let copy = first.engine.paths.keymaps.join("mine.json");
+    first.advance(1000);
+    first.write(&copy, "// mine\n[]").await;
+    let report = first.sync_ok().await;
+    assert_eq!(report.uploaded, BTreeSet::from([Category::Keymap]));
+    second.sync_ok().await;
+
+    let copy = second.engine.paths.keymaps.join("mine.json");
+    assert_eq!(second.load(&copy).await.as_deref(), Some("// mine\n[]"));
 }
 
 #[gpui::test]

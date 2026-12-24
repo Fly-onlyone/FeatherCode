@@ -25,19 +25,22 @@ use project::{
     lsp_store::SymbolLocation,
     search::{SearchQuery, SearchResult},
 };
+use settings::Settings as _;
 use ui::{
     Checkbox, ContextMenu, HighlightedLabel, IconPosition, KeyBinding, ListItem, ListItemSpacing,
     Metrics, PopoverMenu, Switch, Tooltip, prelude::*,
 };
 use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
-use workspace::{DeploySearch, ModalView, Workspace, notifications::NotifyTaskExt as _};
+use workspace::{
+    DeploySearch, ModalView, Workspace, WorkspaceSettings, notifications::NotifyTaskExt as _,
+};
 
 use crate::{
     SelectNextTab, SelectPreviousTab, ToggleNonProjectItems, ToggleSearchEverywhere,
     sources::{
         Command, CommandKind, FileResult, GitHit, SymbolMatch, TextMatch, available_commands,
-        file_type, match_command_names, project_file_types, recent_files, search_files, search_git,
-        search_symbols, text_matches,
+        file_type, is_on, match_command_names, project_file_types, recent_files, search_files,
+        search_git, search_symbols, settings_commands, text_matches,
     },
 };
 
@@ -253,6 +256,7 @@ impl SearchEverywhere {
                 recent_files,
                 current_path,
                 commands,
+                has_settings_commands: false,
                 switched: HashMap::new(),
                 tab: Tab::All,
                 query: String::new(),
@@ -348,7 +352,7 @@ impl SearchEverywhere {
         let delegate = &self.picker.read(cx).delegate;
         let query = delegate.query.clone();
         let previous_focus_handle = delegate.previous_focus_handle.clone();
-        // The Find tool window takes the query where it offers to; a search tab does otherwise.
+        // `feather_find` shows it in the Find tool window; without it a search tab does.
         let data = serde_json::json!({ "query": query.clone() });
         let action = cx
             .build_action("feather_find::FindText", Some(data))
@@ -524,8 +528,10 @@ pub(crate) struct SearchEverywhereDelegate {
     recent_files: Vec<FileResult>,
     current_path: Option<Arc<RelPath>>,
     pub commands: Vec<Command>,
+    /// Whether `commands` has the settings yet.
+    has_settings_commands: bool,
     /// The switches flipped in this popup, which the settings file may not show yet.
-    switched: HashMap<&'static str, bool>,
+    switched: HashMap<SharedString, bool>,
     pub tab: Tab,
     query: String,
     generation: usize,
@@ -809,6 +815,59 @@ impl SearchEverywhereDelegate {
     }
 }
 
+/// The commands that an abbreviation of the query names, the exact ones first. An abbreviation
+/// is an entry of `command_aliases`, which the Keymap page adds.
+fn abbreviated_commands(commands: &[Command], query: &str, cx: &App) -> Vec<StringMatch> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<(bool, usize)> = WorkspaceSettings::get_global(cx)
+        .command_aliases
+        .iter()
+        .filter(|(abbreviation, _)| abbreviation.to_lowercase().starts_with(&query))
+        .filter_map(|(abbreviation, target)| {
+            let target: &str = target.as_ref();
+            let position = commands
+                .iter()
+                .position(|command| {
+                    matches!(&command.kind, CommandKind::Action(action) if action.name() == target)
+                })?;
+            Some((abbreviation.to_lowercase() != query, position))
+        })
+        .collect();
+    matches.sort_unstable();
+    matches
+        .into_iter()
+        .filter_map(|(_, candidate_id)| {
+            Some(StringMatch {
+                candidate_id,
+                score: 1.,
+                positions: Vec::new(),
+                string: commands.get(candidate_id)?.name.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The abbreviated commands, then the others that the names matched.
+fn with_abbreviated(
+    mut abbreviated: Vec<StringMatch>,
+    matches: Vec<StringMatch>,
+) -> Vec<StringMatch> {
+    abbreviated.dedup_by_key(|found| found.candidate_id);
+    let others: Vec<StringMatch> = matches
+        .into_iter()
+        .filter(|found| {
+            abbreviated
+                .iter()
+                .all(|first| first.candidate_id != found.candidate_id)
+        })
+        .collect();
+    abbreviated.extend(others);
+    abbreviated
+}
+
 fn open_buffer_at(
     workspace: &mut Workspace,
     buffer: Entity<Buffer>,
@@ -1024,15 +1083,24 @@ impl PickerDelegate for SearchEverywhereDelegate {
         let wants_actions =
             sections.contains(&Section::Actions) && (self.tab == Tab::Actions || !query.is_empty());
         if wants_actions {
+            // No earlier matches point into the list while it grows and is sorted again: without
+            // the settings, actions were not searched.
+            if !self.has_settings_commands {
+                self.has_settings_commands = true;
+                self.commands.extend(settings_commands(cx));
+                self.commands
+                    .sort_by(|left, right| left.name.cmp(&right.name));
+            }
             let names = self
                 .commands
                 .iter()
                 .map(|command| command.name.clone())
                 .collect();
             let task = match_command_names(names, &query, self.cancel_flag.clone(), cx);
+            let abbreviated = abbreviated_commands(&self.commands, &query, cx);
             self.search_tasks
                 .push(cx.spawn_in(window, async move |picker, cx| {
-                    let matches = task.await;
+                    let matches = with_abbreviated(abbreviated, task.await);
                     picker
                         .update_in(cx, |picker, window, cx| {
                             receive(picker, generation, window, cx, |delegate| {
@@ -1195,16 +1263,17 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     }
                     // The popup stays open, so that the new state can be seen.
                     CommandKind::Switch(switch) => {
+                        let name = command.name.clone();
                         let value = !self
                             .switched
-                            .get(switch.name)
+                            .get(&name)
                             .copied()
-                            .unwrap_or_else(|| (switch.read)(cx));
-                        self.switched.insert(switch.name, value);
+                            .unwrap_or_else(|| is_on(switch, cx));
                         let write = switch.write;
+                        self.switched.insert(name, value);
                         let fs = self.project.read(cx).fs().clone();
-                        settings::update_settings_file(fs, cx, move |content, _| {
-                            write(content, value)
+                        settings::update_settings_file(fs, cx, move |content, cx| {
+                            write(content, Some(value), cx)
                         });
                         cx.notify();
                     }
@@ -1327,9 +1396,9 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     CommandKind::Switch(switch) => {
                         let on = self
                             .switched
-                            .get(switch.name)
+                            .get(&command.name)
                             .copied()
-                            .unwrap_or_else(|| (switch.read)(cx));
+                            .unwrap_or_else(|| is_on(switch, cx));
                         item.start_slot(Icon::new(IconName::Settings).color(Color::Muted))
                             .end_slot(Switch::new(("feather-switch", index), on.into()))
                     }

@@ -51,7 +51,7 @@ pub use feather_keymap_page::{
     use_keymap,
 };
 pub use ui_components::*;
-use zed_actions::{ChangeKeybinding, OpenKeymap};
+use zed_actions::{ChangeKeybinding, OpenKeymap, OpenSettingsPage};
 
 use crate::{
     action_completion_provider::ActionCompletionProvider,
@@ -137,9 +137,17 @@ pub fn init(cx: &mut App) {
         }
     }
 
+    // Feather: "Open Keymap" opens the page Keymap of the settings dialog. The editor in a tab
+    // stays for "Change Keybinding", which starts at one action.
     cx.on_action(|_: &OpenKeymap, cx| {
-        with_active_or_new_workspace(cx, |workspace, window, cx| {
-            open_keymap_editor(None, workspace, window, cx);
+        with_active_or_new_workspace(cx, |_, window, cx| {
+            window.dispatch_action(
+                Box::new(OpenSettingsPage {
+                    page: "Keymap".to_string(),
+                    target: None,
+                }),
+                cx,
+            );
         });
     });
 

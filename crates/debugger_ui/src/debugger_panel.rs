@@ -48,6 +48,7 @@ use workspace::item::SaveOptions;
 use workspace::{
     Item, Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::{is_side_window, update_in_main_window},
 };
 use zed_actions::debug_panel::ToggleFocus;
 
@@ -188,7 +189,7 @@ impl DebugPanel {
                     );
                     // Feather
                     let store = workspace.project().read(cx).breakpoint_store();
-                    let key = feather_debug::function_breakpoints::key(workspace);
+                    let key = feather_debug::function_breakpoints::key(workspace, cx);
                     feather_debug::function_breakpoints::set(&store, key, Vec::new(), cx);
                 });
 
@@ -210,6 +211,20 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: a dialog of a side window can start one.
+        if is_side_window(window.window_handle().window_id(), cx) {
+            update_in_main_window(&cx.entity(), window, cx, move |this, window, cx| {
+                this.start_session(
+                    scenario,
+                    task_context,
+                    active_buffer,
+                    worktree_id,
+                    window,
+                    cx,
+                );
+            });
+            return;
+        }
         let dap_store = self.project.read(cx).dap_store();
         let Some(adapter) = DapRegistry::global(cx).adapter(&scenario.adapter) else {
             return;

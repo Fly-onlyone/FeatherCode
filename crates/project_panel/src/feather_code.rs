@@ -36,7 +36,7 @@ actions!(
         ReloadFromDisk,
         /// Compares the selected file with another one.
         CompareWith,
-        /// Sets or removes a bookmark for the selected file.
+        /// Sets or removes a bookmark for the selected file or folder.
         ToggleFileBookmark,
         /// Copies the name of the selected files.
         CopyFileName,
@@ -458,41 +458,6 @@ impl ProjectPanel {
                 })
                 .log_err();
         });
-    }
-
-    pub(crate) fn toggle_file_bookmark(
-        &mut self,
-        _: &ToggleFileBookmark,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = self.selected_entry(cx).and_then(|(worktree, entry)| {
-            entry.is_file().then(|| ProjectPath {
-                worktree_id: worktree.id(),
-                path: entry.path.clone(),
-            })
-        }) else {
-            return;
-        };
-        let open = self
-            .project
-            .update(cx, |project, cx| project.open_buffer(path, cx));
-        let project = self.project.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let buffer = open.await;
-            this.update(cx, |this, cx| {
-                let Some(buffer) = this.feather_report(buffer, cx) else {
-                    return;
-                };
-                // A bookmark is at a line, and the one of a file is at its first.
-                let anchor = buffer.read(cx).anchor_before(0);
-                let bookmarks = project.read(cx).bookmark_store();
-                bookmarks.update(cx, |bookmarks, cx| {
-                    bookmarks.toggle_bookmark(buffer, anchor, String::new(), cx)
-                });
-            })
-        })
-        .detach_and_log_err(cx);
     }
 
     fn copy_for_each_entry(

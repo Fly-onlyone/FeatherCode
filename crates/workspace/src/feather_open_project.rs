@@ -14,6 +14,7 @@ use util::ResultExt as _;
 
 use crate::{
     ModalView, MultiWorkspace, OpenMode, OpenOptions, RemovalIntent, Workspace, WorkspaceMatching,
+    feather_side_windows::main_windows, multi_workspace::in_main_window,
     notifications::DetachAndPromptErr as _, open_paths,
 };
 
@@ -27,6 +28,46 @@ impl Settings for OpenProjectSettings {
         Self {
             open_project_in: content.workspace.open_project_in.unwrap_or_default(),
         }
+    }
+}
+
+/// The setting `open_project_in`, for the places outside of this crate that open projects.
+pub fn open_project_in(cx: &App) -> OpenProjectIn {
+    OpenProjectSettings::get_global(cx).open_project_in
+}
+
+impl Workspace {
+    /// Folders that were dropped on a window with a project open as projects do, after the same
+    /// question. Returns whether that is so.
+    pub(crate) fn ask_for_dropped_folders(
+        &mut self,
+        folders: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let project = self.project().read(cx);
+        let has_project = project.visible_worktrees(cx).next().is_some();
+        if folders.is_empty() || !has_project || !project.is_local() {
+            return false;
+        }
+        let Some(multi_workspace) = self.multi_workspace().cloned() else {
+            return false;
+        };
+        let folders = folders.to_vec();
+        // Deferred, because the question reads this workspace.
+        window.defer(cx, move |window, cx| {
+            if let Some(open) = multi_workspace
+                .update(cx, |multi_workspace, cx| {
+                    multi_workspace.open_project_from_ui(folders, window, cx)
+                })
+                .log_err()
+            {
+                open.detach_and_prompt_err("Failed to open the project", window, cx, |_, _, _| {
+                    None
+                });
+            }
+        });
+        true
     }
 }
 
@@ -67,6 +108,11 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.open_project_from_ui(paths, window, cx)
+            });
+        }
         let choice = OpenProjectSettings::get_global(cx).open_project_in;
         let is_open_here = std::iter::once(self.workspace())
             .chain(self.workspaces())
@@ -75,10 +121,8 @@ impl MultiWorkspace {
             return self.open_project_as(OpenProjectIn::Attach, paths, window, cx);
         }
         // A project that another window shows is brought to the front, without a question.
-        let is_open_elsewhere = cx
-            .windows()
+        let is_open_elsewhere = main_windows(cx)
             .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
             .filter_map(|window| window.read(cx).ok())
             .any(|other| {
                 other

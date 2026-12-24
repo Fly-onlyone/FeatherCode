@@ -466,6 +466,8 @@ struct SettingsFieldMetadata {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: Search Everywhere lists the pages and the switches of the dialog.
+    cx.set_global(settings::SettingsDialogCatalog(feather_pages::catalog));
     feather_quick_switch::init(cx);
     init_renderers(cx);
     let queue = ProjectSettingsUpdateQueue::new(cx);
@@ -1119,10 +1121,6 @@ struct SearchKeyLUTEntry {
 
 struct SubPage {
     link: SubPageLink,
-    #[expect(
-        dead_code,
-        reason = "Feather: the path in the banner leaves out the section"
-    )]
     section_header: SharedString,
     scroll_handle: ScrollHandle,
 }
@@ -3398,7 +3396,9 @@ impl SettingsWindow {
                             "settings-ui-nav-bar",
                             visible_count + 1,
                             cx.processor(move |this, range: Range<usize>, _, cx| {
-                                // Feather: rows are category headings and entries.
+                                // Feather: rows are category headings and entries, and a
+                                // page with changes is marked.
+                                let changed_pages = this.changed_pages(cx);
                                 this.nav_rows()
                                     .into_iter()
                                     .skip(range.start.saturating_sub(1))
@@ -3420,6 +3420,14 @@ impl SettingsWindow {
                                             },
                                         )
                                         .track_focus(&entry.focus_handle)
+                                        .label_color(
+                                            (entry.is_root
+                                                && changed_pages
+                                                    .get(entry.page_index)
+                                                    .copied()
+                                                    .unwrap_or(false))
+                                            .then_some(Color::Accent),
+                                        )
                                         .root_item(entry.is_root)
                                         .toggle_state(this.is_navbar_entry_selected(entry_index))
                                         .when(entry.is_root, |item| {

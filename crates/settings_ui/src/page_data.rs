@@ -4593,7 +4593,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn title_bar_section() -> [SettingsPageItem; 14] {
+    fn title_bar_section() -> [SettingsPageItem; 15] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4724,6 +4724,30 @@ fn window_and_layout_page() -> SettingsPage {
                     },
                 }),
                 metadata: None,
+                files: USER,
+            }),
+            // Feather: opens the dialog of `feather_shell`.
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Customize Toolbar".into(),
+                description: Some("Choose what the main toolbar holds, and in which order.".into()),
+                button_text: "Customize…".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_, original_window, cx| {
+                            if let Some(action) = cx
+                                .build_action("feather_shell::CustomizeToolbar", None)
+                                .log_err()
+                            {
+                                original_window.dispatch_action(action, cx);
+                                original_window.activate_window();
+                            }
+                        })
+                        .log_err();
+                    window.remove_window();
+                }),
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
@@ -7171,9 +7195,32 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn bookmarks_panel_section() -> [SettingsPageItem; 5] {
+    fn bookmarks_panel_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Bookmarks"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Group Line Bookmarks by File",
+                description: "Show the line bookmarks of a file together below the file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bookmarks_panel.group_line_bookmarks"),
+                    pick: |settings_content| {
+                        settings_content
+                            .bookmarks_panel
+                            .as_ref()?
+                            .group_line_bookmarks
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .bookmarks_panel
+                            .get_or_insert_default()
+                            .group_line_bookmarks = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Bookmarks Button",
                 description: "Show the Bookmarks button in the status bar.",

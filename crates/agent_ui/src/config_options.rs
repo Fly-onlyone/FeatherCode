@@ -599,7 +599,9 @@ impl Render for ConfigOptionSelector {
                 };
 
                 let id = ElementId::Name(format!("config-option-{}", option.config_id.0).into());
-                let value_name = find_option_name(&select.options, &select.current_value);
+                // Feather: "Default" does not say which model the session runs.
+                let value_name = crate::feather_model_name::running_model(&option, select)
+                    .or_else(|| find_option_name(&select.options, &select.current_value));
                 let value_name = value_name.as_deref().unwrap_or(&option.name);
                 let aria_label = format!("{}: {value_name}", option.name);
                 let label = truncate_value_name(value_name);

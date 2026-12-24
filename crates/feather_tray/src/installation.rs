@@ -105,7 +105,10 @@ impl Installation {
     /// about unsaved files, and it hides a window whose agent still works.
     pub fn close_ide_windows(&self) -> Result<()> {
         for window in visible_windows(&self.ide_process_ids()?)? {
-            processes::request_close(window);
+            // It closes with its main window, and by itself it would not come back.
+            if !processes::is_side_window(window) {
+                processes::request_close(window);
+            }
         }
         Ok(())
     }

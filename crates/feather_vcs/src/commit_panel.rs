@@ -340,6 +340,21 @@ impl CommitPanel {
                 cx.subscribe(&changes, |this, _, event, cx| match event {
                     ChangesEvent::Problem(text) => this.show_error(text.clone(), cx),
                 }),
+                // Feather: "Current Changelist" of the TODO tool window lists the active one.
+                cx.observe(&changes, |this: &mut Self, changes, cx| {
+                    let changes = changes.read(cx);
+                    let active = changes.lists().active();
+                    let name = SharedString::from(active.name.clone());
+                    let files = changes
+                        .files_in(&active.id)
+                        .filter_map(|file| {
+                            file.repository
+                                .read(cx)
+                                .repo_path_to_project_path(&file.repo_path, cx)
+                        })
+                        .collect::<Vec<_>>();
+                    feather_todo::set_active_changelist(&this.project, name, files, cx);
+                }),
                 cx.subscribe(&editor, |this, _, event, cx| {
                     if matches!(event, EditorEvent::BufferEdited) {
                         this.message_edited(cx);
@@ -3083,20 +3098,34 @@ fn render_file(path: &Path, folder: Option<String>, color: Color, icon_gap: Rems
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let full_name = SharedString::from(name.clone());
     h_flex()
+        .flex_1()
         .min_w_0()
         .gap(icon_gap)
         .children(FileIcons::get_icon(path, cx).map(|icon| {
-            Icon::from_path(icon)
-                .size(IconSize::Small)
-                .color(Color::Muted)
+            div().flex_none().child(
+                Icon::from_path(icon)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
         }))
-        .child(Label::new(name).color(color).flex_none())
+        // A name that is too long loses its middle, so that its end stays readable.
+        .child(
+            div()
+                .id("file-name")
+                .min_w_0()
+                .tooltip(Tooltip::text(full_name))
+                .child(Label::new(name).color(color).truncate_middle()),
+        )
+        // The folder takes what the name leaves, and so gives way first.
         .children(folder.map(|folder| {
-            Label::new(folder)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .truncate_start()
+            div().flex_1().min_w_0().child(
+                Label::new(folder)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate_start(),
+            )
         }))
 }
 

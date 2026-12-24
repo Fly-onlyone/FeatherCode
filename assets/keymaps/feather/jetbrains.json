@@ -40,7 +40,6 @@
     "use_key_equivalents": true,
     "bindings": {
       "f11": "editor::ToggleBookmark",
-      "ctrl-f11": "editor::ToggleBookmarkWithLabel",
       // The JetBrains keymap binds it here too, which would win over the `Workspace` binding.
       "ctrl-e": "feather_search::ToggleRecentFiles",
       // The default keymap gives these chords to other actions in an editor.
@@ -269,6 +268,7 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-`": "feather_settings::QuickSwitchScheme",
+      "shift-f4": "feather_side_window::OpenInNewWindow",
     },
   },
   // The Project window of a JetBrains IDE.

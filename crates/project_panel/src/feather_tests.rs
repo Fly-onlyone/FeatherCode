@@ -17,7 +17,9 @@ use crate::{
     ContextMenuPlacement, MenuSlot, ProjectPanel, SafeDelete, SelectedEntry, SlotEntry,
     add_menu_provider,
     feather_dialog::TransferDialog,
-    feather_nodes::{NodeId, node_labels},
+    feather_nodes::{
+        ConsoleFolder, ConsoleFolderProvider, NodeId, NodeKind, cargo_libraries, node_labels,
+    },
     feather_speed_search::matched_positions,
     feather_transfer::{CopyFiles, MoveFiles},
     feather_views::ProjectView,
@@ -263,6 +265,8 @@ async fn test_the_menu_of_an_entry(cx: &mut TestAppContext) {
         "MENU_ITEM-Cut",
         "MENU_ITEM-Copy",
         "MENU_ITEM-Paste",
+        "MENU_ITEM-Undo",
+        "MENU_ITEM-Redo",
         "MENU_ITEM-Find Usages",
         "MENU_ITEM-Find in Files…",
         "MENU_ITEM-Replace in Files…",
@@ -282,6 +286,51 @@ async fn test_the_menu_of_an_entry(cx: &mut TestAppContext) {
     }
     // Renaming is one of the refactorings.
     assert!(test.cx.debug_bounds("MENU_ITEM-Rename").is_none());
+    // A file has nothing to expand.
+    assert!(test.cx.debug_bounds("MENU_ITEM-Expand All").is_none());
+
+    let folder_id = test.entry("src");
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        panel.deploy_context_menu(ContextMenuPlacement::AtEntry, folder_id, window, cx);
+    });
+    test.cx.run_until_parked();
+    assert!(test.cx.debug_bounds("MENU_ITEM-Expand All").is_some());
+    assert!(test.cx.debug_bounds("MENU_ITEM-Collapse All").is_some());
+}
+
+#[gpui::test]
+async fn test_the_view_of_a_project_is_kept(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    let test = open_panel(json!({ "src": { "main.rs": "" } }), cx).await;
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        panel.set_view(ProjectView::ProjectFiles, window, cx);
+    });
+    test.cx.run_until_parked();
+
+    let again = test.workspace.update_in(test.cx, |workspace, window, cx| {
+        ProjectPanel::new(workspace, window, cx)
+    });
+    again.read_with(test.cx, |panel, _| {
+        assert_eq!(panel.feather.view, ProjectView::ProjectFiles);
+    });
+}
+
+#[gpui::test]
+async fn test_escape_stops_a_search_for_usages(cx: &mut TestAppContext) {
+    init(cx);
+    let mut test = open_panel(json!({ "src": { "main.rs": "" } }), cx).await;
+    test.expand("src");
+    test.select("src/main.rs");
+    test.panel.update(test.cx, |panel, _| {
+        panel.feather.usage_search = Some(gpui::Task::ready(()));
+    });
+
+    test.cx.simulate_keystrokes("escape");
+
+    test.panel.read_with(test.cx, |panel, _| {
+        assert!(panel.feather.usage_search.is_none());
+    });
 }
 
 #[gpui::test]
@@ -462,6 +511,32 @@ async fn test_safe_delete_without_a_language_server(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_safe_delete_finds_imports_by_their_text(cx: &mut TestAppContext) {
+    init(cx);
+    let mut test = open_panel(
+        json!({
+            "library.ts": "export const used = 1;\n",
+            "main.ts": "import { used } from \"./library\";\nconst library = used;\n",
+        }),
+        cx,
+    )
+    .await;
+    test.select("library.ts");
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        panel.safe_delete(&SafeDelete, window, cx)
+    });
+
+    let (message, detail) = test.wait_for_question();
+    assert_eq!(message, "Usages Detected");
+    assert!(detail.contains("main.ts:1"), "{detail}");
+    assert!(!detail.contains("main.ts:2"), "{detail}");
+    assert!(detail.contains("text search"), "{detail}");
+    test.cx.simulate_prompt_answer("Cancel");
+    test.cx.run_until_parked();
+    assert!(test.is_file("library.ts"));
+}
+
+#[gpui::test]
 async fn test_safe_delete_shows_the_usages(cx: &mut TestAppContext) {
     init(cx);
     let fs = FakeFs::new(cx.executor());
@@ -554,6 +629,96 @@ async fn test_safe_delete_shows_the_usages(cx: &mut TestAppContext) {
             .is_some_and(|item| item.act_as::<Editor>(cx).is_some())
     });
     assert!(shows_usages);
+}
+
+#[gpui::test]
+async fn test_a_git_package_is_found_in_its_checkout(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "Cargo.lock": concat!(
+                "[[package]]\nname = \"widgets\"\nversion = \"0.2.0\"\n",
+                "source = \"git+https://example.com/Toolkit.git?branch=main#0123456789abcdef\"\n",
+            ),
+        }),
+    )
+    .await;
+    fs.insert_tree(
+        path!("/cargo/git/checkouts"),
+        json!({
+            "toolkit-1a2b3c/0123456": {
+                "Cargo.toml": "[workspace]\nmembers = [\"crates/*\"]\n",
+                "crates": { "widgets": {
+                    "Cargo.toml": "[package]\nname = \"widgets\"\n",
+                    "lib.rs": "",
+                } },
+            },
+            "toolkit-1a2b3c/fedcba9": {},
+        }),
+    )
+    .await;
+    let fs: Arc<dyn fs::Fs> = fs;
+
+    let libraries = cargo_libraries(&fs, Path::new(path!("/root")), Path::new(path!("/cargo")))
+        .await
+        .expect("the libraries");
+
+    let paths: Vec<_> = libraries.into_iter().map(|node| node.kind).collect();
+    assert_eq!(
+        paths,
+        [NodeKind::Package(vec![
+            Path::new(path!("/cargo/git/checkouts/toolkit-1a2b3c/0123456"))
+                .join("crates")
+                .join("widgets")
+        ])]
+    );
+}
+
+#[gpui::test]
+async fn test_consoles_are_listed_under_the_scratches(cx: &mut TestAppContext) {
+    init(cx);
+    set_setting(cx, |settings| {
+        settings
+            .project_panel
+            .get_or_insert_default()
+            .scratches_and_consoles = Some(true);
+    });
+    cx.update(|cx| {
+        cx.set_global(ConsoleFolderProvider(|_, _| {
+            vec![ConsoleFolder {
+                data_source: None,
+                path: path!("/consoles").into(),
+            }]
+        }));
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({ "main.rs": "" }))
+        .await;
+    fs.insert_tree(
+        path!("/consoles"),
+        json!({ "console.sql": "select 1", "notes.txt": "" }),
+    )
+    .await;
+    let test = open_panel_on(fs, cx).await;
+
+    test.panel.update(test.cx, |panel, cx| {
+        panel.toggle_node(NodeId::Scratches, cx);
+    });
+    test.cx.run_until_parked();
+    test.panel.update(test.cx, |panel, cx| {
+        panel.toggle_node(NodeId::Consoles, cx);
+    });
+    test.cx.run_until_parked();
+
+    let labels = test.panel.update(test.cx, |panel, _| node_labels(panel));
+    assert!(
+        labels.ends_with(&[
+            "  Database Consoles".to_string(),
+            "    console.sql".to_string()
+        ]),
+        "{labels:?}"
+    );
 }
 
 #[gpui::test]

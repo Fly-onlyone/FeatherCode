@@ -1292,7 +1292,8 @@ impl LocalHistoryView {
                 .child(
                     Label::new(row.name.clone())
                         .color(color)
-                        .single_line()
+                        // A name that is too long loses its middle, so that its end stays.
+                        .truncate_middle()
                         .when(file.kind == ChangeKind::Deleted, |label| {
                             label.strikethrough()
                         }),
