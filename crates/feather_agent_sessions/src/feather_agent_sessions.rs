@@ -2,6 +2,10 @@
 
 mod commands;
 mod model;
+mod outside_commands;
+mod outside_sessions;
+#[cfg(test)]
+mod outside_tests;
 mod session_list;
 mod session_panel;
 #[cfg(test)]

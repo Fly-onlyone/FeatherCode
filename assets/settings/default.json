@@ -1379,6 +1379,11 @@
     // A pattern without a slash is compared with the name of a file in any folder, a pattern
     // with a slash with its path. Folders are not copied, and links are not followed.
     "session_copy_files": [".env*"],
+    // Feather: whether the list of agent sessions also shows the sessions that were not started in
+    // Feather: those of Claude Code on this computer, and those that a connected agent lists. For
+    // Claude Code, Feather reads the beginning and the end of its session files, while the list is
+    // shown. It never changes or deletes them.
+    "show_outside_sessions": true,
     // Feather: ready-made choices for new agent sessions, which the New Session menus list by name.
     // Only `name` and `agent` are needed. An agent that runs in a terminal has `in_terminal` set,
     // and the names of `model`, `effort` and `mode` are those of the agent. For example:
