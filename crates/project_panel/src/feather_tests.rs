@@ -504,6 +504,32 @@ async fn test_safe_delete_without_a_language_server(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_safe_delete_finds_imports_by_their_text(cx: &mut TestAppContext) {
+    init(cx);
+    let mut test = open_panel(
+        json!({
+            "library.ts": "export const used = 1;\n",
+            "main.ts": "import { used } from \"./library\";\nconst library = used;\n",
+        }),
+        cx,
+    )
+    .await;
+    test.select("library.ts");
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        panel.safe_delete(&SafeDelete, window, cx)
+    });
+
+    let (message, detail) = test.wait_for_question();
+    assert_eq!(message, "Usages Detected");
+    assert!(detail.contains("main.ts:1"), "{detail}");
+    assert!(!detail.contains("main.ts:2"), "{detail}");
+    assert!(detail.contains("text search"), "{detail}");
+    test.cx.simulate_prompt_answer("Cancel");
+    test.cx.run_until_parked();
+    assert!(test.is_file("library.ts"));
+}
+
+#[gpui::test]
 async fn test_safe_delete_shows_the_usages(cx: &mut TestAppContext) {
     init(cx);
     let fs = FakeFs::new(cx.executor());

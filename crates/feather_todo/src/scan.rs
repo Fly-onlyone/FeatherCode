@@ -4,9 +4,10 @@ use std::{ops::Range, sync::Arc};
 
 use anyhow::Result;
 use fancy_regex::{Regex, RegexBuilder};
-use gpui::{AppContext as _, AsyncApp, Entity};
+use gpui::{AppContext as _, AsyncApp, Entity, Hsla};
 use language::{Buffer, BufferSnapshot, LanguageRegistry};
 use project::search::SearchQuery;
+use theme::try_parse_color;
 use util::paths::PathMatcher;
 
 use crate::todo_settings::TodoPattern;
@@ -26,6 +27,17 @@ pub(crate) struct TodoLine {
     pub text: String,
     /// The matches, as byte ranges of `text`.
     pub highlights: Vec<Range<usize>>,
+    /// The pattern that each of the highlights begins with, as an index of the patterns.
+    pub highlight_patterns: Vec<usize>,
+    /// Every pattern that matches the line.
+    pub patterns: Vec<usize>,
+}
+
+/// What the TODO tool window shows of a pattern.
+struct Look {
+    /// The name of the filter it belongs to.
+    filter: String,
+    color: Option<Hsla>,
 }
 
 #[derive(Default)]
@@ -38,6 +50,7 @@ pub(crate) struct Scan {
 #[derive(Default)]
 pub(crate) struct Patterns {
     regexes: Vec<Regex>,
+    looks: Vec<Look>,
     alternatives: Vec<String>,
     pub invalid: Vec<String>,
 }
@@ -48,6 +61,8 @@ impl Patterns {
         for TodoPattern {
             pattern,
             case_sensitive,
+            name,
+            color,
         } in patterns
         {
             if pattern.is_empty() {
@@ -59,6 +74,20 @@ impl Patterns {
             {
                 Ok(regex) => {
                     compiled.regexes.push(regex);
+                    compiled.looks.push(Look {
+                        filter: if name.is_empty() {
+                            pattern.clone()
+                        } else {
+                            name.clone()
+                        },
+                        color: color.as_deref().and_then(|color| {
+                            try_parse_color(color)
+                                .inspect_err(|error| {
+                                    log::warn!("invalid TODO colour {color:?}: {error}")
+                                })
+                                .ok()
+                        }),
+                    });
                     compiled.alternatives.push(if *case_sensitive {
                         format!("(?:{pattern})")
                     } else {
@@ -78,6 +107,30 @@ impl Patterns {
         self.regexes.is_empty()
     }
 
+    /// The names of the filters, each once, in the order of the patterns.
+    pub fn filters(&self) -> Vec<&str> {
+        let mut filters: Vec<&str> = Vec::new();
+        for look in &self.looks {
+            if !filters.contains(&look.filter.as_str()) {
+                filters.push(&look.filter);
+            }
+        }
+        filters
+    }
+
+    pub fn is_in_filter(&self, line: &TodoLine, filter: &str) -> bool {
+        line.patterns.iter().any(|pattern| {
+            self.looks
+                .get(*pattern)
+                .is_some_and(|look| look.filter == filter)
+        })
+    }
+
+    /// The colour of a pattern, `None` for the accent colour of the theme.
+    pub fn color(&self, pattern: usize) -> Option<Hsla> {
+        self.looks.get(pattern)?.color
+    }
+
     /// The project search that finds every file with a match, in a comment or not.
     pub fn search_query(&self) -> Result<SearchQuery> {
         SearchQuery::regex(
@@ -93,29 +146,22 @@ impl Patterns {
         )
     }
 
-    /// The matches on one line, in order and without overlaps.
-    fn matches(&self, line: &str) -> Vec<Range<usize>> {
+    /// The matches on one line with their patterns, in order. They can overlap.
+    fn matches(&self, line: &str) -> Vec<(Range<usize>, usize)> {
         let mut ranges = self
             .regexes
             .iter()
-            .flat_map(|regex| {
+            .enumerate()
+            .flat_map(|(pattern, regex)| {
                 regex
                     .find_iter(line)
                     .map_while(std::result::Result::ok)
-                    .map(|found| found.range())
+                    .map(move |found| (found.range(), pattern))
             })
-            .filter(|range| !range.is_empty())
+            .filter(|(range, _)| !range.is_empty())
             .collect::<Vec<_>>();
-        ranges.sort_by_key(|range| range.start);
-
-        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-        for range in ranges {
-            match merged.last_mut() {
-                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-                _ => merged.push(range),
-            }
-        }
-        merged
+        ranges.sort_by_key(|(range, pattern)| (range.start, *pattern));
+        ranges
     }
 }
 
@@ -133,7 +179,7 @@ pub(crate) fn scan(snapshot: &BufferSnapshot, patterns: &Patterns, limit: usize)
 
         let mut matches = patterns.matches(line);
         if has_grammar {
-            matches.retain(|range| is_in_comment(snapshot, start + range.start));
+            matches.retain(|(range, _)| is_in_comment(snapshot, start + range.start));
         }
         if matches.is_empty() {
             continue;
@@ -164,8 +210,22 @@ fn is_in_comment(snapshot: &BufferSnapshot, offset: usize) -> bool {
         })
 }
 
-fn todo_line(row: u32, line: &str, matches: &[Range<usize>]) -> TodoLine {
-    let first = matches.first().map_or(0, |range| range.start);
+fn todo_line(row: u32, line: &str, matches: &[(Range<usize>, usize)]) -> TodoLine {
+    let first = matches.first().map_or(0, |(range, _)| range.start);
+    let mut patterns = matches
+        .iter()
+        .map(|(_, pattern)| *pattern)
+        .collect::<Vec<_>>();
+    patterns.sort_unstable();
+    patterns.dedup();
+    // Matches that touch are one highlight.
+    let mut merged: Vec<(Range<usize>, usize)> = Vec::with_capacity(matches.len());
+    for (range, pattern) in matches {
+        match merged.last_mut() {
+            Some((last, _)) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push((range.clone(), *pattern)),
+        }
+    }
     let mut start = (line.len() - line.trim_start().len()).min(first);
     let mut prefix = "";
     if first - start > LINE_LIMIT - LINE_LEAD {
@@ -180,19 +240,25 @@ fn todo_line(row: u32, line: &str, matches: &[Range<usize>]) -> TodoLine {
     }
 
     let shown = line.get(start..end).unwrap_or_default();
-    let highlights = matches
+    let (highlights, highlight_patterns) = merged
         .iter()
-        .filter(|range| range.start < end && range.end > start)
-        .map(|range| {
-            range.start.max(start) - start + prefix.len()..range.end.min(end) - start + prefix.len()
+        .filter(|(range, _)| range.start < end && range.end > start)
+        .map(|(range, pattern)| {
+            (
+                range.start.max(start) - start + prefix.len()
+                    ..range.end.min(end) - start + prefix.len(),
+                *pattern,
+            )
         })
-        .collect();
+        .unzip();
     TodoLine {
         row,
         column: first as u32,
         // A tab is replaced by one byte, so that the highlights stay where they are.
         text: format!("{prefix}{}{suffix}", shown.replace('\t', " ")),
         highlights,
+        highlight_patterns,
+        patterns,
     }
 }
 

@@ -32,14 +32,20 @@ use project::{
     DocumentHighlight, Project, ProjectPath,
     search::{SearchQuery, SearchResult},
 };
-use search::text_finder::{
-    FindRequest, FindWindow, PreparedSearch, TextKind, open_buffers, parsed_snapshot, text_kind,
+use schemars::JsonSchema;
+use search::{
+    SearchOptions,
+    text_finder::{
+        FindRequest, FindWindow, PreparedSearch, Scope, TextContext, TextKind, open_buffers,
+        parsed_snapshot, text_kind,
+    },
 };
+use serde::Deserialize;
 use ui::{
     ContextMenu, Divider, HighlightedLabel, ListItem, ListItemSpacing, PopoverMenu,
     PopoverMenuHandle, ToolWindowHeader, ToolWindowTab, Tooltip, WithScrollbar, prelude::*,
 };
-use util::ResultExt as _;
+use util::{ResultExt as _, paths::PathMatcher};
 use workspace::{
     Toast, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -105,6 +111,14 @@ actions!(
 
 const PANEL_KEY: &str = "FindPanel";
 const TAB_LIMIT: usize = 10;
+/// Searches the project for a text and shows the results in the Find tool window. Without a text
+/// it opens Find in Files.
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = feather_find)]
+pub struct FindText {
+    pub query: String,
+}
+
 /// How long results that arrive are gathered before the rows are built from them.
 const ROWS_DELAY: Duration = Duration::from_millis(100);
 /// Beyond this number of files the kind of a usage is not looked up.
@@ -126,8 +140,38 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &PreviousOccurrence, window, cx| {
             step_occurrence(workspace, false, window, cx);
         });
+        workspace.register_action(|workspace, action: &FindText, window, cx| {
+            find_text(&action.query, workspace, window, cx);
+        });
     })
     .detach();
+}
+
+/// A search with the options of the Text tab of Search Everywhere: the letters as they are, in
+/// either case, anywhere in the project.
+fn find_text(
+    query: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if query.is_empty() {
+        if let Some(action) = cx.build_action("text_finder::Toggle", None).log_err() {
+            window.dispatch_action(action, cx);
+        }
+        return;
+    }
+    let request = FindRequest {
+        text: query.to_string(),
+        options: SearchOptions::default(),
+        file_mask: String::new(),
+        exclude: PathMatcher::default(),
+        scope: Scope::Project,
+        context: TextContext::Anywhere,
+        replacement: None,
+        replace_all: false,
+    };
+    show_search(request, workspace, window, cx);
 }
 
 fn step_occurrence(

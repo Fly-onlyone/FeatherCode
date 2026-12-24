@@ -149,6 +149,8 @@ pub struct OutlinePanel {
     default_depth_applied_buffers: HashSet<BufferId>,
     outline_children_cache: HashMap<BufferId, OutlineChildren>,
     hide_symbols_override: Option<bool>,
+    /// Feather: made when "Show Inherited Members" is first on.
+    inherited_members: Option<gpui::AnyView>,
 }
 
 #[derive(Debug)]
@@ -1292,7 +1294,11 @@ impl OutlinePanel {
                 ],
                 outline_children_cache: HashMap::default(),
                 hide_symbols_override: None,
+                inherited_members: None,
             };
+            // Feather: read once, as the panel asks for them on every frame.
+            let options = outline::StructureOptions::get(cx);
+            cx.set_global(options);
             if let Some((item, editor)) = workspace_active_editor(workspace, cx) {
                 outline_panel.replace_active_editor(item, editor, window, cx);
             }
@@ -4973,7 +4979,17 @@ impl OutlinePanel {
             // Feather: the order and the fields of the Structure window. Only a single file, as
             // the excerpts of several rely on the order of the file.
             let outlines = if is_singleton {
-                outline::feather_arrange::arrange(outlines, outline::StructureOptions::get(cx))
+                outline::feather_arrange::arrange(
+                    outlines,
+                    outline::StructureOptions::get(cx),
+                    |item: &OutlineItem<Anchor>| {
+                        let snapshot = snapshot?;
+                        let start = language::ToOffset::to_offset(&item.range.start, snapshot);
+                        let name =
+                            language::ToOffset::to_offset(&item.selection_range.start, snapshot);
+                        (start < name).then(|| snapshot.text_for_range(start..name).collect())
+                    },
+                )
             } else {
                 outlines
             };
@@ -5525,6 +5541,11 @@ impl OutlinePanel {
                             !options.hide_fields,
                             outline::StructureOption::Fields,
                         ),
+                        (
+                            "Show Inherited Members",
+                            options.show_inherited,
+                            outline::StructureOption::Inherited,
+                        ),
                     ] {
                         let outline_panel = outline_panel.clone();
                         menu = menu.toggleable_entry(
@@ -5539,6 +5560,7 @@ impl OutlinePanel {
                                 outline_panel
                                     .update(cx, |outline_panel, cx| {
                                         outline_panel.update_cached_entries(None, window, cx);
+                                        cx.notify();
                                     })
                                     .log_err();
                             },
@@ -5547,6 +5569,21 @@ impl OutlinePanel {
                     menu
                 }))
             })
+    }
+
+    // Feather: the inherited members, below the symbols of the file.
+    fn render_inherited_members(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyView> {
+        if !outline::StructureOptions::get(cx).show_inherited {
+            self.inherited_members = None;
+            return None;
+        }
+        let build = *cx.try_global::<outline::feather_arrange::InheritedMembersView>()?;
+        let workspace = self.workspace.clone();
+        Some(
+            self.inherited_members
+                .get_or_insert_with(|| (build.0)(workspace, cx))
+                .clone(),
+        )
     }
 
     fn render_filter_footer(&mut self, pinned: bool, cx: &mut Context<Self>) -> ToolWindowHeader {
@@ -5879,6 +5916,8 @@ impl Render for OutlinePanel {
                 )
             })
             .child(self.render_main_contents(query, show_indent_guides, indent_size, window, cx))
+            // Feather: what the classes of the file inherit.
+            .children(self.render_inherited_members(cx))
     }
 }
 

@@ -6,7 +6,7 @@ use std::ops::Range;
 use editor::{Editor, hover_links::HoverLink};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    SharedString, StyledText, TaskExt as _, Window,
+    Pixels, SharedString, StyledText, TaskExt as _, Window,
 };
 use language::{Buffer, BufferSnapshot, LanguageAwareStyling, Point, ToPoint as _};
 use project::LocationLink;
@@ -29,9 +29,15 @@ pub(crate) struct QuickDefinition {
     link: LocationLink,
     editor: Entity<Editor>,
     focus_handle: FocusHandle,
+    /// Below the caret.
+    position: Option<gpui::Point<Pixels>>,
 }
 
-impl ModalView for QuickDefinition {}
+impl ModalView for QuickDefinition {
+    fn anchor_position(&self) -> Option<gpui::Point<Pixels>> {
+        self.position
+    }
+}
 
 impl EventEmitter<DismissEvent> for QuickDefinition {}
 
@@ -155,6 +161,7 @@ fn open(editor: &mut Editor, link: LocationLink, window: &mut Window, cx: &mut C
     let name = link.target.range.start.to_point(&snapshot);
     let title = title_of(&target, name.row, cx);
     let (source, highlights) = source_of(&snapshot, rows_of_declaration(&snapshot, name), cx);
+    let position = editor.feather_caret_popup_position(window, cx);
     let editor = cx.entity();
     // Deferred because the workspace may not be updated while one of its items is.
     window.defer(cx, move |window, cx| {
@@ -167,6 +174,7 @@ fn open(editor: &mut Editor, link: LocationLink, window: &mut Window, cx: &mut C
                     link,
                     editor,
                     focus_handle: cx.focus_handle(),
+                    position,
                 });
             })
             .log_err();

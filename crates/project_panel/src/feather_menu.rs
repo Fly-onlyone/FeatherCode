@@ -371,7 +371,7 @@ impl ProjectPanel {
                         })
                 })
             });
-            let menu = menu.when(!is_dir && is_local, |menu| {
+            let menu = menu.when(is_local, |menu| {
                 submenu_in(menu, "Bookmarks", focus_handle.clone(), |menu| {
                     menu.action("Toggle Bookmark", Box::new(ToggleFileBookmark))
                 })

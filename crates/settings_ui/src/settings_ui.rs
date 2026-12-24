@@ -466,6 +466,8 @@ struct SettingsFieldMetadata {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: Search Everywhere lists the pages and the switches of the dialog.
+    cx.set_global(settings::SettingsDialogCatalog(feather_pages::catalog));
     feather_quick_switch::init(cx);
     init_renderers(cx);
     let queue = ProjectSettingsUpdateQueue::new(cx);

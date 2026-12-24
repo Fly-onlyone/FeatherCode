@@ -39,8 +39,8 @@ use crate::{
     SelectNextTab, SelectPreviousTab, ToggleNonProjectItems, ToggleSearchEverywhere,
     sources::{
         Command, CommandKind, FileResult, GitHit, SymbolMatch, TextMatch, available_commands,
-        file_type, match_command_names, project_file_types, recent_files, search_files, search_git,
-        search_symbols, text_matches,
+        file_type, is_on, match_command_names, project_file_types, recent_files, search_files,
+        search_git, search_symbols, settings_commands, text_matches,
     },
 };
 
@@ -256,6 +256,7 @@ impl SearchEverywhere {
                 recent_files,
                 current_path,
                 commands,
+                has_settings_commands: false,
                 switched: HashMap::new(),
                 tab: Tab::All,
                 query: String::new(),
@@ -350,7 +351,7 @@ impl SearchEverywhere {
         let delegate = &self.picker.read(cx).delegate;
         let query = delegate.query.clone();
         let previous_focus_handle = delegate.previous_focus_handle.clone();
-        // The Find tool window takes the query where it offers to; a search tab does otherwise.
+        // `feather_find` shows it in the Find tool window; without it a search tab does.
         let data = serde_json::json!({ "query": query.clone() });
         let action = cx
             .build_action("feather_find::FindText", Some(data))
@@ -525,8 +526,10 @@ pub(crate) struct SearchEverywhereDelegate {
     recent_files: Vec<FileResult>,
     current_path: Option<Arc<RelPath>>,
     pub commands: Vec<Command>,
+    /// Whether `commands` has the settings yet.
+    has_settings_commands: bool,
     /// The switches flipped in this popup, which the settings file may not show yet.
-    switched: HashMap<&'static str, bool>,
+    switched: HashMap<SharedString, bool>,
     pub tab: Tab,
     query: String,
     generation: usize,
@@ -1078,6 +1081,14 @@ impl PickerDelegate for SearchEverywhereDelegate {
         let wants_actions =
             sections.contains(&Section::Actions) && (self.tab == Tab::Actions || !query.is_empty());
         if wants_actions {
+            // No earlier matches point into the list while it grows and is sorted again: without
+            // the settings, actions were not searched.
+            if !self.has_settings_commands {
+                self.has_settings_commands = true;
+                self.commands.extend(settings_commands(cx));
+                self.commands
+                    .sort_by(|left, right| left.name.cmp(&right.name));
+            }
             let names = self
                 .commands
                 .iter()
@@ -1250,16 +1261,17 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     }
                     // The popup stays open, so that the new state can be seen.
                     CommandKind::Switch(switch) => {
+                        let name = command.name.clone();
                         let value = !self
                             .switched
-                            .get(switch.name)
+                            .get(&name)
                             .copied()
-                            .unwrap_or_else(|| (switch.read)(cx));
-                        self.switched.insert(switch.name, value);
+                            .unwrap_or_else(|| is_on(switch, cx));
                         let write = switch.write;
+                        self.switched.insert(name, value);
                         let fs = self.project.read(cx).fs().clone();
-                        settings::update_settings_file(fs, cx, move |content, _| {
-                            write(content, value)
+                        settings::update_settings_file(fs, cx, move |content, cx| {
+                            write(content, Some(value), cx)
                         });
                         cx.notify();
                     }
@@ -1382,9 +1394,9 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     CommandKind::Switch(switch) => {
                         let on = self
                             .switched
-                            .get(switch.name)
+                            .get(&command.name)
                             .copied()
-                            .unwrap_or_else(|| (switch.read)(cx));
+                            .unwrap_or_else(|| is_on(switch, cx));
                         item.start_slot(Icon::new(IconName::Settings).color(Color::Muted))
                             .end_slot(Switch::new(("feather-switch", index), on.into()))
                     }

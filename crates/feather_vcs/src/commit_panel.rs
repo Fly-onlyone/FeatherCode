@@ -334,6 +334,21 @@ impl CommitPanel {
                 cx.subscribe(&changes, |this, _, event, cx| match event {
                     ChangesEvent::Problem(text) => this.show_error(text.clone(), cx),
                 }),
+                // Feather: "Current Changelist" of the TODO tool window lists the active one.
+                cx.observe(&changes, |this: &mut Self, changes, cx| {
+                    let changes = changes.read(cx);
+                    let active = changes.lists().active();
+                    let name = SharedString::from(active.name.clone());
+                    let files = changes
+                        .files_in(&active.id)
+                        .filter_map(|file| {
+                            file.repository
+                                .read(cx)
+                                .repo_path_to_project_path(&file.repo_path, cx)
+                        })
+                        .collect::<Vec<_>>();
+                    feather_todo::set_active_changelist(&this.project, name, files, cx);
+                }),
                 cx.subscribe(&editor, |this, _, event, cx| {
                     if matches!(event, EditorEvent::BufferEdited) {
                         this.message_edited(cx);

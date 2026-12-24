@@ -39,6 +39,8 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Choose a bookmark mnemonic | `Ctrl+F11` |
 | Set or go to a numbered bookmark | `Ctrl+Shift+0`-`9`, `Ctrl+0`-`9` |
 | Show bookmarks | `Shift+F11` |
+| Create a bookmark list (Bookmarks window) | `Alt+Insert` |
+| Move a bookmark up or down (Bookmarks window) | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` |
 
 ## Search
 
