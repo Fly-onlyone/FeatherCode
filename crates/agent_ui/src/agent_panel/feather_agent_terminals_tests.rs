@@ -193,6 +193,76 @@ async fn test_an_agent_starts_reports_through_its_file_and_continues_after_a_res
     assert_eq!(state(&panel, terminal_id, cx), None);
 }
 
+fn report_jobs(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    state: ReportedState,
+    jobs: Vec<ScheduledJob>,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, window, cx| {
+        panel.report_test_jobs(terminal_id, state, Some(jobs), window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn prompts(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+    panel.read_with(cx, |panel, cx| {
+        panel
+            .agent_sessions(cx)
+            .into_iter()
+            .flat_map(|session| session.jobs)
+            .map(|job| job.prompt)
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_the_jobs_of_an_agent_are_known_until_it_ends_and_come_back_with_it(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let hourly = ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+    };
+    let past = ScheduledJob {
+        recurring: false,
+        prompt: "Too late".into(),
+        runs_at: Some(now() - chrono::TimeDelta::hours(1)),
+        ..hourly.clone()
+    };
+    let jobs = vec![hourly, past];
+    report_jobs(&panel, terminal_id, ReportedState::Done, jobs.clone(), cx);
+    assert_eq!(prompts(&panel, cx), ["Check the build"]);
+    // An event without the list changes nothing.
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    assert_eq!(prompts(&panel, cx), ["Check the build"]);
+    report_jobs(&panel, terminal_id, ReportedState::Done, Vec::new(), cx);
+    assert!(prompts(&panel, cx).is_empty());
+
+    report_jobs(&panel, terminal_id, ReportedState::Done, jobs, cx);
+    report_jobs(&panel, terminal_id, ReportedState::Ended, Vec::new(), cx);
+    assert!(prompts(&panel, cx).is_empty());
+
+    // The conversation brings its jobs back, and says so only at the end of its next turn.
+    panel.update_in(cx, |panel, window, cx| {
+        let conversation = SessionConversation::Terminal(terminal_id);
+        panel.stop_session(conversation, window, cx);
+        assert!(panel.show_session(conversation, window, cx));
+    });
+    cx.run_until_parked();
+    assert!(typed(&panel, terminal_id, cx).contains("--resume conversation-1"));
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(prompts(&panel, cx), ["Check the build"]);
+}
+
 #[gpui::test]
 async fn test_a_session_has_the_name_of_its_agent_until_the_agent_sets_a_title(
     cx: &mut TestAppContext,

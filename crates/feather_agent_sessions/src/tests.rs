@@ -2,15 +2,19 @@ use std::path::Path;
 
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    CostSource, SessionConversation, SessionExtras, SessionGroupId, SessionStore, StoredCost,
-    TerminalId, ThreadId, ThreadWork,
+    AgentPanel, CostSource, SessionConversation, SessionExtras, SessionGroupId, SessionStore,
+    StoredCost, TerminalId, ThreadId, ThreadWork,
     terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use collections::{HashMap, HashSet};
+use feather_schedules::ScheduledJob;
+use feather_terminal_agents::ReportedState;
 use fs::{FakeFs, Fs};
-use gpui::{Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext,
+};
 use project::{AgentId, Project as FolderProject, WorktreePaths};
 use serde_json::json;
 use settings::KeymapFile;
@@ -558,6 +562,49 @@ async fn the_list_is_used_with_the_keyboard(cx: &mut TestAppContext) {
             .collect::<Vec<_>>();
         assert!(titles.contains(&"Renamed".to_string()), "{titles:?}");
     });
+}
+
+#[gpui::test]
+async fn an_idle_session_with_a_job_has_a_clock(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    cx.update(|_, cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+    });
+    let agents = window.workspace.update_in(cx, |workspace, window, cx| {
+        let agents = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+        workspace.add_panel(agents.clone(), window, cx);
+        agents
+    });
+    let terminal_id = agents
+        .update_in(cx, |agents, window, cx| {
+            agents.insert_test_agent_terminal("claude", "Fix it", window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    let job = ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+    };
+    let past = ScheduledJob {
+        recurring: false,
+        runs_at: Some(feather_schedules::now() - TimeDelta::hours(1)),
+        ..job.clone()
+    };
+    for (jobs, count) in [(vec![job, past], 1), (Vec::new(), 0)] {
+        agents.update_in(cx, |agents, window, cx| {
+            agents.report_test_jobs(terminal_id, ReportedState::Done, Some(jobs), window, cx);
+        });
+        settle(cx);
+        let waiting = window.panel.read_with(cx, |panel, cx| {
+            let conversation = SessionConversation::Terminal(terminal_id);
+            panel.list.read(cx).waiting_jobs(conversation)
+        });
+        assert_eq!(waiting.len(), count);
+    }
 }
 
 #[gpui::test]

@@ -354,6 +354,7 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
         1,
         BackgroundAgentState::CommandsLeft {
             commands: vec!["npm run dev".into()],
+            jobs: vec!["Check the build, every hour at :23".into()],
         },
     )];
     pass_time(2, cx);

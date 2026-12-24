@@ -97,6 +97,7 @@ dependencies = [
  "collections",
  "diffy",
  "env_logger 0.11.8",
+ "feather_schedules",
  "feature_flags",
  "file_icons",
  "futures 0.3.34",
@@ -513,6 +514,7 @@ dependencies = [
  "extension",
  "extension_host",
  "feather_efficiency",
+ "feather_schedules",
  "feather_terminal_agents",
  "feature_flags",
  "file_icons",
@@ -6491,6 +6493,7 @@ dependencies = [
  "db",
  "editor",
  "feather_efficiency",
+ "feather_schedules",
  "feather_sessions",
  "feather_shell",
  "feather_terminal_agents",
@@ -7089,6 +7092,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_schedules"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "feather_search"
 version = "0.1.0"
 dependencies = [
@@ -7251,6 +7263,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "feather_schedules",
  "icons",
  "serde",
  "serde_json",

@@ -34,11 +34,23 @@ A notification shows the window again with that session in a tab. After 30 minut
 
 If the agent is done but left a command running, such as a development server, a notification names it and has a **Stop** button. There is no time limit: Feather stays until the command ends or you stop it.
 
+## Scheduled jobs
+
+Claude Code can plan work for later, for example with `/loop` or when you ask it to check something every hour. This works in the chat view and in a terminal. In the list of sessions, a clock marks an idle session with such a job. Hold the pointer over it to see the prompts and the next times.
+
+A job runs only while its session runs and has nothing else to do. So Feather treats a waiting job like a command that keeps running:
+
+* After you close the window, a notification names the job and has a **Stop** button. The tray application lists it too. There is no time limit: Feather stays until the last job has run or you stop the session.
+* After Exit, a restart of Feather or **Stop**, no job runs. When you continue the session, Claude Code brings its scheduled jobs back, but not a loop that chooses its own times. It does not make up for runs that were missed.
+* The computer must be on and awake. Feather does not keep it awake for a waiting job.
+
+Claude Code ends a recurring job after 30 days.
+
 ## Exit
 
-If you choose Exit while agents work, Feather asks:
+If you choose Exit while agents work or wait for a scheduled job, Feather asks:
 
-* **Finish in Background** closes the windows and lets the agents finish.
+* **Finish in Background** closes the windows and lets the agents finish. With a recurring job, Feather goes on until you stop it.
 * **Stop Agents and Exit** ends their turns and the commands that they started.
 * **Cancel** changes nothing.
 

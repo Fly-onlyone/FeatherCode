@@ -7,6 +7,7 @@ use agent_ui::{Agent, AgentSessionTab, SessionConversation, SessionGroupId};
 use chrono::Utc;
 use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent};
+use feather_schedules::ScheduledJob;
 use feather_shell::{FocusFilter, empty_state, filter_field, tree_row, tree_side_padding};
 use feather_terminal_agents::TerminalAgent;
 use gpui::{
@@ -807,6 +808,14 @@ impl AgentSessionsPanel {
             spoken.push_str(", cost ");
             spoken.push_str(cost);
         }
+        let jobs = if session.is_busy() {
+            Vec::new()
+        } else {
+            list.waiting_jobs(conversation)
+        };
+        if !jobs.is_empty() {
+            spoken.push_str(", waits for its next scheduled run");
+        }
         let project = with_project.then(|| session.project.name());
         if let Some(project) = &project {
             spoken.push_str(", in ");
@@ -859,6 +868,19 @@ impl AgentSessionsPanel {
         let details = h_flex()
             .flex_none()
             .gap_2()
+            .when(!jobs.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id(("agent-session-jobs", index))
+                        .debug_selector(move || format!("agent-session-jobs-{index}"))
+                        .child(
+                            Icon::new(IconName::Clock)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .tooltip(Tooltip::text(jobs_text(&jobs))),
+                )
+            })
             .when(running.is_some(), |this| {
                 this.child(
                     Label::new("Open elsewhere")
@@ -1050,6 +1072,15 @@ impl AgentSessionsPanel {
 fn shown_session(workspace: &Workspace, cx: &App) -> Option<SessionConversation> {
     let tab = workspace.active_item(cx)?.downcast::<AgentSessionTab>()?;
     Some(tab.read(cx).session())
+}
+
+/// What the agent will do by itself, and when.
+fn jobs_text(jobs: &[ScheduledJob]) -> String {
+    let now = feather_schedules::now();
+    std::iter::once("Waits for its next scheduled run:".to_owned())
+        .chain(jobs.iter().map(|job| job.details(now)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The icon of the agent, or what its session does.

@@ -2,12 +2,17 @@
 //! `feather_terminal_agents` knows the agents. This module finds and starts them, follows what they
 //! report, and continues their conversations.
 
-use super::{feather_background::PanelSessionSource, *};
+use super::{
+    feather_background::PanelSessionSource,
+    feather_jobs::{remember_jobs, remembered_jobs},
+    *,
+};
 use crate::{
     ThreadWork,
     feather_session_store::{CostSource, SessionStore, StoredCost},
     terminal_thread_metadata_store::AgentInTerminal,
 };
+use ::feather_schedules::{ScheduledJob, now, waiting_jobs};
 use agent_servers::TerminalCommands;
 use feather_terminal_agents::{
     AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, after_clearing_the_screen,
@@ -92,6 +97,8 @@ struct AgentSession {
     /// The agent asks the user about the reports first, and has never reported before.
     may_ask_about_reports: bool,
     commands: TerminalCommands,
+    /// What the agent will do by itself later, as of the end of its last turn.
+    jobs: Vec<ScheduledJob>,
 }
 
 struct FoundAgent {
@@ -127,6 +134,7 @@ impl AgentSession {
             has_waiting_toast: false,
             may_ask_about_reports: false,
             commands: TerminalCommands::default(),
+            jobs: Vec::new(),
         }
     }
 
@@ -436,7 +444,8 @@ impl AgentPanel {
         if request.conversation.is_none() && agent.takes_new_conversation_id() {
             request.conversation = Some(Uuid::new_v4().to_string());
         }
-        let session = AgentSession::new(agent, request.conversation.clone());
+        let mut session = AgentSession::new(agent, request.conversation.clone());
+        session.jobs = remembered_jobs(request.conversation.as_deref(), cx);
         let file_id = session.file_id;
         self.terminal_agents
             .sessions
@@ -730,6 +739,17 @@ impl AgentPanel {
         let is_new_conversation = conversation.is_some() && conversation != session.conversation;
         if is_new_conversation {
             session.conversation = conversation;
+        }
+        if let Some(jobs) = report.jobs
+            && jobs != session.jobs
+        {
+            // The jobs of an agent that ended come back with its conversation.
+            if state.is_some()
+                && let Some(conversation) = &session.conversation
+            {
+                remember_jobs(conversation, &jobs, cx);
+            }
+            session.jobs = jobs;
         }
         if state == Some(TerminalAgentState::Working) && previous != state {
             session
@@ -1049,6 +1069,7 @@ impl AgentPanel {
                     agent: session.agent.name.into(),
                     title: terminal.title(cx),
                     work: state.work(),
+                    jobs: waiting_jobs(&session.jobs, now()),
                     source: PanelSessionSource::Terminal {
                         commands: session.commands.clone(),
                         shell_process_id: terminal
@@ -1210,6 +1231,17 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.report_test_jobs(terminal_id, state, None, window, cx);
+    }
+
+    pub fn report_test_jobs(
+        &mut self,
+        terminal_id: TerminalId,
+        state: ReportedState,
+        jobs: Option<Vec<ScheduledJob>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let time = self
             .terminal_agents
             .sessions
@@ -1221,6 +1253,7 @@ impl AgentPanel {
             conversation: Some("conversation-1".to_string()),
             time,
             total_cost_usd: None,
+            jobs,
         };
         self.apply_report(terminal_id, report, window, cx);
     }

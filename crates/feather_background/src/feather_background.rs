@@ -42,9 +42,12 @@ pub struct BackgroundAgent {
 pub enum BackgroundAgentState {
     Working,
     WaitingForAnswer,
-    /// The agent is done, and these commands that it started still run.
+    /// The agent is done, and these commands that it started still run, or it waits for these jobs
+    /// that it has planned.
     CommandsLeft {
         commands: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        jobs: Vec<String>,
     },
 }
 
@@ -193,9 +196,20 @@ mod tests {
         write_status(&path, &status).unwrap();
         status.agents[0].state = BackgroundAgentState::CommandsLeft {
             commands: vec!["npm run dev".into()],
+            jobs: vec!["Check the build, every hour at :23".into()],
         };
         write_status(&path, &status).unwrap();
         assert_eq!(read_status(&path).unwrap(), Some(status));
+
+        // The IDE and the tray are not always of the same version.
+        let without_jobs = r#"{"kind":"commands_left","commands":["npm run dev"]}"#;
+        assert_eq!(
+            serde_json::from_str::<BackgroundAgentState>(without_jobs).unwrap(),
+            BackgroundAgentState::CommandsLeft {
+                commands: vec!["npm run dev".into()],
+                jobs: Vec::new(),
+            }
+        );
 
         remove_status(&path).unwrap();
         assert_eq!(read_status(&path).unwrap(), None);

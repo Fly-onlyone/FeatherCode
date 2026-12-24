@@ -3,11 +3,11 @@
 //! the agents of the hidden ones do, and tells the tray about it.
 
 use super::feather_background_state::{
-    SessionReport, Step, WindowWatch, keeps_window_alive, working_sessions,
+    SessionReport, Step, WaitingJob, WindowWatch, keeps_window_alive, working_sessions,
 };
 use acp_thread::{AcpThread, RunningCommand};
 use agent_ui::{
-    AgentPanel, PanelSession, SessionConversation, SessionProject, ThreadWork,
+    AgentPanel, PanelSession, ScheduledJob, SessionConversation, SessionProject, ThreadWork,
     system_notifications::{self, NotificationTag},
 };
 use anyhow::Result;
@@ -242,7 +242,28 @@ impl ObservedSession {
                 .iter()
                 .map(|command| command.name.to_string())
                 .collect(),
+            jobs: self
+                .jobs()
+                .iter()
+                .map(|job| WaitingJob {
+                    name: job.prompt.clone(),
+                    text: job_text(job),
+                })
+                .collect(),
         }
+    }
+
+    /// The jobs that the agent waits for. While it works, it does not wait.
+    fn jobs(&self) -> &[ScheduledJob] {
+        match self.session.work {
+            ThreadWork::Idle => &self.session.jobs,
+            ThreadWork::Working | ThreadWork::WaitingForAnswer => &[],
+        }
+    }
+
+    /// Whether nothing but the time stands between the agent and its next turn.
+    fn only_waits_for_job(&self) -> bool {
+        !self.jobs().is_empty() && self.commands.is_empty()
     }
 
     fn works(&self) -> bool {
@@ -253,10 +274,14 @@ impl ObservedSession {
         let state = match self.session.work {
             ThreadWork::Working => BackgroundAgentState::Working,
             ThreadWork::WaitingForAnswer => BackgroundAgentState::WaitingForAnswer,
-            ThreadWork::Idle if self.commands.is_empty() => return None,
-            ThreadWork::Idle => BackgroundAgentState::CommandsLeft {
-                commands: self.report().commands,
-            },
+            ThreadWork::Idle if !self.works() => return None,
+            ThreadWork::Idle => {
+                let report = self.report();
+                BackgroundAgentState::CommandsLeft {
+                    commands: report.commands,
+                    jobs: report.jobs.into_iter().map(|job| job.text).collect(),
+                }
+            }
         };
         Some(BackgroundAgent {
             id: self.id,
@@ -266,6 +291,11 @@ impl ObservedSession {
             state,
         })
     }
+}
+
+/// "Check the build, every hour at :23"
+fn job_text(job: &ScheduledJob) -> String {
+    format!("{}, {}", job.prompt, job.when(agent_ui::time_of_jobs()))
 }
 
 fn sessions_of(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Vec<ObservedSession> {
@@ -662,6 +692,7 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
         system_notifications::dismiss(cx, &closing_tag());
     }
     system_notifications::dismiss(cx, &commands_tag(window));
+    system_notifications::dismiss(cx, &jobs_tag(window));
     save_status(cx);
 
     cx.spawn(async move |cx| {
@@ -855,6 +886,9 @@ async fn take_step(
         Step::ShowCommands(commands) => {
             cx.update(|cx| show_commands_toast(window, &commands, cx));
         }
+        Step::ShowJobs(jobs) => {
+            cx.update(|cx| show_jobs_toast(window, &jobs, cx));
+        }
         Step::Close => close_hidden_window(window, cx).await,
     }
 }
@@ -876,6 +910,7 @@ async fn close_hidden_window(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
             system_notifications::dismiss(cx, &closing_tag());
         }
         system_notifications::dismiss(cx, &commands_tag(window));
+        system_notifications::dismiss(cx, &jobs_tag(window));
         save_status(cx);
         for observed in sessions_of(window, cx) {
             observed
@@ -927,6 +962,24 @@ async fn end_session(
     }
 }
 
+/// The jobs of a thread end only with its session, which other threads of the process outlive.
+fn end_waiting_thread(
+    window: WindowHandle<MultiWorkspace>,
+    observed: &ObservedSession,
+    cx: &mut AsyncApp,
+) {
+    let SessionConversation::Thread(thread_id) = observed.session.conversation else {
+        return;
+    };
+    AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            observed
+                .panel
+                .update(cx, |panel, cx| panel.end_thread(thread_id, window, cx));
+        })
+        .log_err();
+}
+
 /// Ends sessions of a window that can be hidden, and closes it soon when nothing else works there.
 async fn stop_sessions(
     window: WindowHandle<MultiWorkspace>,
@@ -935,6 +988,9 @@ async fn stop_sessions(
 ) {
     for observed in &sessions {
         end_session(window, observed, cx).await;
+        if !observed.jobs().is_empty() {
+            end_waiting_thread(window, observed, cx);
+        }
         cx.update(|cx| {
             let state = cx.global_mut::<BackgroundWindows>();
             if let Some(hidden) = state
@@ -963,14 +1019,26 @@ fn commands_tag(window: WindowHandle<MultiWorkspace>) -> NotificationTag {
     NotificationTag::new(format!("feather-commands-{}", window.window_id().as_u64()))
 }
 
+fn jobs_tag(window: WindowHandle<MultiWorkspace>) -> NotificationTag {
+    NotificationTag::new(format!("feather-jobs-{}", window.window_id().as_u64()))
+}
+
 fn show_closing_toast(closes_app: bool, cx: &mut App) {
     let agents = cx
         .global::<BackgroundWindows>()
         .hidden
         .iter()
-        .map(|hidden| hidden.agents.len())
-        .sum();
-    let (title, body) = closing_toast(agents, closes_app);
+        .flat_map(|hidden| &hidden.agents)
+        .collect::<Vec<_>>();
+    let waiting = agents
+        .iter()
+        .filter(|agent| waits_for_job(&agent.state))
+        .count();
+    let (title, body) = if waiting > 0 {
+        closing_toast_with_jobs(agents.len(), waiting)
+    } else {
+        closing_toast(agents.len(), closes_app)
+    };
     system_notifications::show(cx, closing_tag(), title.into(), body.into(), |cx| {
         show_latest(cx);
     });
@@ -990,6 +1058,37 @@ fn closing_toast(agents: usize, closes_app: bool) -> (String, &'static str) {
     (title, body)
 }
 
+fn waits_for_job(state: &BackgroundAgentState) -> bool {
+    matches!(state, BackgroundAgentState::CommandsLeft { jobs, .. } if !jobs.is_empty())
+}
+
+/// An agent that waits for a job never finishes by itself.
+fn closing_toast_with_jobs(agents: usize, waiting: usize) -> (String, &'static str) {
+    if agents > waiting {
+        let title = closing_toast(agents - waiting, false).0;
+        return (
+            title,
+            "Feather also stays for scheduled jobs, until you stop them.",
+        );
+    }
+    let title = match waiting {
+        1 => "1 agent waits for its next scheduled run.".to_string(),
+        _ => format!("{waiting} agents wait for their next scheduled runs."),
+    };
+    (title, "Feather stays until you stop it.")
+}
+
+fn show_jobs_toast(window: WindowHandle<MultiWorkspace>, jobs: &[String], cx: &mut App) {
+    show_toast_with_stop(
+        window,
+        jobs_tag(window),
+        "Waits for its next scheduled run",
+        format!("{}. Feather stays until you stop it.", jobs.join("; ")),
+        |observed| !observed.jobs().is_empty(),
+        cx,
+    );
+}
+
 fn show_commands_toast(window: WindowHandle<MultiWorkspace>, commands: &[String], cx: &mut App) {
     let title = match commands {
         [_] => "A command is still running",
@@ -999,9 +1098,28 @@ fn show_commands_toast(window: WindowHandle<MultiWorkspace>, commands: &[String]
         "The agent is done and left this running: {}",
         commands.join(", ")
     );
+    show_toast_with_stop(
+        window,
+        commands_tag(window),
+        title,
+        body,
+        |observed| !observed.commands.is_empty(),
+        cx,
+    );
+}
+
+/// `is_meant` tells which sessions the button ends.
+fn show_toast_with_stop(
+    window: WindowHandle<MultiWorkspace>,
+    tag: NotificationTag,
+    title: &'static str,
+    body: String,
+    is_meant: fn(&ObservedSession) -> bool,
+    cx: &mut App,
+) {
     system_notifications::show_with_actions(
         cx,
-        commands_tag(window),
+        tag,
         title.into(),
         body.into(),
         vec![SystemNotificationAction {
@@ -1015,7 +1133,7 @@ fn show_commands_toast(window: WindowHandle<MultiWorkspace>, commands: &[String]
             }
             cx.spawn(async move |cx| {
                 let mut sessions = observe(window, cx).await;
-                sessions.retain(|observed| !observed.commands.is_empty());
+                sessions.retain(is_meant);
                 stop_sessions(window, sessions, cx).await;
             })
             .detach();
@@ -1169,13 +1287,21 @@ pub(crate) async fn ask_about_agents(question: AgentQuestion, cx: &mut AsyncApp)
 
 async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     let mut names = Vec::new();
+    let mut waiting = 0;
+    let mut has_jobs = false;
     for window in cx.update(|cx| all_workspace_windows(cx)) {
         for observed in observe(window, cx).await {
             if observed.works() {
-                names.push(format!(
+                let mut name = format!(
                     "{} · {} · {}",
                     observed.session.title, observed.session.agent, observed.project
-                ));
+                );
+                for job in observed.jobs() {
+                    name.push_str(&format!("\n    Scheduled: {}", job_text(job)));
+                }
+                names.push(name);
+                has_jobs |= !observed.jobs().is_empty();
+                waiting += usize::from(observed.only_waits_for_job());
             }
         }
     }
@@ -1200,10 +1326,24 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         ],
     };
     let labels = choices.iter().map(|(label, _)| *label).collect::<Vec<_>>();
-    let message = match names.len() {
+    let count = names.len();
+    let message = match count {
+        1 if waiting == 1 => "1 agent waits for its next scheduled run.".to_string(),
+        _ if waiting == count => format!("{count} agents wait for their next scheduled runs."),
         1 => "1 agent is still working.".to_string(),
-        count => format!("{count} agents are still working."),
+        _ => format!("{count} agents are still working."),
     };
+    if has_jobs {
+        names.push(
+            match question {
+                AgentQuestion::Exit if can_hide => {
+                    "\nIn the background, Feather goes on until you stop the scheduled jobs."
+                }
+                _ => "\nScheduled jobs do not run while Feather is closed.",
+            }
+            .to_string(),
+        );
+    }
 
     // A question needs a window. Without a visible one, a hidden one comes back for it.
     let visible_window = cx.update(|cx| windows_in_front(cx).into_iter().next());

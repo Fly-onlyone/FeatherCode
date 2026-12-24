@@ -14,6 +14,7 @@ use agent_ui::{
 };
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
+use feather_schedules::{ScheduledJob, waiting_jobs};
 use fs::Fs;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, SharedString,
@@ -83,6 +84,8 @@ pub(crate) struct SessionList {
     pub(crate) panels: HashMap<EntityId, ObservedPanel>,
     /// What the agent of each loaded session does.
     pub(crate) work: HashMap<SessionConversation, ThreadWork>,
+    /// What the agent of a loaded session has planned to do by itself.
+    jobs: HashMap<SessionConversation, Vec<ScheduledJob>>,
     changed: Option<Changed>,
     refresh_task: Task<()>,
     recent_task: Task<()>,
@@ -142,6 +145,7 @@ impl SessionList {
             projects_with_facts: HashSet::default(),
             panels: HashMap::default(),
             work: HashMap::default(),
+            jobs: HashMap::default(),
             changed: None,
             refresh_task: Task::ready(()),
             recent_task: Task::ready(()),
@@ -371,6 +375,11 @@ impl SessionList {
             return;
         };
         let work = self.loaded_work(cx);
+        let jobs = self.loaded_jobs(cx);
+        if jobs != self.jobs {
+            self.jobs = jobs;
+            cx.notify();
+        }
         let has_same_sessions = work.len() == self.work.len()
             && work
                 .keys()
@@ -408,6 +417,23 @@ impl SessionList {
             }
         }
         work
+    }
+
+    fn loaded_jobs(&self, cx: &App) -> HashMap<SessionConversation, Vec<ScheduledJob>> {
+        self.panels
+            .values()
+            .filter_map(|observed| observed.panel.upgrade())
+            .flat_map(|panel| panel.read(cx).loaded_sessions(cx))
+            .filter(|session| !session.jobs.is_empty())
+            .map(|session| (session.conversation, session.jobs))
+            .collect()
+    }
+
+    /// The jobs that a session still waits for. Time passes without a change of the list.
+    pub fn waiting_jobs(&self, conversation: SessionConversation) -> Vec<ScheduledJob> {
+        self.jobs.get(&conversation).map_or_else(Vec::new, |jobs| {
+            waiting_jobs(jobs, feather_schedules::now())
+        })
     }
 
     /// Called when the user changed something, which has to show at once.

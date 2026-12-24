@@ -37,6 +37,7 @@ use zed_actions::{
 
 mod feather_agent_terminals;
 mod feather_background;
+mod feather_jobs;
 #[path = "feather_session_tab.rs"]
 mod feather_session_tab;
 mod feather_sessions;
@@ -4526,7 +4527,10 @@ impl AgentPanel {
                     return true;
                 };
                 let thread = thread_view.read(cx).thread.read(cx);
-                thread.connection().supports_load_session() && thread.is_idle_for_retention()
+                // Feather: without the thread, a job that its agent has planned would not run.
+                thread.connection().supports_load_session()
+                    && thread.is_idle_for_retention()
+                    && thread.scheduled_jobs().is_empty()
             })
             .collect::<Vec<_>>();
 

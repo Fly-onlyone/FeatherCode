@@ -87,4 +87,4 @@ In a project that you have not trusted, the Feather Agent cannot use tools that 
 
 ## Memory
 
-An external agent in the chat view that has had no work for 10 minutes is ended to free memory. Your next message starts it again with the same conversation. It stays while a command that it started still runs, or when it cannot resume a conversation. To change the time, set `agent.idle_process_minutes`. `0` keeps the process.
+An external agent in the chat view that has had no work for 10 minutes is ended to free memory. Your next message starts it again with the same conversation. It stays while a command that it started still runs, while a [scheduled job](closing.md#scheduled-jobs) waits, or when it cannot resume a conversation. To change the time, set `agent.idle_process_minutes`. `0` keeps the process.

@@ -260,8 +260,8 @@ pub struct AgentSettingsContent {
     pub max_idle_retained_threads: Option<usize>,
     /// After how many minutes without work the process of an external agent ends, to free its
     /// memory. The thread stays open, and the next message starts the agent again with the same
-    /// conversation. An agent stays while a command it started still runs, and when it cannot
-    /// resume or load sessions. Set to 0 to keep the process.
+    /// conversation. An agent stays while a command it started still runs, while a job it has
+    /// scheduled waits, and when it cannot resume or load sessions. Set to 0 to keep the process.
     ///
     /// Default: 10
     pub idle_process_minutes: Option<u64>,
