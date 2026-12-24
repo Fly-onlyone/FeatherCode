@@ -3,8 +3,13 @@
 //! statement before it runs.
 
 use crate::{
-    CellValue, Connection, Engine, browse::count_rows, browse_statement, connection::TextRow,
-    error::Result, schema::TableKind, split_statements,
+    CellValue, Connection, Engine, NewValue,
+    browse::count_rows,
+    browse_statement,
+    connection::TextRow,
+    error::Result,
+    schema::{TableColumn, TableKind},
+    split_statements,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -432,10 +437,21 @@ pub async fn foreign_keys(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ForeignKey>> {
-    let engine = connection.engine();
+    let sql = foreign_key_statement(connection.engine(), schema, Some(table));
+    Ok(group_foreign_keys(&connection.fetch(sql).await?))
+}
+
+/// The foreign keys of all tables of a schema and those that point into it, with one question.
+pub async fn schema_foreign_keys(connection: &Connection, schema: &str) -> Result<Vec<ForeignKey>> {
+    let sql = foreign_key_statement(connection.engine(), schema, None);
+    Ok(group_foreign_keys(&connection.fetch(sql).await?))
+}
+
+fn foreign_key_statement(engine: Engine, schema: &str, table: Option<&str>) -> String {
     let schema_literal = engine.string_literal(schema);
-    let table_literal = engine.string_literal(table);
-    let sql = match engine {
+    let table_literal = table.map(|table| engine.string_literal(table));
+    let either = |own: String, referenced: String| format!("({own} OR {referenced})");
+    match engine {
         Engine::PostgreSql => format!(
             "SELECT c.conname, n.nspname, t.relname, a.attname, rn.nspname, rt.relname, ra.attname
             FROM pg_catalog.pg_constraint c
@@ -448,20 +464,38 @@ pub async fn foreign_keys(
             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[k.i]
             JOIN pg_catalog.pg_attribute ra
                 ON ra.attrelid = c.confrelid AND ra.attnum = c.confkey[k.i]
-            WHERE c.contype = 'f' AND (
-                n.nspname = {schema_literal} AND t.relname = {table_literal}
-                OR rn.nspname = {schema_literal} AND rt.relname = {table_literal})
-            ORDER BY n.nspname, t.relname, c.conname, k.i"
+            WHERE c.contype = 'f' AND {}
+            ORDER BY n.nspname, t.relname, c.conname, k.i",
+            match &table_literal {
+                Some(table) => either(
+                    format!("n.nspname = {schema_literal} AND t.relname = {table}"),
+                    format!("rn.nspname = {schema_literal} AND rt.relname = {table}"),
+                ),
+                None => either(
+                    format!("n.nspname = {schema_literal}"),
+                    format!("rn.nspname = {schema_literal}"),
+                ),
+            }
         ),
         Engine::MySql | Engine::MariaDb => format!(
             "SELECT CONSTRAINT_NAME, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME,
                 REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
             FROM information_schema.KEY_COLUMN_USAGE
-            WHERE REFERENCED_TABLE_NAME IS NOT NULL AND (
-                TABLE_SCHEMA = {schema_literal} AND TABLE_NAME = {table_literal}
-                OR REFERENCED_TABLE_SCHEMA = {schema_literal}
-                    AND REFERENCED_TABLE_NAME = {table_literal})
-            ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION"
+            WHERE REFERENCED_TABLE_NAME IS NOT NULL AND {}
+            ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION",
+            match &table_literal {
+                Some(table) => either(
+                    format!("TABLE_SCHEMA = {schema_literal} AND TABLE_NAME = {table}"),
+                    format!(
+                        "REFERENCED_TABLE_SCHEMA = {schema_literal} \
+                        AND REFERENCED_TABLE_NAME = {table}"
+                    ),
+                ),
+                None => either(
+                    format!("TABLE_SCHEMA = {schema_literal}"),
+                    format!("REFERENCED_TABLE_SCHEMA = {schema_literal}"),
+                ),
+            }
         ),
         // A foreign key of SQLite stays inside its schema.
         Engine::Sqlite => format!(
@@ -471,14 +505,184 @@ pub async fn foreign_keys(
                     SELECT p.name FROM pragma_table_info(f.\"table\", {schema_literal}) p
                     WHERE p.pk = f.seq + 1))
             FROM {}.sqlite_schema m, pragma_foreign_key_list(m.name, {schema_literal}) f
-            WHERE m.type = 'table' AND (
-                m.name = {table_literal} COLLATE NOCASE
-                OR f.\"table\" = {table_literal} COLLATE NOCASE)
+            WHERE m.type = 'table'{}
             ORDER BY m.name, f.id, f.seq",
-            engine.quote_identifier(schema)
+            engine.quote_identifier(schema),
+            match &table_literal {
+                Some(table) => format!(
+                    " AND (m.name = {table} COLLATE NOCASE \
+                    OR f.\"table\" = {table} COLLATE NOCASE)"
+                ),
+                None => String::new(),
+            }
         ),
+    }
+}
+
+/// The columns of a new table for the rows of one with these columns, also on another engine.
+/// Defaults stay behind, and a computed column becomes a plain one that holds the values.
+pub fn copied_columns(from: Engine, to: Engine, columns: &[TableColumn]) -> Vec<NewColumn> {
+    columns
+        .iter()
+        .map(|column| NewColumn {
+            name: column.name.clone(),
+            type_name: copied_type(from, to, &column.type_name, column.is_primary_key),
+            is_nullable: column.is_nullable,
+            is_primary_key: column.is_primary_key,
+            default: None,
+        })
+        .collect()
+}
+
+/// Whether a type as a catalog writes it can stand in a statement as it is. SQLite keeps any text
+/// that somebody declared, which could add another column or a condition.
+fn is_one_type(type_name: &str) -> bool {
+    let mut depth = 0_usize;
+    let mut quotes = 0_usize;
+    for character in type_name.chars() {
+        match character {
+            '\'' | '"' => quotes += 1,
+            '(' | '[' => depth += 1,
+            ')' | ']' => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            ',' if depth == 0 => return false,
+            ',' | ' ' | '_' | '.' => {}
+            character if character.is_alphanumeric() => {}
+            _ => return false,
+        }
+    }
+    let lowercase = type_name.to_ascii_lowercase();
+    let adds_more = [" check", " references", " default", " primary", " unique"]
+        .iter()
+        .any(|word| lowercase.contains(word));
+    depth == 0 && quotes.is_multiple_of(2) && !type_name.trim().is_empty() && !adds_more
+}
+
+/// The type of a column of a copy. The same kind of server keeps the type, and another one gets
+/// the nearest of its own.
+fn copied_type(from: Engine, to: Engine, type_name: &str, is_key: bool) -> String {
+    let is_same = from == to || from.is_mysql_family() && to.is_mysql_family();
+    if is_same && is_one_type(type_name) {
+        return type_name.to_string();
+    }
+    let lowercase = type_name.to_ascii_lowercase();
+    let base = lowercase
+        .split(['(', '['])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    // `(10,2)` of `decimal(10,2)`, when it is nothing but numbers.
+    let size = lowercase
+        .find('(')
+        .zip(lowercase.find(')'))
+        .and_then(|(start, end)| lowercase.get(start..=end))
+        .filter(|size| {
+            size.chars()
+                .all(|character| character.is_ascii_digit() || "(), ".contains(character))
+        });
+    let is_postgres = to == Engine::PostgreSql;
+    let is_mysql = to.is_mysql_family();
+    let pick = |postgres: &str, mysql: &str, sqlite: &str| {
+        if is_postgres {
+            postgres.to_string()
+        } else if is_mysql {
+            mysql.to_string()
+        } else {
+            sqlite.to_string()
+        }
     };
-    Ok(group_foreign_keys(&connection.fetch(sql).await?))
+    let long_text = || {
+        // A key of MySQL takes no text without a length.
+        if is_mysql && is_key {
+            "VARCHAR(255)".to_string()
+        } else {
+            pick("text", "LONGTEXT", "TEXT")
+        }
+    };
+    if lowercase.ends_with("[]") {
+        return long_text();
+    }
+    let first = base.split_whitespace().next().unwrap_or_default();
+    match first {
+        "bigint" | "bigserial" | "int8" if lowercase.contains("unsigned") => {
+            pick("numeric(20)", "DECIMAL(20,0)", "NUMERIC")
+        }
+        "bigint" | "bigserial" | "int8" => pick("bigint", "BIGINT", "INTEGER"),
+        "int" | "integer" | "int4" | "serial" | "mediumint" if lowercase.contains("unsigned") => {
+            pick("bigint", "BIGINT", "INTEGER")
+        }
+        "int" | "integer" | "int4" | "serial" | "mediumint" | "year" => {
+            pick("integer", "INTEGER", "INTEGER")
+        }
+        "smallint" | "int2" | "smallserial" | "tinyint" => pick("smallint", "SMALLINT", "INTEGER"),
+        "numeric" | "decimal" => match size {
+            Some(size) => pick(
+                &format!("numeric{size}"),
+                &format!("DECIMAL{size}"),
+                "NUMERIC",
+            ),
+            None => pick("numeric", "DECIMAL(65,30)", "NUMERIC"),
+        },
+        "real" | "float" | "float4" | "float8" | "double" => {
+            pick("double precision", "DOUBLE", "REAL")
+        }
+        "bool" | "boolean" => "BOOLEAN".to_string(),
+        "date" => "DATE".to_string(),
+        "time" => pick("time", "TIME(6)", "TIME"),
+        "timestamptz" => pick("timestamp with time zone", "DATETIME(6)", "DATETIME"),
+        "timestamp" if base.contains("with time zone") => {
+            pick("timestamp with time zone", "DATETIME(6)", "DATETIME")
+        }
+        "timestamp" | "datetime" => pick("timestamp", "DATETIME(6)", "DATETIME"),
+        "json" | "jsonb" => pick("jsonb", "JSON", "TEXT"),
+        "uuid" => pick("uuid", "CHAR(36)", "TEXT"),
+        "bytea" | "blob" | "tinyblob" | "mediumblob" | "longblob" | "binary" | "varbinary" => {
+            if is_mysql && is_key {
+                "VARBINARY(255)".to_string()
+            } else {
+                pick("bytea", "LONGBLOB", "BLOB")
+            }
+        }
+        "char" | "character" | "varchar" => match size {
+            Some(size) => {
+                let word = if base == "char" || base == "character" {
+                    "CHAR"
+                } else {
+                    "VARCHAR"
+                };
+                pick(&format!("{word}{size}"), &format!("{word}{size}"), "TEXT")
+            }
+            None => long_text(),
+        },
+        _ => long_text(),
+    }
+}
+
+/// The value of a copy. `None` for a value that was cut, which would not be the same.
+pub fn copied_value(
+    from: Engine,
+    to: Engine,
+    type_name: &str,
+    value: &CellValue,
+) -> Option<NewValue> {
+    Some(match value {
+        CellValue::Null => NewValue::Null,
+        CellValue::Binary(bytes) => NewValue::Binary(bytes.to_vec()),
+        CellValue::Truncated { .. } => return None,
+        CellValue::Text(text) | CellValue::Number(text) => {
+            // PostgreSQL writes a boolean as a letter, which the others do not read.
+            let is_letter = from == Engine::PostgreSql
+                && to != Engine::PostgreSql
+                && type_name.eq_ignore_ascii_case("boolean");
+            NewValue::Text(match text.as_ref() {
+                "t" if is_letter => "1".to_string(),
+                "f" if is_letter => "0".to_string(),
+                text => text.to_string(),
+            })
+        }
+    })
 }
 
 fn group_foreign_keys(rows: &[TextRow]) -> Vec<ForeignKey> {
@@ -695,6 +899,54 @@ mod tests {
                 &SchemaChange::CreateSchema { name: "x".into() }
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_copy_keeps_the_types_or_takes_the_nearest_ones() {
+        let source = |type_name: &str, is_primary_key: bool| TableColumn {
+            name: "a".to_string(),
+            type_name: type_name.to_string(),
+            is_nullable: false,
+            default: Some("nextval('a')".to_string()),
+            comment: None,
+            is_primary_key,
+            is_generated: false,
+        };
+        let kind = |from, to, type_name: &str, is_key| {
+            copied_columns(from, to, &[source(type_name, is_key)])
+                .into_iter()
+                .map(|column| {
+                    assert_eq!(column.default, None);
+                    column.type_name
+                })
+                .collect::<String>()
+        };
+        use Engine::{MariaDb, MySql, PostgreSql, Sqlite};
+        assert_eq!(
+            kind(PostgreSql, PostgreSql, "character varying(20)", false),
+            "character varying(20)"
+        );
+        assert_eq!(
+            kind(MySql, MariaDb, "enum('a','b')", false),
+            "enum('a','b')"
+        );
+        assert_eq!(
+            kind(PostgreSql, MySql, "character varying(20)", false),
+            "VARCHAR(20)"
+        );
+        assert_eq!(kind(Sqlite, PostgreSql, "INTEGER", true), "integer");
+        assert_eq!(kind(PostgreSql, MySql, "text", true), "VARCHAR(255)");
+        assert_eq!(
+            kind(MySql, PostgreSql, "decimal(10,2)", false),
+            "numeric(10,2)"
+        );
+        // A declared type of SQLite can be any text.
+        assert_eq!(kind(Sqlite, Sqlite, "int, b text", false), "TEXT");
+        assert_eq!(kind(Sqlite, Sqlite, "int CHECK (a > 0)", false), "INTEGER");
+        assert_eq!(
+            copied_value(PostgreSql, Sqlite, "boolean", &CellValue::text("t")),
+            Some(NewValue::Text("1".to_string()))
         );
     }
 

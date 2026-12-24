@@ -14,7 +14,11 @@ mod passing_on;
 mod saved;
 mod tool_windows;
 
-use crate::{MultiWorkspace, Pane, Workspace, project_window_title};
+use crate::{
+    AddFolderToProject, CloseActiveDock, CloseAllDocks, CloseProject, MaximizeToolWindow,
+    MultiWorkspace, Open, Pane, ToggleAllDocks, ToggleBottomDock, ToggleLeftDock, ToggleRightDock,
+    Workspace, project_window_title,
+};
 pub use closing::close_hidden_side_windows;
 use closing::{AskingWindow, WindowPane};
 pub(crate) use closing::{
@@ -36,6 +40,21 @@ pub use saved::collect_garbage;
 pub(crate) use saved::save_tabs;
 pub(crate) use tool_windows::thread_status_of_project;
 pub use tool_windows::{leave_side_window, update_in_main_window};
+
+/// The actions of this crate that a side window leaves to its main window: those about projects,
+/// and those about the docks, which it does not have.
+pub(crate) fn init(cx: &mut App) {
+    pass_on::<Open>(cx);
+    pass_on::<AddFolderToProject>(cx);
+    pass_on::<CloseProject>(cx);
+    pass_on::<ToggleLeftDock>(cx);
+    pass_on::<ToggleRightDock>(cx);
+    pass_on::<ToggleBottomDock>(cx);
+    pass_on::<ToggleAllDocks>(cx);
+    pass_on::<CloseActiveDock>(cx);
+    pass_on::<CloseAllDocks>(cx);
+    pass_on::<MaximizeToolWindow>(cx);
+}
 
 struct SideWindow {
     window: WindowHandle<MultiWorkspace>,

@@ -7,10 +7,12 @@ mod close_questions;
 mod console;
 mod console_dialogs;
 mod console_toolbar;
+mod copy_dialog;
 mod data_editor;
 mod data_source_dialog;
 mod database_panel;
 mod database_settings;
+mod diagram_view;
 mod export_dialog;
 mod import_dialog;
 mod password_prompt;
@@ -164,6 +166,34 @@ actions!(
         QueryHistory,
         /// Shows how the server would run the statement at the cursor.
         ExplainPlan,
+        /// Runs the statement at the cursor and shows how the server ran it.
+        ExplainAnalyse,
+        /// Shows the values of the parameters of the statement at the cursor, to change them.
+        ViewParameters,
+        /// Copies the selected table into another schema or data source.
+        CopyTable,
+        /// Draws the tables of the selected schema or table with their foreign keys.
+        ShowDiagram,
+        /// Writes the diagram into an SVG file.
+        ExportDiagram,
+        /// Draws the diagram larger.
+        DiagramZoomIn,
+        /// Draws the diagram smaller.
+        DiagramZoomOut,
+        /// Selects the next table of the diagram.
+        DiagramNextTable,
+        /// Selects the table before this one in the diagram.
+        DiagramPreviousTable,
+        /// Moves the selected table of the diagram, or the picture, to the left.
+        DiagramLeft,
+        /// Moves the selected table of the diagram, or the picture, to the right.
+        DiagramRight,
+        /// Moves the selected table of the diagram, or the picture, up.
+        DiagramUp,
+        /// Moves the selected table of the diagram, or the picture, down.
+        DiagramDown,
+        /// Reads the tables of the diagram again and arranges them anew.
+        ReloadDiagram,
         /// Shows the whole value of the selected cell.
         ShowValue,
         /// Moves the focus to the filter of the result.

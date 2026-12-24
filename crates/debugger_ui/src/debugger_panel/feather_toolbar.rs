@@ -110,7 +110,7 @@ fn view_breakpoints(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     let initial = caret_line(workspace, cx).map(|(path, row)| BreakpointId::Line { path, row });
     let project = workspace.project().clone();
     let weak_workspace = workspace.weak_handle();
-    let key = function_breakpoints::key(workspace);
+    let key = function_breakpoints::key(workspace, cx);
     workspace.toggle_modal(window, cx, |window, cx| {
         BreakpointsDialog::new(project, weak_workspace, key, session, initial, window, cx)
     });

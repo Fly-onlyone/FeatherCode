@@ -123,9 +123,9 @@ pub fn init(cx: &mut App) {
     pass_on::<feather_branches_dialogs::NewBranch>(cx);
     pass_on::<zed_actions::git::ViewStash>(cx);
     pass_on::<git_panel::FocusEditor>(cx);
-    pass_on::<git_panel::ExpandCommitEditor>(cx);
-    pass_on::<git_panel::ToggleFillCommitEditor>(cx);
-    pass_on::<git_panel::ToggleCommitEditor>(cx);
+    pass_on::<git::ExpandCommitEditor>(cx);
+    pass_on::<git::ToggleFillCommitEditor>(cx);
+    pass_on::<git::ToggleCommitEditor>(cx);
     pass_on::<git_panel::ShowBranchChanges>(cx);
     pass_on::<git_panel::ShowUncommittedChanges>(cx);
     pass_on::<git_panel::CompareAgainstBase>(cx);

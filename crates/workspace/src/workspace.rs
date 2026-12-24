@@ -59,8 +59,9 @@ pub use feather_notification_log::{
     NotificationSeverity,
 };
 pub use feather_tool_window::{
-    TOOL_WINDOW_PLACES, ToolWindowLayout, ToolWindowPreferences, add_move_to_submenu,
-    add_tool_window_entries, add_view_mode_submenu, hide_tool_window_button, tool_window_actions,
+    FloatingPlace, MaximizeToolWindow, TOOL_WINDOW_PLACES, ToolWindowLayout, ToolWindowMode,
+    ToolWindowPreferences, add_move_to_submenu, add_tool_window_entries, add_view_mode_submenu,
+    hide_tool_window_button, tool_window_actions,
 };
 
 use agent_settings::AgentSettings;
@@ -1076,16 +1077,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     history_manager::init(app_state.fs.clone(), cx);
 
     // Feather: a side window leaves to its main window what is about projects.
-    feather_side_windows::pass_on::<Open>(cx);
-    feather_side_windows::pass_on::<AddFolderToProject>(cx);
-    feather_side_windows::pass_on::<CloseProject>(cx);
-    // Feather: a side window has no tool windows.
-    feather_side_windows::pass_on::<ToggleLeftDock>(cx);
-    feather_side_windows::pass_on::<ToggleRightDock>(cx);
-    feather_side_windows::pass_on::<ToggleBottomDock>(cx);
-    feather_side_windows::pass_on::<ToggleAllDocks>(cx);
-    feather_side_windows::pass_on::<CloseActiveDock>(cx);
-    feather_side_windows::pass_on::<CloseAllDocks>(cx);
+    feather_side_windows::init(cx);
     multi_workspace::pass_on_actions(cx);
 
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
@@ -11223,6 +11215,8 @@ impl Render for Workspace {
                                     }
                                 })
                             }))
+                            // Feather: the tool windows over the editor.
+                            .children(self.render_tool_window_overlays(window, cx))
                             .children(self.render_notifications(window, cx))
                             // Feather: put the tool window stripes left and right of this div.
                             .map(|workspace_area| self.beside_stripes(workspace_area)),

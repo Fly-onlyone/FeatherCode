@@ -189,7 +189,7 @@ impl DebugPanel {
                     );
                     // Feather
                     let store = workspace.project().read(cx).breakpoint_store();
-                    let key = feather_debug::function_breakpoints::key(workspace);
+                    let key = feather_debug::function_breakpoints::key(workspace, cx);
                     feather_debug::function_breakpoints::set(&store, key, Vec::new(), cx);
                 });
 

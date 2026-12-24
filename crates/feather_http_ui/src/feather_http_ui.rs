@@ -15,6 +15,7 @@ mod http_settings;
 mod interaction;
 mod new_request;
 mod openapi;
+mod openapi_marks;
 mod prompts;
 mod response_panel;
 mod response_view;
@@ -205,13 +206,16 @@ fn register_project_actions(workspace: &mut Workspace, store: &Entity<HttpStore>
         let editor = workspace
             .active_item(cx)
             .and_then(|item| item.act_as::<Editor>(cx));
-        let Some(editor) = editor else {
+        let file = editor.as_ref().and_then(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).text_snapshot())
+        });
+        let (Some(editor), Some(file)) = (editor, file) else {
             show_notice(workspace, "Open an OpenAPI description first.", cx);
             return;
         };
         let row = new_request::cursor_row(&editor, cx);
-        let text = editor.read(cx).text(cx);
-        openapi::choose_endpoint(workspace, &text, row, window, cx);
+        openapi::choose_endpoint(workspace, file, row, window, cx);
     });
 }
 

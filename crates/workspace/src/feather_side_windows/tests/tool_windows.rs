@@ -115,6 +115,7 @@ async fn a_shortcut_shows_the_tool_window_of_the_main_window(cx: &mut TestAppCon
 #[gpui::test]
 async fn the_shortcut_of_a_dock_works_on_the_main_window(cx: &mut TestAppContext) {
     let family = Family::new(cx).await;
+    cx.update(|cx| crate::feather_side_windows::init(cx));
     family.add_panel(cx);
     activate(family.side_window, cx);
     dispatch(family.side_window, ToggleLeftDock, cx);

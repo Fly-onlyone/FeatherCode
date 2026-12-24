@@ -36,10 +36,12 @@ use feather_database::{
 use gpui::{
     Anchor, App, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle, Focusable,
     MouseButton, Pixels, Point, PromptLevel, Render, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, anchored, deferred,
+    Task, UniformListScrollHandle, WeakEntity, Window, anchored, deferred,
 };
 use menu::{Cancel, Confirm};
-use std::{cell::RefCell, collections::BTreeSet, ops::RangeInclusive, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell, collections::BTreeSet, ops::RangeInclusive, rc::Rc, sync::Arc, time::Duration,
+};
 use ui::{ContextMenu, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -173,6 +175,9 @@ pub struct ResultView {
     scroll_handle: UniformListScrollHandle,
     /// Grows with each run, so that late answers are dropped.
     generation: usize,
+    /// How often the rows are read again by themselves.
+    update_interval: Option<Duration>,
+    _update_task: Option<Task<()>>,
     mode: ViewMode,
     is_transposed: bool,
     shows_record: bool,
@@ -212,7 +217,7 @@ impl ResultView {
                 .engine(&session.read(cx).source)
                 .unwrap_or(Engine::Sqlite);
             let filter_editor = toolbar::condition_editor(
-                "WHERE, such as id > 10",
+                "id > 10",
                 engine,
                 column_names.clone(),
                 false,
@@ -220,7 +225,7 @@ impl ResultView {
                 cx,
             );
             let order_editor = toolbar::condition_editor(
-                "ORDER BY, such as name DESC",
+                "name DESC",
                 engine,
                 column_names.clone(),
                 true,
@@ -290,6 +295,8 @@ impl ResultView {
                 menu: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 generation: 0,
+                update_interval: None,
+                _update_task: None,
                 mode: ViewMode::Table,
                 is_transposed: false,
                 shows_record: false,
@@ -525,6 +532,55 @@ impl ResultView {
     /// when the server refuses the filter.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load(self.view.clone(), window, cx);
+    }
+
+    /// Reads the rows again every `interval` from now on, or not any more.
+    pub fn set_update_interval(
+        &mut self,
+        interval: Option<Duration>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_interval = interval;
+        self._update_task = interval.map(|interval| {
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(interval).await;
+                    let goes_on =
+                        this.update_in(cx, |this, window, cx| this.update_by_itself(window, cx));
+                    if !matches!(goes_on, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    /// One reading of the interval. Returns whether the next one is due.
+    fn update_by_itself(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let session = self.session.read(cx);
+        // Nothing connects by itself, and a statement that failed would only fail again.
+        if !session.is_connected() || self.error.is_some() {
+            self.update_interval = None;
+            cx.notify();
+            return false;
+        }
+        // Reading now would drop what the user changes, or get in the way of what runs.
+        let has_to_wait = session.is_busy()
+            || self.is_loading
+            || !self.changes.is_empty()
+            || self.editing.is_some()
+            || self.menu.is_some();
+        if !has_to_wait {
+            self.load(self.view.clone(), window, cx);
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub fn update_interval(&self) -> Option<Duration> {
+        self.update_interval
     }
 
     fn load(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
@@ -1987,6 +2043,7 @@ impl Render for ResultView {
             .on_action(cx.listener(Self::revert))
             .on_action(cx.listener(Self::revert_selected))
             .on_action(cx.listener(Self::export))
+            .on_action(cx.listener(Self::import_csv))
             .on_action(cx.listener(Self::go_to_ddl))
             .on_action(cx.listener(Self::first_page))
             .on_action(cx.listener(Self::previous_page))

@@ -1,4 +1,5 @@
 use crate::feather_session_tabs::session_tabs_enabled;
+use crate::feather_tool_window::{ToolWindowLayout, ToolWindowMode};
 use crate::focus_follows_mouse::FocusFollowsMouse as _;
 use crate::persistence::model::DockData;
 use crate::status_bar::HideStatusItem;
@@ -23,7 +24,8 @@ use ui::{
 };
 use util::ResultExt as _;
 
-// Feather: two tool windows on one side.
+// Feather: tool windows over the editor, and two of them on one side.
+mod feather_overlay;
 mod feather_split;
 
 pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
@@ -301,9 +303,10 @@ pub struct Dock {
     restoration: DockRestoreState,
     zoom_layer_open: bool,
     modal_layer: Entity<ModalLayer>,
-    // Feather: the tool window of the other half.
+    // Feather: the tool window of the other half, and those over the editor.
     split: feather_split::Split,
-    _subscriptions: [Subscription; 2],
+    overlay: feather_overlay::Overlay,
+    _subscriptions: [Subscription; 4],
 }
 
 enum DockRestoreState {
@@ -328,7 +331,10 @@ impl DockRestoreState {
 
 impl Focusable for Dock {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+        // Feather: the windows over the editor are drawn outside of the dock.
+        self.feather_overlay_focus_handle()
+            .unwrap_or(&self.focus_handle)
+            .clone()
     }
 }
 
@@ -396,6 +402,8 @@ pub struct PanelSizeState {
 struct PanelEntry {
     panel: Arc<dyn PanelHandle>,
     size_state: PanelSizeState,
+    // Feather: a copy of the user's choice, which `visible_panel` cannot look up.
+    mode: ToolWindowMode,
     _subscriptions: [Subscription; 4],
 }
 
@@ -446,7 +454,9 @@ impl Dock {
         let dock = cx.new(|cx| {
             let focus_subscription =
                 cx.on_focus(&focus_handle, window, |dock: &mut Dock, window, cx| {
-                    if let Some(active_entry) = dock.active_panel_entry() {
+                    // Feather: not one over the editor, unless the dock shows nothing else.
+                    let entry = dock.visible_entry().or_else(|| dock.active_panel_entry());
+                    if let Some(active_entry) = entry {
                         active_entry
                             .panel
                             .activation_focus_handle(cx)
@@ -459,6 +469,8 @@ impl Dock {
                     dock.zoom_layer_open = is_zoomed;
                 }
             });
+            let overlay = feather_overlay::Overlay::new(cx);
+            let [overlay_subscription, mode_subscription] = overlay.subscribe(window, cx);
             Self {
                 position,
                 workspace: workspace.downgrade(),
@@ -466,13 +478,21 @@ impl Dock {
                 active_panel_index: None,
                 is_open: false,
                 focus_handle: focus_handle.clone(),
-                _subscriptions: [focus_subscription, zoom_subscription],
+                _subscriptions: [
+                    focus_subscription,
+                    zoom_subscription,
+                    overlay_subscription,
+                    mode_subscription,
+                ],
                 restoration: DockRestoreState::Restoring { pending: None },
                 zoom_layer_open: false,
                 modal_layer,
                 split: Default::default(),
+                overlay,
             }
         });
+        // Feather: the same as below for the windows over the editor.
+        feather_overlay::watch_focus(&dock, window, cx);
 
         cx.on_focus_in(&focus_handle, window, {
             let dock = dock.downgrade();
@@ -481,7 +501,7 @@ impl Dock {
                     return;
                 };
                 // Feather: the focus can enter the lower half.
-                dock.update(cx, |dock, cx| dock.feather_follow_focus(window, cx));
+                dock.update(cx, |dock, cx| dock.feather_focus_docked(window, cx));
                 let Some(panel) = dock.read(cx).active_panel() else {
                     return;
                 };
@@ -716,6 +736,8 @@ impl Dock {
                             new_dock.set_panel_size_state(added_panel.as_ref(), size_state, cx);
                         }
                         if was_visible {
+                            // Feather: only this one opens, not what the dock showed last.
+                            new_dock.feather_forget_shown();
                             new_dock.set_open(true, window, cx);
                             new_dock.activate_panel(index, window, cx);
                         }
@@ -835,7 +857,7 @@ impl Dock {
             *active_index += 1;
         }
         let size_state = panel.read(cx).initial_size_state(window, cx);
-        // Feather: view mode "Dock Unpinned".
+        // Feather: the view modes "Dock Unpinned" and "Undock".
         let focus_handle = panel.read(cx).focus_handle(cx);
         self.feather_watch_focus(&focus_handle, Entity::entity_id(&panel), window, cx);
 
@@ -844,6 +866,7 @@ impl Dock {
             PanelEntry {
                 panel: Arc::new(panel.clone()),
                 size_state,
+                mode: ToolWindowLayout::preferences(T::panel_key(), cx).mode,
                 _subscriptions: subscriptions,
             },
         );
@@ -1021,6 +1044,8 @@ impl Dock {
         }
     }
 
+    // Feather: the panel that the dock itself draws. One that lies over the editor takes no room
+    // there; `feather_is_shown` knows about it.
     pub fn visible_panel(&self) -> Option<&Arc<dyn PanelHandle>> {
         let entry = self.visible_entry()?;
         Some(&entry.panel)
@@ -1039,14 +1064,15 @@ impl Dock {
 
     fn visible_entry(&self) -> Option<&PanelEntry> {
         if self.is_open {
-            self.active_panel_entry()
+            self.feather_docked_entry()
         } else {
             None
         }
     }
 
     pub fn zoomed_panel(&self, window: &Window, cx: &App) -> Option<Arc<dyn PanelHandle>> {
-        let entry = self.visible_entry()?;
+        // Feather: one over the editor can be zoomed too.
+        let entry = self.active_panel_entry().filter(|_| self.is_open)?;
         if entry.panel.is_zoomed(window, cx) {
             Some(entry.panel.clone())
         } else {
@@ -1096,7 +1122,7 @@ impl Dock {
 
     pub fn stored_active_panel_size(&self, window: &Window, cx: &App) -> Option<Pixels> {
         if self.is_open {
-            self.active_panel_entry().map(|entry| {
+            self.feather_docked_entry().map(|entry| {
                 entry
                     .size_state
                     .size
@@ -1197,6 +1223,10 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: a window over the editor has a size of its own.
+        if self.feather_resize_overlay(size, window, cx) {
+            return;
+        }
         if self.should_resize_all_panels(cx) {
             self.resize_all_panels(size, flex, window, cx);
         } else {
@@ -1209,6 +1239,10 @@ impl Dock {
     /// Resets the active panel and, when this dock is included in
     /// `resize_all_panels_in_dock`, all panels using the same sizing mode.
     pub fn reset_panel_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: as above.
+        if self.feather_resize_overlay(None, window, cx) {
+            return;
+        }
         if self.should_resize_all_panels(cx) {
             self.reset_all_panel_sizes(window, cx);
         } else {
@@ -1345,10 +1379,10 @@ impl Dock {
 impl Render for Dock {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context(cx);
-        if let Some(entry) = self.visible_entry() {
+        if self.visible_entry().is_some() {
             let position = self.position;
             // Feather: the panel, or two halves.
-            let content = self.feather_content(&entry.panel, cx);
+            let content = self.feather_content(cx);
             let create_resize_handle = || {
                 let handle = div()
                     .id("resize-handle")
@@ -1358,7 +1392,9 @@ impl Render for Dock {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                        cx.listener(|dock, _: &MouseDownEvent, _, cx| {
+                            // Feather: this line does not belong to one over the editor.
+                            dock.feather_use_docked(cx);
                             cx.stop_propagation();
                         }),
                     )
@@ -1411,7 +1447,8 @@ impl Render for Dock {
             div()
                 .id("dock-panel")
                 .key_context(dispatch_context)
-                .track_focus(&self.focus_handle(cx))
+                .track_focus(&self.focus_handle)
+                .on_action(cx.listener(Self::feather_toggle_maximized))
                 .focus_follows_mouse(WorkspaceSettings::get_global(cx).focus_follows_mouse, cx)
                 .flex()
                 .bg(cx.theme().colors().panel_background)
@@ -1443,7 +1480,7 @@ impl Render for Dock {
             div()
                 .id("dock-panel")
                 .key_context(dispatch_context)
-                .track_focus(&self.focus_handle(cx))
+                .track_focus(&self.focus_handle)
         }
     }
 }
