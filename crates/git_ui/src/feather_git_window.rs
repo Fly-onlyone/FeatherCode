@@ -703,16 +703,7 @@ impl GitWindow {
                                 ),
                         )
                     })
-                    // The graph takes the height of this room. As an ordinary child it would take
-                    // that of the column with the filters, and reach below the window.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .relative()
-                            .child(div().absolute().inset_0().child(log.graph.clone())),
-                    ),
+                    .child(div().flex_1().min_h_0().w_full().child(log.graph.clone())),
             )
     }
 }
@@ -877,15 +868,7 @@ impl Render for GitWindow {
             }))
             .child(self.render_tabs(cx))
             .child(self.actions.clone())
-            // As in `render_log`: the content has the height that the tabs leave.
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .relative()
-                    .child(div().absolute().inset_0().child(content)),
-            )
+            .child(div().flex_1().min_h_0().w_full().child(content))
     }
 }
 

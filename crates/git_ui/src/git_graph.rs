@@ -4773,6 +4773,10 @@ impl GitGraph {
 
             h_flex()
                 .size_full()
+                // Feather: the room that is left for it. As an ordinary child it took the height
+                // of the column with the search bar, and the details below reached out of the
+                // window.
+                .absolute()
                 // Feather: a narrow log has the details below the commits.
                 .when(has_details_below, |this| this.flex_col())
                 .child(

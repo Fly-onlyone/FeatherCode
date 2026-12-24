@@ -489,6 +489,15 @@ async fn test_the_speed_search_ends_with_the_focus_and_with_enter(cx: &mut TestA
     let (fixture, cx) = open(cx).await;
     // A window that is not active reports no change of the focus.
     cx.update(|window, _| window.activate_window());
+    // The focus needs somewhere to go to.
+    let notes = fixture.directory.path().join("notes.txt");
+    fixture
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(notes, Default::default(), window, cx)
+        })
+        .await
+        .expect("the file opens");
     let search = |cx: &mut VisualTestContext| {
         fixture
             .panel
