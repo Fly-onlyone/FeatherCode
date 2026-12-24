@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T43 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T44 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -60,6 +60,7 @@
 #        the Project menu low in the window, the Debug window without a session.
 #   T43  scheduled jobs of agents, with the made-up claude: the mark in the list,
 #        the window closed while a job waits, the tray, the question of Exit.
+#   T44  limit 6: no "Open Remote", an ssh address is refused in a sentence.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -87,7 +88,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14 to T43, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T44, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #
@@ -245,9 +246,15 @@ function Add-ErrorCheck {
         return
     }
     $script:errorMark = $probe.Mark
-    if ($probe.Lines.Count) {
+    $lines = @($probe.Lines)
+    # T29.4 starts the debugger without Node.js: the one line of that refusal is expected.
+    if ($Id -eq "T29.4") {
+        $refusal = $lines | Where-Object { $_ -match 'Node\.js was not found' } | Select-Object -First 1
+        if ($refusal) { $lines = @($lines | Where-Object { $_ -ne $refusal }) }
+    }
+    if ($lines.Count) {
         Add-Result -Id "$Id-errors" -Title "Errors while $Id ran" -Expect "no new error line in the app's log, no crash entry in the event log" `
-            -Status fail -Observed "$($probe.Lines.Count) new error lines or crash entries" -Output ($probe.Lines -join "`n")
+            -Status fail -Observed "$($lines.Count) new error lines or crash entries" -Output ($lines -join "`n")
     }
 }
 

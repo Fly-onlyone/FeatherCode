@@ -1,5 +1,5 @@
 # The groups T15 to T30, one for each package of the JetBrains behaviour, T31 to T35
-# for the second wave of five packages, and T36 to T43 for the packages after them.
+# for the second wave of five packages, and T36 to T44 for the packages after them.
 # test-feather.ps1 dot-sources this file after feature-groups.ps1, whose helpers it
 # uses. Every group installs the app when it is missing, makes its own project and
 # starts it, so each runs alone, as -Only T22.
@@ -1934,7 +1934,7 @@ function Invoke-ProjectGroup {
             Send-Keys "enter"
             # "Select Folder" is the title; Enter only goes into the folder.
             [void](Wait-Question "blog" 10)
-            Select-DialogButton "Open in This Window"
+            Select-DialogButton "Open"
         }
         Open-InApp "$project\b.txt"
         & $open
@@ -2401,6 +2401,8 @@ New-Item -ItemType Directory -Force '__NEW__\vm-taken' | Out-Null
         $encoding = Invoke-NamedControl "UTF-8" -NoClick
         Invoke-Palette "feather status bar: choose widgets"
         Add-Picture "status-bar-widgets"
+        $widgets = @(Get-AppElements -Until "File Encoding" | ForEach-Object { $_.Name })
+        $named = New-Check "no 'PanelButtons' in the menu of the widgets" (($widgets -contains "File Encoding") -and ($widgets -notcontains "PanelButtons")) ($widgets -join ', ')
         Select-Named "File Encoding"
         Send-Keys "esc"
         Hold-For 2 -Reason "T28.4: the choice is saved"
@@ -2414,7 +2416,7 @@ New-Item -ItemType Directory -Force '__NEW__\vm-taken' | Out-Null
         Invoke-Palette "feather status bar: choose widgets"
         Select-Named "File Encoding"
         Send-Keys "esc"
-        Set-Checks @($kept,
+        Set-Checks @($kept, $named,
             (New-Check "no entry after 'Clear all'" $cleared "an entry is still there"),
             (New-Check "'UTF-8' in the status bar at first" $encoding "not found"),
             (New-Check "no 'UTF-8' after unticking and a restart" $hidden "it is there"))
@@ -2520,7 +2522,7 @@ function Invoke-DebugGroup {
         Invoke-Palette "editor: enable breakpoint"
     }
 
-    Invoke-Step -Id "T29.4" -Title "The Debug window, and a debug start" -Expect "Alt+5 opens it; a start downloads what it needs and the window shows what became of it" -LimitSec 150 {
+    Invoke-Step -Id "T29.4" -Title "The Debug window, and a debug start" -Expect "Alt+5 opens it; without Node.js a start says that it was not found and where to get it" -LimitSec 150 {
         Open-InApp $main
         Send-Keys "alt+5"
         Wait-ScreenSettled -TimeoutSec 5 -What "the Debug window"
@@ -2533,18 +2535,19 @@ function Invoke-DebugGroup {
         Open-InApp $main
         $mark = (Get-GuestText $app.Log).Length
         Send-Keys "shift+f9"
-        # The app downloads Node.js and the adapter. A session that is still starting when the
-        # next group begins would leave its errors to that group.
+        # The guest has no Node.js, so the start is refused. A session that is still starting when
+        # the next group begins would leave its errors to that group.
         $adapter = Wait-Value "the debug adapter" {
             $text = Get-GuestText $app.Log
             $text.Substring([math]::Min($mark, $text.Length))
-        } { param($added) $added -match 'Debug adapter has connected|debugger shutdown|(?i)failed to (start|download)' } 90
+        } { param($added) $added -match 'Node\.js was not found|Debug adapter has connected|debugger shutdown|(?i)failed to (start|download)' } 90
         Wait-ScreenSettled -TimeoutSec 20 -QuietMs 3000 -What "the debug session has come to rest"
         Add-Picture "debug-start"
         Send-Keys "ctrl+f2"
         Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the debug session is stopped"
         $alive = @(Get-AppWindows).Count -ge 1
-        Set-Checks @($names, (New-Check "the app still open" $alive "no window")) -Look "the Debug window after the start: a stop at line 4 with its variables, or a plain sentence about what is missing. The adapter answered in the log: $($adapter.Ok)"
+        Set-Checks @($names, (New-Check "the app still open" $alive "no window"),
+            (New-Check "'Node.js was not found. Install it from https://nodejs.org'" ($adapter.Value -match 'Node\.js was not found\. Install it from https://nodejs\.org') $adapter.Value)) -Look "the same sentence on the screen"
     }
 }
 
@@ -3161,6 +3164,8 @@ function Invoke-DataWaveGroup {
             Select-Named "OK"
         }
         & $readOnly
+        # The changed data source connects again by itself.
+        [void](Wait-Value "the tables are back" { [bool](Get-ControlPoint "customers" 2) } { param($there) $there } 15)
         Select-DatabaseEntry "customers"
         Send-Keys "menu"
         Select-Named "Copy Table to*"
@@ -4368,13 +4373,16 @@ function Invoke-ReposGroup {
 
     Invoke-Step -Id "T39.5" -Title "Check out everywhere, with a file in the way" -Expect "the message names docs and nothing there is lost; then it works everywhere" -LimitSec 150 {
         Show-ToolWindow -Key "alt+9" -Marker "Paths*"
+        foreach ($one in "backend", "docs", "web") { [void](Get-GuestGit "$project\$one" "checkout -q -- .; git clean -fdq") }
         Set-GuestFile "$project\docs\topic.txt" "other"
         & $checkout "topic" "In All Repositories"
         Wait-ScreenSettled -TimeoutSec 10 -QuietMs 2000 -What "the checkout"
         Add-Picture "log-checkout-blocked"
         $partly = & $branches
         $kept = Get-GuestText "$project\docs\topic.txt"
-        Send-Keys "esc"
+        # The refusal is a warning with "OK" alone, which Escape does not close.
+        $refused = Wait-Question "did not work in docs" 15
+        if ($refused.Asked) { Send-Answer "OK" }
         [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$project\docs\topic.txt' -Force" -InProcess)
         Show-ToolWindow -Key "alt+9" -Marker "Paths*"
         & $checkout "topic" "In All Repositories"
@@ -4385,6 +4393,7 @@ function Invoke-ReposGroup {
         Set-Checks @(
             (New-Check "topic in backend alone while the file is in the way" ($partly -eq "topic main main") $partly),
             (New-Check "the file unchanged" ($kept -match '^other') $kept),
+            (New-Check "a warning that names docs and topic.txt" ($refused.Asked -and $refused.Text -match 'topic\.txt') $refused.Text),
             (New-Check "topic everywhere" $all.Ok $all.Value),
             (New-Check "main everywhere" $back.Ok "$($back.Value) ; $now")) -Look "'The checkout did not work in docs'"
         Send-Keys "alt+9"
@@ -4661,10 +4670,37 @@ function Invoke-WindowsGroup {
     }
 
     Invoke-Step -Id "T41.5" -Title "Back to the main window" -Expect "Dock and Dock Pinned leave one window" -LimitSec 100 {
-        if (Get-ControlPoint "Dock" 3) { Select-Named "Dock" }
-        [void](& $windows 2)
-        Send-Keys "alt+1"
-        Wait-ScreenSettled -TimeoutSec 4 -MinSec 1 -What "the Project window has the keyboard"
+        # A window that comes back does not take the focus, and the main window lies over it:
+        # raise the smaller windows without giving them the focus, then dock one after the other.
+        $raise = @'
+if (-not ('VmTest.Raise' -as [type])) { Add-Type -Namespace VmTest -Name Raise -MemberDefinition '
+public delegate bool Each(IntPtr window, IntPtr data);
+[DllImport("user32.dll")] public static extern bool EnumWindows(Each each, IntPtr data);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+public static void Smaller(int process) {
+    EnumWindows(delegate(IntPtr window, IntPtr data) {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner == (uint)process && IsWindowVisible(window) && !IsZoomed(window)) {
+            SetWindowPos(window, (IntPtr)(-1), 0, 0, 0, 0, 0x13);
+            SetWindowPos(window, (IntPtr)(-2), 0, 0, 0, 0, 0x13);
+        }
+        return true;
+    }, IntPtr.Zero);
+}' }
+foreach ($process in @(Get-Process '__PROCESS__')) { [VmTest.Raise]::Smaller($process.Id) }
+'@.Replace('__PROCESS__', $app.Process)
+        foreach ($attempt in 1..3) {
+            if (@(Get-AppWindows).Count -le 1) { break }
+            [void](Invoke-GuestCode -Code $raise)
+            if (-not (Get-ControlPoint "Dock" 3)) { break }
+            Select-Named "Dock"
+        }
+        # The view mode holds for every project: put it back.
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
         Set-ViewMode "Dock Pinned"
         $one = & $windows 1
         Add-Picture "windows-docked-again"
@@ -4692,6 +4728,7 @@ Set-Identity
 Invoke-Git checkout -q -B main
 Set-File 'a.txt' "a`n"
 Set-File 'b.txt' "b`n"
+foreach ($number in 10..39) { Set-File "z$number.txt" "$number`n" }
 Invoke-Git add -A
 Invoke-Git commit -q -m 'vm looks'
 Invoke-Git push -q -u origin main
@@ -4755,8 +4792,11 @@ Set-File 'b.txt' "b changed`n"
         Open-InApp "$project\b.txt"
         Show-ToolWindow -Key "alt+1" -Marker "Hide"
         $status = Get-ControlPoint "Status bar"
-        $row = Get-ControlPoint "b.txt" 3
-        if ($row) { Send-Click -X $row.X -Y $row.Y -Button right } else { Send-Keys "shift+f10" }
+        # A row of the tree just above the status bar, left of the header's "Hide". The path in
+        # the status bar names the file too, and has a menu of its own.
+        $hide = Get-ControlPoint "Hide"
+        if (-not $status -or -not $hide) { throw "no status bar, or no header of the Project window" }
+        Send-Click -X ($hide.X - 90) -Y ($status.Y - 40) -Button right
         Wait-ScreenSettled -TimeoutSec 3 -What "the menu"
         Add-Picture "project-menu-low"
         $last = @(Get-AppElements -Until "Reload from Disk" | Where-Object { $_.Name -like "Reload from Disk*" })[0]
@@ -4867,11 +4907,13 @@ function Invoke-ScheduleGroup {
         [void](Wait-Value "the window is back" { @(Get-AppWindows).Count } { param($count) $count -ge 1 } 20)
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the window is drawn"
         $back = & $rowWaits
+        Open-InApp "$project\notes.md"
         Invoke-Palette "feather: quit"
         $question = Wait-Question "scheduled" 10
         Add-Picture "schedule-exit-question"
         if ($question.Asked) { Send-Answer "Cancel" }
         $kept = @(Get-AppWindows).Count -ge 1 -and @(Get-ClaudeProcesses).Count -ge 1
+        Open-InApp "$project\notes.md"
         $processes = @(Get-AppProcesses)
         Invoke-Palette "feather: quit"
         [void](Wait-Question "scheduled" 10)
@@ -4891,6 +4933,56 @@ function Invoke-ScheduleGroup {
     $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
     if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
     [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T44, projects on other computers are off
+
+function Invoke-RemoteOffGroup {
+    $project = "$guestHome\Documents\Feather remote"
+    Start-PackageGroup -Minutes 6
+
+    Invoke-Step -Id "T44.0" -Title "A project with one file" -Expect "the app opens it" -LimitSec 90 -Setup {
+        Start-PackageProject $project (Get-Fixture -Project $project -Files @{ "notes.txt" = "notes`n" })
+        Open-InApp "$project\notes.txt"
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T44.1" -Title "No 'Open Remote' in the File menu" -Expect "'Open Recent' is there, 'Open Remote' is not" -LimitSec 45 {
+        Send-Keys "f10"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the File menu"
+        $names = @(Get-AppElements -Until "Close Project" | ForEach-Object { $_.Name })
+        Add-Picture "file-menu-without-remote"
+        Send-Keys "esc", "esc"
+        Set-Checks @(New-Check "'Open Recent' without 'Open Remote'" (($names -like "Open Recent*") -and -not ($names -like "*Remote*")) ($names -join ', '))
+    }
+
+    Invoke-Step -Id "T44.2" -Title "No 'Open Remote' in the project popup" -Expect "the popup of the project button has no such entry" -LimitSec 45 {
+        Select-Named "Project: *"
+        $names = @(Get-AppElements -Until "Open*" | ForEach-Object { $_.Name })
+        Add-Picture "project-popup-without-remote"
+        Send-Keys "esc"
+        Set-Checks @(New-Check "a popup with 'Open', without 'Remote'" (($names -like "Open*") -and -not ($names -like "*Remote*")) ($names -join ', '))
+    }
+
+    Invoke-Step -Id "T44.3" -Title "An address of another computer at the command line" -Expect "a plain sentence; nothing connects" -LimitSec 90 {
+        $code = @'
+$said = & '__CLI__' 'ssh://a@b/c' 2>&1 | Out-String
+$global:LASTEXITCODE = 0
+$said
+'@.Replace('__CLI__', "$($app.Target)\bin\feathercode.exe")
+        $said = Invoke-GuestCode -Code $code
+        Wait-ScreenSettled -TimeoutSec 5 -MinSec 2 -What "the app has had time to say it"
+        Add-Picture "remote-address-refused"
+        $connections = Get-CommandCount 'ssh\.exe.*a@b'
+        $windows = @(Get-AppWindows).Count
+        Set-Checks @(
+            (New-Check "'Feather 1.0 cannot open projects on another computer yet'" ($said -match 'cannot open projects on another computer yet') $said),
+            (New-Check "no ssh program and one window" ($connections -eq 0 -and $windows -eq 1) "$connections ssh, $windows windows"))
+    }
+
+    Stop-App
+    $script:openProject = ""
     Set-GuestSettings
 }
 
@@ -4926,4 +5018,5 @@ $script:packageGroups = @(
     @{ Id = "T41"; Title = "Tabs and tool windows in windows of their own"; Body = { Invoke-WindowsGroup } }
     @{ Id = "T42"; Title = "Repairs that a user notices"; Body = { Invoke-LooksGroup } }
     @{ Id = "T43"; Title = "Scheduled jobs of agents"; Body = { Invoke-ScheduleGroup } }
+    @{ Id = "T44"; Title = "Projects on other computers are off"; Body = { Invoke-RemoteOffGroup } }
 )
