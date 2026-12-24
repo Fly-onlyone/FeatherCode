@@ -688,8 +688,6 @@ async fn test_open_project_stays_in_window(cx: &mut TestAppContext) {
     cx.update_global::<SettingsStore, _>(|store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.workspace.use_system_path_prompts = Some(true);
-            // Feather: the tests of other crates add projects to the window.
-            settings.workspace.open_project_in = Some(settings::OpenProjectIn::ThisWindow);
         });
     });
 
@@ -744,6 +742,9 @@ async fn test_open_project_stays_in_window(cx: &mut TestAppContext) {
                 assert_eq!(multi_workspace.workspace(), &opened_workspace);
             });
         }
+        // Feather: a project that another window shows is brought to the front instead.
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }
 
