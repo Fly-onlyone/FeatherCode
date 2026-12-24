@@ -107,6 +107,19 @@ pub(crate) fn wait_for(
     panic!("waited too long for {what}");
 }
 
+/// For the end of a test. A Git process that outlives the test wakes a task on the thread of the
+/// system that saw it end, and that aborts the whole test program without a word.
+pub(crate) fn let_git_end(cx: &mut VisualTestContext) {
+    const QUIET_POLLS: usize = 50;
+
+    for _ in 0..QUIET_POLLS {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    cx.run_until_parked();
+}
+
 pub(crate) struct OpenProject {
     pub project: Entity<Project>,
     pub workspace: Entity<Workspace>,

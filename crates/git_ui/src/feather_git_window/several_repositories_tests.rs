@@ -7,7 +7,7 @@ use crate::{
     feather_fields_modal::FieldsModal,
     feather_history::{
         DropCommits,
-        tests::{OpenProject, git, open_folders, read, wait_for, write},
+        tests::{OpenProject, git, let_git_end, open_folders, read, wait_for, write},
     },
     git_graph::{
         CheckOutCommit, CherryPickCommits, CreateBranchHere, ExtendSelectionDown, OpenContextMenu,
@@ -266,6 +266,7 @@ async fn test_the_commits_of_all_repositories_are_listed_by_date(cx: &mut TestAp
             "the row of the selection is another commit"
         );
     });
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -337,6 +338,7 @@ async fn test_an_action_reaches_the_repository_of_its_commit(cx: &mut TestAppCon
         log.project.wait_until_idle(cx);
         assert_eq!(others(), untouched, "a branch in {name}");
     }
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -376,6 +378,7 @@ async fn test_the_same_hash_in_two_copies_is_two_commits(cx: &mut TestAppContext
             "a checkout in {name}"
         );
     }
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -420,6 +423,7 @@ async fn test_commits_of_different_repositories_say_why_nothing_works(cx: &mut T
         assert!(!cx.has_pending_prompt());
     }
     assert_eq!(NAMES.map(|name| folder.state(name)), untouched);
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -483,6 +487,7 @@ async fn test_a_branch_of_all_repositories_stands_once_and_is_checked_out_everyw
     wait_for(cx, "the commits of the branch", |cx| {
         log.messages(&folder, cx) == ["web: cart", "web: style", "web: page"]
     });
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -567,6 +572,7 @@ async fn test_a_branch_is_made_renamed_and_deleted_in_all_or_in_none(cx: &mut Te
         log.project.wait_until_idle(cx);
     }
     assert_eq!(have("later"), [false; 3]);
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -643,6 +649,7 @@ async fn test_roots_and_paths_choose_what_is_listed_and_are_remembered(cx: &mut 
                 .read_with(cx, |graph, _| graph.has_selection())
     });
     assert_eq!(log.selected(cx), Some(commit));
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -681,6 +688,7 @@ async fn test_a_name_that_several_repositories_have_asks_for_one(cx: &mut TestAp
     wait_for(cx, "the explanation", |cx| cx.has_pending_prompt());
     let (_, detail) = cx.pending_prompt().unwrap();
     assert_eq!(detail, "nowhere is in no repository of this project.");
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -732,6 +740,7 @@ async fn test_a_waiting_operation_is_aborted_where_it_waits(cx: &mut TestAppCont
         NAMES.map(|name| folder.state(name)) == before
     });
     log.project.wait_until_idle(cx);
+    let_git_end(cx);
 }
 
 #[gpui::test]
@@ -800,6 +809,7 @@ async fn test_a_repository_that_disappears_takes_only_its_rows_along(cx: &mut Te
         ["backend", "docs"].map(|name| folder.state(name)),
         untouched
     );
+    let_git_end(cx);
 }
 
 /// A line of commits with one each minute, the newest first.
