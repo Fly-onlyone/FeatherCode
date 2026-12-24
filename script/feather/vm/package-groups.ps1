@@ -4583,6 +4583,12 @@ function Invoke-WindowsGroup {
     Invoke-Step -Id "T41.1" -Title "Shift+F4: the tab in a window of its own, and Dock" -Expect "a second window with b.txt and a button 'Dock'; typing there changes the file; Dock brings one window back" -LimitSec 100 {
         Send-Keys "shift+f4"
         $two = & $windows 2
+        if (-not $two.Ok) {
+            # Typing on would go into the main window.
+            Add-Picture "side-window-missing"
+            Set-Checks @(New-Check "two windows after Shift+F4" $false "$($two.Value): $(& $titles)")
+            return
+        }
         $names = New-NameCheck @("Dock") "the side window"
         Send-Keys "ctrl+end"
         Send-Text "VMSIDE"
@@ -4602,7 +4608,8 @@ function Invoke-WindowsGroup {
     Invoke-Step -Id "T41.2" -Title "Closing a side window with an unsaved text asks" -Expect "Cancel keeps the window; Save writes the file" -LimitSec 100 {
         Open-InApp $c
         Send-Keys "shift+f4"
-        [void](& $windows 2)
+        # Without the second window, Alt+F4 would close the main window and then ask to shut down.
+        if (-not (& $windows 2).Ok) { throw "Shift+F4 showed no second window" }
         Send-Keys "ctrl+end"
         Send-Text "VMUNSAVED"
         Send-Keys "alt+f4"
