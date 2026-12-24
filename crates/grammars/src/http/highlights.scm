@@ -72,6 +72,6 @@
   ")"
 ] @punctuation.bracket
 
-(variable) @variable.special
+(variable) @variable
 
 (dynamic_variable) @constant.builtin

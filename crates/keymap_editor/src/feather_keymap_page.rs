@@ -400,8 +400,12 @@ impl Shortcut {
     }
 
     fn is_same(&self, other: &Self) -> bool {
+        self.looks_same(other) && self.context == other.context
+    }
+
+    /// Whether the two are one shortcut to the user, who sees no context.
+    fn looks_same(&self, other: &Self) -> bool {
         keystrokes_match_exactly(&self.keystrokes, &other.keystrokes)
-            && self.context == other.context
             && self.arguments == other.arguments
     }
 }
@@ -420,7 +424,7 @@ impl ActionRow {
     fn shown(&self) -> Vec<&Shortcut> {
         let mut shown: Vec<&Shortcut> = Vec::new();
         for shortcut in self.shortcuts.iter().rev() {
-            if !shown.iter().any(|other| other.is_same(shortcut)) {
+            if !shown.iter().any(|other| other.looks_same(shortcut)) {
                 shown.push(shortcut);
             }
         }
@@ -435,6 +439,7 @@ fn names_of(action_name: &str) -> (SharedString, SharedString) {
     let (category, title) = humanized
         .split_once(": ")
         .unwrap_or(("other", humanized.as_str()));
+    let category = category.strip_prefix("feather ").unwrap_or(category);
     let capitalized = |text: &str| {
         let mut characters = text.chars();
         characters.next().map_or_else(String::new, |first| {
@@ -959,19 +964,29 @@ impl KeymapPage {
         shortcut: Shortcut,
         cx: &mut Context<Self>,
     ) {
-        // Every binding behind the shortcut goes, the user's first.
+        // Every binding behind the shortcut goes, in every context, the user's first.
         let mut bindings: Vec<Shortcut> = self
             .row(action)
             .map(|row| {
                 row.shortcuts
                     .iter()
-                    .filter(|other| other.is_same(&shortcut))
+                    .filter(|other| other.looks_same(&shortcut))
                     .cloned()
                     .collect()
             })
             .unwrap_or_default();
-        bindings.sort_by_key(|binding| binding.source != KeybindSource::User);
-        bindings.dedup_by_key(|binding| binding.source == KeybindSource::User);
+        bindings.sort_by_key(|binding| {
+            (
+                binding.source != KeybindSource::User,
+                binding.context.clone(),
+            )
+        });
+        bindings.dedup_by_key(|binding| {
+            (
+                binding.source == KeybindSource::User,
+                binding.context.clone(),
+            )
+        });
 
         let mapper = cx.keyboard_mapper().clone();
         let aliases = cx.deprecated_actions_to_preferred_actions().clone();
@@ -1175,8 +1190,16 @@ impl KeymapPage {
                     .when(is_selected, |this| {
                         this.bg(cx.theme().colors().element_selected)
                     })
-                    .child(Label::new(action.title.clone()).truncate())
-                    .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+                    // The name keeps its room, and many shortcuts are cut off.
+                    .child(div().flex_none().child(Label::new(action.title.clone())))
+                    .child(
+                        h_flex().min_w_0().justify_end().child(
+                            Label::new(text)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
                     .tooltip(Tooltip::text(name))
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1471,10 +1494,22 @@ impl KeymapPage {
                     .into_iter()
                     .enumerate()
                     .map(|(position, shortcut)| {
-                        let place = shortcut
-                            .context
-                            .clone()
-                            .unwrap_or_else(|| "Everywhere".into());
+                        let place: SharedString = row
+                            .shortcuts
+                            .iter()
+                            .filter(|other| other.looks_same(&shortcut))
+                            .map(|other| {
+                                other
+                                    .context
+                                    .clone()
+                                    .unwrap_or_else(|| "Everywhere".into())
+                                    .to_string()
+                            })
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                            .into();
                         Button::new(
                             ("keymap-remove", position),
                             format!("Remove {}", shortcut.text),
@@ -1778,6 +1813,10 @@ mod tests {
 
     #[test]
     fn action_names_read_as_category_and_name() {
+        assert_eq!(
+            names_of("feather_database::CloneRow").0.as_ref(),
+            "Database"
+        );
         let (category, title) = names_of("editor::MoveUp");
         assert_eq!(category.as_ref(), "Editor");
         assert_eq!(title.as_ref(), "Move up");

@@ -182,6 +182,7 @@ impl ResultView {
         let is_focused = self.find_editor.focus_handle(cx).is_focused(window);
         let found = match self.matches.iter().position(|cell| *cell == self.cursor) {
             Some(place) => format!("{}/{}", place + 1, self.matches.len()),
+            None if self.matches.len() == 1 => "1 match".to_string(),
             None => format!("{} matches", self.matches.len()),
         };
         Some(
@@ -543,7 +544,7 @@ impl ResultView {
         };
         let is_open = self.open_nodes.contains(&key);
         let summary = if value.is_array() {
-            format!("[{} items]", children.len())
+            format!("[{}]", crate::count_of("item", children.len() as u64))
         } else {
             format!("{{{} keys}}", children.len())
         };

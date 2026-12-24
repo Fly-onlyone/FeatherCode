@@ -39,6 +39,15 @@ pub use results_panel::ResultsPanel;
 
 use store::DatabaseStore;
 
+/// "1 row", "2 rows".
+pub(crate) fn count_of(noun: &str, count: u64) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
 actions!(
     feather_database,
     [

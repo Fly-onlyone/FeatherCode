@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
-use gpui::{Action as _, App, FontWeight, SharedString, WeakEntity, Window, rgb};
+use gpui::{Action as _, App, FontWeight, Rems, SharedString, WeakEntity, Window, rgb};
 use project::DirectoryLister;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -121,6 +121,11 @@ pub fn project_name<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> SharedS
 
 /// The icon of a project.
 pub fn project_icon(name: &str) -> impl IntoElement + use<> {
+    project_square(name, rems_from_px(18_f32), LabelSize::XSmall)
+}
+
+/// The icon of a project in another size, with the same color and letters.
+pub fn project_square(name: &str, size: Rems, label_size: LabelSize) -> impl IntoElement + use<> {
     let initials = initials(name);
     div()
         .debug_selector({
@@ -131,12 +136,12 @@ pub fn project_icon(name: &str) -> impl IntoElement + use<> {
         .flex()
         .items_center()
         .justify_center()
-        .size(rems_from_px(18_f32))
+        .size(size)
         .rounded_sm()
         .bg(rgb(icon_color(name)))
         .child(
             Label::new(initials)
-                .size(LabelSize::XSmall)
+                .size(label_size)
                 .weight(FontWeight::BOLD)
                 .color(Color::Custom(rgb(INITIALS_COLOR).into())),
         )

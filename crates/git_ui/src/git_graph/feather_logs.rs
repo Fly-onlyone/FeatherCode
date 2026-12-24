@@ -826,6 +826,11 @@ impl GitGraph {
         top
     }
 
+    pub(crate) fn show_from_the_top(&self, cx: &App) {
+        let state = self.table_interaction_state.read(cx);
+        state.set_scroll_offset(point(state.scroll_offset().x, px(0.)));
+    }
+
     pub(super) fn restore_top(&self, top: Vec<(LogCommit, Pixels)>, cx: &App) {
         let row_height = self.feather.row_height;
         let found = top.into_iter().find_map(|(commit, distance)| {

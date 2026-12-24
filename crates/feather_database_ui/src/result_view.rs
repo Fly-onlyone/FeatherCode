@@ -217,7 +217,7 @@ impl ResultView {
                 .engine(&session.read(cx).source)
                 .unwrap_or(Engine::Sqlite);
             let filter_editor = toolbar::condition_editor(
-                "id > 10",
+                "column = value",
                 engine,
                 column_names.clone(),
                 false,
@@ -225,7 +225,7 @@ impl ResultView {
                 cx,
             );
             let order_editor = toolbar::condition_editor(
-                "name DESC",
+                "column DESC",
                 engine,
                 column_names.clone(),
                 true,

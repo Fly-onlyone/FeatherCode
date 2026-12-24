@@ -307,6 +307,10 @@ impl ProjectPanel {
             || self.feather.view_menu_handle.is_deployed()
             || self.context_menu.is_some();
         let has_entries = !self.state.visible_entries.is_empty();
+        let in_own_window = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).own_tool_window().is_some());
         let view = self.feather.view;
         let focus_handle = self.focus_handle.clone();
         let button = |id: &'static str,
@@ -395,16 +399,19 @@ impl ProjectPanel {
                         }
                     }),
             )
-            .child(
-                button(
-                    "hide-project",
-                    IconName::Dash,
-                    "Hide",
-                    CloseActiveDock.boxed_clone(),
-                    true,
+            // In a window of its own the title bar minimizes and closes it.
+            .when(!in_own_window, |this| {
+                this.child(
+                    button(
+                        "hide-project",
+                        IconName::Dash,
+                        "Hide",
+                        CloseActiveDock.boxed_clone(),
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.hide_window(window, cx))),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.hide_window(window, cx))),
-            );
+            });
 
         div()
             .debug_selector(|| "project-panel-header".into())

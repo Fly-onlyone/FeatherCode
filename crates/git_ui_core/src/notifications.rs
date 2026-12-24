@@ -45,8 +45,41 @@ fn git_error_toast_title(action: &str, message: &str) -> String {
     if action == "push" && is_non_fast_forward_error(message) {
         "Push rejected: fetch and integrate remote changes before pushing again".to_string()
     } else {
-        format!("git {action} failed")
+        // Feather: what failed, and why, as Git said it.
+        let mut characters = action.chars();
+        let action = characters
+            .next()
+            .map(|first| first.to_uppercase().collect::<String>() + characters.as_str())
+            .unwrap_or_default();
+        match reason_of(message) {
+            Some(reason) => format!("{action} failed: {reason}"),
+            None => format!("{action} failed"),
+        }
     }
+}
+
+/// The line of a message that says what is wrong, short enough for a toast. "View Log" has all.
+fn reason_of(message: &str) -> Option<String> {
+    const MOST_CHARACTERS: usize = 80;
+
+    let lines = || {
+        message
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("hint:"))
+    };
+    let line = lines()
+        .find_map(|line| {
+            line.strip_prefix("fatal: ")
+                .or_else(|| line.strip_prefix("error: "))
+        })
+        .or_else(|| lines().next())?;
+    Some(if line.chars().count() > MOST_CHARACTERS {
+        let start: String = line.chars().take(MOST_CHARACTERS).collect();
+        format!("{}…", start.trim_end())
+    } else {
+        line.to_string()
+    })
 }
 
 pub fn show_error_toast(
@@ -106,6 +139,15 @@ fn format_git_error_toast_message(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_the_title_of_a_failure_says_why() {
+        assert_eq!(
+            git_error_toast_title("update", "From origin\nfatal: no tracking information\n"),
+            "Update failed: no tracking information"
+        );
+        assert_eq!(git_error_toast_title("fetch", ""), "Fetch failed");
+    }
 
     #[test]
     fn test_is_non_fast_forward_error_standard_format() {

@@ -4469,7 +4469,7 @@ Invoke-Git commit -q -m 'vm outside'
     Invoke-Step -Id "T40.2" -Title "Delete hides, and leaves the file" -Expect "the question says Hide; the row goes; the file stays, also after a restart" -LimitSec 150 {
         Show-SessionList
         Select-Named "Fix the cart, *" -Button right
-        $menu = New-NameCheck @("Rename*", "Pin", "Archive", "Delete*", "Copy Session Id") "the menu of a row"
+        $menu = New-NameCheck @("Rename*", "Pin", "Archive", "Delete*", "Copy Session ID") "the menu of a row"
         Add-Picture "outside-row-menu"
         Select-Named "Delete*"
         $question = Wait-Question "Hide"

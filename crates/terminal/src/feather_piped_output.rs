@@ -39,6 +39,8 @@ const LONGEST_AFTER_EXIT: Duration = Duration::from_secs(2);
 /// nothing, when the output has ended.
 pub type OutputFilter = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
 
+const HIDE_CURSOR: &str = "\x1b[?25l";
+
 impl TerminalMode {
     /// A task like that of [`TerminalMode::task`], without input. Its standard output and its error
     /// output go through `filter` in the order in which the program wrote them.
@@ -74,7 +76,7 @@ impl Terminal {
         directory: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.replace_display_output(output, cx)?;
+        self.replace_display_output(&[output, HIDE_CURSOR.as_bytes()].concat(), cx)?;
         self.output_directory = directory;
         self.reset_cwd_history();
         Ok(())
@@ -134,7 +136,8 @@ impl Terminal {
         let before = if ends_a_line { "\n" } else { "\n\n" };
         let color = if is_failure { "\x1b[31m" } else { "" };
         // The program can have left a color switched on.
-        let line = format!("\x1b[0m{before}{color}{text}\x1b[0m\n");
+        // Nothing can be typed anymore, so the cursor goes too.
+        let line = format!("\x1b[0m{before}{color}{text}\x1b[0m\n{HIDE_CURSOR}");
         self.write_output(line.as_bytes(), cx);
     }
 

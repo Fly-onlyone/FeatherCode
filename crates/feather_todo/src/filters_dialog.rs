@@ -49,7 +49,12 @@ fn field(
     window: &mut Window,
     cx: &mut Context<FiltersDialog>,
 ) -> Entity<InputField> {
-    let field = cx.new(|cx| InputField::new(window, cx, placeholder).tab_index(0));
+    // Narrower than a field of a form, so that a row fits into the dialog.
+    let field = cx.new(|cx| {
+        InputField::new(window, cx, placeholder)
+            .tab_index(0)
+            .min_width(rems(7.))
+    });
     let editor = field.read(cx).editor().clone();
     editor.set_text(text, window, cx);
     field
@@ -149,11 +154,12 @@ impl FiltersDialog {
         h_flex()
             .gap_2()
             .items_center()
-            .child(div().w(rems(9.)).child(row.name.clone()))
+            .child(div().flex_none().w(rems(9.)).child(row.name.clone()))
             .child(div().flex_1().min_w_0().child(row.pattern.clone()))
-            .child(div().w(rems(7.)).child(row.color.clone()))
+            .child(div().flex_none().w(rems(7.)).child(row.color.clone()))
             .child(
                 div()
+                    .flex_none()
                     .size(rems(1.))
                     .rounded_sm()
                     .border_1()

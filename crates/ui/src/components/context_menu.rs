@@ -1577,6 +1577,28 @@ impl ContextMenu {
         self
     }
 
+    /// Feather: the room of a check mark, for the entries without one in a menu that has some,
+    /// so that the texts of all entries start in one column.
+    fn empty_check_slot(&self) -> Option<gpui::Div> {
+        self.items
+            .iter()
+            .any(|item| {
+                matches!(
+                    item,
+                    ContextMenuItem::Entry(ContextMenuEntry {
+                        toggle: Some((IconPosition::Start, _)),
+                        ..
+                    })
+                )
+            })
+            .then(|| {
+                div()
+                    .flex_none()
+                    .child(Icon::new(IconName::Check).size(IconSize::Small))
+                    .invisible()
+            })
+    }
+
     fn render_menu_item(
         &self,
         ix: usize,
@@ -1806,6 +1828,11 @@ impl ContextMenu {
                     .when(is_active_descendant, |item| item.aria_active_descendant())
                     .aria_label(label.clone())
                     .toggle_state(toggle_state)
+                    // Feather: in line with the entries that can be checked.
+                    .when_some(
+                        self.empty_check_slot().filter(|_| icon.is_none()),
+                        |item, slot| item.start_slot(slot),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if matches!(
                             &this.submenu_state,
@@ -2055,6 +2082,12 @@ impl ContextMenu {
         };
 
         let aside_trigger_bounds = self.aside_trigger_bounds.clone();
+        // Feather: an icon at the start fills that room itself.
+        let has_start_icon = *icon_position == IconPosition::Start
+            && (icon.is_some() || custom_icon_path.is_some() || custom_icon_svg.is_some());
+        let check_slot = self
+            .empty_check_slot()
+            .filter(|_| toggle.is_none() && !has_start_icon);
 
         div()
             .id(("context-menu-child", ix))
@@ -2173,6 +2206,7 @@ impl ContextMenu {
                             },
                         ))
                     })
+                    .when_some(check_slot, |list_item, slot| list_item.start_slot(slot))
                     .when_some(*toggle, |list_item, (position, toggled)| {
                         let contents = div()
                             .flex_none()
@@ -2451,7 +2485,8 @@ impl Render for ContextMenu {
                     v_flex()
                         .id("context-menu")
                         .role(Role::Menu)
-                        .max_h(vh(0.75, window))
+                        // Feather: the whole window but the title bar, as in JetBrains IDEs.
+                        .max_h(window_size.height - px(48.))
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
                         .when_some(self.fixed_width, |this, width| {

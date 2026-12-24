@@ -297,7 +297,10 @@ impl ProjectPanel {
         is_empty.then(|| {
             div()
                 .debug_selector(|| "project-panel-empty-view".into())
+                // Without an inset it would be laid out below the tree, out of sight.
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .flex()
                 .items_center()

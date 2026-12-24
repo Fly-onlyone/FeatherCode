@@ -78,8 +78,26 @@ async fn test_widgets_are_moved_and_hidden(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("first-widget").is_none());
     assert!(cx.debug_bounds("second-widget").is_some());
     // A hidden widget stays in the list, so that it can be shown again.
+    // The buttons of the docks are in the tool window stripes, and empty here.
     status_bar.read_with(cx, |status_bar, cx| {
-        assert!(status_bar.widget_names(cx).contains(&first));
+        let names = status_bar.widget_names(cx);
+        assert!(names.contains(&first));
+        assert!(!names.contains(&std::any::type_name::<PanelButtons>()));
+    });
+
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.tool_window_stripes = Some(false);
+        });
+    });
+    status_bar.read_with(cx, |status_bar, cx| {
+        let labels = status_bar
+            .widget_names(cx)
+            .into_iter()
+            .map(widget_label)
+            .filter(|label| *label == "Tool Windows")
+            .count();
+        assert_eq!(labels, 1);
     });
 }
 

@@ -575,6 +575,15 @@ impl DebugAdapter for JsDebugAdapter {
         user_env: Option<HashMap<String, String>>,
         cx: &mut AsyncApp,
     ) -> Result<DebugAdapterBinary> {
+        // Feather: without Node.js the adapter ends and does not say why.
+        if starts_node_from_path(&config.config) && delegate.which("node".as_ref()).await.is_none()
+        {
+            anyhow::bail!(
+                "Node.js was not found. Install it from https://nodejs.org and start Feather again, \
+                 or choose another interpreter in the run configuration."
+            );
+        }
+
         if self.checked.set(()).is_ok() {
             delegate.output_to_console(format!("Checking latest version of {}...", self.name()));
             if let Some(version) = self.fetch_latest_adapter_version(delegate).await.log_err() {
@@ -642,6 +651,20 @@ impl DebugAdapter for JsDebugAdapter {
     }
 }
 
+/// Feather: whether the adapter looks for `node` in the `PATH` of this program.
+fn starts_node_from_path(config: &Value) -> bool {
+    let text = |field: &str| config.get(field).and_then(Value::as_str);
+    let has_path_of_its_own = config
+        .get("env")
+        .and_then(Value::as_object)
+        .is_some_and(|env| env.keys().any(|name| name.eq_ignore_ascii_case("path")));
+    text("request") != Some("attach")
+        && matches!(text("type"), None | Some("node" | "pwa-node"))
+        && text("runtimeExecutable").is_none_or(|executable| executable == "node")
+        && !matches!(text("program"), Some("npm" | "pnpm" | "yarn" | "bun"))
+        && !has_path_of_its_own
+}
+
 fn normalize_task_type(task_type: &mut Value) {
     let Some(task_type_str) = task_type.as_str() else {
         return;
@@ -656,4 +679,44 @@ fn normalize_task_type(task_type: &mut Value) {
     .to_owned();
 
     *task_type = Value::String(new_name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_only_a_plain_start_needs_node_in_the_path() {
+        for (config, expected) in [
+            (
+                json!({ "type": "pwa-node", "request": "launch", "program": "main.js" }),
+                true,
+            ),
+            (json!({ "program": "main.js" }), true),
+            (json!({ "type": "node", "runtimeExecutable": "node" }), true),
+            (
+                json!({ "type": "pwa-node", "request": "attach", "port": 9229 }),
+                false,
+            ),
+            (
+                json!({ "type": "pwa-chrome", "url": "http://localhost:3000" }),
+                false,
+            ),
+            (
+                json!({ "type": "node", "runtimeExecutable": "C:\\tools\\node.exe" }),
+                false,
+            ),
+            (
+                json!({ "type": "node", "program": "npm", "args": ["test"] }),
+                false,
+            ),
+            (
+                json!({ "type": "node", "env": { "Path": "C:\\tools" } }),
+                false,
+            ),
+        ] {
+            assert_eq!(starts_node_from_path(&config), expected, "{config}");
+        }
+    }
 }

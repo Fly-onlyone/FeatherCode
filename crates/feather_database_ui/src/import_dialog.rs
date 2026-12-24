@@ -292,7 +292,13 @@ impl ImportDialog {
                     update_in(&workspace, cx, |workspace, _, cx| {
                         show_notice(
                             workspace,
-                            format!("{} rows were imported into {table}.", rows.len()),
+                            format!(
+                                "{} imported into {table}.",
+                                match rows.len() {
+                                    1 => "1 row was".to_string(),
+                                    count => format!("{count} rows were"),
+                                }
+                            ),
                             cx,
                         )
                     });
@@ -516,6 +522,14 @@ impl Focusable for ImportDialog {
     }
 }
 
+/// What the dialog says about the rows that the file holds.
+fn rows_sentence(count: usize) -> String {
+    match count {
+        1 => "1 row goes into the table.".to_string(),
+        count => format!("{count} rows go into the table, all of them or none."),
+    }
+}
+
 impl Render for ImportDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
@@ -587,11 +601,9 @@ impl Render for ImportDialog {
             )
             .child(self.render_preview(cx))
             .child(
-                Label::new(format!(
-                    "{count} rows go into the table, all of them or none."
-                ))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
+                Label::new(rows_sentence(count))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
             )
             .children(
                 self.error

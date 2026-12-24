@@ -733,6 +733,39 @@ async fn test_a_short_window_keeps_the_files_and_the_buttons(cx: &mut TestAppCon
     assert!(message.bottom() <= buttons.top(), "{message:?}");
 }
 
+struct TitleBar;
+
+impl Render for TitleBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w_full().h(gpui::px(40.))
+    }
+}
+
+#[gpui::test]
+async fn test_a_low_window_keeps_the_status_bar(cx: &mut TestAppContext) {
+    init_test(cx);
+    let repository = repository_with(&[("a.txt", "one\n")]);
+    let root = repository.path();
+    write(root, "a.txt", "two\n");
+    let (workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    // With a title bar above, the panels have less than the height of the window.
+    workspace.update_in(cx, |workspace, window, cx| {
+        let title_bar = cx.new(|_| TitleBar);
+        workspace.set_titlebar_item(title_bar.into(), window, cx);
+    });
+    let height = gpui::px(270.);
+    cx.simulate_resize(gpui::size(gpui::px(900.), height));
+    cx.run_until_parked();
+
+    let status_bar = cx
+        .debug_bounds("status-bar")
+        .expect("the status bar is drawn");
+    assert!(status_bar.bottom() <= height, "{status_bar:?}");
+}
+
 fn panel_rows(panel: &CommitPanel) -> Vec<(usize, String)> {
     panel
         .rows

@@ -1280,7 +1280,7 @@ impl BranchTree {
             .child(
                 button("branches-mine", IconName::Person, "Show My Branches")
                     .tooltip(Tooltip::text(
-                        "Show My Branches: all commits that only this branch has are yours",
+                        "Show My Branches: only the branches whose own commits are all yours",
                     ))
                     .disabled(!is_available || !is_local)
                     .toggle_state(self.shows_only_mine)

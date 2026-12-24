@@ -4809,9 +4809,20 @@ impl BufferSnapshot {
                 .outline_config
                 .as_ref()
                 .unwrap();
-            if let Some(item) =
+            if let Some(mut item) =
                 self.next_outline_item(config, &mat, &range, include_extra_context, theme)
             {
+                // Feather: a section of an HTTP file runs up to the next one. Without its blank
+                // lines at the end, a sticky line goes away with its own request.
+                if is_flat {
+                    let end = &mut item.range.end;
+                    while end.row > item.range.start.row
+                        && (end.column == 0 || self.is_line_blank(end.row))
+                    {
+                        let row = end.row - 1;
+                        *end = Point::new(row, self.line_len(row));
+                    }
+                }
                 items.push(item);
             } else if let Some(capture) = mat
                 .captures

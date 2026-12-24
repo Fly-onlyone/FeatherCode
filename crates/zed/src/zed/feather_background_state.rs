@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 
 /// How long everything must be quiet before the agents end.
 pub const IDLE_TIME: Duration = Duration::from_secs(60);
-/// An agent that is done often needs a moment to end its last command.
-const COMMANDS_SETTLE_TIME: Duration = Duration::from_secs(10);
+/// How long a command runs by itself before it is named. An agent that is done often needs a moment
+/// to end its last one, and Claude Code asks the Git remotes and runs a status line on its own.
+const COMMANDS_SETTLE_TIME: Duration = Duration::from_secs(30);
+/// An agent plans its jobs one after the other.
+const JOBS_SETTLE_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionReport {
@@ -46,7 +49,8 @@ pub enum Step {
 #[derive(Debug, Default)]
 pub struct WindowWatch {
     idle_since: Option<Instant>,
-    commands_since: Option<Instant>,
+    commands_since: HashMap<String, Instant>,
+    jobs_since: Option<Instant>,
     waiting_since: HashMap<u64, Instant>,
     shown_commands: HashSet<String>,
     shown_jobs: HashSet<String>,
@@ -93,7 +97,8 @@ impl WindowWatch {
             .any(|session| session.work != ThreadWork::Idle)
         {
             self.idle_since = None;
-            self.commands_since = None;
+            self.commands_since.clear();
+            self.jobs_since = None;
             if sessions
                 .iter()
                 .any(|session| session.work == ThreadWork::Working)
@@ -108,20 +113,32 @@ impl WindowWatch {
             .iter()
             .flat_map(|session| &session.jobs)
             .collect::<Vec<_>>();
+        self.commands_since
+            .retain(|name, _| commands.contains(name));
         if !commands.is_empty() || !jobs.is_empty() {
             self.idle_since = None;
-            let since = *self.commands_since.get_or_insert(now);
-            if now.duration_since(since) < COMMANDS_SETTLE_TIME {
+            let mut lasting = Vec::new();
+            for command in commands {
+                let since = *self.commands_since.entry(command.clone()).or_insert(now);
+                if now.duration_since(since) >= COMMANDS_SETTLE_TIME {
+                    lasting.push(command);
+                }
+            }
+            if lasting
+                .iter()
+                .any(|command| !self.shown_commands.contains(command))
+            {
+                self.shown_commands.extend(lasting.iter().cloned());
+                steps.push(Step::ShowCommands(lasting));
+            }
+            if jobs.is_empty() {
+                self.jobs_since = None;
                 return steps;
             }
-            let has_new_commands = commands
-                .iter()
-                .any(|command| !self.shown_commands.contains(command));
-            if has_new_commands {
-                self.shown_commands.extend(commands.iter().cloned());
-                steps.push(Step::ShowCommands(commands));
-            }
-            if jobs.iter().any(|job| !self.shown_jobs.contains(&job.name)) {
+            let jobs_since = *self.jobs_since.get_or_insert(now);
+            if now.duration_since(jobs_since) >= JOBS_SETTLE_TIME
+                && jobs.iter().any(|job| !self.shown_jobs.contains(&job.name))
+            {
                 self.shown_jobs
                     .extend(jobs.iter().map(|job| job.name.clone()));
                 steps.push(Step::ShowJobs(
@@ -131,7 +148,7 @@ impl WindowWatch {
             return steps;
         }
 
-        self.commands_since = None;
+        self.jobs_since = None;
         let idle_since = *self.idle_since.get_or_insert(now);
         let idle_time = if self.skips_idle_time {
             Duration::ZERO
@@ -288,9 +305,9 @@ mod tests {
         let mut watch = WindowWatch::default();
         let left = [with_commands(1, &["npm run dev", "vite"])];
         assert_eq!(watch.check(&left, LIMIT, start), NOTHING);
-        assert_eq!(watch.check(&left, LIMIT, after(start, 5)), NOTHING);
+        assert_eq!(watch.check(&left, LIMIT, after(start, 25)), NOTHING);
         assert_eq!(
-            watch.check(&left, LIMIT, after(start, 10)),
+            watch.check(&left, LIMIT, after(start, 30)),
             [Step::ShowCommands(vec![
                 "npm run dev".into(),
                 "vite".into()
@@ -358,8 +375,31 @@ mod tests {
         let left = [with_commands(1, &["cargo check"])];
         let done = [session(1, ThreadWork::Idle)];
         assert_eq!(watch.check(&left, LIMIT, start), NOTHING);
-        assert_eq!(watch.check(&done, LIMIT, after(start, 10)), NOTHING);
-        assert_eq!(watch.check(&left, LIMIT, after(start, 15)), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 20)), NOTHING);
+        assert_eq!(watch.check(&left, LIMIT, after(start, 35)), NOTHING);
+    }
+
+    #[test]
+    fn test_a_short_command_beside_a_job_is_not_named() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let waits = [with_job(1, "Check the build", "today at 15:10")];
+        assert_eq!(watch.check(&waits, LIMIT, start), NOTHING);
+        assert!(matches!(
+            watch.check(&waits, LIMIT, after(start, 10)).as_slice(),
+            [Step::ShowJobs(_)]
+        ));
+
+        let mut with_helper = waits.clone();
+        with_helper[0].commands = vec!["git remote-https origin".into()];
+        assert_eq!(watch.check(&with_helper, LIMIT, after(start, 600)), NOTHING);
+        assert_eq!(watch.check(&with_helper, LIMIT, after(start, 605)), NOTHING);
+        assert_eq!(watch.check(&waits, LIMIT, after(start, 610)), NOTHING);
+        assert_eq!(watch.check(&with_helper, LIMIT, after(start, 900)), NOTHING);
+        assert_eq!(
+            watch.check(&with_helper, LIMIT, after(start, 930)),
+            [Step::ShowCommands(vec!["git remote-https origin".into()])]
+        );
     }
 
     #[test]

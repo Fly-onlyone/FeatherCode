@@ -253,6 +253,15 @@ impl Source {
         self.errors.get(level)
     }
 
+    /// Whether nothing is known of it and nothing is on its way, so that the tree has nothing to
+    /// show below it.
+    pub fn is_unread(&self) -> bool {
+        self.connecting.is_none()
+            && self.loading.is_empty()
+            && self.errors.is_empty()
+            && self.cache.snapshot().schemas.is_none()
+    }
+
     fn close(&mut self) {
         self.connection = None;
         self.connecting = None;

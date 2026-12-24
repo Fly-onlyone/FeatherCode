@@ -124,19 +124,29 @@ pub(crate) fn remove_item(fs: Arc<dyn Fs>, part: ToolbarPart, position: usize, c
     });
 }
 
-/// `editor::Format` as `Editor: Format`.
+/// `editor::Format` as `Editor: Format`, what the list is searched and sorted by.
 pub(crate) fn action_title(name: &str) -> String {
-    let capitalized = |text: &str| {
-        let mut characters = text.trim().chars();
-        characters.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(characters).collect()
-        })
-    };
-    command_palette::humanize_action_name(name)
-        .split(": ")
-        .map(capitalized)
-        .collect::<Vec<_>>()
-        .join(": ")
+    let (title, group) = command_palette::action_title_and_group(name);
+    if group.is_empty() {
+        title
+    } else {
+        format!("{group}: {title}")
+    }
+}
+
+/// The title of a row, and at its right the group in grey.
+fn row_content(text: String) -> Div {
+    let (group, title) = text.split_once(": ").unwrap_or(("", text.as_str()));
+    h_flex()
+        .w_full()
+        .gap_2()
+        .justify_between()
+        .child(Label::new(title.to_string()))
+        .child(
+            Label::new(group.to_string())
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        )
 }
 
 fn item_title(item: &str) -> String {
@@ -535,7 +545,7 @@ impl CustomizeToolbarDialog {
                         .spacing(ListItemSpacing::Dense)
                         .inset(true)
                         .toggle_state(position == marked)
-                        .child(Label::new(offer.title))
+                        .child(row_content(offer.title))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.adding = Some(position);
                             this.add_marked(window, cx);
@@ -549,21 +559,18 @@ impl CustomizeToolbarDialog {
                 .enumerate()
                 .map(|(position, row)| {
                     let (label, is_part) = self.row_label(&row);
-                    let color = if is_part {
-                        Color::Muted
-                    } else {
-                        Color::Default
-                    };
                     ListItem::new(("toolbar-row", position))
                         .aria_label(label.clone())
                         .spacing(ListItemSpacing::Dense)
                         .inset(true)
                         .toggle_state(row == self.selected)
-                        .child(
-                            div()
-                                .when(!is_part, |this| this.pl_4())
-                                .child(Label::new(label).color(color)),
-                        )
+                        .child(div().w_full().map(|this| {
+                            if is_part {
+                                this.child(Label::new(label).color(Color::Muted))
+                            } else {
+                                this.pl_4().child(row_content(label))
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.selected = row.clone();
                             window.focus(&this.focus_handle, cx);

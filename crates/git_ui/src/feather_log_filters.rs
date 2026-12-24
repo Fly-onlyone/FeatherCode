@@ -551,8 +551,6 @@ impl LogFilterBar {
                 menu = menu.item(
                     ContextMenuEntry::new(repository.name.clone())
                         .toggleable(IconPosition::Start, is_shown)
-                        .icon(IconName::Folder)
-                        .icon_position(IconPosition::End)
                         .icon_color(Color::Custom(repository_color(repository.number, cx)))
                         .documentation_aside(DocumentationSide::Left, move |_| {
                             Label::new(hint.clone()).into_any_element()

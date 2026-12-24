@@ -1030,6 +1030,12 @@ impl DataSourceDialog {
             password,
             url,
         };
+        let was_connected = self.source.as_ref().is_some_and(|source| {
+            self.store
+                .read(cx)
+                .source(source)
+                .is_some_and(|source| source.is_connected())
+        });
         let save = self.store.update(cx, |store, cx| store.save(request, cx));
         cx.spawn_in(window, async move |this, cx| {
             let result = save.await;
@@ -1037,8 +1043,17 @@ impl DataSourceDialog {
                 this.is_saving = false;
                 match result {
                     Ok(id) => {
-                        this.store
-                            .update(cx, |store, cx| store.set_options(&id, options, cx));
+                        this.store.update(cx, |store, cx| {
+                            store.set_options(&id, options, cx);
+                            // Other settings have closed the connection. The tree comes back with
+                            // what the new ones show.
+                            let is_closed = store
+                                .source(&id)
+                                .is_some_and(|source| !source.is_connected());
+                            if was_connected && is_closed {
+                                store.load(&id, Level::Schemas, window, cx);
+                            }
+                        });
                         if this.closes_after_save {
                             this.was_warned = true;
                             cx.emit(DismissEvent);

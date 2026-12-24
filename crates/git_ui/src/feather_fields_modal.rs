@@ -40,6 +40,8 @@ pub(crate) struct FieldsModal {
     title: SharedString,
     fields: Vec<(&'static str, Entity<Editor>)>,
     buttons: Vec<&'static str>,
+    /// What the buttons do, where their names do not say it.
+    notes: Vec<&'static str>,
     error: Option<SharedString>,
     submit: Submit,
 }
@@ -72,9 +74,15 @@ impl FieldsModal {
             title: title.into(),
             fields,
             buttons,
+            notes: Vec::new(),
             error: None,
             submit: Box::new(submit),
         }
+    }
+
+    pub(crate) fn with_notes(mut self, notes: Vec<&'static str>) -> Self {
+        self.notes = notes;
+        self
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -173,6 +181,15 @@ impl Render for FieldsModal {
                             .child(editor.clone()),
                     )
             }))
+            .when(!self.notes.is_empty(), |this| {
+                this.child(
+                    v_flex().children(
+                        self.notes.iter().map(|note| {
+                            Label::new(*note).size(LabelSize::Small).color(Color::Muted)
+                        }),
+                    ),
+                )
+            })
             .children(
                 self.error
                     .clone()

@@ -11832,6 +11832,11 @@ fn compute_auto_height_layout(
     let overscroll = size(em_width, px(0.));
 
     let editor_width = text_width - gutter_dimensions.margin - overscroll.width - em_width;
+    // Feather: a grid asks for its smallest size first, with no width at all. Text that is wrapped
+    // for that breaks after each letter, and a placeholder keeps it until something else changes.
+    if editor_width <= px(0.) {
+        return Some(size(width, line_height * min_lines as f32));
+    }
     let wrap_width = calculate_wrap_width(editor.soft_wrap_mode(cx), editor_width, em_width)
         .map(|width| width.min(editor_width));
     if wrap_width.is_some() && editor.set_wrap_width(wrap_width, cx) {
@@ -12546,6 +12551,41 @@ mod tests {
             .expect("focused editor should show its cursor")
             .bounds(start_layout.content_origin);
         assert!(start_cursor_bounds.left() >= start_layout.position_map.text_hitbox.left());
+    }
+
+    #[gpui::test]
+    async fn feather_a_placeholder_is_not_wrapped_for_no_width(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let mut editor = Editor::auto_height(3, 8, window, cx);
+            editor.set_placeholder_text("Commit message", window, cx);
+            editor
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        cx.run_until_parked();
+        let editor = window.root(cx).unwrap();
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.style(cx);
+            let mut measure = |width: f32| {
+                compute_auto_height_layout(
+                    editor,
+                    3,
+                    Some(8),
+                    size(Some(px(width)), None),
+                    AvailableSpace::MinContent,
+                    window,
+                    cx,
+                )
+            };
+            let wide = measure(400.).unwrap();
+            let narrow = measure(0.).unwrap();
+            assert_eq!(wide.height, narrow.height);
+            assert_eq!(
+                editor.placeholder_text(cx).as_deref(),
+                Some("Commit message")
+            );
+        });
     }
 
     #[gpui::test]

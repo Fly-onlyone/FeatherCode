@@ -8,6 +8,7 @@ use crate::{
     SpeedSearchDelete, ToggleFocus, TruncateTable,
     console::{open_console, open_console_file},
     copy_dialog::CopyDialog,
+    count_of,
     data_editor::{self, TableRequest},
     data_source_dialog::DataSourceDialog,
     database_settings::{DatabaseSettings, content_position},
@@ -155,6 +156,8 @@ pub struct DatabasePanel {
     workspace: WeakEntity<Workspace>,
     store: Entity<DatabaseStore>,
     open_nodes: HashSet<NodeKey>,
+    /// Those that were open when their connection was closed by other properties.
+    reopens: HashSet<SourceId>,
     rows: Vec<TreeRow>,
     selected: Option<NodeKey>,
     /// What went wrong with an action of this window.
@@ -207,6 +210,7 @@ impl DatabasePanel {
                 workspace,
                 store,
                 open_nodes: HashSet::default(),
+                reopens: HashSet::default(),
                 rows: Vec::new(),
                 selected: None,
                 error: None,
@@ -226,6 +230,9 @@ impl DatabasePanel {
             .read(cx)
             .source(&source)
             .and_then(|source| source.cache.snapshot().default_schema.clone());
+        if self.reopens.remove(&source) {
+            self.open_nodes.insert(NodeKey::Source(source.clone()));
+        }
         if let Some(schema) = default {
             self.open_nodes.insert(NodeKey::Group(
                 source.clone(),
@@ -242,6 +249,13 @@ impl DatabasePanel {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let mut rows = Vec::new();
         let store = self.store.read(cx);
+        // Other properties close the connection, and what was open would stand there empty.
+        for source in store.sources().filter(|source| source.is_unread()) {
+            if self.open_nodes.remove(&NodeKey::Source(source.id.clone())) {
+                self.reopens.insert(source.id.clone());
+            }
+            self.open_nodes.retain(|node| *node.source() != source.id);
+        }
         for source in store.sources() {
             let shown = store.options(&source.id).schemas;
             let view = store.tree_view(source.id.worktree_id);
@@ -1078,6 +1092,7 @@ impl DatabasePanel {
             this.store
                 .update(cx, |store, cx| store.disconnect(&source, cx));
             this.open_nodes.retain(|node| *node.source() != source);
+            this.reopens.remove(&source);
             this.rebuild(cx);
         });
     }
@@ -1483,6 +1498,7 @@ impl DatabasePanel {
                     Some(snapshot.schema(schema)?.objects.as_ref()?.tables.len())
                 });
                 match tables {
+                    Some(1) => "It holds 1 table or view. ".to_string(),
                     Some(tables) => format!("It holds {tables} tables and views. "),
                     None => "Everything in it goes with it. ".to_string(),
                 }
@@ -1494,7 +1510,7 @@ impl DatabasePanel {
         cx.spawn_in(window, async move |this, cx| {
             let rows = match rows {
                 Some(rows) => match rows.await {
-                    Ok(rows) => format!("The table holds {rows} rows. "),
+                    Ok(rows) => format!("The table holds {}. ", count_of("row", rows)),
                     Err(error) => format!("Feather could not count its rows: {}. ", error.message),
                 },
                 None => String::new(),
@@ -2047,7 +2063,11 @@ impl DatabasePanel {
                                 }),
                             )
                             .single_line()
-                            .color(row.color),
+                            .color(row.color)
+                            // An error is longer than the panel is wide. The tooltip has all of it.
+                            .when(matches!(row.key, NodeKey::Message(_)), |label| {
+                                label.truncate()
+                            }),
                         )
                         .child(
                             Label::new(row.detail.clone())

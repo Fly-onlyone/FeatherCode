@@ -2,7 +2,7 @@
 //! before it runs them.
 
 use crate::{
-    describe_error, schema_changes,
+    count_of, describe_error, schema_changes,
     store::{DatabaseStore, SourceId},
     update_in,
 };
@@ -456,7 +456,7 @@ impl SchemaDialog {
                 && let Some((_, table)) = counted
             {
                 let rows = match rows.await {
-                    Ok(rows) => format!("The table holds {rows} rows."),
+                    Ok(rows) => format!("The table holds {}.", count_of("row", rows)),
                     Err(error) => format!("Feather could not count its rows: {}", error.message),
                 };
                 let answer = cx.prompt(

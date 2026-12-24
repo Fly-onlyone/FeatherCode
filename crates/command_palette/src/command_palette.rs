@@ -866,6 +866,37 @@ impl PickerDelegate for CommandPaletteDelegate {
     }
 }
 
+/// Feather: the title and the group of an action as JetBrains IDEs show them:
+/// `editor::ToggleLineNumbers` is `Toggle Line Numbers` of the group `Editor`.
+pub fn action_title_and_group(name: &str) -> (String, String) {
+    let humanized = humanize_action_name(name);
+    let (group, title) = humanized
+        .rsplit_once(": ")
+        .unwrap_or(("", humanized.as_str()));
+    let group = group.strip_prefix("feather ").unwrap_or(group);
+    (title_case(title), title_case(&group.replace(": ", " ")))
+}
+
+fn title_case(text: &str) -> String {
+    const SMALL_WORDS: &[&str] = &[
+        "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to",
+        "with",
+    ];
+    text.split_whitespace()
+        .enumerate()
+        .map(|(index, word)| {
+            let mut characters = word.chars();
+            match characters.next() {
+                Some(first) if index == 0 || !SMALL_WORDS.contains(&word) => {
+                    first.to_uppercase().chain(characters).collect::<String>()
+                }
+                _ => word.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn humanize_action_name(name: &str) -> String {
     // Feather: the namespace is shown with this product's name; action identifiers keep theirs.
     let name = match name.strip_prefix("zed::") {
@@ -958,6 +989,28 @@ mod tests {
     use project::Project;
     use settings::KeymapFile;
     use workspace::{AppState, MultiWorkspace, Workspace};
+
+    #[test]
+    fn test_action_title_and_group() {
+        let named = |name: &str| action_title_and_group(name);
+        let pair = |title: &str, group: &str| (title.to_string(), group.to_string());
+        assert_eq!(
+            named("editor::ToggleLineNumbers"),
+            pair("Toggle Line Numbers", "Editor")
+        );
+        assert_eq!(
+            named("workspace::ToggleLeftDock"),
+            pair("Toggle Left Dock", "Workspace")
+        );
+        assert_eq!(
+            named("agent::AddSelectionToThread"),
+            pair("Add Selection to Thread", "Agent")
+        );
+        assert_eq!(
+            named("feather_search::ToggleSearchEverywhere"),
+            pair("Toggle Search Everywhere", "Search")
+        );
+    }
 
     #[test]
     fn test_humanize_action_name() {

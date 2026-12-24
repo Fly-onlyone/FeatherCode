@@ -319,7 +319,7 @@ impl SubagentCardState {
             SubagentStatus::Running
             | SubagentStatus::Completed
             | SubagentStatus::Unknown
-            | SubagentStatus::Idle => "Spawning Agent…".into(),
+            | SubagentStatus::Idle => "Starting Agent…".into(),
         })
     }
 
@@ -395,8 +395,8 @@ mod tests {
         );
         assert_eq!(labeled.title(None).as_ref(), "Explore");
         for (status, title) in [
-            (SubagentStatus::Running, "Spawning Agent…"),
-            (SubagentStatus::Completed, "Spawning Agent…"),
+            (SubagentStatus::Running, "Starting Agent…"),
+            (SubagentStatus::Completed, "Starting Agent…"),
             (SubagentStatus::Failed, "Subagent Failed"),
             (SubagentStatus::Canceled, "Subagent Canceled"),
         ] {

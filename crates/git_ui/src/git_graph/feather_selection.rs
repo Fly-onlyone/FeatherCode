@@ -91,6 +91,12 @@ const AUTHOR_COLUMN_REMS: f32 = 9.;
 const CELL_PADDING_REMS: f32 = 1.25;
 /// The description is never narrower than this share of the commits.
 const LEAST_DESCRIPTION_SHARE: f32 = 0.2;
+/// The icon, the insets and the line to the graph beside the name in a chip of "Refs".
+const CHIP_AROUND_REMS: f32 = 2.25;
+/// The chip that counts the other names.
+const COUNT_CHIP_REMS: f32 = 2.;
+const MOST_REFS_COLUMN_REMS: f32 = 16.;
+const MOST_MEASURED_ROWS: usize = 500;
 /// 28 December 2000, a date with wide digits.
 const SAMPLE_TIMESTAMP: i64 = 978_037_080;
 /// The details beside the commits are never narrower.
@@ -131,13 +137,14 @@ impl LogLayout {
     }
 }
 
-/// The shares of all columns, those that are not shown included. `date` and `author` are the shares
-/// of the shown width that they ask for, and `description` is where their columns start. The other
-/// columns keep the shares that they start with.
+/// The shares of all columns, those that are not shown included. `refs`, `date` and `author` are
+/// the shares of the shown width that they ask for, and `description` is where the columns of the
+/// text start. The other columns keep the shares that they start with, and "Refs" never less.
 fn column_shares(
     initial: &[f32],
     hidden: &[bool],
     description: usize,
+    refs: f32,
     date: f32,
     author: f32,
 ) -> Vec<f32> {
@@ -171,6 +178,14 @@ fn column_shares(
         1.
     };
     let rest = 1. - others - (date + author) * scale;
+    // "Refs" is the first column when it is shown, and grows into the room of the description.
+    let has_refs = description > 0 && is_shown(0);
+    let wider = match initial.first() {
+        Some(share) if has_refs => (refs - share / shown_total)
+            .min(rest - LEAST_DESCRIPTION_SHARE)
+            .max(0.),
+        _ => 0.,
+    };
 
     initial
         .iter()
@@ -179,7 +194,9 @@ fn column_shares(
             if !is_shown(column) {
                 share
             } else if column == description {
-                rest * shown_total
+                (rest - wider) * shown_total
+            } else if column == 0 && has_refs {
+                share + wider * shown_total
             } else if column == date_column {
                 date * scale * shown_total
             } else if column == author_column {
@@ -1478,11 +1495,45 @@ impl GitGraph {
             &initial,
             hidden.as_slice(),
             self.table_column_offset(),
+            self.refs_column_width(window, cx) / width,
             date / width,
             author / width,
         );
         self.column_widths
             .update(cx, |columns, _| columns.fit(&shares));
+    }
+
+    /// The room that the longest name of a branch or tag asks for, up to a limit.
+    fn refs_column_width(&self, window: &Window, cx: &App) -> Pixels {
+        let mut longest: Option<&SharedString> = None;
+        let mut has_several = false;
+        for row in 0..self.logs.row_count().min(MOST_MEASURED_ROWS) {
+            let Some(commit) = self.logs.row(row) else {
+                continue;
+            };
+            let names = &commit.data.ref_names;
+            has_several |= names.len() > 1;
+            for name in names {
+                if longest.is_none_or(|longest| longest.len() < name.len()) {
+                    longest = Some(name);
+                }
+            }
+        }
+        let Some(longest) = longest else {
+            return px(0.);
+        };
+        let run = TextRun {
+            len: longest.len(),
+            font: ThemeSettings::get_global(cx).buffer_font.clone(),
+            ..TextRun::default()
+        };
+        let font_size = TextSize::Small.rems(cx).to_pixels(window.rem_size());
+        let text_width = window
+            .text_system()
+            .shape_line(longest.clone(), font_size, &[run], None)
+            .width();
+        let around = CHIP_AROUND_REMS + if has_several { COUNT_CHIP_REMS } else { 0. };
+        (text_width + window.rem_size() * around).min(window.rem_size() * MOST_REFS_COLUMN_REMS)
     }
 
     /// The width of a wide date in the form that the log shows now.
@@ -1915,7 +1966,7 @@ mod tests {
         let hidden = [false, false, false, false, false, true];
         // The shares of the shown width, as the table makes them.
         let shown = |date, author| {
-            let shares = column_shares(&initial, &hidden, 2, date, author);
+            let shares = column_shares(&initial, &hidden, 2, 0., date, author);
             let total: f32 = shares[..5].iter().sum();
             assert!(
                 (shares.iter().sum::<f32>() - 1.).abs() < 0.001,
@@ -1931,6 +1982,14 @@ mod tests {
         assert_eq!(shown(0.15, 0.1), [0.222, 0.111, 0.417, 0.15, 0.1]);
         // Where there is no room for both, the description keeps its least share.
         assert_eq!(shown(0.6, 0.6), [0.222, 0.111, 0.2, 0.233, 0.233]);
+
+        // A long name of a branch takes its room from the description, and only what it can.
+        let refs = |refs| column_shares(&initial, &hidden, 2, refs, 0.15, 0.1);
+        let narrow = refs(0.);
+        let wide = refs(0.4);
+        assert!(wide[0] > narrow[0] && wide[2] < narrow[2], "{wide:?}");
+        assert!((wide.iter().sum::<f32>() - 1.).abs() < 0.001, "{wide:?}");
+        assert!(refs(0.9)[2] >= LEAST_DESCRIPTION_SHARE * 0.89);
     }
 
     #[test]

@@ -14,7 +14,9 @@ use crate::{
     toolbar::HttpToolbar,
 };
 use collections::HashMap;
-use editor::{Addon as _, Editor, GotoDefinitionKind, MultiBufferOffset, RunMarkState};
+use editor::{
+    Addon as _, Editor, GotoDefinitionKind, HighlightKey, MultiBufferOffset, RunMarkState,
+};
 use gpui::{
     AppContext as _, ClipboardItem, Entity, Focusable as _, TestAppContext, VisualTestContext,
 };
@@ -304,6 +306,12 @@ async fn test_the_request_at_the_cursor_is_sent_with_its_environment(cx: &mut Te
         document.read_with(cx, |document, _| document.environments() == ["dev", "prod"])
     });
     assert_eq!(problems(&document, cx).len(), 2, "no environment is chosen");
+    let red_variables = |editor: &Editor, cx: &gpui::App| {
+        editor
+            .text_highlights(HighlightKey::FeatherUnresolvedVariable, cx)
+            .map_or(0, |(_, ranges)| ranges.len())
+    };
+    assert_eq!(editor.read_with(cx, red_variables), 2);
 
     let path = fixture.path("api.http");
     fixture.store.update(cx, |store, cx| {
@@ -312,6 +320,7 @@ async fn test_the_request_at_the_cursor_is_sent_with_its_environment(cx: &mut Te
     wait_until(cx, "the variables have values", |cx| {
         problems(&document, cx).is_empty()
     });
+    assert_eq!(editor.read_with(cx, red_variables), 0);
     // Another window of the project, and the next start, know it as well.
     wait_until(cx, "the choice is stored", |cx| {
         let other = cx.new(|cx| HttpStore::new(fixture.project.clone(), cx));
@@ -738,6 +747,16 @@ async fn test_the_outline_has_one_entry_for_each_request(cx: &mut TestAppContext
             ("http://localhost/bare", 0),
         ]
     );
+    // A request ends with its last line, not where the next one starts.
+    let last_rows: Vec<u32> = buffer.read_with(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+        snapshot
+            .outline_items_as_points_containing(0..snapshot.len(), false, None)
+            .into_iter()
+            .map(|item| item.range.end.row)
+            .collect()
+    });
+    assert_eq!(last_rows, [0, 5, 9, 12]);
 }
 
 #[gpui::test]

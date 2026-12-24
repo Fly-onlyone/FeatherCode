@@ -9,7 +9,7 @@ use crate::{
     copy_dialog::CopyDialog,
     data_source_dialog::{DataSourceDialog, TextField},
     database_panel::{Group, NodeKey},
-    diagram_view::DiagramView,
+    diagram_view::{DiagramView, offset_in_view},
     password_prompt::PasswordPrompt,
     result_grid::CellStyle,
     result_view::{Cell, ResultView},
@@ -1456,6 +1456,42 @@ async fn test_the_dialog_leaves_unknown_content_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_the_tree_comes_back_after_other_properties(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let copy = fixture.directory.path().join("copy.db");
+    fixture
+        .database()
+        .execute_batch(&format!(
+            "VACUUM INTO '{}'",
+            copy.to_string_lossy().replace('\'', "''")
+        ))
+        .unwrap();
+
+    let shop = fixture.shop(cx);
+    let dialog = fixture.open_dialog(Some(shop.clone()), cx);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.set_text(TextField::File, "copy.db", window, cx)
+    });
+    fixture.save_dialog(&dialog, cx);
+    fixture.wait_for_closed_dialog(cx);
+    wait_until(cx, "the tables of the copy are listed", |cx| {
+        fixture
+            .labels(cx)
+            .iter()
+            .any(|label| label.trim() == "customers")
+    });
+
+    // One that was not open connects only when the user asks for it.
+    fixture
+        .store
+        .update(cx, |store, cx| store.disconnect(&shop, cx));
+    cx.run_until_parked();
+    let labels = fixture.labels(cx);
+    assert_eq!(labels.len(), 2, "nothing stands there empty: {labels:?}");
+}
+
+#[gpui::test]
 async fn test_the_dialog_tests_a_connection(cx: &mut TestAppContext) {
     let (fixture, cx) = open(cx).await;
     let shop = fixture.shop(cx);
@@ -1776,4 +1812,18 @@ async fn test_a_diagram_is_drawn_and_saved_as_svg(cx: &mut TestAppContext) {
         svg.contains("customers") && svg.contains("x=\"400\""),
         "{svg}"
     );
+}
+
+#[test]
+fn a_moved_diagram_stays_in_view() {
+    // The picture is 200 wide and the window 500.
+    assert_eq!(offset_in_view(100., 0., 200., 500.), 100.);
+    assert_eq!(offset_in_view(-1000., 0., 200., 500.), -136.);
+    assert_eq!(offset_in_view(1000., 0., 200., 500.), 436.);
+}
+
+#[test]
+fn one_thing_has_no_plural() {
+    assert_eq!(crate::count_of("row", 1), "1 row");
+    assert_eq!(crate::count_of("row", 0), "0 rows");
 }

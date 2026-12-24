@@ -10915,6 +10915,9 @@ impl Render for Workspace {
                     .size_full()
                     .relative()
                     .flex_1()
+                    // Feather: below the title bar there is less than the whole height. Panels
+                    // that ask for more give way, and the status bar stays in the window.
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .child(
@@ -10923,6 +10926,7 @@ impl Render for Workspace {
                             .bg(colors.background)
                             .relative()
                             .flex_1()
+                            .min_h_0()
                             .w_full()
                             .flex()
                             .flex_col()
