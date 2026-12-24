@@ -2525,7 +2525,10 @@ function Invoke-DebugGroup {
         Send-Keys "alt+5"
         Wait-ScreenSettled -TimeoutSec 5 -What "the Debug window"
         # "Start Debug Session" is the button of the header that a window with a session has.
-        $names = New-NameCheck @("New Session", "Edit feather.xml") "the Debug window without a session"
+        # The button that starts and the one that edits have other names in newer builds.
+        $seen = @(Get-AppElements -Until "Edit *" | ForEach-Object { $_.Name })
+        $names = New-Check "the Debug window without a session: a button that starts and one that edits" (
+            ($seen -contains "Start Debug Session" -or $seen -contains "New Session") -and ($seen -like "Edit *")) ($seen -join ', ')
         Add-Picture "debug-window-empty"
         Open-InApp $main
         $mark = (Get-GuestText $app.Log).Length
@@ -3390,7 +3393,7 @@ function Invoke-OverlayGroup {
         Set-Check $true "project opened"
     }
 
-    Invoke-Step -Id "T34.1" -Title "Undock" -Expect "the menu has four modes; the window lies over the editor" -LimitSec 90 {
+    Invoke-Step -Id "T34.1" -Title "Undock" -Expect "the menu has five modes; the window lies over the editor" -LimitSec 90 {
         Open-InApp $notes
         Show-ToolWindow -Key "alt+1" -Marker "Hide"
         $script:dock = Get-ControlPoint "Left dock"
@@ -3398,14 +3401,12 @@ function Invoke-OverlayGroup {
         $pinned = & $editor
         Select-Named "Options"
         Select-Named "View Mode"
-        $modes = New-NameCheck @("Dock Pinned", "Dock Unpinned", "Undock", "Float") "View Mode"
-        $window = [bool](Get-ControlPoint "Window" 2)
+        $modes = New-NameCheck @("Dock Pinned", "Dock Unpinned", "Undock", "Float", "Window") "View Mode"
         Add-Picture "view-mode-menu"
         Select-Named "Undock"
         $under = & $editor
         Add-Picture "tool-window-undocked"
         Set-Checks @($modes,
-            (New-Check "no entry 'Window' in View Mode" (-not $window) "it is there"),
             (New-Check "the editor reaches under the window" ($pinned -and $under -and $under.X -lt $pinned.X - 50) "editor centre before $($pinned.X), after $($under.X)"))
     }
 
