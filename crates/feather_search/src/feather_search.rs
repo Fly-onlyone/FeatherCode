@@ -70,7 +70,7 @@ mod tests {
     use settings::{
         AutosaveSetting, DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore,
     };
-    use terminal_view::terminal_panel::{TerminalPanel, ToggleFocus};
+    use terminal_view::terminal_panel::{TerminalPanel, Toggle};
     use util::{path, rel_path::rel_path};
     use workspace::{AppState, ModalView, MultiWorkspace, Workspace};
 
@@ -345,7 +345,7 @@ mod tests {
             let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
             workspace.add_panel(terminal_panel, window, cx);
             let is_shown = is_shown.clone();
-            workspace.register_action(move |_, _: &ToggleFocus, _, _| is_shown.set(true));
+            workspace.register_action(move |_, _: &Toggle, _, _| is_shown.set(true));
         });
         let main_window = cx
             .update(|window, _| window.window_handle())
