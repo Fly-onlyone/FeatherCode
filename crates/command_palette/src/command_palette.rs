@@ -1014,7 +1014,7 @@ mod tests {
         );
         assert_eq!(
             named("agent::AddSelectionToThread"),
-            pair("Add Selection to Thread", "Agent")
+            pair("Add Selection to Session", "Agent")
         );
         assert_eq!(
             named("feather_search::ToggleSearchEverywhere"),
