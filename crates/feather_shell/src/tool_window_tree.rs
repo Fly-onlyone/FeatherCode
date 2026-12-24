@@ -433,9 +433,9 @@ mod tests {
         }
     }
 
-    struct Narrow;
+    struct LongRows;
 
-    impl Render for Narrow {
+    impl Render for LongRows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let long = "A title that is far wider than the tool window that shows it in a row";
             let mark = |selector: &'static str| {
@@ -475,7 +475,7 @@ mod tests {
             cx.set_global(settings_store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
-        let (_view, cx) = cx.add_window_view(|_, _| Narrow);
+        let (_view, cx) = cx.add_window_view(|_, _| LongRows);
         cx.run_until_parked();
 
         let mut bounds = |selector: &'static str| {
