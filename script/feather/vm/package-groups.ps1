@@ -3863,7 +3863,8 @@ Invoke-Git commit -q -m 'vm chrome'
         if (Get-ControlPoint "OK" 3) { Select-Named "OK" }
         $written = Wait-Value "main_toolbar in the settings" { Get-SettingsText } { param($text) $text -match 'main_toolbar' } 10
         Add-Picture "toolbar-with-action"
-        Set-Checks @($menu, (New-Check "main_toolbar in settings.json" $written.Ok $written.Value)) -Look "a new button at the right of the toolbar"
+        Set-Checks @($menu, (New-Check "main_toolbar in settings.json" $written.Ok $written.Value),
+            (New-Check "the action that was searched, ToggleLeftDock, in it" ($written.Value -match 'ToggleLeftDock') $written.Value)) -Look "a new button at the right of the toolbar"
     }
 
     Invoke-Step -Id "T36.2" -Title "Customize Toolbar: Cancel keeps, Restore Defaults removes" -Expect "Cancel changes nothing; Restore Defaults and OK leave no main_toolbar" -LimitSec 100 {
@@ -4007,7 +4008,10 @@ Invoke-Git commit -q -m 'vm chrome two'
         $gone = Wait-Value "mine.json is gone" { Test-GuestPath "$themes\mine.json" } { param($there) -not $there } 10
         Add-Picture "color-scheme-deleted"
         if (@(Get-AppWindows).Count -gt 1) { Select-Named "OK" }
+        Hold-For 2 -Reason "T37.2: the settings are written"
+        $chosen = Get-SettingsText
         Set-Checks @(
+            (New-Check "the IDE's own scheme after Delete, not 'One Dark'" ($chosen -notmatch 'One Dark') $chosen),
             (New-Check "themes\mine.json after the rename" $made.Ok "not there"),
             (New-Check "no mine.json after Delete" $gone.Ok "still there")) -Look "the default scheme after Delete"
     }
