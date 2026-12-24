@@ -371,3 +371,110 @@ fn the_message_of_a_merge_names_its_branch() {
         assert_eq!(name_in_merge_message(message).as_deref(), name, "{message}");
     }
 }
+
+#[gpui::test]
+async fn a_resolved_conflict_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.with_two_branches();
+    repository.run(&["checkout", "--quiet", "topic"]);
+    // The sides are the other way round here.
+    repository.run_into_conflict(&["rebase", "main"]);
+    let unmerged = repository.run(&["ls-files", "--unmerged"]);
+    let conflicts = repository.conflicts().await;
+    let file = &conflicts.files[0];
+    let previous = repository.contents(file).await.working_file;
+    let resolve = || {
+        repository.git.resolve_conflict_for_now(
+            file,
+            b"one\nboth\nthree\n".to_vec(),
+            previous.clone(),
+            &repository.environment,
+        )
+    };
+
+    let resolved = resolve().await.unwrap().unwrap();
+    assert_eq!(repository.read("file.txt"), b"one\nboth\nthree\n");
+    assert_eq!(repository.run(&["ls-files", "--unmerged"]), "");
+    repository
+        .git
+        .restore_conflict(&resolved, &repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(repository.run(&["ls-files", "--unmerged"]), unmerged);
+    assert_eq!(repository.read("file.txt"), previous.clone().unwrap());
+
+    // Something else that was staged since then is not lost.
+    let resolved = resolve().await.unwrap().unwrap();
+    repository.write("file.txt", "staged\n");
+    repository.run(&["add", "file.txt"]);
+    repository.write("file.txt", "one\nboth\nthree\n");
+    let staged = repository.run(&["ls-files", "--stage"]);
+    repository
+        .git
+        .restore_conflict(&resolved, &repository.environment)
+        .await
+        .unwrap_err();
+    assert_eq!(repository.run(&["ls-files", "--stage"]), staged);
+
+    // The rebase has gone on.
+    repository.run(&["add", "file.txt"]);
+    repository.run(&["-c", "core.editor=true", "rebase", "--continue"]);
+    let head = repository.run(&["rev-parse", "HEAD"]);
+    repository
+        .git
+        .restore_conflict(&resolved, &repository.environment)
+        .await
+        .unwrap_err();
+    assert_eq!(repository.run(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repository.run(&["status", "--porcelain"]), "");
+}
+
+#[gpui::test]
+async fn what_somebody_else_resolved_meanwhile_stays(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.with_two_branches();
+    repository.run_into_conflict(&["merge", "topic"]);
+    let conflicts = repository.conflicts().await;
+    let file = &conflicts.files[0];
+    let previous = repository.contents(file).await.working_file;
+    // The same text, resolved in a terminal.
+    repository.write("file.txt", "one\nboth\nthree\n");
+    repository.run(&["add", "file.txt"]);
+    repository
+        .git
+        .resolve_conflict_for_now(
+            file,
+            b"one\nboth\nthree\n".to_vec(),
+            previous,
+            &repository.environment,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(repository.read("file.txt"), b"one\nboth\nthree\n");
+}
+
+#[gpui::test]
+async fn an_unshelved_change_does_not_replace_what_is_staged(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.write("file.txt", "base\n");
+    repository.commit_all("base");
+    repository.write("file.txt", "staged\n");
+    repository.run(&["add", "file.txt"]);
+    repository.write("file.txt", "now\n");
+    let error = repository
+        .git
+        .record_unshelved_conflicts(
+            &[UnshelvedConflict {
+                path: repo_path("file.txt"),
+                base: b"base\n".to_vec(),
+                yours: b"now\n".to_vec(),
+                theirs: b"shelved\n".to_vec(),
+            }],
+            &repository.environment,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("file.txt"), "{error}");
+    assert_eq!(repository.run(&["show", ":file.txt"]), "staged");
+    assert_eq!(repository.read("file.txt"), b"now\n");
+}

@@ -65,6 +65,7 @@ struct SavedState {
     /// Branches are listed under their whole names and not in folders.
     flat_branches: bool,
     hides_tags: bool,
+    shows_only_my_branches: bool,
 }
 
 pub struct GitWindow {
@@ -131,12 +132,17 @@ pub(crate) fn show_log(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> bool {
-    let Some(git_window) = workspace.focus_panel::<GitWindow>(window, cx) else {
+    let Some(git_window) = workspace.panel_of_project::<GitWindow>(cx) else {
         return false;
     };
-    git_window.update(cx, |this, cx| match log_source {
-        LogSource::Path(path) => this.show_history(repository_id, path.clone(), window, cx),
-        _ => this.show_commit(repository_id, commit.map(String::from), window, cx),
+    let log_source = log_source.clone();
+    let commit = commit.map(String::from);
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        workspace.focus_panel::<GitWindow>(window, cx);
+        git_window.update(cx, |this, cx| match log_source {
+            LogSource::Path(path) => this.show_history(repository_id, path, window, cx),
+            _ => this.show_commit(repository_id, commit, window, cx),
+        });
     });
     true
 }
@@ -161,6 +167,8 @@ impl GitWindow {
                 window,
                 |this, _, event, window, cx| match event {
                     GitStoreEvent::ActiveRepositoryChanged(_) | GitStoreEvent::RepositoryAdded => {
+                        this.actions
+                            .update(cx, |actions, cx| actions.look_for_waiting_changes(cx));
                         this.open_log(window, cx);
                     }
                     GitStoreEvent::RepositoryRemoved(repository_id) => {
@@ -170,7 +178,11 @@ impl GitWindow {
                     _ => {}
                 },
             );
-        let actions = cx.new(|cx| GitActions::new(project.clone(), workspace.clone(), cx));
+        let actions = cx.new(|cx| {
+            let mut actions = GitActions::new(project.clone(), workspace.clone(), cx);
+            actions.look_for_waiting_changes(cx);
+            actions
+        });
         Self {
             focus_handle: cx.focus_handle(),
             project,
@@ -284,6 +296,7 @@ impl GitWindow {
             );
             tree.set_shown_references(filter.references.clone(), cx);
             tree.set_view_options(state.flat_branches, state.hides_tags, cx);
+            tree.set_shows_only_mine(state.shows_only_my_branches, cx);
             tree
         });
         let graph = cx.new(|cx| {
@@ -366,6 +379,7 @@ impl GitWindow {
             hides_branches: self.hides_branches,
             flat_branches,
             hides_tags,
+            shows_only_my_branches: tree.shows_only_mine(),
         };
         write_state(state_key(&log.repository, cx), state, cx);
     }

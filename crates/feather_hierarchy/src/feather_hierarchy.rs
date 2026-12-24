@@ -2,6 +2,7 @@
 //! the file can answer.
 
 mod hierarchy_settings;
+mod inherited_members;
 mod queries;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ use language::{Anchor, Buffer, Location, ToOffset as _};
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
 };
+use outline::feather_arrange::InheritedMembersView;
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use ui::{
@@ -35,7 +37,7 @@ use workspace::{
 
 use crate::{
     hierarchy_settings::HierarchyPanelSettings,
-    queries::{Query, Seed},
+    queries::{Query, Roots, Seed},
 };
 
 actions!(
@@ -59,8 +61,10 @@ actions!(
 );
 
 const PANEL_KEY: &str = "HierarchyPanel";
+const FROM_IMPLEMENTATIONS: &str = "Implementations (the server has no type hierarchy)";
 
 pub fn init(cx: &mut App) {
+    cx.set_global(InheritedMembersView(inherited_members::build));
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if !workspace.toggle_panel_focus::<HierarchyPanel>(window, cx) {
@@ -82,7 +86,7 @@ pub fn init(cx: &mut App) {
 
 /// Builds the hierarchy of what is at the cursor of the active editor.
 fn show(workspace: &mut Workspace, kind: Kind, window: &mut Window, cx: &mut Context<Workspace>) {
-    let Some(panel) = workspace.panel::<HierarchyPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<HierarchyPanel>(cx) else {
         return;
     };
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
@@ -97,8 +101,10 @@ fn show(workspace: &mut Workspace, kind: Kind, window: &mut Window, cx: &mut Con
     else {
         return;
     };
-    workspace.focus_panel::<HierarchyPanel>(window, cx);
-    panel.update(cx, |panel, cx| panel.open(kind, buffer, position, cx));
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        workspace.focus_panel::<HierarchyPanel>(window, cx);
+        panel.update(cx, |panel, cx| panel.open(kind, buffer, position, cx));
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +203,8 @@ struct HierarchyTab {
     loading: bool,
     /// Why there is nothing, or why a node could not be loaded.
     notice: Option<SharedString>,
+    /// The server has no type hierarchy, and the implementations are shown in its place.
+    from_implementations: bool,
     tasks: Vec<Task<()>>,
 }
 
@@ -345,6 +353,7 @@ impl HierarchyPanel {
             selected: None,
             loading: false,
             notice: None,
+            from_implementations: false,
             tasks: Vec::new(),
         };
         let id = tab.id;
@@ -368,6 +377,7 @@ impl HierarchyPanel {
         tab.roots.clear();
         tab.selected = None;
         tab.notice = None;
+        tab.from_implementations = false;
         tab.tasks.clear();
         tab.loading = true;
         let (kind, view, origin, position) = (tab.kind, tab.view, tab.origin.clone(), tab.position);
@@ -380,14 +390,18 @@ impl HierarchyPanel {
         cx.notify();
     }
 
-    /// `chain` is the path from the top to the node the hierarchy was asked for.
-    fn set_roots(&mut self, id: usize, chain: Result<Vec<Seed>>, cx: &mut Context<Self>) {
+    /// The chain of `roots` is the path from the top to the node the hierarchy was asked for.
+    fn set_roots(&mut self, id: usize, roots: Result<Roots>, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
         };
         tab.loading = false;
-        match chain {
-            Ok(chain) => {
+        match roots {
+            Ok(Roots {
+                chain,
+                from_implementations,
+            }) => {
+                tab.from_implementations = from_implementations;
                 let mut parent = None;
                 for seed in chain {
                     let index = tab.add(seed, parent, cx);
@@ -686,18 +700,33 @@ impl HierarchyPanel {
         }
     }
 
-    fn render_options(&self, view: View, kind: Kind, cx: &mut Context<Self>) -> Div {
+    fn render_options(
+        &self,
+        view: View,
+        kind: Kind,
+        from_implementations: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Implementations have no supertypes to switch to.
+        let views: &[View] = if from_implementations {
+            &[]
+        } else {
+            View::of(kind)
+        };
         h_flex()
             .flex_wrap()
             .gap_1()
             .px_2()
             .py_1()
-            .children(View::of(kind).iter().copied().map(|choice| {
+            .children(views.iter().copied().map(|choice| {
                 Button::new(("hierarchy-view", choice as usize), choice.label())
                     .label_size(LabelSize::Small)
                     .toggle_state(choice == view)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_view(choice, cx)))
             }))
+            .when(from_implementations, |this| {
+                this.child(Label::new(FROM_IMPLEMENTATIONS).size(LabelSize::Small))
+            })
             .child(div().flex_1())
             .child(
                 Button::new("hierarchy-scope", format!("Scope: {}", self.scope.label()))
@@ -839,8 +868,10 @@ impl Render for HierarchyPanel {
         let visible = self.tab().map(HierarchyTab::visible).unwrap_or_default();
         let options = self
             .tab()
-            .map(|tab| (tab.view, tab.kind))
-            .map(|(view, kind)| self.render_options(view, kind, cx));
+            .map(|tab| (tab.view, tab.kind, tab.from_implementations))
+            .map(|(view, kind, from_implementations)| {
+                self.render_options(view, kind, from_implementations, cx)
+            });
         // With rows shown, a node that could not be loaded is still explained.
         let notice = self
             .tab()

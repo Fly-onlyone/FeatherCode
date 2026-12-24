@@ -285,7 +285,8 @@ pub mod test_support {
                 CommandSource::Fixed(self.commands.clone()),
                 AcpDebugLog::default(),
                 cx,
-            )?;
+            )
+            .await?;
             let command = AgentServerCommand {
                 path: "fake-agent".into(),
                 args: Vec::new(),

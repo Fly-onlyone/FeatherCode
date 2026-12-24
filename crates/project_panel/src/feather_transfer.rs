@@ -13,10 +13,13 @@ use editor::{Editor, MultibufferSelectionMode};
 use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, SharedString, Window, actions};
 use language::{Bias, Buffer, Point, SymbolKind, ToPoint as _};
 use notifications::status_toast::StatusToast;
-use project::{DocumentSymbol, Project, ProjectEntryId, ProjectPath, WorktreeId};
+use project::{
+    DocumentSymbol, Project, ProjectEntryId, ProjectPath, WorktreeId,
+    search::{SearchQuery, SearchResult},
+};
 use settings::{Settings as _, update_settings_file};
 use ui::prelude::*;
-use util::{ResultExt as _, rel_path::RelPath};
+use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
 use workspace::notifications::NotifyResultExt as _;
 use worktree::CreatedEntry;
 
@@ -68,7 +71,14 @@ struct Usages {
     locations: HashMap<Entity<Buffer>, Vec<Range<Point>>>,
     lines: Vec<String>,
     problems: BTreeSet<&'static str>,
+    /// Whether imports of the files were looked for in their text.
+    searched_imports: bool,
 }
+
+const IMPORTS_BY_TEXT: &str = "Imports are looked for by a text search, which can miss some and \
+                               cannot tell files of one name apart.";
+/// The most names that the text search for imports looks for.
+const IMPORTED_NAME_LIMIT: usize = 20;
 
 const NO_SERVER: &str = "No language server looks after some of these files.";
 const SERVER_NOT_READY: &str = "The language server did not start in time.";
@@ -109,7 +119,155 @@ fn is_under(path: &ProjectPath, deleted: &[ProjectPath]) -> bool {
     })
 }
 
-/// Asks the language servers for the usages of the symbols of `files`, outside of `deleted`.
+/// What imports call the deleted files and folders: the name of a file without its ending, or
+/// the name of its folder for a file that stands for one.
+fn imported_names(files: &[ProjectPath], deleted: &[ProjectPath]) -> BTreeSet<String> {
+    let folders = deleted
+        .iter()
+        .filter(|deleted| !files.contains(deleted))
+        .filter_map(|folder| folder.path.file_name());
+    let file_names = files.iter().filter_map(|file| {
+        let name = file.path.file_name()?;
+        let stem = name.split('.').next().unwrap_or(name);
+        match stem {
+            "mod" | "index" | "__init__" => file.path.parent()?.file_name(),
+            // Nothing imports these by their names.
+            "lib" | "main" => None,
+            stem => Some(stem),
+        }
+    });
+    folders
+        .chain(file_names)
+        .filter(|name| name.len() > 1)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether a line reads as one that imports something by this name. A text search knows no more.
+fn is_import_of(line: &str, name: &str) -> bool {
+    let is_part_of_name =
+        |character: char| character.is_alphanumeric() || character == '_' || character == '-';
+    let has_name = line.match_indices(name).any(|(start, found)| {
+        let before = line
+            .get(..start)
+            .and_then(|before| before.chars().next_back());
+        let after = line
+            .get(start + found.len()..)
+            .and_then(|after| after.chars().next());
+        !before.is_some_and(is_part_of_name) && !after.is_some_and(is_part_of_name)
+    });
+    if !has_name {
+        return false;
+    }
+    let mut statement = line.trim_start();
+    // `pub use` and `pub(crate) mod`.
+    if let Some(rest) = statement.strip_prefix("pub") {
+        statement = rest
+            .trim_start_matches(|character| character != ' ')
+            .trim_start();
+    }
+    const STARTS: [&str; 9] = [
+        "mod ",
+        "use ",
+        "import ",
+        "from ",
+        "#include ",
+        "@import ",
+        "} from ",
+        "require ",
+        "require_relative ",
+    ];
+    STARTS.iter().any(|start| statement.starts_with(start))
+        || statement.starts_with("export ") && statement.contains(" from ")
+        || statement.contains("require(")
+        || statement.contains("import(")
+}
+
+/// Adds the lines of the project that import one of the deleted files or folders by name.
+async fn search_imports(
+    project: &Entity<Project>,
+    files: &[ProjectPath],
+    deleted: &[ProjectPath],
+    usages: &mut Usages,
+    seen: &mut HashSet<(ProjectPath, u32)>,
+    cx: &mut AsyncWindowContext,
+) {
+    let names = imported_names(files, deleted);
+    if names.len() > IMPORTED_NAME_LIMIT {
+        usages.problems.insert(TOO_MANY);
+    }
+    for name in names.iter().take(IMPORTED_NAME_LIMIT) {
+        let query = SearchQuery::text(
+            name,
+            true,
+            true,
+            false,
+            PathMatcher::default(),
+            PathMatcher::default(),
+            false,
+            None,
+        );
+        let Some(query) = query.log_err() else {
+            usages.problems.insert(SEARCH_FAILED);
+            continue;
+        };
+        usages.searched_imports = true;
+        let search = project.update(cx, |project, cx| project.search(query, cx));
+        // Dropping the task stops the search.
+        let _search_task = search.task_handle;
+        let results = search.rx;
+        while let Ok(result) = results.recv().await {
+            let SearchResult::Buffer { buffer, ranges } = result else {
+                continue;
+            };
+            let found = buffer.read_with(cx, |buffer, cx| {
+                let file = project::File::from_dyn(buffer.file())?;
+                let path = ProjectPath {
+                    worktree_id: file.worktree_id(cx),
+                    path: file.path.clone(),
+                };
+                let snapshot = buffer.snapshot();
+                let lines = ranges
+                    .iter()
+                    .map(|range| {
+                        let start = range.start.to_point(&snapshot);
+                        let end = range.end.to_point(&snapshot);
+                        let line_start = Point::new(start.row, 0);
+                        let line_end = Point::new(start.row, snapshot.line_len(start.row));
+                        let text: String = snapshot.text_for_range(line_start..line_end).collect();
+                        (start..end, text)
+                    })
+                    .collect::<Vec<_>>();
+                Some((path, lines))
+            });
+            let Some((path, lines)) = found else {
+                continue;
+            };
+            if is_under(&path, deleted) {
+                continue;
+            }
+            for (range, text) in lines {
+                if !is_import_of(&text, name) || !seen.insert((path.clone(), range.start.row)) {
+                    continue;
+                }
+                let shown: String = text.trim().chars().take(60).collect();
+                usages.lines.push(format!(
+                    "{}:{}  {shown}  (text search)",
+                    path.path.as_unix_str(),
+                    range.start.row + 1
+                ));
+                usages
+                    .locations
+                    .entry(buffer.clone())
+                    .or_default()
+                    .push(range);
+            }
+        }
+    }
+}
+
+/// Asks the language servers for the usages of the symbols of `files`, outside of `deleted`,
+/// and searches the text for imports.
 async fn search_usages(
     project: Entity<Project>,
     files: Vec<ProjectPath>,
@@ -119,7 +277,8 @@ async fn search_usages(
     let mut usages = Usages::default();
     let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
     let mut seen = HashSet::new();
-    for file in files {
+    let mut seen_rows = HashSet::new();
+    for file in files.iter().cloned() {
         let open = project.update(cx, |project, cx| project.open_buffer(file, cx));
         let Some(buffer) = open.await.log_err() else {
             usages.problems.insert(SEARCH_FAILED);
@@ -217,6 +376,7 @@ async fn search_usages(
                 if is_under(&path, &deleted) || !seen.insert((path.clone(), range.start)) {
                     continue;
                 }
+                seen_rows.insert((path.clone(), range.start.row));
                 let shown: String = text.trim().chars().take(60).collect();
                 usages.lines.push(format!(
                     "{}:{}  {shown}",
@@ -231,6 +391,8 @@ async fn search_usages(
             }
         }
     }
+    // A server does not name the line that imports a file, such as `mod library;`.
+    search_imports(&project, &files, &deleted, &mut usages, &mut seen_rows, cx).await;
     let is_busy = project.read_with(cx, |project, cx| {
         project
             .language_server_statuses(cx)
@@ -778,6 +940,9 @@ impl ProjectPanel {
             (format!("Delete {what}?"), &["Delete Anyway", "Cancel"])
         };
         detail.extend(usages.problems.iter().map(|problem| problem.to_string()));
+        if usages.searched_imports {
+            detail.push(IMPORTS_BY_TEXT.to_string());
+        }
         if dirty > 0 {
             detail.push("Unsaved changes will be lost.".to_string());
         }
@@ -868,4 +1033,35 @@ impl ProjectPanel {
 /// Whether drag and drop asks first.
 pub(crate) fn confirms_drop(cx: &App) -> bool {
     ProjectPanelSettings::get_global(cx).confirm_move
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::is_import_of;
+
+    #[test]
+    fn test_lines_that_import_a_file_by_name() {
+        for line in [
+            "mod library;",
+            "pub(crate) mod library;",
+            "pub use crate::library::used;",
+            "import { used } from \"./library\";",
+            "} from './library';",
+            "export * from './library';",
+            "const used = require('./library');",
+            "from package.library import used",
+            "#include \"library.h\"",
+        ] {
+            assert!(is_import_of(line, "library"), "{line}");
+        }
+        for line in [
+            "let library = 1;",
+            "// the library is described here",
+            "import { used } from \"./library-extra\";",
+            "export const library = 2;",
+            "mod libraries;",
+        ] {
+            assert!(!is_import_of(line, "library"), "{line}");
+        }
+    }
 }

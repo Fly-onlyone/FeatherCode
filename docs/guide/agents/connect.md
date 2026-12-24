@@ -10,8 +10,10 @@ You can use an installed agent in two ways. The menu of **New Session** lists bo
 
 | Entry | What you get |
 | --- | --- |
-| **Claude Code** | The chat view of Feather. |
+| **Claude Agent** | The chat view of Feather. |
 | **Claude Code in Terminal** | The agent's own command line program, in a terminal. |
+
+**Claude Agent** is the name of Claude Code in the list of agents that you can install.
 
 An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the project is on another computer or its terminal runs WSL.
 
@@ -37,7 +39,7 @@ Press **Add Agent**, choose **Install from Registry**, find the agent and press 
 {% step %}
 ### Start a session
 
-Choose the agent in the menu of **New Session**. Sign in if the agent asks you to.
+Choose the agent in the menu of **New Session**, for example **Claude Agent**. Sign in if the agent asks you to.
 {% endstep %}
 {% endstepper %}
 

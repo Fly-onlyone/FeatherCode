@@ -499,6 +499,43 @@ pub fn write(patches: &[FilePatch]) -> String {
     text
 }
 
+/// A patch file without these patches. The others stay as they are written, because a JetBrains IDE
+/// puts more into them than Feather reads.
+pub fn without(text: &str, removed: &[FilePatch]) -> Result<String> {
+    const FIRST_LINE: &str = "Index: ";
+    const GIT_HEADER: &str = "diff --git ";
+
+    let kept: Vec<FilePatch> = parse(text)?
+        .into_iter()
+        .filter(|patch| !removed.contains(patch))
+        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let is_start = line.starts_with(FIRST_LINE)
+            || line.starts_with(GIT_HEADER)
+                && parts
+                    .last()
+                    .is_some_and(|part| part.lines().any(|line| line.starts_with(GIT_HEADER)));
+        match parts.last_mut() {
+            Some(part) if !is_start => part.push_str(line),
+            _ => parts.push(line.to_string()),
+        }
+    }
+    let is_kept = |part: &String| {
+        parse(part).is_ok_and(|patches| !patches.iter().any(|patch| removed.contains(patch)))
+    };
+    let result: String = parts.into_iter().filter(is_kept).collect();
+    if parse(&result).is_ok_and(|patches| patches == kept) {
+        return Ok(result);
+    }
+    let result = write(&kept);
+    ensure!(
+        parse(&result)? == kept,
+        "the other changes of the patch file cannot be written again"
+    );
+    Ok(result)
+}
+
 fn write_line(text: &mut String, line: std::fmt::Arguments) {
     // Writing to a string does not fail.
     text.write_fmt(line).ok();

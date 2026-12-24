@@ -49,7 +49,17 @@ pub fn in_front(
     act: impl FnOnce(Target, &mut Window, &mut App) + 'static,
 ) {
     match Target::in_front(workspace, cx) {
-        Some(target) => window.defer(cx, move |window, cx| act(target, window, cx)),
+        Some(mut target) => {
+            // A side window can show the diff, and the session is in the main window.
+            if target.owner == cx.entity()
+                && let Some(main) = workspace.main_workspace()
+            {
+                target.owner = main;
+            }
+            workspace.show_in_main_window(window, cx, move |_, window, cx| {
+                window.defer(cx, move |window, cx| act(target, window, cx));
+            });
+        }
         None => refuse(
             workspace,
             "The project of this session is not loaded yet.",

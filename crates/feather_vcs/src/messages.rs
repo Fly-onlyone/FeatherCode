@@ -55,6 +55,8 @@ pub struct CommitMessages {
     #[serde(default)]
     grouping: Grouping,
     #[serde(default)]
+    shelf_grouping: Grouping,
+    #[serde(default)]
     shows_unshelved: bool,
 }
 
@@ -135,6 +137,14 @@ impl CommitMessages {
 
     pub fn set_grouping(&mut self, grouping: Grouping) {
         self.grouping = grouping;
+    }
+
+    pub fn shelf_grouping(&self) -> Grouping {
+        self.shelf_grouping
+    }
+
+    pub fn set_shelf_grouping(&mut self, grouping: Grouping) {
+        self.shelf_grouping = grouping;
     }
 
     pub fn shows_unshelved(&self) -> bool {

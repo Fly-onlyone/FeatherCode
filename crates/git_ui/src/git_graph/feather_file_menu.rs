@@ -2,6 +2,8 @@
 //! its actions, except the first one.
 
 use super::{ChangedFileEntry, GitGraph};
+use crate::feather_history::HistoryEntries;
+use git::Oid;
 use gpui::{App, Context, Pixels, Point, SharedString, WeakEntity, Window};
 use ui::ContextMenu;
 use zed_actions::feather_vcs::{CommittedFileCommand, OnCommittedFile};
@@ -39,6 +41,13 @@ impl GitGraph {
             .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_local());
         let is_deleted = entry.status.is_deleted();
         let is_new = entry.status.is_created();
+        let file = entry.repo_path.clone();
+        let history_entries = self
+            .feather
+            .actions
+            .as_ref()
+            .zip(commit.parse::<Oid>().ok())
+            .map(|(actions, commit)| HistoryEntries::new(vec![commit], actions, &repository, cx));
         let action = {
             let repository_id = repository.read(cx).id.to_proto();
             let commit = commit.to_string();
@@ -66,7 +75,8 @@ impl GitGraph {
             if !is_local {
                 return menu;
             }
-            menu.action_disabled_when(is_deleted, "Compare with Local", action(CompareWithLocal))
+            let menu = menu
+                .action_disabled_when(is_deleted, "Compare with Local", action(CompareWithLocal))
                 .action_disabled_when(
                     is_new,
                     "Compare Before with Local",
@@ -83,8 +93,12 @@ impl GitGraph {
                 .action(
                     "Cherry-Pick Selected Changes\u{2026}",
                     action(CherryPickChanges),
-                )
-                .action("Create Patch\u{2026}", action(CreatePatch))
+                );
+            let menu = match history_entries {
+                Some(history_entries) => history_entries.add_extract_file(menu, file),
+                None => menu,
+            };
+            menu.action("Create Patch\u{2026}", action(CreatePatch))
                 .action("Copy as Patch to Clipboard", action(CopyAsPatch))
                 .action_disabled_when(is_deleted, "Get from Revision\u{2026}", action(Get))
                 .action("History Up to Here", action(HistoryUpToHere))

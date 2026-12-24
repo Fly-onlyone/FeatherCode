@@ -2,7 +2,11 @@ use anyhow::anyhow;
 use commit_modal::CommitModal;
 use editor::{Editor, actions::DiffClipboardWithSelectionData};
 
-use workspace::{Toast, notifications::NotificationId};
+use workspace::{
+    Toast,
+    feather_side_windows::{pass_on, pass_on_behind},
+    notifications::NotificationId,
+};
 
 mod blame_ui;
 pub mod clone;
@@ -56,6 +60,7 @@ mod feather_history;
 mod feather_history_rebase;
 mod feather_log_filters;
 mod feather_push;
+pub mod feather_remotes;
 pub mod feather_review;
 pub mod feather_stash;
 pub mod feather_update;
@@ -80,12 +85,60 @@ pub use blame_ui::GitBlameStatus;
 pub use conflict_view::MergeConflictIndicator;
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window leaves these to its main window.
+    pass_on::<git::Clone>(cx);
+    pass_on::<git::Init>(cx);
+    pass_on::<zed_actions::git::Branch>(cx);
+    pass_on::<zed_actions::git::Switch>(cx);
+    pass_on::<zed_actions::git::CheckoutBranch>(cx);
+    pass_on::<zed_actions::git::Worktree>(cx);
+    pass_on::<zed_actions::CreateWorktree>(cx);
+    pass_on::<zed_actions::SwitchWorktree>(cx);
+    pass_on::<zed_actions::OpenWorktreeInNewWindow>(cx);
+    // These need the tool windows.
+    pass_on::<zed_actions::git::CreatePullRequest>(cx);
+    pass_on::<git::Fetch>(cx);
+    pass_on::<git::FetchFrom>(cx);
+    pass_on::<git::Push>(cx);
+    pass_on::<git::PushTo>(cx);
+    pass_on::<git::ForcePush>(cx);
+    pass_on::<git::Pull>(cx);
+    pass_on::<git::PullRebase>(cx);
+    pass_on::<git::StashAll>(cx);
+    pass_on::<git::StashStaged>(cx);
+    pass_on::<git::StashTracked>(cx);
+    pass_on::<git::StashPop>(cx);
+    pass_on::<git::StashApply>(cx);
+    pass_on::<git::StageAll>(cx);
+    pass_on::<git::UnstageAll>(cx);
+    pass_on::<git::Uncommit>(cx);
+    pass_on::<git::Commit>(cx);
+    pass_on::<git::Amend>(cx);
+    pass_on::<git::RenameBranch>(cx);
+    pass_on::<git::CreateTagAtHead>(cx);
+    pass_on::<git::OpenModifiedFiles>(cx);
+    pass_on::<feather_update::UpdateProject>(cx);
+    pass_on::<feather_branches_dialogs::MergeBranch>(cx);
+    pass_on::<feather_branches_dialogs::RebaseBranch>(cx);
+    pass_on::<feather_branches_dialogs::ResetHead>(cx);
+    pass_on::<feather_branches_dialogs::NewBranch>(cx);
+    pass_on::<zed_actions::git::ViewStash>(cx);
+    pass_on::<git_panel::FocusEditor>(cx);
+    pass_on::<git::ExpandCommitEditor>(cx);
+    pass_on::<git::ToggleFillCommitEditor>(cx);
+    pass_on::<git::ToggleCommitEditor>(cx);
+    pass_on::<git_panel::ShowBranchChanges>(cx);
+    pass_on::<git_panel::ShowUncommittedChanges>(cx);
+    pass_on::<git_panel::CompareAgainstBase>(cx);
+    pass_on::<git_panel::ShowGitJobQueue>(cx);
+    pass_on_behind::<git::CopyBranchName>(cx);
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);
     git_graph::init(cx);
     feather_git_window::init(cx);
     // Feather: Update Project and the dialogs for merge, rebase, pull and reset.
     feather_update::init(cx);
+    feather_remotes::init(cx);
     feather_branches_dialogs::init(cx);
 
     // Feather: the branch widget opens the popup of JetBrains IDEs.

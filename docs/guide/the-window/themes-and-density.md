@@ -30,7 +30,7 @@ To follow the Windows light or dark mode, set the mode to `system`:
 
 A color scheme is a theme. In Settings, open **Editor**, **Color Scheme**. Choose a scheme and change the colors of the text, the language elements and version control. A preview shows them.
 
-Your changes are kept in your settings file, under `theme_overrides`. The theme itself stays as it is. **Restore Defaults** removes your changes. **Duplicate** makes a theme file of your own.
+Your changes are kept in your settings file, under `theme_overrides`. The theme itself stays as it is. **Restore Defaults** removes your changes. **Duplicate** makes a theme file of your own, also from a theme that an extension brings. A scheme of your own has a **Name** field, which renames it, and **Delete**, which asks first.
 
 ## Quick Switch Scheme
 

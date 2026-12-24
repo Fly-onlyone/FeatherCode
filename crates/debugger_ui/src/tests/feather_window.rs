@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    DebugPanel,
+    DebugPanel, StepOver,
     persistence::DebuggerPaneItem,
     session::running::{RunningState, feather_view::DebugTab},
     tests::{active_debug_session_panel, init_test, init_test_workspace, start_debug_session},
@@ -13,7 +13,9 @@ use crate::{
 use dap::{
     Scope, StackFrame, Variable,
     client::DebugAdapterClient,
-    requests::{Evaluate, Initialize, Scopes, SetBreakpoints, StackTrace, Threads, Variables},
+    requests::{
+        Evaluate, Initialize, Next, Scopes, SetBreakpoints, StackTrace, Threads, Variables,
+    },
 };
 use gpui::{BackgroundExecutor, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use language::Point;
@@ -417,4 +419,58 @@ async fn function_breakpoints_reach_an_adapter_that_has_them(
         sent.lock().map(|sent| sent.clone()).unwrap_or_default(),
         ["main"]
     );
+}
+
+#[gpui::test]
+async fn a_step_in_a_side_window_reaches_the_session_of_the_main_window(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let main_window = init_test_workspace(&project, cx).await;
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    side_window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the side window is open");
+    let has_context = |name: &str, cx: &TestAppContext| {
+        side.read_with(cx, |side, cx| side.key_context(cx).contains(name))
+    };
+    assert!(!has_context("debugger_session", cx));
+
+    let session = start_debug_session(&main_window, cx, |client| {
+        answer_requests(client, Arc::default());
+    })
+    .expect("the session starts");
+    let client = session.update(cx, |session, _| session.adapter_client().expect("a client"));
+    let steps = Arc::new(Mutex::new(0));
+    client.on_request::<Next, _>({
+        let steps = steps.clone();
+        move |_, _| {
+            if let Ok(mut steps) = steps.lock() {
+                *steps += 1;
+            }
+            Ok(())
+        }
+    });
+    cx.run_until_parked();
+    client
+        .fake_event(stopped(dap::StoppedEventReason::Pause, None))
+        .await;
+    cx.run_until_parked();
+    assert!(has_context("debugger_stopped", cx));
+
+    side_window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the side window is open");
+    for window in cx.windows() {
+        window
+            .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .expect("the window is open");
+    }
+    cx.dispatch_action(side_window.into(), StepOver);
+    cx.run_until_parked();
+    assert_eq!(steps.lock().map(|steps| *steps).ok(), Some(1));
+    cx.update(|cx| {
+        assert_eq!(cx.active_window(), Some(side_window.into()));
+    });
 }

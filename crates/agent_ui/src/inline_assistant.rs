@@ -221,7 +221,8 @@ impl InlineAssistant {
             model_registry.configuration_error(model_registry.inline_assistant_model(), cx)
         };
 
-        let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
+        // Feather: the editor can be in a side window.
+        let Some(agent_panel) = workspace.panel_of_project::<AgentPanel>(cx) else {
             return;
         };
         let agent_panel = agent_panel.read(cx);

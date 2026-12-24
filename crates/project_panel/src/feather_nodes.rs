@@ -14,11 +14,12 @@ use file_icons::FileIcons;
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{
-    ClickEvent, ClipboardItem, Context, DismissEvent, Focusable as _, MouseButton, MouseDownEvent,
-    Pixels, Point, ScrollStrategy, SharedString, Stateful, Task, Window,
+    App, ClickEvent, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, Global,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Stateful, Task,
+    Window,
 };
 use language::Capability;
-use project::WorktreeId;
+use project::{Project, WorktreeId};
 use settings::{ProjectPanelEntrySpacing, Settings as _};
 use ui::{ContextMenu, HighlightedLabel, ListItem, Metrics, Tooltip, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
@@ -33,6 +34,7 @@ use crate::{
 pub(crate) enum NodeId {
     Libraries,
     Scratches,
+    Consoles,
     Package(String),
     Path(PathBuf),
 }
@@ -41,6 +43,10 @@ pub(crate) enum NodeId {
 pub(crate) enum NodeKind {
     Libraries,
     Scratches,
+    /// The consoles of the databases, in these folders.
+    Consoles(Vec<ConsoleFolder>),
+    /// The consoles of one data source.
+    ConsoleFolder(PathBuf),
     /// The folders that hold the package. There is none where Feather does not know them.
     Package(Vec<PathBuf>),
     Directory(PathBuf),
@@ -57,10 +63,28 @@ pub(crate) struct Node {
     pub kind: NodeKind,
 }
 
+/// A folder that holds consoles of a database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleFolder {
+    /// The data source whose consoles these are. `None` for a folder that several share.
+    pub data_source: Option<SharedString>,
+    pub path: PathBuf,
+}
+
+/// Says where the consoles of the databases of a project lie. Set by the crate of the databases,
+/// of which this one knows nothing.
+pub struct ConsoleFolderProvider(pub fn(&Entity<Project>, &mut App) -> Vec<ConsoleFolder>);
+
+impl Global for ConsoleFolderProvider {}
+
 impl Node {
     fn is_expandable(&self) -> bool {
         match &self.kind {
-            NodeKind::Libraries | NodeKind::Scratches | NodeKind::Directory(_) => true,
+            NodeKind::Libraries
+            | NodeKind::Scratches
+            | NodeKind::Consoles(_)
+            | NodeKind::ConsoleFolder(_)
+            | NodeKind::Directory(_) => true,
             NodeKind::Package(paths) => !paths.is_empty(),
             NodeKind::LibraryFile(_) | NodeKind::ScratchFile(_) => false,
         }
@@ -68,9 +92,10 @@ impl Node {
 
     fn path(&self) -> Option<&Path> {
         match &self.kind {
-            NodeKind::Libraries | NodeKind::Scratches => None,
+            NodeKind::Libraries | NodeKind::Scratches | NodeKind::Consoles(_) => None,
             NodeKind::Package(paths) => paths.first().map(PathBuf::as_path),
-            NodeKind::Directory(path)
+            NodeKind::ConsoleFolder(path)
+            | NodeKind::Directory(path)
             | NodeKind::LibraryFile(path)
             | NodeKind::ScratchFile(path) => Some(path),
         }
@@ -187,7 +212,11 @@ fn package_node(ecosystem: &str, name: String, version: String, paths: Vec<PathB
     }
 }
 
-async fn cargo_libraries(fs: &Arc<dyn Fs>, root: &Path, cargo_home: &Path) -> Result<Vec<Node>> {
+pub(crate) async fn cargo_libraries(
+    fs: &Arc<dyn Fs>,
+    root: &Path,
+    cargo_home: &Path,
+) -> Result<Vec<Node>> {
     let lock = root.join("Cargo.lock");
     if !fs.is_file(&lock).await {
         return Ok(Vec::new());
@@ -199,10 +228,30 @@ async fn cargo_libraries(fs: &Arc<dyn Fs>, root: &Path, cargo_home: &Path) -> Re
     } else {
         Vec::new()
     };
+    let checkouts_folder = cargo_home.join("git").join("checkouts");
+    let checkouts = if fs.is_dir(&checkouts_folder).await {
+        read_directory(fs, &checkouts_folder).await?
+    } else {
+        Vec::new()
+    };
+    // A repository often holds many packages, so each checkout is walked once.
+    let mut packages_of_checkouts = HashMap::new();
     let mut nodes = Vec::new();
     for (name, version, source) in packages {
         let mut paths = Vec::new();
-        if !source.starts_with("git+") {
+        if let Some((repository, commit)) = git_source(&source) {
+            let checkout = git_checkout(fs, &checkouts, &repository, commit).await?;
+            if let Some(checkout) = checkout {
+                if !packages_of_checkouts.contains_key(&checkout) {
+                    let found = packages_in(fs, &checkout).await?;
+                    packages_of_checkouts.insert(checkout.clone(), found);
+                }
+                let directory = packages_of_checkouts
+                    .get(&checkout)
+                    .and_then(|packages| packages.get(&name));
+                paths.extend(directory.cloned());
+            }
+        } else {
             for index in &indexes {
                 let directory = index.join(format!("{name}-{version}"));
                 if fs.is_dir(&directory).await {
@@ -213,6 +262,131 @@ async fn cargo_libraries(fs: &Arc<dyn Fs>, root: &Path, cargo_home: &Path) -> Re
         }
         nodes.push(package_node("cargo", name, version, paths));
     }
+    Ok(nodes)
+}
+
+/// The name of the repository and the commit of a source such as
+/// `git+https://host/owner/name.git?branch=main#0123abc`.
+pub(crate) fn git_source(source: &str) -> Option<(String, &str)> {
+    let (address, commit) = source.strip_prefix("git+")?.split_once('#')?;
+    let address = address.split('?').next().unwrap_or(address);
+    let name = address.trim_end_matches('/').rsplit('/').next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    Some((name.to_lowercase(), commit))
+}
+
+/// Cargo keeps a commit of a repository in `checkouts/<name>-<hash of the address>/<start of
+/// the commit>`.
+async fn git_checkout(
+    fs: &Arc<dyn Fs>,
+    checkouts: &[PathBuf],
+    repository: &str,
+    commit: &str,
+) -> Result<Option<PathBuf>> {
+    for checkout in checkouts {
+        let folder = file_name_of(checkout).to_lowercase();
+        let is_of_repository = folder
+            .rsplit_once('-')
+            .is_some_and(|(name, _)| name == repository);
+        if !is_of_repository {
+            continue;
+        }
+        for revision in read_directory(fs, checkout).await? {
+            if commit.starts_with(&file_name_of(&revision)) {
+                return Ok(Some(revision));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The name of the package of a `Cargo.toml`.
+fn package_name(manifest: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        } else if in_package
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            return value.split('"').nth(1).map(str::to_string);
+        }
+    }
+    None
+}
+
+/// The folders of the packages of a checkout, by their names.
+async fn packages_in(fs: &Arc<dyn Fs>, checkout: &Path) -> Result<HashMap<String, PathBuf>> {
+    /// How far below the root of a repository packages are looked for.
+    const DEPTH: usize = 4;
+    let mut packages = HashMap::new();
+    let mut folders = vec![(checkout.to_path_buf(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        let manifest = folder.join("Cargo.toml");
+        if fs.is_file(&manifest).await
+            && let Some(name) = fs
+                .load(&manifest)
+                .await
+                .log_err()
+                .and_then(|text| package_name(&text))
+        {
+            packages.entry(name).or_insert_with(|| folder.clone());
+        }
+        if depth == DEPTH {
+            continue;
+        }
+        for path in read_directory(fs, &folder).await? {
+            let name = file_name_of(&path);
+            if !name.starts_with('.') && name != "target" && fs.is_dir(&path).await {
+                folders.push((path, depth + 1));
+            }
+        }
+    }
+    Ok(packages)
+}
+
+fn is_console(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("sql"))
+}
+
+/// The console files of a folder, none for a folder that does not exist.
+async fn console_nodes(fs: &Arc<dyn Fs>, directory: &Path) -> Result<Vec<Node>> {
+    if !fs.is_dir(directory).await {
+        return Ok(Vec::new());
+    }
+    Ok(read_directory(fs, directory)
+        .await?
+        .into_iter()
+        .filter(|path| is_console(path))
+        .map(|path| Node::file(path, NodeKind::ScratchFile))
+        .collect())
+}
+
+/// What "Database Consoles" lists: a folder for each data source that has consoles of its own,
+/// and the consoles of the folders that data sources share.
+async fn database_console_nodes(fs: Arc<dyn Fs>, folders: Vec<ConsoleFolder>) -> Result<Vec<Node>> {
+    let mut nodes = Vec::new();
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for folder in folders {
+        if !seen.insert(folder.path.clone()) {
+            continue;
+        }
+        let consoles = console_nodes(&fs, &folder.path).await?;
+        match folder.data_source {
+            Some(data_source) if !consoles.is_empty() => nodes.push(Node {
+                id: NodeId::Path(folder.path.clone()),
+                label: data_source,
+                detail: None,
+                kind: NodeKind::ConsoleFolder(folder.path),
+            }),
+            Some(_) => {}
+            None => files.extend(consoles),
+        }
+    }
+    nodes.extend(files);
     Ok(nodes)
 }
 
@@ -350,14 +524,25 @@ async fn package_nodes(fs: Arc<dyn Fs>, paths: Vec<PathBuf>) -> Result<Vec<Node>
     Ok(nodes)
 }
 
-async fn scratch_nodes(fs: Arc<dyn Fs>) -> Result<Vec<Node>> {
-    Ok(
+async fn scratch_nodes(fs: Arc<dyn Fs>, consoles: Vec<ConsoleFolder>) -> Result<Vec<Node>> {
+    let mut nodes: Vec<Node> =
         feather_templates::scratch::list_scratches(&fs, paths::scratches_dir())
             .await?
             .into_iter()
             .map(|scratch| Node::file(scratch.path, NodeKind::ScratchFile))
-            .collect(),
-    )
+            .collect();
+    if !database_console_nodes(fs, consoles.clone())
+        .await?
+        .is_empty()
+    {
+        nodes.push(Node {
+            id: NodeId::Consoles,
+            label: "Database Consoles".into(),
+            detail: None,
+            kind: NodeKind::Consoles(consoles),
+        });
+    }
+    Ok(nodes)
 }
 
 impl ProjectPanel {
@@ -697,7 +882,17 @@ impl ProjectPanel {
                 });
                 cx.background_spawn(library_nodes(fs, roots, cargo_home))
             }
-            NodeKind::Scratches => cx.background_spawn(scratch_nodes(fs)),
+            NodeKind::Scratches => {
+                let consoles = cx
+                    .try_global::<ConsoleFolderProvider>()
+                    .map(|provider| provider.0)
+                    .map_or_else(Vec::new, |folders| folders(&self.project, cx));
+                cx.background_spawn(scratch_nodes(fs, consoles))
+            }
+            NodeKind::Consoles(folders) => cx.background_spawn(database_console_nodes(fs, folders)),
+            NodeKind::ConsoleFolder(path) => {
+                cx.background_spawn(async move { console_nodes(&fs, &path).await })
+            }
             NodeKind::Package(paths) => cx.background_spawn(package_nodes(fs, paths)),
             NodeKind::Directory(path) => {
                 cx.background_spawn(async move { directory_nodes(&fs, &path).await })
@@ -836,7 +1031,10 @@ impl ProjectPanel {
             (indicators.chevron, indicators.icon)
         };
         let (chevron, icon_path) = match &row.node.kind {
-            NodeKind::Libraries | NodeKind::Scratches => folder(Path::new(""), cx),
+            NodeKind::Libraries
+            | NodeKind::Scratches
+            | NodeKind::Consoles(_)
+            | NodeKind::ConsoleFolder(_) => folder(Path::new(""), cx),
             NodeKind::Package(paths) if paths.is_empty() => (None, None),
             NodeKind::Package(_) => folder(Path::new(row.node.label.as_ref()), cx),
             NodeKind::Directory(path) => folder(path, cx),

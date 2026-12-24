@@ -10,9 +10,14 @@ use std::{
 use anyhow::{Context as _, Result};
 use fs::Fs;
 use gpui::{AnyElement, AsyncApp, Task};
-use project::{ProjectPath, feather_file};
+use project::{
+    ProjectPath,
+    feather_file::{self, FeatherComponent, FeatherFile},
+};
 use serde_json::Value;
-use settings::{SettingsContent, SettingsStore};
+use settings::{
+    ProjectFolder, SettingSwitch, SettingsContent, SettingsDialogContents, SettingsStore,
+};
 use ui::{IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
@@ -20,7 +25,7 @@ use crate::{
     HEADER_CONTAINER_TAB_INDEX, PROJECT, SettingField, SettingItem, SettingsPage, SettingsPageItem,
     SettingsUiFile, SettingsWindow, SubPageLink, USER, page_data,
     settings_dialog::{
-        ProjectWrite, SettingsWrites, after_project_writes, after_user_writes, page_crumbs,
+        self, ProjectWrite, SettingsWrites, after_project_writes, after_user_writes, page_crumbs,
         restore_file,
     },
 };
@@ -163,6 +168,42 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
 
 /// The pages that stay as they are written.
 const KEPT: &[&str] = &["Terminal", "AI", "Developer", "Backup and Sync"];
+
+/// What Search Everywhere lists of the dialog: its pages under their titles, and every setting of
+/// the user that is a switch.
+pub(crate) fn catalog(cx: &App) -> SettingsDialogContents {
+    let pages = settings_dialog::arrange_pages(regroup(page_data::settings_data(cx)));
+    let mut switches = Vec::new();
+    for page in &pages {
+        let mut section = page.title;
+        for item in page.items.iter() {
+            let setting = match item {
+                SettingsPageItem::SectionHeader(header) => {
+                    section = *header;
+                    continue;
+                }
+                SettingsPageItem::SettingItem(setting) => setting,
+                _ => continue,
+            };
+            if !setting.files.contains(USER) {
+                continue;
+            }
+            if let Some(field) = setting.field.as_any().downcast_ref::<SettingField<bool>>() {
+                switches.push(SettingSwitch {
+                    title: setting.title,
+                    page: page.title,
+                    section,
+                    pick: field.pick,
+                    write: field.write,
+                });
+            }
+        }
+    }
+    SettingsDialogContents {
+        pages: pages.iter().map(|page| page.title).collect(),
+        switches,
+    }
+}
 
 type Sections = Vec<((&'static str, &'static str), Vec<SettingsPageItem>)>;
 
@@ -573,6 +614,30 @@ impl SettingsWindow {
         self.show_history_entry(self.dialog.history_position + 1, window, cx);
     }
 
+    /// The names that lead to what is shown.
+    fn banner_crumbs(&self) -> Vec<String> {
+        let mut crumbs: Vec<String> = page_crumbs(self.current_page().title)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        // A sub-page stands under the header of its section, unless that only repeats the
+        // name that is before it.
+        let mut sub_pages = Vec::new();
+        for sub_page in &self.sub_page_stack {
+            let header = sub_page.section_header.to_string();
+            let before = sub_pages.last().or(crumbs.last());
+            if header != "Settings"
+                && before != Some(&header)
+                && header != sub_page.link.title.as_ref()
+            {
+                sub_pages.push(header);
+            }
+            sub_pages.push(sub_page.link.title.to_string());
+        }
+        crumbs.extend(sub_pages);
+        crumbs
+    }
+
     /// The breadcrumb, the arrows, the mark of a project page and Reset.
     pub(crate) fn render_banner(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.navbar_entries.is_empty() {
@@ -580,22 +645,14 @@ impl SettingsWindow {
         }
         self.visit_current_page();
 
-        let mut crumbs: Vec<String> = page_crumbs(self.current_page().title)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        crumbs.extend(
-            self.sub_page_stack
-                .iter()
-                .map(|sub_page| sub_page.link.title.to_string()),
-        );
+        let crumbs = self.banner_crumbs();
         let can_go_back = !self.sub_page_stack.is_empty() || self.dialog.history_position > 0;
         let can_go_forward = self.dialog.history_position + 1 < self.dialog.history.len();
         let project = match &self.current_file {
             SettingsUiFile::Project(_) => self.display_name(&self.current_file),
             _ => None,
         };
-        let changed = self.is_page_changed();
+        let changed = self.is_page_changed(cx);
 
         h_flex()
             // Tab reaches it where the other controls above a page are.
@@ -677,7 +734,10 @@ impl SettingsWindow {
 
     /// The settings that the current page edits, as their paths in a settings file.
     fn page_paths(&self) -> Vec<&'static str> {
-        let page = self.current_page();
+        Self::paths_of(self.current_page())
+    }
+
+    fn paths_of(page: &SettingsPage) -> Vec<&'static str> {
         let mut paths: Vec<&'static str> = extra_paths(page.title).to_vec();
         if page.title == "Code Style" {
             paths.extend(crate::feather_code_style::paths());
@@ -702,47 +762,82 @@ impl SettingsWindow {
         paths
     }
 
-    fn current_settings_path(&self) -> Option<ProjectPath> {
+    /// The file that holds the settings of the project that is shown.
+    fn current_settings_path(&self, cx: &App) -> Option<ProjectPath> {
         let SettingsUiFile::Project((worktree_id, rel_path)) = &self.current_file else {
             return None;
         };
-        Some(ProjectPath {
-            worktree_id: *worktree_id,
-            path: rel_path
+        let path = match ProjectFolder::get(cx) {
+            ProjectFolder::Idea => feather_file::path(),
+            ProjectFolder::Zed => rel_path
                 .join(paths::local_settings_file_relative_path())
                 .into(),
+        };
+        Some(ProjectPath {
+            worktree_id: *worktree_id,
+            path,
         })
     }
 
-    pub(crate) fn is_page_changed(&self) -> bool {
-        let title = self.current_page().title;
+    /// The settings of the shown file that differ from what the dialog opened with, or from
+    /// what the last Apply left.
+    fn changed_settings(&self, cx: &App) -> Vec<Vec<String>> {
         let writes = &self.dialog.writes;
-        if writes
-            .changed_files()
-            .iter()
-            .any(|(path, _)| page_owns_file(title, path))
-        {
-            return true;
-        }
-        let written = match &self.current_file {
-            SettingsUiFile::User => writes.user(),
-            _ => self
-                .current_settings_path()
+        let is_user = self.current_file == SettingsUiFile::User;
+        let written = if is_user {
+            writes.user()
+        } else {
+            self.current_settings_path(cx)
                 .and_then(|path| writes.project(&path))
-                .map(|project| project.file),
+                .map(|project| project.file)
         };
         let Some(written) = written.filter(|written| written.is_changed()) else {
-            return false;
+            return Vec::new();
         };
         let Some(current) = written.written.as_deref() else {
-            return false;
+            return Vec::new();
         };
-        let paths = self.page_paths();
-        // A text that is not JSON has no settings to tell apart, so there is nothing to offer.
-        revert_settings(written.original.as_deref(), current, &|key| {
-            owns(&paths, key)
-        })
-        .is_ok_and(|reverted| reverted != current)
+        let in_component = !is_user && ProjectFolder::get(cx) == ProjectFolder::Idea;
+        let settings_of = |text: &str| -> Result<Value> {
+            if in_component {
+                let json = feather_file::component_json(text, FeatherComponent::Settings)?;
+                parse_settings(&json.unwrap_or_default())
+            } else {
+                parse_settings(text)
+            }
+        };
+        let mut changed = Vec::new();
+        // A text that cannot be read has no settings to tell apart, so nothing is offered.
+        if let (Ok(before), Ok(after)) = (
+            settings_of(written.original.as_deref().unwrap_or_default()),
+            settings_of(current),
+        ) {
+            changed_keys(&before, &after, &mut Vec::new(), &mut changed);
+        }
+        changed
+    }
+
+    /// Which pages have changes that Reset or Cancel would take back.
+    pub(crate) fn changed_pages(&self, cx: &App) -> Vec<bool> {
+        let settings = self.changed_settings(cx);
+        let files = self.dialog.writes.changed_files();
+        self.pages
+            .iter()
+            .map(|page| {
+                let paths = Self::paths_of(page);
+                files
+                    .iter()
+                    .any(|(path, _)| page_owns_file(page.title, path))
+                    || settings.iter().any(|key| owns(&paths, key))
+            })
+            .collect()
+    }
+
+    pub(crate) fn is_page_changed(&self, cx: &App) -> bool {
+        self.changed_pages(cx)
+            .get(self.current_page_index())
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Gives back what the settings of the current page held when the dialog opened, or at the
@@ -764,10 +859,15 @@ impl SettingsWindow {
                 let paths = paths.clone();
                 move |cx| Box::pin(reset_user_settings(writes, paths, cx))
             })),
-            _ => self.current_settings_path().map(|project_path| {
+            _ => self.current_settings_path(cx).map(|project_path| {
+                let in_component = ProjectFolder::get(cx) == ProjectFolder::Idea;
                 after_project_writes(cx, move |mut cx| {
                     Box::pin(async move {
-                        reset_project_settings(writes, project_path, paths, &mut cx).await
+                        if in_component {
+                            reset_project_component(writes, project_path, paths, &mut cx).await
+                        } else {
+                            reset_project_settings(writes, project_path, paths, &mut cx).await
+                        }
                     })
                 })
             }),
@@ -801,7 +901,7 @@ impl SettingsWindow {
 
 fn extra_paths(page_title: &str) -> &'static [&'static str] {
     match page_title {
-        "Keymap" => &["base_keymap"],
+        "Keymap" => &["base_keymap", "command_aliases"],
         "Color Scheme" => &["theme", "theme_overrides", "experimental.theme_overrides"],
         "Inspections" => &["diagnostics", "diagnostics_max_severity"],
         "Live Templates" => &["live_templates"],
@@ -1046,6 +1146,60 @@ async fn reset_project_settings(
     Ok(None)
 }
 
+/// `reset_project_settings` for the settings that `.idea/feather.xml` holds as a component: the
+/// rest of the file stays as it is.
+pub(crate) async fn reset_project_component(
+    writes: SettingsWrites,
+    project_path: ProjectPath,
+    paths: Vec<&'static str>,
+    cx: &mut AsyncApp,
+) -> Result<Option<String>> {
+    let Some(written) = writes.project(&project_path) else {
+        return Ok(None);
+    };
+    let project = written
+        .project
+        .upgrade()
+        .context("the project was closed")?;
+    let worktree = written
+        .worktree
+        .upgrade()
+        .context("the folder was closed")?;
+    let mut file = FeatherFile::open(&project, &worktree, cx).await?;
+    let current_text = file.buffer().read_with(cx, |buffer, _| buffer.text());
+    if written.file.edited_elsewhere
+        || Some(current_text.as_str()) != written.file.written.as_deref()
+    {
+        return Ok(Some(
+            "The project settings file changed outside this dialog, so nothing was reset."
+                .to_string(),
+        ));
+    }
+    let original = feather_file::component_json(
+        written.file.original.as_deref().unwrap_or_default(),
+        FeatherComponent::Settings,
+    )?;
+    let current = file.json(FeatherComponent::Settings)?.unwrap_or_default();
+    let reverted = revert_settings(original.as_deref(), &current, &|key| owns(&paths, key))?;
+    if reverted == current {
+        return Ok(None);
+    }
+    file.set_json(FeatherComponent::Settings, &reverted)?;
+    if !file.is_changed() {
+        return Ok(None);
+    }
+    let saved = file.save(cx).await?;
+    writes.record_project(ProjectWrite {
+        project_path,
+        previous_text: Some(&current_text),
+        new_text: &saved.text,
+        created_directory: false,
+        project: written.project,
+        worktree: written.worktree,
+    });
+    Ok(None)
+}
+
 pub(crate) use keymap_editor::FileChange;
 
 /// Writes a file that a page of the dialog edits, behind the writes of the settings file, and
@@ -1222,7 +1376,16 @@ mod tests {
 
         settings_window.update_in(cx, |this, window, cx| {
             show_page(this, "Font");
-            assert!(this.is_page_changed());
+            assert!(this.is_page_changed(cx));
+            // The tree marks this page and the one of the other change.
+            let marked: Vec<&str> = this
+                .changed_pages(cx)
+                .into_iter()
+                .zip(&this.pages)
+                .filter_map(|(changed, page)| changed.then_some(page.title))
+                .collect();
+            assert!(marked.contains(&"Font"), "{marked:?}");
+            assert!(!marked.contains(&"Debugger"), "{marked:?}");
             this.reset_page(window, cx);
         });
         cx.run_until_parked();
@@ -1230,9 +1393,33 @@ mod tests {
         let settings = user_settings(&fs).await;
         assert_eq!(settings.get("vim_mode"), Some(&Value::Bool(true)));
         assert_eq!(settings.get("buffer_font_features"), None);
-        settings_window.read_with(cx, |this, _| {
-            assert!(!this.is_page_changed());
+        settings_window.read_with(cx, |this, cx| {
+            assert!(!this.is_page_changed(cx));
             assert!(this.dialog.writes.has_changes());
+        });
+    }
+
+    #[gpui::test]
+    async fn the_path_of_a_sub_page_names_its_section(cx: &mut TestAppContext) {
+        let (_, settings_window, cx) = open_dialog(cx).await;
+        settings_window.update(cx, |this, _| {
+            show_page(this, "Font");
+            let link = SubPageLink {
+                title: "Features".into(),
+                r#type: Default::default(),
+                description: None,
+                search_aliases: &[],
+                json_path: None,
+                in_json: false,
+                files: USER,
+                render: |_, _, _, _| gpui::Empty.into_any_element(),
+            };
+            this.sub_page_stack
+                .push(crate::SubPage::new(link, "Buffer Font".into()));
+            assert_eq!(
+                this.banner_crumbs(),
+                ["Editor", "Font", "Buffer Font", "Features"]
+            );
         });
     }
 
@@ -1378,6 +1565,26 @@ mod tests {
             for page in regroup(page_data::settings_data(cx)) {
                 assert!(!page.items.is_empty(), "{} is empty", page.title);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn the_catalog_has_the_pages_and_the_switches(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::test::register_settings(cx);
+            let app_state = workspace::AppState::test(cx);
+            workspace::AppState::set_global(app_state, cx);
+            let contents = catalog(cx);
+            for page in ["Appearance", "Keymap", "Color Scheme", "Live Templates"] {
+                assert!(contents.pages.contains(&page), "{page}");
+            }
+            let line_numbers = contents
+                .switches
+                .iter()
+                .find(|switch| switch.title == "Show Line Numbers")
+                .expect("the switch of the line numbers");
+            let settings = SettingsStore::global(cx).merged_settings();
+            assert_eq!((line_numbers.pick)(settings), Some(&true));
         });
     }
 

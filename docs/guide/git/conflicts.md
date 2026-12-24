@@ -12,6 +12,12 @@ If a command in a terminal left conflicts, open the dialog from the Commit windo
 
 Select one or more files with `Ctrl` or `Shift` and press **Accept Yours** or **Accept Theirs**. This is the only way for binary files, very long files and files that one side deleted. If you edited the file after the conflict, Feather asks first.
 
+## Resolve the simple ones
+
+**Resolve All Simple Conflicts…** looks for files where both sides changed different words only. It first lists the files that it can resolve completely, and those that stay as they are. Nothing is written before you press **Resolve**. A file with a conflict that needs a decision is never touched, and neither is one that you edited after the conflict.
+
+The dialog and the message afterwards offer **Undo**, which brings the conflicts back. A file that you changed since then stays as it is.
+
 ## Merge a file
 
 Select a file and press **Merge…**, or double-click it. The window shows your version at the left, the result in the middle and their version at the right. You can edit the result.

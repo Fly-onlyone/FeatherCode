@@ -839,3 +839,85 @@ async fn test_the_branch_popup_lists_the_branches_and_runs_their_actions(cx: &mu
     );
     assert!(popup(cx).is_none());
 }
+
+#[gpui::test]
+async fn test_linear_branches_are_collapsed_and_opened_again(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    let graph = test.graph(cx);
+    let listed = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |graph, _| {
+            graph
+                .initial_commit_data_for_test()
+                .iter()
+                .map(|commit| commit.sha)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(cx).len(), 5);
+    test.select(commit(3), cx);
+
+    graph.update(cx, |graph, cx| {
+        graph.set_linear_branches_collapsed(true, cx)
+    });
+    settle(cx);
+    assert_eq!(listed(cx), [commit(1), commit(5)]);
+    // The selected commit is hidden, so the one that stands for it is selected.
+    let selected = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |graph, _| graph.selected_commit_for_test())
+    };
+    assert_eq!(selected(cx), Some(commit(1)));
+
+    // The log is read again and stays collapsed.
+    let repository = test.repository(cx);
+    let order = graph.read_with(cx, |graph, _| graph.log_source_for_test().clone());
+    assert_eq!(order, LogSource::All);
+    repository.update(cx, |_, cx| cx.emit(RepositoryEvent::TagsChanged));
+    settle(cx);
+    assert_eq!(listed(cx), [commit(1), commit(5)]);
+
+    // A search or a jump to a hidden commit opens its branch.
+    graph.update(cx, |graph, cx| graph.select_commit_by_sha(commit(4), cx));
+    settle(cx);
+    assert_eq!(listed(cx).len(), 5);
+    assert_eq!(selected(cx), Some(commit(4)));
+
+    graph.update(cx, |graph, cx| {
+        graph.set_linear_branches_collapsed(false, cx);
+    });
+    settle(cx);
+    assert_eq!(listed(cx).len(), 5);
+    assert_eq!(selected(cx), Some(commit(4)));
+}
+
+#[gpui::test]
+async fn test_selected_commits_stay_while_a_collapsed_log_loads(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    let graph = test.graph(cx);
+    let selected = |cx: &mut VisualTestContext| {
+        graph.read_with(cx, |graph, _| graph.commits_to_act_on_for_test())
+    };
+    graph.update(cx, |graph, cx| {
+        graph.set_linear_branches_collapsed(true, cx)
+    });
+    settle(cx);
+
+    // The third commit is the end of the branch until more of the log is there.
+    for rows in [vec![1], vec![0, 1]] {
+        let expected = match rows.len() {
+            1 => vec![commit(3)],
+            _ => vec![commit(1), commit(3)],
+        };
+        graph.update(cx, |graph, cx| {
+            graph.set_linear_branches_collapsed(false, cx);
+            graph.set_linear_branches_collapsed(true, cx);
+            graph.show_first_commits_for_test(3, rows, cx);
+        });
+        settle(cx);
+        assert_eq!(selected(cx), expected);
+        graph.update(cx, |graph, cx| graph.finish_loading_for_test(cx));
+        settle(cx);
+        assert_eq!(selected(cx), expected);
+    }
+}

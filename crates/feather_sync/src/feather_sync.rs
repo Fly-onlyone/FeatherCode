@@ -542,7 +542,7 @@ fn watch_files(fs: Arc<dyn Fs>, paths: LocalPaths, cx: &mut Context<BackupAndSyn
         };
         let (mut events, watcher) = fs.watch(&folder, Duration::from_millis(500)).await;
         // These are watched with their parent on Windows and macOS only.
-        for folder in [&paths.snippets, &paths.themes] {
+        for folder in [&paths.snippets, &paths.themes, &paths.keymaps] {
             if fs.is_dir(folder).await {
                 watcher.add(folder).log_err();
             }

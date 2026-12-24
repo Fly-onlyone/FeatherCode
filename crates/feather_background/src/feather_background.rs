@@ -9,6 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The IDE puts this property on a window that shows tabs of another window. The tray closes only
+/// the others, which take such a window along.
+pub const SIDE_WINDOW_PROPERTY: &str = "FeatherSideWindow";
+
 const STATUS_FILE: &str = "background_agents.json";
 /// Windows knows no program for this kind of link, so a web page cannot send it.
 const REQUEST_PREFIX: &str = "feathercode-background://";

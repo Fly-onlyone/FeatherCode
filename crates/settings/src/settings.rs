@@ -60,6 +60,30 @@ pub use keymap_file::ActionSequence;
 // Feather: lets crates that show action documentation reach it without a new dependency edge.
 pub use release_channel::brand_text;
 
+// Feather: what the settings dialog offers, for a search outside of it. `settings_ui` sets it,
+// which the searching crate then does not have to depend on.
+/// A setting of the dialog that is a switch.
+#[derive(Clone, Copy)]
+pub struct SettingSwitch {
+    pub title: &'static str,
+    /// The page of the dialog that has it, and the section there.
+    pub page: &'static str,
+    pub section: &'static str,
+    pub pick: fn(&SettingsContent) -> Option<&bool>,
+    pub write: fn(&mut SettingsContent, Option<bool>, &App),
+}
+
+pub struct SettingsDialogContents {
+    /// The titles under which the pages open.
+    pub pages: Vec<&'static str>,
+    pub switches: Vec<SettingSwitch>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SettingsDialogCatalog(pub fn(&App) -> SettingsDialogContents);
+
+impl Global for SettingsDialogCatalog {}
+
 // Feather: the JSON editor shows these descriptions on hover and in completions.
 pub(crate) fn brand_schema_descriptions(schema: &mut serde_json::Value) {
     match schema {

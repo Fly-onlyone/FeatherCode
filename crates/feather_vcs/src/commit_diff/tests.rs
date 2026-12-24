@@ -1,7 +1,10 @@
 use super::*;
-use crate::commit_panel::tests::{
-    file_names, init_test, numbered_lines, open_panel, read, repository_with, run_git, wait_for,
-    write,
+use crate::commit_panel::{
+    AfterCommit,
+    tests::{
+        file_names, init_test, numbered_lines, open_panel, read, repository_with, run_git,
+        wait_for, write,
+    },
 };
 use gpui::{TestAppContext, VisualTestContext};
 use pretty_assertions::assert_eq;
@@ -146,7 +149,7 @@ async fn a_line_that_is_ticked_in_the_diff_is_committed_alone(cx: &mut TestAppCo
         panel.editor.update(cx, |editor, cx| {
             editor.set_text("One line", window, cx);
         });
-        panel.commit_ticked(false, window, cx);
+        panel.commit_ticked(AfterCommit::Nothing, window, cx);
     });
     wait_for(&panel, cx, "the commit", |panel, _| {
         panel.busy.is_none() && panel.notice.is_some()

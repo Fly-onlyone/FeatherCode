@@ -653,19 +653,36 @@ impl StashTab {
                     .map(|folder| folder.as_unix_str().to_string())
                     .filter(|folder| !folder.is_empty());
                 h_flex()
+                    .flex_1()
                     .min_w_0()
                     .gap(Metrics::get(cx).row_icon_gap.rems())
                     .children(FileIcons::get_icon(path, cx).map(|icon| {
-                        Icon::from_path(icon)
-                            .size(IconSize::Small)
-                            .color(Color::Muted)
+                        div().flex_none().child(
+                            Icon::from_path(icon)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
                     }))
+                    // A name that is too long loses its middle, so that its end stays.
                     .child(
-                        Label::new(file.path.file_name().unwrap_or_default().to_string())
-                            .color(color)
-                            .flex_none(),
+                        div()
+                            .id("file-name")
+                            .min_w_0()
+                            .tooltip(ui::Tooltip::text(SharedString::from(
+                                file.path.file_name().unwrap_or_default().to_string(),
+                            )))
+                            .child(
+                                Label::new(file.path.file_name().unwrap_or_default().to_string())
+                                    .color(color)
+                                    .truncate_middle(),
+                            ),
                     )
-                    .children(folder.map(|folder| small(folder.into()).truncate_start()))
+                    .children(folder.map(|folder| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(small(folder.into()).truncate_start())
+                    }))
                     .into_any_element()
             }
             Row::Note { text, .. } => small(text.clone()).into_any_element(),

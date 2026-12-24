@@ -41,6 +41,8 @@ actions!(
     [
         /// Focuses the Problems tool window, or hides it when it has the focus.
         ToggleFocus,
+        /// Shows the problems of the current file in the Problems tool window.
+        ShowCurrentFile,
         /// Goes to the selected problem in the editor.
         JumpToSource,
         /// Goes to the selected problem and offers its fixes.
@@ -74,6 +76,11 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if !workspace.toggle_panel_focus::<ProblemsPanel>(window, cx) {
                 workspace.close_panel::<ProblemsPanel>(window, cx);
+            }
+        });
+        workspace.register_action(|workspace, _: &ShowCurrentFile, window, cx| {
+            if let Some(panel) = workspace.focus_panel::<ProblemsPanel>(window, cx) {
+                panel.update(cx, |panel, cx| panel.set_tab(Tab::File, window, cx));
             }
         });
     })

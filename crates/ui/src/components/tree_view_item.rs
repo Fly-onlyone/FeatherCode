@@ -11,6 +11,8 @@ pub struct TreeViewItem {
     id: ElementId,
     group_name: Option<SharedString>,
     label: SharedString,
+    /// Feather: a mark in the color of the label.
+    label_color: Option<Color>,
     expanded: bool,
     selected: bool,
     disabled: bool,
@@ -31,6 +33,7 @@ impl TreeViewItem {
             id: id.into(),
             group_name: None,
             label: label.into(),
+            label_color: None,
             expanded: false,
             selected: false,
             disabled: false,
@@ -44,6 +47,12 @@ impl TreeViewItem {
             tab_index: None,
             focus_handle: None,
         }
+    }
+
+    /// Feather: shows the label in this color, to mark the item.
+    pub fn label_color(mut self, color: Option<Color>) -> Self {
+        self.label_color = color;
+        self
     }
 
     pub fn group_name(mut self, group_name: impl Into<SharedString>) -> Self {
@@ -158,6 +167,10 @@ impl RenderOnce for TreeViewItem {
             );
 
         let aria_label = self.label.clone();
+        // Feather: a marked item keeps its color.
+        let label_color = self
+            .label_color
+            .or((!self.selected).then_some(Color::Muted));
         let root_item = self.root_item;
         let expanded = self.expanded;
         let selected = self.selected;
@@ -211,7 +224,7 @@ impl RenderOnce for TreeViewItem {
                             )
                             .child(
                                 Label::new(label)
-                                    .when(!self.selected, |this| this.color(Color::Muted)),
+                                    .when_some(label_color, |this, color| this.color(color)),
                             )
                         } else {
                             this.child(indentation_line).child(
@@ -220,8 +233,9 @@ impl RenderOnce for TreeViewItem {
                                     .w_full()
                                     .flex_grow_1()
                                     .child(
-                                        Label::new(label)
-                                            .when(!self.selected, |this| this.color(Color::Muted)),
+                                        Label::new(label).when_some(label_color, |this, color| {
+                                            this.color(color)
+                                        }),
                                     ),
                             )
                         }

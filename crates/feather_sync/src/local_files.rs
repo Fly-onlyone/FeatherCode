@@ -25,6 +25,7 @@ const TASKS_FILE: &str = "tasks.json";
 const DEBUG_FILE: &str = "debug.json";
 const SNIPPETS_FOLDER: &str = "snippets";
 const THEMES_FOLDER: &str = "themes";
+const KEYMAPS_FOLDER: &str = "keymaps";
 
 #[derive(Clone, Debug)]
 pub(crate) struct LocalPaths {
@@ -34,6 +35,8 @@ pub(crate) struct LocalPaths {
     pub debug_scenarios: PathBuf,
     pub snippets: PathBuf,
     pub themes: PathBuf,
+    /// The copies of keymaps that are not in use.
+    pub keymaps: PathBuf,
     /// What this computer knows about earlier syncs. Never synced itself.
     pub state: PathBuf,
 }
@@ -47,6 +50,7 @@ impl LocalPaths {
             debug_scenarios: paths::debug_scenarios_file().clone(),
             snippets: paths::snippets_dir().clone(),
             themes: paths::themes_dir().clone(),
+            keymaps: paths::config_dir().join(KEYMAPS_FOLDER),
             state: paths::data_dir().join("backup_and_sync.json"),
         }
     }
@@ -60,7 +64,7 @@ impl LocalPaths {
         ]
         .into_iter()
         .any(|file| file == path)
-            || [&self.snippets, &self.themes]
+            || [&self.snippets, &self.themes, &self.keymaps]
                 .into_iter()
                 .any(|folder| path.starts_with(folder))
     }
@@ -70,6 +74,7 @@ impl LocalPaths {
         match key.split_once('/') {
             Some((SNIPPETS_FOLDER, name)) => Some(self.snippets.join(name)),
             Some((THEMES_FOLDER, name)) => Some(self.themes.join(name)),
+            Some((KEYMAPS_FOLDER, name)) => Some(self.keymaps.join(name)),
             Some(_) => None,
             None => match key {
                 KEYMAP_FILE => Some(self.keymap.clone()),
@@ -184,6 +189,7 @@ impl LocalSnapshot {
         for (folder, path) in [
             (SNIPPETS_FOLDER, &paths.snippets),
             (THEMES_FOLDER, &paths.themes),
+            (KEYMAPS_FOLDER, &paths.keymaps),
         ] {
             if !fs.is_dir(path).await {
                 continue;
@@ -252,6 +258,7 @@ impl LocalSnapshot {
             let category = match classify(key) {
                 Some((_, category)) => category,
                 None if key.starts_with(SNIPPETS_FOLDER) => Category::CodeEditing,
+                None if key.starts_with(KEYMAPS_FOLDER) => Category::Keymap,
                 None => Category::Ui,
             };
             let content = contents.entry(category).or_default();

@@ -118,6 +118,7 @@ use workspace::{
     CollaboratorId, DraggedSelection, DraggedTab, MultiWorkspace, PathList, SerializedPathList,
     ToggleWorkspaceSidebar, ToggleZoom, ToolbarItemView, Workspace, WorkspaceId,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::pass_on,
     item::{ItemEvent, ItemHandle},
     notifications::NotifyTaskExt as _,
 };
@@ -494,6 +495,26 @@ struct SerializedActiveThread {
 pub fn init(cx: &mut App) {
     // Feather: the sessions that were open as tabs come back.
     workspace::register_serializable_item::<AgentSessionTab>(cx);
+    // Feather: a side window has no Agent window.
+    pass_on::<NewThread>(cx);
+    pass_on::<NewTerminalThread>(cx);
+    pass_on::<NewNativeAgentThreadFromSummary>(cx);
+    pass_on::<ExpandMessageEditor>(cx);
+    pass_on::<OpenSettings>(cx);
+    pass_on::<NewExternalAgentThread>(cx);
+    pass_on::<SelectAgent>(cx);
+    pass_on::<ManageSkills>(cx);
+    pass_on::<OpenAgentDiff>(cx);
+    pass_on::<ToggleOptionsMenu>(cx);
+    pass_on::<ToggleNewThreadMenu>(cx);
+    pass_on::<ResetAgentZoom>(cx);
+    pass_on::<CopyThreadToClipboard>(cx);
+    pass_on::<LoadThreadFromClipboard>(cx);
+    pass_on::<ShowThreadMetadata>(cx);
+    pass_on::<ShowAllSidebarThreadMetadata>(cx);
+    pass_on::<ReviewBranchDiff>(cx);
+    pass_on::<ResolveConflictsWithAgent>(cx);
+    pass_on::<ResolveConflictedFilesWithAgent>(cx);
     cx.observe_new(
         |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
             workspace
@@ -779,7 +800,8 @@ pub fn init(cx: &mut App) {
                 )
                 .register_action(
                     |workspace: &mut Workspace, _: &AddSelectionToThread, window, cx| {
-                        let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
+                        // Feather: the selection can be in a side window.
+                        let Some(agent_panel) = workspace.panel_of_project::<AgentPanel>(cx) else {
                             return;
                         };
 
@@ -799,59 +821,63 @@ pub fn init(cx: &mut App) {
                             return;
                         };
 
-                        // Feather: the focus can be in a tab that shows a session of the panel.
-                        if !agent_panel.read(cx).contains_focus(window, cx) {
-                            workspace.toggle_panel_focus::<AgentPanel>(window, cx);
-                        }
-
-                        agent_panel.update(cx, |panel, cx| {
-                            panel.start_first_session(window, cx);
-                            panel.last_context_source = Some(source);
-                            if let Some(conversation_view) = panel.active_conversation_view() {
-                                conversation_view.update(cx, |conversation_view, cx| {
-                                    if conversation_view.active_thread().is_some() {
-                                        cx.defer_in(
-                                            window,
-                                            move |conversation_view, window, cx| {
-                                                conversation_view
-                                                    .insert_selection(selection, window, cx);
-                                            },
-                                        );
-                                    } else {
-                                        conversation_view.insert_selection(selection, window, cx);
-                                    }
-                                });
-                                return;
+                        workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                            // Feather: the focus can be in a tab that shows a session of the panel.
+                            if !agent_panel.read(cx).contains_focus(window, cx) {
+                                workspace.toggle_panel_focus::<AgentPanel>(window, cx);
                             }
 
-                            cx.defer_in(window, move |panel, window, cx| {
-                                if let Some(terminal_id) = panel.active_terminal_id()
-                                    && let Some(agent_terminal) = panel.terminals.get(&terminal_id)
-                                {
-                                    // Resolve mentions against the cwd: live cwd, else spawn dir.
-                                    let working_directory = agent_terminal
-                                        .view
-                                        .read(cx)
-                                        .terminal()
-                                        .read(cx)
-                                        .working_directory()
-                                        .or_else(|| agent_terminal.working_directory.clone());
-                                    let text = format_selection_for_terminal(
-                                        &selection,
-                                        &panel.project,
-                                        working_directory.as_deref(),
-                                        cx,
-                                    );
-                                    if !text.is_empty() {
-                                        let view = agent_terminal.view.clone();
-                                        view.update(cx, |view, cx| {
-                                            view.terminal().update(cx, |terminal, _| {
-                                                terminal.paste(&text);
-                                            });
-                                            window.focus(&view.focus_handle(cx), cx);
-                                        });
-                                    }
+                            agent_panel.update(cx, |panel, cx| {
+                                panel.start_first_session(window, cx);
+                                panel.last_context_source = Some(source);
+                                if let Some(conversation_view) = panel.active_conversation_view() {
+                                    conversation_view.update(cx, |conversation_view, cx| {
+                                        if conversation_view.active_thread().is_some() {
+                                            cx.defer_in(
+                                                window,
+                                                move |conversation_view, window, cx| {
+                                                    conversation_view
+                                                        .insert_selection(selection, window, cx);
+                                                },
+                                            );
+                                        } else {
+                                            conversation_view
+                                                .insert_selection(selection, window, cx);
+                                        }
+                                    });
+                                    return;
                                 }
+
+                                cx.defer_in(window, move |panel, window, cx| {
+                                    if let Some(terminal_id) = panel.active_terminal_id()
+                                        && let Some(agent_terminal) =
+                                            panel.terminals.get(&terminal_id)
+                                    {
+                                        // Resolve mentions against the cwd: live cwd, else spawn dir.
+                                        let working_directory = agent_terminal
+                                            .view
+                                            .read(cx)
+                                            .terminal()
+                                            .read(cx)
+                                            .working_directory()
+                                            .or_else(|| agent_terminal.working_directory.clone());
+                                        let text = format_selection_for_terminal(
+                                            &selection,
+                                            &panel.project,
+                                            working_directory.as_deref(),
+                                            cx,
+                                        );
+                                        if !text.is_empty() {
+                                            let view = agent_terminal.view.clone();
+                                            view.update(cx, |view, cx| {
+                                                view.terminal().update(cx, |terminal, _| {
+                                                    terminal.paste(&text);
+                                                });
+                                                window.focus(&view.focus_handle(cx), cx);
+                                            });
+                                        }
+                                    }
+                                });
                             });
                         });
                     },
@@ -1784,7 +1810,7 @@ impl AgentPanel {
         cx: &mut Context<Workspace>,
     ) {
         if workspace
-            .panel::<Self>(cx)
+            .panel_of_project::<Self>(cx)
             .is_some_and(|panel| panel.read(cx).enabled(cx))
         {
             workspace.toggle_panel_focus::<Self>(window, cx);
@@ -1798,7 +1824,7 @@ impl AgentPanel {
         cx: &mut Context<Workspace>,
     ) {
         if workspace
-            .panel::<Self>(cx)
+            .panel_of_project::<Self>(cx)
             .is_some_and(|panel| panel.read(cx).enabled(cx))
         {
             workspace.focus_panel::<Self>(window, cx);
@@ -1812,7 +1838,7 @@ impl AgentPanel {
         cx: &mut Context<Workspace>,
     ) {
         if workspace
-            .panel::<Self>(cx)
+            .panel_of_project::<Self>(cx)
             .is_some_and(|panel| panel.read(cx).enabled(cx))
         {
             if !workspace.toggle_panel_focus::<Self>(window, cx) {

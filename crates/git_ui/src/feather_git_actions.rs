@@ -6,6 +6,7 @@ use crate::{
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_window::GitWindow,
     feather_history::HistoryEdits,
+    feather_update::WaitingChanges,
     picker_prompt,
 };
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -19,7 +20,7 @@ use git::{
     },
     normalize_branch_name,
     repository::{
-        Branch, FetchOptions, PushOptions, Remote, RemoteCommandOutput, RepoPath, SavedChanges,
+        Branch, ChangesAreAside, FetchOptions, PushOptions, Remote, RemoteCommandOutput, RepoPath,
         UpstreamTracking,
     },
 };
@@ -51,8 +52,10 @@ pub(crate) fn is_restricted(project: &Entity<Project>, cx: &App) -> bool {
 pub struct GitActions {
     pub(crate) project: Entity<Project>,
     pub(crate) workspace: WeakEntity<Workspace>,
-    /// What Update Project put into a stash before an operation that stopped.
-    pub(crate) saved_changes: HashMap<RepositoryId, SavedChanges>,
+    /// What Update Project put into a stash or on the shelf before an operation that stopped.
+    pub(crate) saved_changes: HashMap<RepositoryId, WaitingChanges>,
+    /// The repositories that were asked about an update that did not end.
+    pub(crate) searched_for_waiting: HashSet<RepositoryId>,
     /// Which commits can be edited, and the rebases that wait.
     pub(crate) history: Entity<HistoryEdits>,
     /// Set from the first question to the last message, so that a second click does nothing.
@@ -126,6 +129,7 @@ impl GitActions {
             history,
             running: None,
             saved_changes: HashMap::default(),
+            searched_for_waiting: HashSet::default(),
             stopped: None,
             conflicts_scroll_handle: ScrollHandle::new(),
             reload_stopped_operation: Task::ready(()),
@@ -153,7 +157,6 @@ impl GitActions {
             .map(|stopped| operation_name(stopped.kind))
     }
 
-    #[cfg(test)]
     pub(crate) fn running(&self) -> Option<&'static str> {
         self.running
     }
@@ -317,7 +320,16 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(files) = files_git_would_overwrite(&format!("{error:#}")) {
+        if error.downcast_ref::<ChangesAreAside>().is_some() {
+            // A toast hides its details, and a refusal of Git is not all that happened here.
+            self.explain(
+                PromptLevel::Warning,
+                &format!("The {name} failed, and your uncommitted changes need attention"),
+                &format!("{error:#}"),
+                window,
+                cx,
+            );
+        } else if let Some(files) = files_git_would_overwrite(&format!("{error:#}")) {
             self.explain_refusal(name, &files, window, cx);
         } else if let Some(workspace) = self.workspace.upgrade() {
             show_error_toast(workspace, name, error, cx);
@@ -949,7 +961,8 @@ impl GitActions {
         }
         if branch.is_head && self.project.read(cx).is_local() {
             let method = crate::feather_update::remembered_method(cx);
-            self.update_project(method, vec![repository], window, cx);
+            let place = crate::feather_update::remembered_place(&self.project, cx);
+            self.update_project(method, place, vec![repository], window, cx);
             return;
         }
         let actions = cx.weak_entity();
@@ -1077,11 +1090,15 @@ impl GitActions {
                 return Finished::operation(outcome, done);
             }
             let saved = actions.update(cx, |this, _| this.saved_changes.remove(&repository_id))?;
+            // The update can have been in another window, or before a restart.
+            let saved = match saved {
+                Some(saved) => Some(saved),
+                None => crate::feather_update::find_waiting(&repository, cx).await,
+            };
             let Some(saved) = saved else {
                 return Finished::operation(outcome, done);
             };
-            let restored = crate::feather_update::restore_changes(&repository, saved, cx).await?;
-            match crate::feather_update::describe_restore(&restored) {
+            match crate::feather_update::restore_changes(&repository, saved, cx).await {
                 Some(problem) => {
                     actions.update_in(cx, |this, window, cx| {
                         this.explain(

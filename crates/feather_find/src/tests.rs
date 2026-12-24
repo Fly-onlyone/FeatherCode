@@ -102,6 +102,51 @@ async fn find_usages_fills_the_find_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn usages_of_a_side_window_show_in_the_main_window(cx: &mut TestAppContext) {
+    let mut test = references(&[(1, 8, 11), (2, 14, 17)], cx).await;
+    let main_window = test
+        .cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .expect("the root is a MultiWorkspace");
+    let app: &mut TestAppContext = &mut test.cx;
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, app);
+    let usages = test.cx.update_editor(|editor, _, cx| {
+        let buffer = editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("the editor shows one file");
+        let snapshot = buffer.read(cx).snapshot();
+        let range =
+            snapshot.anchor_before(Point::new(2, 14))..snapshot.anchor_after(Point::new(2, 17));
+        Usages {
+            kind: UsagesKind::Usages,
+            target: "abc".into(),
+            symbol: None,
+            locations: vec![language::Location { buffer, range }],
+            at_caret: false,
+        }
+    });
+    let app: &mut TestAppContext = &mut test.cx;
+    gpui::AnyWindowHandle::from(side_window)
+        .update(app, |_, window, cx| {
+            side.update(cx, |side, cx| present_usages(usages, side, window, cx));
+        })
+        .expect("the side window is open");
+    test.cx.run_until_parked();
+
+    assert_eq!(
+        tabs(&test.panel, &mut test.cx),
+        [("Usages of abc".to_string(), vec![2])]
+    );
+    test.cx.update(|window, cx| {
+        assert!(test.panel.focus_handle(cx).contains_focused(window, cx));
+        assert_eq!(cx.active_window(), Some(main_window.into()));
+    });
+}
+
+#[gpui::test]
 async fn usages_at_the_caret_open_a_popup_that_hands_them_on(cx: &mut TestAppContext) {
     let mut test = references(&[(1, 8, 11), (2, 14, 17), (3, 14, 17)], cx).await;
     test.cx.dispatch_action(FindAllReferences {
@@ -245,6 +290,23 @@ impl Search<'_> {
         self.cx.simulate_prompt_answer(button);
         self.cx.run_until_parked();
     }
+}
+
+#[gpui::test]
+async fn find_text_searches_the_project_into_a_tab(cx: &mut TestAppContext) {
+    let mut test = search_project(json!({ "a.rs": "fn Needle() {}\n// needle\n" }), cx).await;
+
+    test.cx.dispatch_action(FindText {
+        query: "needle".into(),
+    });
+    test.cx.run_until_parked();
+
+    let title = test.panel.read_with(test.cx, |panel, _| {
+        panel.tab().map(|tab| tab.title.to_string())
+    });
+    assert_eq!(title.as_deref(), Some("Occurrences of 'needle'"));
+    // Usages in comments are a group of their own, above the others.
+    assert_eq!(test.found(), ["a.rs:2", "a.rs:1"]);
 }
 
 #[gpui::test]
