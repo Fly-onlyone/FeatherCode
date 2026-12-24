@@ -7,6 +7,7 @@ pub mod content;
 mod diff;
 pub mod elicitation;
 mod feather_idle;
+mod feather_own_work;
 mod feather_running_commands;
 mod feather_stopped;
 mod mention;
@@ -3904,6 +3905,8 @@ pub struct AcpThread {
     subagent_outcomes: Vec<(usize, acp_v2::StateUpdate)>,
     // Feather: where the user stopped the work.
     stops: feather_stopped::Stops,
+    // Feather: what the agent does without a message of the user.
+    own_work: feather_own_work::OwnWork,
     reported_usage: Option<ReportedTokenUsage>,
     token_usage: Option<TokenUsage>,
     usage_meta: Option<acp_v2::Meta>,
@@ -4270,6 +4273,7 @@ impl AcpThread {
             received_session_state: false,
             subagent_outcomes: Vec::new(),
             stops: Default::default(),
+            own_work: Default::default(),
             reported_usage: None,
             connection,
             token_usage: None,
@@ -5219,6 +5223,8 @@ impl AcpThread {
         update: acp_v1::SessionUpdate,
         cx: &mut Context<Self>,
     ) -> Result<(), acp_v1::Error> {
+        // Feather: see `feather_own_work`.
+        self.notice_own_output(&update, cx);
         match update {
             acp_v1::SessionUpdate::UserMessageChunk(acp_v1::ContentChunk {
                 content,
@@ -5280,16 +5286,22 @@ impl AcpThread {
                 );
             }
             acp_v1::SessionUpdate::ToolCall(tool_call) => {
+                // Feather: see `feather_own_work`.
+                let id = acp_v2::ToolCallId::new(tool_call.tool_call_id.0.clone());
+                let meta = tool_call.meta.clone();
                 self.upsert_tool_call(tool_call, cx)?;
+                self.read_jobs(&id, meta.as_ref(), cx);
             }
             acp_v1::SessionUpdate::ToolCallUpdate(mut tool_call_update) => {
-                // Feather: see `feather_stopped`.
-                let stopped = feather_stopped::take_refusal(&mut tool_call_update)
-                    .then(|| acp_v2::ToolCallId::new(tool_call_update.tool_call_id.0.clone()));
+                // Feather: see `feather_own_work` and `feather_stopped`.
+                let id = acp_v2::ToolCallId::new(tool_call_update.tool_call_id.0.clone());
+                let meta = tool_call_update.meta.clone();
+                let was_stopped = feather_stopped::take_refusal(&mut tool_call_update);
                 self.update_tool_call(tool_call_update, cx)?;
-                if let Some(id) = stopped {
+                if was_stopped {
                     self.mark_tool_call_stopped(&id, cx);
                 }
+                self.read_jobs(&id, meta.as_ref(), cx);
             }
             acp_v1::SessionUpdate::CompactionUpdate(compaction_update) => {
                 let mut update =
@@ -8111,6 +8123,8 @@ impl AcpThread {
                     .context("Agent connection lost before cancellation was confirmed")
             }));
         }
+        // Feather: the agent can run without a turn of ours, see `feather_own_work`.
+        self.stop_own_turn(&permission_outcome, cx)?;
         // A v1 parent can act on a child's results after its own prompt response. An
         // explicit stop still names the parent; starting a new prompt is not such a stop.
         if self.running_turn.is_some()

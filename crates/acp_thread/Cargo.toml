@@ -26,6 +26,7 @@ buffer_diff.workspace = true
 chrono.workspace = true
 collections.workspace = true
 diffy.workspace = true
+feather_schedules.workspace = true
 feature_flags.workspace = true
 multi_buffer.workspace = true
 file_icons.workspace = true

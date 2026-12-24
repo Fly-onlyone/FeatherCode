@@ -214,6 +214,49 @@ pub mod test_support {
         })
     }
 
+    fn state_update(state: &str) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "_claude/sdkMessage",
+            "params": {
+                "sessionId": "session-1",
+                "message": {
+                    "type": "system",
+                    "subtype": "session_state_changed",
+                    "state": state,
+                },
+            },
+        })
+    }
+
+    /// A tool of Claude Code that ran, as its adapter reports it.
+    fn tool_calls(id: &str, tool: &str, input: Value, answer: Value) -> [Value; 2] {
+        [
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "name": tool,
+                "title": tool,
+                "status": "pending",
+                "rawInput": input,
+                "_meta": { "claudeCode": { "toolName": tool } },
+            }),
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": "completed",
+                "_meta": { "claudeCode": { "toolName": tool, "toolResponse": answer } },
+            }),
+        ]
+        .map(|update| {
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "session-1", "update": update },
+            })
+        })
+    }
+
     impl FakeIdleAgent {
         pub fn new(resumes: bool, loads: bool) -> Self {
             Self {
@@ -425,10 +468,33 @@ pub mod test_support {
                     if prompt == "wait" {
                         return Vec::new();
                     }
-                    vec![
-                        text_update("agent_message_chunk", &format!("Answer to {prompt}")),
-                        respond(json!({ "stopReason": "end_turn" })),
-                    ]
+                    let mut answers = Vec::new();
+                    match prompt.as_str() {
+                        "plan" => answers.extend(tool_calls(
+                            "create",
+                            "CronCreate",
+                            json!({ "cron": "23 * * * *", "prompt": "Check the build" }),
+                            json!({ "id": "1a2b3c4d", "recurring": true }),
+                        )),
+                        "cancel the plan" => answers.extend(tool_calls(
+                            "delete",
+                            "CronDelete",
+                            json!({ "id": "1a2b3c4d" }),
+                            json!({ "id": "1a2b3c4d" }),
+                        )),
+                        _ => {}
+                    }
+                    answers.push(text_update(
+                        "agent_message_chunk",
+                        &format!("Answer to {prompt}"),
+                    ));
+                    answers.push(respond(json!({ "stopReason": "end_turn" })));
+                    answers.push(state_update("idle"));
+                    if prompt == "go on by yourself" {
+                        answers.push(state_update("running"));
+                        answers.push(text_update("agent_message_chunk", "Going on"));
+                    }
+                    answers
                 }
                 _ => vec![respond(json!({}))],
             }
@@ -467,6 +533,7 @@ pub mod test_support {
 mod tests {
     use super::{super::*, test_support::FakeIdleAgent, *};
     use crate::agent_did_not_start_again;
+    use acp_thread::ThreadStatus;
     use gpui::{TestAppContext, UpdateGlobal as _};
     use settings::SettingsStore;
     use std::path::Path;
@@ -690,6 +757,54 @@ mod tests {
             "the time counts from the end of the command"
         );
         wait(MINUTE * 3, cx);
+        assert_eq!(agent.ended(), 1);
+    }
+
+    #[gpui::test]
+    async fn an_agent_stays_while_a_job_waits(cx: &mut TestAppContext) {
+        let agent = FakeIdleAgent::new(true, true);
+        let conversation = Conversation::open(&agent, cx).await;
+        conversation.send("plan", cx).await.expect("an answer");
+        let jobs = conversation
+            .thread
+            .read_with(cx, |thread, _| thread.scheduled_jobs());
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, "1a2b3c4d");
+        wait(MINUTE * 60 * 24, cx);
+        assert_eq!(agent.ended(), 0);
+
+        conversation
+            .send("cancel the plan", cx)
+            .await
+            .expect("an answer");
+        wait(MINUTE * 11, cx);
+        assert_eq!(agent.ended(), 1);
+    }
+
+    #[gpui::test]
+    async fn an_agent_that_goes_on_by_itself_works(cx: &mut TestAppContext) {
+        let agent = FakeIdleAgent::new(true, true);
+        let conversation = Conversation::open(&agent, cx).await;
+        let status = |cx: &TestAppContext| {
+            conversation
+                .thread
+                .read_with(cx, |thread, _| thread.status())
+        };
+        conversation.send("first", cx).await.expect("an answer");
+        assert_eq!(status(cx), ThreadStatus::Idle);
+
+        conversation
+            .send("go on by yourself", cx)
+            .await
+            .expect("an answer");
+        assert_eq!(status(cx), ThreadStatus::Generating);
+        wait(MINUTE * 30, cx);
+        assert_eq!(agent.ended(), 0);
+
+        // The end comes with the next message of the user.
+        conversation.send("thanks", cx).await.expect("an answer");
+        assert_eq!(status(cx), ThreadStatus::Idle);
+        wait(MINUTE * 11, cx);
         assert_eq!(agent.ended(), 1);
     }
 
