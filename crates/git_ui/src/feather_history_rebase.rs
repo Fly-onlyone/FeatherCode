@@ -962,7 +962,7 @@ impl Render for RebaseDialog {
             .map(tab_stops)
             .elevation_3(cx)
             .w(rems(64.))
-            .max_w(relative(0.95))
+            .max_w(vw(0.95, window))
             .child(
                 div()
                     .px(metrics.dialog_inset_x.rems())

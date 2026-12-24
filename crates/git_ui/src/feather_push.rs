@@ -854,7 +854,7 @@ impl Render for PushDialog {
             }))
             .elevation_2(cx)
             .w(rems(60.))
-            .max_w(gpui::relative(0.95))
+            .max_w(vw(0.95, window))
             .child(
                 div()
                     .px(metrics.dialog_inset_x.rems())
