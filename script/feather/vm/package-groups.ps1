@@ -1,4 +1,5 @@
-# The groups T15 to T30, one for each package of the JetBrains behaviour.
+# The groups T15 to T30, one for each package of the JetBrains behaviour, and T31 to T35
+# for the second wave of five packages.
 # test-feather.ps1 dot-sources this file after feature-groups.ps1, whose helpers it
 # uses. Every group installs the app when it is missing, makes its own project and
 # starts it, so each runs alone, as -Only T22.
@@ -807,13 +808,13 @@ function Invoke-MergeGroup {
 # The guest has no cargo: this one logs its arguments, waits for "run" and prints
 # what libtest prints for "test".
 function Get-CargoScript {
+    param([string]$Run = "    Say 'made-up cargo run'`n    Start-Sleep -Seconds 600")
     @'
 $log = Join-Path $PSScriptRoot 'cargo.log'
 [IO.File]::AppendAllText($log, "args=$($args -join ' ')`n")
 function Say([string[]]$Lines) { foreach ($line in $Lines) { [Console]::Out.WriteLine($line) } }
 if ($args[0] -eq 'run') {
-    Say 'made-up cargo run'
-    Start-Sleep -Seconds 600
+__RUN__
     exit 0
 }
 if ($args[0] -ne 'test') { exit 0 }
@@ -834,7 +835,7 @@ if ($only) {
     Say 'test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s'
 }
 exit 101
-'@
+'@.Replace('__RUN__', $Run)
 }
 
 function Get-RunFixture {
@@ -2666,6 +2667,1081 @@ Invoke-Git commit -q -m 'vm sessions'
     Set-GuestSettings
 }
 
+# ================================================================ the second wave, T31 to T35
+
+# A control's middle, or $null when the app gives no control of this name.
+function Get-ControlPoint {
+    param([string]$Name, [int]$TimeoutSec = 6)
+    if (Invoke-NamedControl $Name -NoClick -TimeoutSec $TimeoutSec) { $script:namedPoint }
+}
+
+# ---------------------------------------------------------------- T31, the Run window, second wave
+
+function Get-RunWaveFixture {
+    param([string]$Project, [string]$Tools, [string]$Export)
+    $lib = @(1..11 | ForEach-Object { "// line $_" }) + @("        assert_eq!(1, 2);", "// line 13")
+    $configurations = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="RunManager" selected="Cargo Command.demo-run">
+    <configuration default="true" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+      <later />
+      <method v="2">
+        <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_A" />
+      </method>
+    </configuration>
+    <configuration name="demo-run" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+      <option name="command" value="run" />
+      <method v="2" />
+    </configuration>
+    <configuration name="demo-tests" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+      <option name="command" value="test" />
+      <method v="2" />
+    </configuration>
+  </component>
+</project>
+"@
+    Get-Fixture -Project $Project -Clear $Tools, $Export -Files ([ordered]@{
+            "Cargo.toml"                           = "[package]`nname = `"demo`"`nversion = `"0.1.0`"`nedition = `"2021`"`n"
+            "src\lib.rs"                           = (($lib -join "`n") + "`n")
+            "src\main.rs"                          = "fn main() {}`n"
+            "readme.txt"                           = "run`n"
+            ".idea\workspace.xml"                  = $configurations
+            ".idea\runConfigurations\vm_exit3.xml" = (Get-ShellConfiguration "vm-exit3" "exit 3")
+        }) -Script @'
+$tools = '__TOOLS__'
+New-Item -ItemType Directory -Force $tools, '__EXPORT__' | Out-Null
+$command = '@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0made-up-cargo.ps1" %*'
+[IO.File]::WriteAllText("$tools\cargo.cmd", "$command`r`n")
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (@($path -split ';') -notcontains $tools) { [Environment]::SetEnvironmentVariable('Path', ("$path".TrimEnd(';') + ";$tools"), 'User') }
+'@.Replace('__TOOLS__', $Tools).Replace('__EXPORT__', $Export)
+}
+
+# The RunManager's element of the configuration of this name, or of the template.
+function Get-RunElement {
+    param([string]$Text, [string]$Name)
+    $document = [xml]$Text.TrimStart([char]0xFEFF)
+    $all = @($document.project.component | Where-Object { $_.name -eq "RunManager" } | ForEach-Object { $_.configuration })
+    if ($Name) { $all | Where-Object { $_.name -eq $Name } | Select-Object -First 1 }
+    else { $all | Where-Object { $_.default -eq "true" } | Select-Object -First 1 }
+}
+
+function Invoke-RunWaveGroup {
+    $project = "$guestHome\Documents\Feather results"
+    $tools = "C:\vmtest\made-up-cargo-results"
+    $export = "C:\vmtest\export"
+    $cargoLog = "$tools\cargo.log"
+    $readme = "$project\readme.txt"
+    $workspace = "$project\.idea\workspace.xml"
+    $calls = { param($pattern) @((Get-GuestText $cargoLog) -split "`r?`n" | Where-Object { $_ -match $pattern }).Count }
+    $projectFiles = { "$(Invoke-GuestCode -InProcess -Code "Get-ChildItem -LiteralPath '$project' -Recurse -Force -File | Where-Object { `$_.Name -ne 'workspace.xml' } | ForEach-Object { `$_.FullName } | Sort-Object")".Trim() }
+    $finished = { Wait-Value "the made-up cargo has ended" { Get-CommandCount 'made-up-cargo\.ps1' } { param($count) $count -eq 0 } 45 }
+    Start-PackageGroup -Minutes 11
+
+    Invoke-Step -Id "T31.0" -Title "A made-up cargo, three configurations and a template" -Expect "the app opens the project" -LimitSec 90 -Setup {
+        $fixture = Get-RunWaveFixture $project $tools $export
+        $script:guestExtraPath = $tools
+        Start-PackageProject $project $fixture
+        $run = "    Say '  --> src/lib.rs:3:1', 'see src/main.rs:1'`n    foreach (`$number in 1..200) { Say `"line `$number`"; Start-Sleep -Milliseconds 100 }"
+        Set-GuestFile "$tools\made-up-cargo.ps1" (Get-CargoScript -Run $run)
+        Open-InApp $readme
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T31.1" -Title "Modify options: a switch that changes one attribute" -Expect "Alt+M offers the options; only singleton=`"false`" is new in workspace.xml" -LimitSec 60 {
+        $before = Get-GuestText $workspace
+        Invoke-Palette "feather run: edit configurations"
+        Send-Keys "alt+m"
+        Wait-ScreenSettled -TimeoutSec 3 -What "Modify options"
+        $names = New-NameCheck @("Environment variables", "Open run/debug tool window when started", "Allow multiple instances") "Modify options"
+        Add-Picture "run-modify-options"
+        Select-Named "Allow multiple instances"
+        Select-Named "OK"
+        $after = Wait-GuestFile $workspace 'singleton="false"' 10
+        Set-Checks @($names,
+            (New-Check "only singleton=`"false`" new in workspace.xml" (($after.Value -replace ' singleton="false"', '') -ceq $before) $after.Value))
+    }
+
+    Invoke-Step -Id "T31.2" -Title "A new configuration takes what the template holds" -Expect "'fresh' has <later /> and the template's step, and is no template" -LimitSec 60 {
+        $template = (Get-RunElement (Get-GuestText $workspace) "").OuterXml
+        Invoke-Palette "feather run: edit configurations"
+        Select-Named "Add"
+        # The first kind of the menu is Cargo; a click by name could take the list's group.
+        Send-Keys "home", "enter"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the new configuration"
+        Send-Keys "ctrl+a"
+        Send-Text "fresh"
+        Add-Picture "run-new-from-template"
+        Select-Named "OK"
+        $saved = Wait-GuestFile $workspace 'name="fresh"' 10
+        $fresh = Get-RunElement $saved.Value "fresh"
+        $kept = (Get-RunElement $saved.Value "").OuterXml
+        Set-Checks @(
+            (New-Check "a configuration 'fresh' with <later /> and Tool_A" ($fresh -and $fresh.OuterXml -match '<later' -and $fresh.OuterXml -match 'Tool_A' -and -not $fresh.default) "$($fresh.OuterXml)"),
+            (New-Check "the template as before" ($kept -ceq $template) $kept))
+    }
+
+    Invoke-Step -Id "T31.3" -Title "The command line, the exit line and Stop" -Expect "the output begins with the command and ends with the exit code; no strip above it" -LimitSec 100 {
+        Open-InApp $readme
+        Start-Configuration "demo-run"
+        $ran = Wait-Value "cargo run" { & $calls 'args=run' } { param($count) $count -ge 1 } 20
+        $done = & $finished
+        Wait-ScreenSettled -TimeoutSec 4 -What "the exit line"
+        Add-Picture "run-exit-line"
+        Start-Configuration "vm-exit3"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the script has ended"
+        Add-Picture "run-exit-code-3"
+        Open-InApp $readme
+        Start-Configuration "demo-run"
+        [void](Wait-Value "the second run" { & $calls 'args=run' } { param($count) $count -ge 2 } 20)
+        Select-Named "Stop"
+        $stopped = & $finished
+        Add-Picture "run-stopped-line"
+        Set-Checks @(
+            (New-Check "cargo started with 'run'" $ran.Ok (Get-GuestText $cargoLog)),
+            (New-Check "the program ended by itself" $done.Ok "$($done.Value) processes"),
+            (New-Check "no program after Stop" $stopped.Ok "$($stopped.Value) processes")) -Look "'cargo run' in gray first and 'Process finished with exit code 0' last; a red last line for exit 3; 'Stopped' after Stop; no 'Command:' and no 'finished successfully'"
+    }
+
+    Invoke-Step -Id "T31.4" -Title "Pause Output" -Expect "the lines stand still while it is on" -LimitSec 90 {
+        Open-InApp $readme
+        Start-Configuration "demo-run"
+        [void](Wait-Value "the run" { Get-CommandCount 'made-up-cargo\.ps1' } { param($count) $count -ge 1 } 20)
+        Select-Named "Pause Output"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the output is held"
+        $held = Get-ScreenFrame
+        $moved = Wait-ScreenChange -TimeoutSec 3 -Since $held -What "the held output moves" -PassThru
+        $running = Get-CommandCount 'made-up-cargo\.ps1'
+        Add-Picture "run-output-paused"
+        Select-Named "Pause Output"
+        $on = Wait-ScreenChange -TimeoutSec 6 -Since $held -What "the newest lines appear" -PassThru
+        [void](& $finished)
+        Set-Checks @(
+            (New-Check "the program runs while the output is held" ($running -ge 1) "$running processes"),
+            (New-Check "the screen stands still while paused" (-not $moved) "it changed"),
+            (New-Check "the newest lines after the second press" $on "nothing changed"))
+    }
+
+    Invoke-Step -Id "T31.5" -Title "Up and down the stack trace" -Expect "Ctrl+Alt+Down opens src\lib.rs line 3, then src\main.rs; Ctrl+Alt+Up goes back" -LimitSec 90 {
+        Show-ToolWindow -Key "alt+4" -Marker "Pause Output"
+        Send-Keys "ctrl+alt+down"
+        $first = Wait-Title "lib\.rs" 10
+        Add-Picture "run-stack-trace-first"
+        Send-Keys "ctrl+alt+down"
+        $second = Wait-Title "main\.rs" 10
+        Send-Keys "ctrl+alt+up"
+        $back = Wait-Title "lib\.rs" 10
+        Open-InApp "$project\src\lib.rs"
+        Send-Keys "end"
+        Send-Text " VMTRACE"
+        Send-Keys "ctrl+s"
+        $marked = Wait-GuestFile "$project\src\lib.rs" 'VMTRACE' 8
+        $line = @($marked.Value -split "`r?`n")[2]
+        Set-Checks @(
+            (New-Check "src\lib.rs from the first press" $first.Ok $first.Value),
+            (New-Check "src\main.rs from the second: the keyboard stayed in the output" $second.Ok $second.Value),
+            (New-Check "src\lib.rs again after Ctrl+Alt+Up" $back.Ok $back.Value),
+            (New-Check "the caret on line 3 of lib.rs" ($line -cmatch 'VMTRACE') $marked.Value))
+    }
+
+    Invoke-Step -Id "T31.6" -Title "Split the run tabs and put them together" -Expect "two groups side by side, each run stays in its group; Unsplit makes one" -LimitSec 100 {
+        Open-InApp $readme
+        Start-Configuration "demo-tests"
+        [void](Wait-Value "cargo test" { & $calls 'args=test' } { param($count) $count -ge 1 } 20)
+        Show-ToolWindow -Key "alt+4" -Marker "Pause Output"
+        Invoke-Palette "pane: split right"
+        Add-Picture "run-split"
+        Start-Configuration "demo-tests"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the run in its group"
+        Add-Picture "run-split-rerun"
+        Show-ToolWindow -Key "alt+4" -Marker "Rerun"
+        Invoke-Palette "feather run window: unsplit"
+        Add-Picture "run-unsplit"
+        Set-Verdict -Status note -Observed "read the pictures: two groups side by side, the same two groups after the second run, then one group with two tabs"
+    }
+
+    $script:filesBefore = ""
+    Invoke-Step -Id "T31.7" -Title "Sort, and export the results" -Expect "Sort by Duration is off without times; XML, HTML and Text files with the failed test" -LimitSec 120 {
+        $script:filesBefore = & $projectFiles
+        Open-InApp $readme
+        Start-Configuration "demo-tests"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the test results"
+        Select-Named "Sort"
+        $sort = New-NameCheck @("Sort Alphabetically", "Sort by Duration") "the Sort menu"
+        Add-Picture "test-sort-menu"
+        Send-Keys "esc"
+        $written = @()
+        foreach ($kind in "XML", "HTML", "Text") {
+            $file = "$export\results.$(@{ XML = 'xml'; HTML = 'html'; Text = 'txt' }[$kind])"
+            Select-Named "Export Test Results"
+            Select-Named "Export as $kind*"
+            [void](Wait-Question "." 10)
+            Send-Keys "ctrl+a"
+            Send-Text $file
+            Send-Keys "enter"
+            $there = Wait-GuestFile $file 'fails' 12
+            $written += New-Check "$file with the failed test" $there.Ok $there.Value
+        }
+        Set-Checks (@($sort) + $written) -Look "'Sort by Duration' greyed, with 'The test runner gave no times'"
+    }
+
+    Invoke-Step -Id "T31.8" -Title "Test history and Import" -Expect "an earlier run opens; the exported XML is imported; a file with a DTD is refused" -LimitSec 100 {
+        Show-ToolWindow -Key "alt+4" -Marker "Test History"
+        Select-Named "Test History"
+        Add-Picture "test-history"
+        $listed = Get-ControlPoint "demo-tests *"
+        if ($listed) { Select-Named "demo-tests *" }
+        Add-Picture "test-history-opened"
+        $imports = {
+            param($file)
+            Show-ToolWindow -Key "alt+4" -Marker "Test History"
+            Select-Named "Test History"
+            Select-Named "Import Tests from File*"
+            [void](Wait-Question "." 10)
+            Send-Keys "ctrl+a"
+            Send-Text $file
+            Send-Keys "enter"
+            Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the import"
+        }
+        & $imports "$export\results.xml"
+        Add-Picture "test-imported"
+        Set-GuestFile "$export\dtd.xml" "<!DOCTYPE a [<!ENTITY b `"c`">]><testsuites/>"
+        & $imports "$export\dtd.xml"
+        Add-Picture "test-import-refused"
+        $files = & $projectFiles
+        Set-Checks @(
+            (New-Check "an earlier run of demo-tests in the history" ([bool]$listed) "none listed"),
+            (New-Check "no new file in the project folder" ($files -eq $script:filesBefore) $files)) -Look "a tab 'Run of ...' with Rerun off; a tab 'Imported from results.xml'; a notice and no tab for dtd.xml"
+        $script:guestExtraPath = ""
+    }
+}
+
+# ---------------------------------------------------------------- T32, database tools, second wave
+
+function New-WaveDatabase {
+    param([Parameter(Mandatory)][string]$Python, [Parameter(Mandatory)][string]$Path)
+    $code = @'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT, note TEXT)')
+db.executemany('INSERT INTO customers(name) VALUES (?)', [('Anna',), ('Bob',), ('Cleo',)])
+db.execute('CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id))')
+db.execute('INSERT INTO orders VALUES (1, 1)')
+db.execute("CREATE TABLE picky(id INTEGER, name TEXT CHECK (name <> 'Cleo'))")
+db.execute('CREATE VIEW names AS SELECT name FROM customers')
+db.commit()
+db.close()
+'@
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    $said = & $Python -I -c $code $Path 2>&1
+    if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; throw "Python did not make the database: $said" }
+}
+
+# Another program changes the guest's database: the guest has no Python, so the host changes
+# a copy and writes its bytes into the same file.
+function Set-GuestRows {
+    param([Parameter(Mandatory)][string]$Sql)
+    [void](Get-GuestRows "SELECT 1")
+    $copy = Join-Path $logs "database\read.db"
+    $code = "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute(sys.argv[2]); db.commit(); db.close()"
+    $said = & $script:python -I -c $code $copy $Sql 2>&1
+    if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; throw "Python did not change the database: $said" }
+    $write = @'
+$bytes = [Convert]::FromBase64String('__DATA__')
+$file = [IO.File]::Open('__TO__', 'Open', 'Write', 'ReadWrite, Delete')
+try { $file.SetLength($bytes.Length); $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+'written'
+'@.Replace('__DATA__', [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))).Replace('__TO__', $script:guestDatabase)
+    $output = Invoke-GuestCode -Code $write
+    if ($output -notmatch '(?m)^written') { throw "the guest's database was not written: $output" }
+}
+
+# The Database window with the entry of this name selected by its speed search.
+function Select-DatabaseEntry {
+    param([string]$Name)
+    Send-Keys "esc", "esc"
+    Show-DatabaseWindow
+    Send-Keys "home"
+    Send-Typing $Name
+    Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' is selected"
+}
+
+function Invoke-DataWaveGroup {
+    $project = "$guestHome\Documents\Feather tables"
+    Start-PackageGroup -Minutes 10
+    $script:guestDatabase = "$project\data\shop.db"
+    $count = { param($table) Get-GuestRows "SELECT count(*) FROM sqlite_master WHERE name='$table'" }
+    $firstCell = {
+        Send-Keys "esc", "ctrl+home", "right", "ctrl+c"
+        Get-GuestClipboard
+    }
+
+    Invoke-Step -Id "T32.0" -Title "A project with a database of three tables and a view" -Expect "the app opens it and the schema is read" -LimitSec 100 -Setup {
+        $script:python = Find-Python
+        if (-not $script:python) { throw "the host has no Python with sqlite3 to make the database and to read it back" }
+        $folder = Join-Path $logs "database"
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        $seed = Join-Path $folder "shop.db"
+        New-WaveDatabase -Python $script:python -Path $seed
+        Start-PackageProject $project (Get-DataFixture $project)
+        Copy-ToGuest -Path $seed -GuestDirectory "$project\data"
+        Open-InApp "$project\readme.txt"
+        Show-DatabaseWindow
+        Send-Keys "home", "right"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the schema is read"
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T32.1" -Title "View Options of the tree" -Expect "without Schema Objects the tables stand under main" -LimitSec 60 {
+        Show-DatabaseWindow
+        Select-Named "View Options"
+        $names = New-NameCheck @("Schema Objects", "Empty Groups", "Views") "View Options"
+        Select-Named "Schema Objects"
+        Add-Picture "database-no-groups"
+        Select-Named "View Options"
+        Select-Named "Schema Objects"
+        Add-Picture "database-grouped"
+        Set-Checks @($names) -Look "no 'tables' and no 'views' folder in the first picture, both in the second"
+    }
+
+    Invoke-Step -Id "T32.2" -Title "Update every 5 seconds" -Expect "a change of another program shows by itself; an added row stops that" -LimitSec 120 {
+        Select-DatabaseEntry "customers"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the rows of customers"
+        Select-Named "Update: Off"
+        Select-Named "5 s"
+        $label = New-NameCheck @("Update: 5 s") "the toolbar of the table"
+        Set-GuestRows "UPDATE customers SET name='vm-outside' WHERE id=1"
+        Hold-For 9 -Reason "T32.2: more than one interval"
+        $seen = & $firstCell
+        Add-Picture "database-updated"
+        Send-Keys "alt+insert"
+        Set-GuestRows "UPDATE customers SET name='vm-second' WHERE id=1"
+        Hold-For 9 -Reason "T32.2: an update would have dropped the added row by now"
+        $held = & $firstCell
+        Add-Picture "database-update-with-added-row"
+        Select-Named "Revert"
+        Hold-For 9 -Reason "T32.2: the update goes on after Revert"
+        $reverted = & $firstCell
+        Set-Checks @($label,
+            (New-Check "'vm-outside' within 9 s" ($seen -eq "vm-outside") $seen),
+            (New-Check "the old value while a row is added" ($held -eq "vm-outside") $held),
+            (New-Check "'vm-second' after Revert" ($reverted -eq "vm-second") $reverted)) -Look "the added row is still there in the second picture"
+    }
+
+    Invoke-Step -Id "T32.3" -Title "A console: Explain Analyse and Parameters" -Expect "SQLite has no Explain Analyse; a parameter is remembered" -LimitSec 90 {
+        Select-DatabaseEntry "shop"
+        Send-Keys "ctrl+shift+f10"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the console"
+        Send-Keys "ctrl+a"
+        Send-Text "SELECT * FROM customers WHERE id = :id;"
+        $names = New-NameCheck @("Explain Analyse", "Explain Plan", "Parameters") "the toolbar of the console"
+        $analyse = Get-ControlPoint "Explain Analyse"
+        if ($analyse) {
+            Move-Pointer -X $analyse.X -Y $analyse.Y
+            Hold-For 2 -Reason "T32.3: the tooltip appears"
+        }
+        Add-Picture "database-explain-analyse-off"
+        Select-Named "Parameters"
+        Send-Text "2"
+        Select-Named "OK"
+        Add-Picture "database-parameters-set"
+        Send-Keys "ctrl+enter"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the parameters are asked"
+        Add-Picture "database-parameters-asked"
+        Send-Keys "esc"
+        Set-Checks @($names) -Look "Explain Analyse greyed with 'SQLite has no Explain Analyse'; nothing run after OK; 2 in the dialog after Ctrl+Enter"
+    }
+
+    Invoke-Step -Id "T32.4" -Title "Copy a table, after its preview" -Expect "Preview writes nothing; Copy makes customers_copy with 3 rows" -LimitSec 100 {
+        Select-DatabaseEntry "customers"
+        Send-Keys "menu"
+        Select-Named "Copy Table to*"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the Copy Table dialog"
+        $names = New-NameCheck @("Preview", "Copy", "Cancel") "Copy Table"
+        Select-Named "Preview"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the statements"
+        Add-Picture "database-copy-preview"
+        $previewed = & $count "customers_copy"
+        Select-Named "Copy"
+        $copied = Wait-Value "the copy" { & $count "customers_copy" } { param($found) $found -eq "1" } 15
+        $rows = if ($copied.Ok) { Get-GuestRows "SELECT count(*) FROM customers_copy" } else { "no table" }
+        Add-Picture "database-copy-done"
+        Set-Checks @($names,
+            (New-Check "no customers_copy after Preview" ($previewed -eq "0") $previewed),
+            (New-Check "3 rows in customers_copy" ($rows -eq "3") $rows)) -Look "CREATE TABLE, INSERT INTO and DROP TABLE as a comment; the notice '3 rows were copied'"
+    }
+
+    Invoke-Step -Id "T32.5" -Title "A copy that cannot be whole copies nothing" -Expect "picky refuses Cleo and stays empty" -LimitSec 100 {
+        Select-DatabaseEntry "customers"
+        Send-Keys "menu"
+        Select-Named "Copy Table to*"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the Copy Table dialog"
+        Send-Keys "ctrl+a"
+        Send-Text "picky"
+        Select-Named "Preview"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the statements"
+        Add-Picture "database-copy-into-picky"
+        Select-Named "Copy"
+        Hold-For 4 -Reason "T32.5: a copy that happened would be done by now"
+        $rows = Get-GuestRows "SELECT count(*) FROM picky"
+        Add-Picture "database-copy-refused"
+        Send-Keys "esc"
+        Set-Checks @(New-Check "no row in picky" ($rows -eq "0") "$rows rows") -Look "'Not copied: note' in the preview, then 'Nothing was copied. Row 3: ...'"
+    }
+
+    Invoke-Step -Id "T32.6" -Title "A read-only data source takes no copy" -Expect "Preview says why, and no table is made" -LimitSec 120 {
+        $readOnly = {
+            Select-DatabaseEntry "shop"
+            Send-Keys "shift+enter"
+            Wait-ScreenSettled -TimeoutSec 5 -What "the data source dialog"
+            Select-Named "Read-only"
+            Select-Named "OK"
+        }
+        & $readOnly
+        Select-DatabaseEntry "customers"
+        Send-Keys "menu"
+        Select-Named "Copy Table to*"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the Copy Table dialog"
+        Send-Keys "ctrl+a"
+        Send-Text "vm_refused"
+        Select-Named "Preview"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the refusal"
+        Add-Picture "database-copy-read-only"
+        if (Get-ControlPoint "Copy" 2) { Select-Named "Copy" }
+        Hold-For 3 -Reason "T32.6: a copy that happened would be done by now"
+        $made = & $count "vm_refused"
+        Send-Keys "esc"
+        & $readOnly
+        Set-Checks @(New-Check "no table vm_refused" ($made -eq "0") $made) -Look "'This data source is read-only.'"
+    }
+
+    Invoke-Step -Id "T32.7" -Title "Diagrams of a schema and of one table" -Expect "Ctrl+S writes the boxes of the tables, without the view" -LimitSec 150 {
+        $saveAs = {
+            param($file)
+            Send-Keys "ctrl+s"
+            [void](Wait-Question "." 10)
+            Send-Keys "ctrl+a"
+            Send-Text $file
+            Send-Keys "enter"
+            (Wait-GuestFile $file '</svg>' 12).Value
+        }
+        Select-DatabaseEntry "main"
+        Send-Keys "ctrl+alt+shift+u"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the diagram"
+        Add-Picture "database-diagram"
+        Send-Keys "tab", "right", "right", "down"
+        Send-Keys "ctrl+equal", "ctrl+equal"
+        Add-Picture "database-diagram-moved-and-zoomed"
+        $all = & $saveAs "$project\shop.svg"
+        Select-DatabaseEntry "orders"
+        Send-Keys "ctrl+alt+shift+u"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the diagram of orders"
+        Add-Picture "database-diagram-of-orders"
+        $one = & $saveAs "$project\orders.svg"
+        Set-Checks @(
+            (New-Check "customers, orders and picky in shop.svg, and not the view" ($all -match '>customers<' -and $all -match '>orders<' -and $all -match '>picky<' -and $all -notmatch '>names<') $all),
+            (New-Check "orders and customers in orders.svg, without picky" ($one -match '>orders<' -and $one -match '>customers<' -and $one -notmatch '>picky<') $one)) -Look "a line from orders to customers with the arrow at customers; 144% after two zoom steps"
+    }
+}
+
+# ---------------------------------------------------------------- T33, terminal completion and OpenAPI
+
+function Get-CompletionFixture {
+    param([string]$Project, [string]$GitFolder = "")
+    $api = "openapi: 3.0.0`ninfo:`n  title: Made up`n  version: '1'`nservers:`n  - url: http://localhost:8765`npaths:`n  /items:`n    get:`n      responses:`n        '200':`n          description: ok`n    post:`n      responses:`n        '201':`n          description: made`n"
+    Get-Fixture -Project $Project -GitFolder $GitFolder -Files ([ordered]@{
+            "src\main.rs"       = "fn main() {}`n"
+            "My Files\kept.txt" = "kept`n"
+            "settings.toml"     = "[made]`nup = true`n"
+            "api.yaml"          = $api
+        }) -Script @'
+Invoke-Git init -q -b main
+Set-Identity
+Invoke-Git add -A
+Invoke-Git commit -q -m 'vm completion'
+Invoke-Git branch feature/a
+Set-File 'new.txt' "new`n"
+'@
+}
+
+function Invoke-CompletionGroup {
+    $project = "$guestHome\Documents\Feather completion"
+    $api = "$project\api.yaml"
+    $profileFile = "$guestHome\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1"
+    $policy = {
+        param($value)
+        $code = @'
+$key = 'HKCU:\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell'
+if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }
+if ('__VALUE__') { Set-ItemProperty $key ExecutionPolicy '__VALUE__' }
+else { Remove-ItemProperty $key ExecutionPolicy -ErrorAction SilentlyContinue }
+'set'
+'@.Replace('__VALUE__', $value)
+        [void](Invoke-GuestCode -Code $code -InProcess)
+    }
+    # The button of the list's footer is there while the list is open.
+    $isOpen = { [bool](Get-ControlPoint "Command Completion Settings" 3) }
+    $newTerminal = {
+        Select-Named "New Terminal"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 3 -QuietMs 1500 -What "the new shell"
+    }
+    Start-PackageGroup -Minutes 10
+
+    Invoke-Step -Id "T33.0" -Title "A repository, an API file and a PowerShell profile" -Expect "the app opens the project" -LimitSec 90 -Setup {
+        & $policy "RemoteSigned"
+        Set-GuestFile $profileFile "function prompt { `"me> `" }`r`nSet-Alias gg git`r`n"
+        Start-PackageProject $project (Get-CompletionFixture $project $script:guestGit)
+        Open-InApp "$project\settings.toml"
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T33.1" -Title "The shell with its profile, and a list of Git commands" -Expect "the alias works; the list opens and Enter takes an entry without running it" -LimitSec 90 {
+        Send-Keys "alt+f12"
+        Wait-ScreenSettled -TimeoutSec 12 -MinSec 4 -QuietMs 1500 -What "the shell"
+        Send-Text "gg --version > C:\vmtest\gg.txt"
+        Send-Keys "enter"
+        $alias = Wait-Value "the version of git" { Get-GuestText "C:\vmtest\gg.txt" } { param($text) $text -match 'git version' } 12
+        Add-Picture "terminal-profile-prompt"
+        Send-Text "git st"
+        $opened = & $isOpen
+        Add-Picture "terminal-completion-git"
+        Send-Keys "down", "enter"
+        $closed = -not (& $isOpen)
+        Add-Picture "terminal-completion-taken"
+        Send-Keys "enter"
+        Set-Checks @(
+            (New-Check "'gg --version' answered" $alias.Ok $alias.Value),
+            (New-Check "a list for 'git st'" $opened "no list"),
+            (New-Check "no list after Enter" $closed "the list stayed")) -Look "the prompt 'me>', no ']133' and no '-NoExit' in the tab's name; 'stash' and 'status' with descriptions; 'git status' on the line, not run"
+    }
+
+    Invoke-Step -Id "T33.2" -Title "A branch with Tab, a folder and 'git add .'" -Expect "the branch is switched, the file is made in 'My Files', the file is staged" -LimitSec 100 {
+        Send-Text "git switch f"
+        Send-Keys "tab", "enter"
+        $branch = Wait-Value "feature/a" { Get-GuestGit $project "branch --show-current" } { param($name) $name -eq "feature/a" } 12
+        Send-Text "cd my"
+        Send-Keys "enter"
+        Add-Picture "terminal-completion-folder"
+        Send-Keys "enter"
+        Send-Text "New-Item mark.txt"
+        Send-Keys "enter"
+        $inside = Wait-Value "mark.txt in My Files" { Test-GuestPath "$project\My Files\mark.txt" } { param($there) $there } 12
+        Send-Text "cd .."
+        Send-Keys "enter"
+        Send-Text "git add ."
+        Send-Keys "enter"
+        $staged = Wait-Value "new.txt is staged" { Get-GuestGit $project "diff --cached --name-only" } { param($names) $names -match 'new\.txt' } 12
+        Set-Checks @(
+            (New-Check "the branch feature/a" $branch.Ok $branch.Value),
+            (New-Check "mark.txt in 'My Files'" $inside.Ok "there: $($inside.Value)"),
+            (New-Check "new.txt staged by 'git add .'" $staged.Ok $staged.Value))
+    }
+
+    Invoke-Step -Id "T33.3" -Title "Escape, a password and the restricted policy" -Expect "a command with a password is not offered; a Restricted policy still has lists" -LimitSec 100 {
+        Send-Text "tool --password abc"
+        Send-Keys "enter"
+        Send-Text "tool"
+        Add-Picture "terminal-completion-password"
+        Send-Keys "esc", "esc"
+        & $policy "Restricted"
+        & $newTerminal
+        Send-Text "git st"
+        $opened = & $isOpen
+        Add-Picture "terminal-completion-restricted"
+        Send-Keys "esc", "esc"
+        & $policy "RemoteSigned"
+        Set-Checks @(New-Check "a list under a Restricted policy" $opened "no list") -Look "'tool --password abc' is not offered; no error about scripts in the new tab"
+    }
+
+    Invoke-Step -Id "T33.4" -Title "No list in Command Prompt, and none when it is off" -Expect "no list in either" -LimitSec 100 {
+        Select-Named "New Predefined Session"
+        Select-Named "Command Prompt"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "cmd"
+        Send-Text "git st"
+        $inCmd = & $isOpen
+        Add-Picture "terminal-cmd-no-list"
+        Send-Keys "esc"
+        Set-GuestSettings @{ terminal = @{ completion = $false } }
+        Hold-For 3 -Reason "T33.4: the setting is read"
+        & $newTerminal
+        Send-Text "git st"
+        $off = & $isOpen
+        Add-Picture "terminal-completion-off"
+        Send-Keys "esc"
+        Set-GuestSettings
+        Set-Checks @(
+            (New-Check "no list in Command Prompt" (-not $inCmd) "a list opened"),
+            (New-Check "no list with terminal.completion false" (-not $off) "a list opened"))
+        Send-Keys "alt+f12"
+    }
+
+    Invoke-Step -Id "T33.5" -Title "Icons of an OpenAPI file" -Expect "a mark writes its request; the mark of a removed operation goes" -LimitSec 90 {
+        Open-InApp $api
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1500 -What "the marks"
+        $get = [bool](Get-ControlPoint "Generate request in HTTP Client: GET /items")
+        Add-Picture "openapi-marks"
+        Select-Named "Generate request in HTTP Client: POST /items"
+        $opened = Wait-Title "generated-requests\.http" 10
+        Send-Keys "ctrl+s"
+        $request = Wait-GuestFile "$guestHome\AppData\Local\FeatherCode\scratches\generated-requests.http" 'POST http://localhost:8765/items' 10
+        Add-Picture "openapi-request"
+        $without = (Get-GuestText $api) -replace '(?s)    get:.*?(?=    post:)', ''
+        Set-GuestFile $api $without
+        Open-InApp $api
+        Hold-For 3 -Reason "T33.5: the file is read again"
+        $gone = -not (Get-ControlPoint "Generate request in HTTP Client: GET /items" 3)
+        Set-Checks @(
+            (New-Check "a mark for GET /items" $get "no mark"),
+            (New-Check "a tab generated-requests.http" $opened.Ok $opened.Value),
+            (New-Check "POST http://localhost:8765/items in it" $request.Ok $request.Value),
+            (New-Check "no mark for the removed operation" $gone "it stayed")) -Look "a green mark beside get and post. Not checked: Git Bash and PowerShell 7, which the guest does not have"
+    }
+
+    # Also when the steps above were skipped: the other groups expect none of this.
+    Stop-App
+    $script:openProject = ""
+    & $policy ""
+    [void](Invoke-GuestCode -Code "Remove-Item '$profileFile' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T34, view modes of tool windows
+
+# Chooses a view mode in the header of the tool window that has the keyboard.
+function Set-ViewMode {
+    param([string]$Mode)
+    Select-Named "Options"
+    Select-Named "View Mode"
+    Select-Named $Mode
+}
+
+function Invoke-OverlayGroup {
+    $project = "$guestHome\Documents\Feather overlay"
+    $notes = "$project\notes.txt"
+    # "Hide" is in the header at its right end, so it says where the window is.
+    $header = { Get-ControlPoint "Hide" }
+    $editor = { Get-ControlPoint "Editor" }
+    Start-PackageGroup -Minutes 10
+
+    Invoke-Step -Id "T34.0" -Title "A few text files" -Expect "the app opens the project" -LimitSec 90 -Setup {
+        Start-PackageProject $project (Get-Fixture -Project $project -Files @{ "notes.txt" = "notes`n"; "other.txt" = "other`n" })
+        Open-InApp $notes
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T34.1" -Title "Undock" -Expect "the menu has four modes; the window lies over the editor" -LimitSec 90 {
+        Open-InApp $notes
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        $script:dock = Get-ControlPoint "Left dock"
+        $script:stripe = @(Get-AppElements -Until "Project" | Where-Object { $_.Name -eq "Project" } | Sort-Object X)[0]
+        $pinned = & $editor
+        Select-Named "Options"
+        Select-Named "View Mode"
+        $modes = New-NameCheck @("Dock Pinned", "Dock Unpinned", "Undock", "Float") "View Mode"
+        $window = [bool](Get-ControlPoint "Window" 2)
+        Add-Picture "view-mode-menu"
+        Select-Named "Undock"
+        $under = & $editor
+        Add-Picture "tool-window-undocked"
+        Set-Checks @($modes,
+            (New-Check "no entry 'Window' in View Mode" (-not $window) "it is there"),
+            (New-Check "the editor reaches under the window" ($pinned -and $under -and $under.X -lt $pinned.X - 50) "editor centre before $($pinned.X), after $($under.X)"))
+    }
+
+    Invoke-Step -Id "T34.2" -Title "Resize the undocked window, Escape, and leave it" -Expect "it widens alone; Escape keeps it; a click in the editor hides it" -LimitSec 120 {
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        if (-not $script:dock -or -not $script:stripe) { throw "the dock was not measured by the step before" }
+        $edge = 2 * $script:dock.X - 2 * $script:stripe.X - 1
+        $before = & $header
+        $editorBefore = & $editor
+        Send-Drag -FromX ($edge - 1) -FromY $script:dock.Y -ToX ($edge + 99) -ToY $script:dock.Y
+        Wait-ScreenSettled -TimeoutSec 4 -What "the new width"
+        $wide = & $header
+        $editorAfter = & $editor
+        Add-Picture "tool-window-undocked-wider"
+        Select-Named "Options"
+        Send-Keys "esc"
+        Send-Keys "ctrl+shift+a"
+        Send-Keys "esc"
+        $kept = [bool](& $header)
+        Send-Click -X $editorAfter.X -Y $editorAfter.Y
+        Wait-ScreenSettled -TimeoutSec 4 -What "the click in the editor"
+        $hidden = -not (Get-ControlPoint "Hide" 3)
+        Send-Keys "alt+1"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the window is back"
+        $back = & $header
+        Set-Checks @(
+            (New-Check "about 100 px wider" ($wide -and $before -and [math]::Abs($wide.X - $before.X - 100) -le 30) "Hide at $($before.X), then $($wide.X)"),
+            (New-Check "the editor does not move" ($editorAfter.X -eq $editorBefore.X) "$($editorBefore.X), then $($editorAfter.X)"),
+            (New-Check "the window stays through Escape" $kept "gone"),
+            (New-Check "the window hides for a click in the editor" $hidden "still there"),
+            (New-Check "it comes back with its width" ($back -and $wide -and [math]::Abs($back.X - $wide.X) -le 4) "Hide at $($back.X)"))
+    }
+
+    Invoke-Step -Id "T34.3" -Title "Float: typing goes to the editor, the header moves the card" -Expect "the card stays beside typing and stays inside the window" -LimitSec 150 {
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        Set-ViewMode "Float"
+        Add-Picture "tool-window-float"
+        $card = & $header
+        $under = & $editor
+        Send-Click -X ([int]($under.X + 150)) -Y $under.Y
+        Send-Keys "ctrl+end"
+        Send-Text "VMFLOAT"
+        Send-Keys "ctrl+s"
+        $typed = Wait-GuestFile $notes 'VMFLOAT' 10
+        $stays = [bool](& $header)
+        $button = Get-ControlPoint "Select Opened File"
+        if (-not $button) { throw "the header of the floating Project window has no 'Select Opened File'" }
+        Send-Drag -FromX ($button.X - 25) -FromY $button.Y -ToX ($button.X + 125) -ToY ($button.Y + 80)
+        Wait-ScreenSettled -TimeoutSec 4 -What "the card moved"
+        $moved = & $header
+        Add-Picture "tool-window-float-moved"
+        $button = Get-ControlPoint "Select Opened File"
+        Send-Drag -FromX ($button.X - 25) -FromY $button.Y -ToX 3000 -ToY 3000
+        Wait-ScreenSettled -TimeoutSec 4 -What "the card at the edge"
+        $corner = & $header
+        $status = Get-ControlPoint "Status bar"
+        $window = Show-GuestWindow -ProcessName $app.Process
+        Add-Picture "tool-window-float-corner"
+        Set-Checks @(
+            (New-Check "VMFLOAT in the file while the card floats" $typed.Ok $typed.Value),
+            (New-Check "the card stays beside the typing" $stays "gone"),
+            (New-Check "the card follows its header" ($moved -and [math]::Abs($moved.X - $card.X - 150) -le 30 -and [math]::Abs($moved.Y - $card.Y - 80) -le 30) "Hide at $($card.X),$($card.Y), then $($moved.X),$($moved.Y)"),
+            (New-Check "the card stays inside the window, above the status bar" ($corner -and $status -and $corner.X -lt $window.Right -and $corner.Y -lt $status.Y) "Hide at $($corner.X),$($corner.Y)")) -Look "round corners and a shadow"
+    }
+
+    Invoke-Step -Id "T34.4" -Title "Float is kept over a restart" -Expect "the same window, mode and place" -LimitSec 100 {
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        $before = & $header
+        Hold-For 3 -Reason "T34.4: the layout is saved"
+        Close-AllWindows
+        $script:openProject = ""
+        Start-Feather $project
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        $after = & $header
+        Add-Picture "tool-window-float-after-restart"
+        Set-Checks @(New-Check "the card at the same place" ($before -and $after -and [math]::Abs($after.X - $before.X) -le 4 -and [math]::Abs($after.Y - $before.Y) -le 4) "Hide at $($before.X),$($before.Y), then $($after.X),$($after.Y)")
+    }
+
+    Invoke-Step -Id "T34.5" -Title "Maximize Tool Window" -Expect "Ctrl+Shift+' fills the width and gives the old size back" -LimitSec 100 {
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        Set-ViewMode "Dock Pinned"
+        $normal = & $header
+        $window = Show-GuestWindow -ProcessName $app.Process
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        Send-Keys "ctrl+shift+quote"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the maximized window"
+        $full = & $header
+        Add-Picture "tool-window-maximized"
+        Select-Named "Options"
+        Select-Named "Resize"
+        $restore = New-NameCheck @("Restore Tool Window Size") "the menu Resize"
+        Send-Keys "esc", "esc"
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        Send-Keys "ctrl+shift+quote"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the old size"
+        $again = & $header
+        Set-Checks @($restore,
+            (New-Check "the header at the right of the window" ($full -and $full.X -gt $window.Right * 0.8) "Hide at $($full.X) of $($window.Right)"),
+            (New-Check "the width before after the second press" ($again -and $normal -and [math]::Abs($again.X - $normal.X) -le 4) "Hide at $($normal.X), then $($again.X)"))
+    }
+
+    # The mode is kept for every project: put it back, whatever the steps above did.
+    try {
+        Start-Feather $project
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        Set-ViewMode "Dock Pinned"
+    } catch { Write-Host "T34: the Project window was not set back to Dock Pinned: $($_.Exception.Message)" }
+}
+
+# ---------------------------------------------------------------- T35, Git, second wave
+
+# main: base and 'main changes' are pushed, one and two are not. side conflicts with main in
+# x.txt (different words) and y.txt (the same word).
+function Get-GitWaveFixture {
+    param([string]$Project, [string]$Root, [string]$GitFolder = "")
+    Get-Fixture -Project $Project -GitFolder $GitFolder -Clear $Root -Script @'
+$root = '__ROOT__'
+New-Item -ItemType Directory -Force $root | Out-Null
+Invoke-Git init -q --bare -b main "$root\origin.git"
+Invoke-Git clone -q "$root\origin.git" .
+Set-Identity
+Invoke-Git checkout -q -B main
+Set-File 'src\a.txt' "a`n"
+Set-File 'src\b.txt' "b`n"
+Set-File 'c.txt' (((1..20 | ForEach-Object { "line $_" }) -join "`n") + "`n")
+Set-File 'x.txt' "one two three`n"
+Set-File 'y.txt' "one`n"
+Invoke-Git add -A
+Invoke-Git commit -q -m base
+Invoke-Git checkout -q -b side
+Set-File 'x.txt' "one two THREE`n"
+Set-File 'y.txt' "side`n"
+Invoke-Git commit -q -am side
+Invoke-Git checkout -q main
+Set-File 'x.txt' "ONE two three`n"
+Set-File 'y.txt' "main`n"
+Invoke-Git commit -q -am 'main changes'
+Invoke-Git push -q -u origin main
+foreach ($name in 'one', 'two') {
+    Set-File "$name.txt" "$name`n"
+    Invoke-Git add -A
+    Invoke-Git commit -q -m $name
+}
+Invoke-Git clone -q "$root\origin.git" "$root\other"
+Set-Location -LiteralPath "$root\other"
+Set-Identity
+Set-Location -LiteralPath $project
+'@.Replace('__ROOT__', $Root)
+}
+
+function Invoke-GitWaveGroup {
+    $project = "$guestHome\Documents\Feather git wave"
+    $root = "C:\vmtest\gitwave"
+    $editor = "$project\y.txt"
+    $status = { Get-GuestGit $project "status --porcelain" }
+    $log = { (Get-GuestGit $project "log --format=%s") -replace '\r?\n', ',' }
+    # Ctrl+T and its dialog, which "Do not ask again" leaves out.
+    $update = {
+        Open-InApp $editor
+        Send-Keys "ctrl+t"
+        Wait-ScreenSettled -TimeoutSec 5 -What "Update Project"
+        if (Get-ControlPoint "OK" 4) { Select-Named "OK" }
+    }
+    Start-PackageGroup -Minutes 14
+
+    Invoke-Step -Id "T35.0" -Title "A clone with two branches that conflict and two unpushed commits" -Expect "the app opens it" -LimitSec 100 -Setup {
+        Start-PackageProject $project (Get-GitWaveFixture $project $root $script:guestGit)
+        Set-GuestFile "$project\src\a.txt" "a changed`n"
+        Set-GuestFile "$project\src\b.txt" "b changed`n"
+        Set-GuestFile "$project\c.txt" "c changed`n"
+        Set-GuestFile "$project\new.txt" "new`n"
+        Open-InApp $editor
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T35.1" -Title "Several rows of the Commit window" -Expect "Rollback names the two marked files; both go into a second changelist" -LimitSec 100 {
+        Show-CommitWindow -File $editor
+        Send-Keys "alt+insert"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the name of the changelist"
+        Send-Text "Later"
+        Send-Keys "enter"
+        Show-CommitWindow -File $editor
+        # Changes, src, a.txt, b.txt, c.txt.
+        Send-Keys "home", "down", "down", "shift+down"
+        $before = & $status
+        Send-Keys "ctrl+alt+z"
+        $question = Wait-Question "a\.txt"
+        Add-Picture "commit-rollback-two"
+        if ($question.Asked) { Send-Answer "Cancel" }
+        $after = & $status
+        Send-Keys "alt+shift+m"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the changelists"
+        Send-Keys "home", "enter"
+        $moved = Wait-GuestFile "$project\.idea\workspace.xml" '(?s)name="Later"(?:(?!</list>).)*a\.txt(?:(?!</list>).)*b\.txt' 10
+        Add-Picture "commit-two-moved"
+        Set-Checks @(
+            (New-Check "a question with a.txt and b.txt, without c.txt" ($question.Asked -and $question.Text -match 'b\.txt' -and $question.Text -notmatch 'c\.txt') $question.Text),
+            (New-Check "nothing rolled back after Cancel" ($after -eq $before) $after),
+            (New-Check "a.txt and b.txt in 'Later'" $moved.Ok $moved.Value))
+    }
+
+    Invoke-Step -Id "T35.2" -Title "Shelve, then take one folder back" -Expect "src comes back, c.txt stays on the shelf" -LimitSec 120 {
+        Show-CommitWindow -File $editor
+        Send-Keys "home", "space"
+        Send-Keys "ctrl+shift+h"
+        $shelved = Wait-Value "a clean src" { & $status } { param($now) $now -notmatch 'src/|c\.txt' } 20
+        Send-Keys "ctrl+2"
+        Send-Keys "home", "right", "down"
+        Add-Picture "shelf-entry-with-folder"
+        Send-Keys "ctrl+alt+u"
+        $back = Wait-Value "src is changed again" { & $status } { param($now) $now -match 'src/a\.txt' -and $now -match 'src/b\.txt' } 20
+        Select-Named "View Options"
+        Add-Picture "shelf-view-options"
+        Select-Named "Already Unshelved"
+        Add-Picture "shelf-already-unshelved"
+        Send-Keys "ctrl+1"
+        Set-Checks @(
+            (New-Check "nothing left after Shelve Silently" $shelved.Ok $shelved.Value),
+            (New-Check "a.txt and b.txt changed again, c.txt not" ($back.Ok -and $back.Value -notmatch 'c\.txt') $back.Value)) -Look "an entry with a and b under Already Unshelved, and one that holds only c"
+    }
+
+    Invoke-Step -Id "T35.3" -Title "Commit and Rebase of a fixup, and Undo" -Expect "one.txt goes into 'one', two.txt keeps its edit; Undo brings the fixup back" -LimitSec 150 {
+        [void](Get-GuestGit $project "checkout -q -- src")
+        Set-GuestFile "$project\one.txt" "one`nfixed`n"
+        Set-GuestFile "$project\two.txt" "two`nkept`n"
+        Show-CommitWindow -File $editor
+        # Changes, one.txt, two.txt.
+        Send-Keys "home", "down", "space"
+        Select-LogCommit "HEAD~1" $editor
+        Send-Keys "menu"
+        Select-Named "Fixup*"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the message of the fixup"
+        $offered = [bool](Get-ControlPoint "Commit and Rebase*")
+        Add-Picture "commit-and-rebase"
+        Select-Named "Commit and Rebase*"
+        $rebased = Wait-Value "the rebase" { Get-GuestGit $project "show HEAD~1:one.txt" } { param($text) $text -match 'fixed' } 25
+        $subjects = & $log
+        $left = & $status
+        Select-Named "Undo"
+        $undone = Wait-Value "the fixup commit" { & $log } { param($now) $now -match '^fixup! one,two,one,' } 20
+        Set-Checks @(
+            (New-Check "the button 'Commit and Rebase'" $offered "not offered"),
+            (New-Check "one.txt's change in the commit 'one'" ($rebased.Ok -and $subjects -eq "two,one,main changes,base") "$subjects; $($rebased.Value)"),
+            (New-Check "two.txt keeps its edit" ($left -match 'two\.txt') $left),
+            (New-Check "'fixup! one' on top after Undo" $undone.Ok $undone.Value))
+    }
+
+    Invoke-Step -Id "T35.4" -Title "Resolve all simple conflicts, and take it back" -Expect "x.txt is merged, y.txt keeps its markers; Undo restores them" -LimitSec 150 {
+        [void](Get-GuestGit $project "reset -q --hard; `$global:LASTEXITCODE = 0")
+        [void](Get-GuestGit $project "merge side 2>&1; `$global:LASTEXITCODE = 0")
+        Show-ConflictsDialog
+        $before = Get-GuestGit $project "ls-files -u"
+        Select-Named "Resolve All Simple Conflicts*"
+        $proposed = New-NameCheck @("Cancel", "Resolve 1 file") "the list of simple conflicts"
+        Add-Picture "conflicts-simple-list"
+        Send-Keys "esc"
+        $untouched = (Get-GuestGit $project "ls-files -u") -eq $before
+        Select-Named "Resolve All Simple Conflicts*"
+        Select-Named "Resolve 1 file"
+        $merged = Wait-GuestFile "$project\x.txt" '^ONE two THREE' 15
+        $other = Get-GuestText "$project\y.txt"
+        Add-Picture "conflicts-simple-done"
+        Select-Named "Undo"
+        $marked = Wait-GuestFile "$project\x.txt" '<<<<<<<' 15
+        $restored = (Get-GuestGit $project "ls-files -u") -eq $before
+        Send-Keys "esc"
+        [void](Get-GuestGit $project "merge --abort")
+        Set-Checks @($proposed,
+            (New-Check "the index unchanged after Escape" $untouched "changed"),
+            (New-Check "x.txt 'ONE two THREE'" $merged.Ok $merged.Value),
+            (New-Check "y.txt still with its markers" ($other -match '<<<<<<<') $other),
+            (New-Check "x.txt's markers and the index back after Undo" ($marked.Ok -and $restored) $marked.Value))
+    }
+
+    Invoke-Step -Id "T35.5" -Title "Update Project keeps changes on the shelf, and names a file in the way" -Expect "staged and edited files come back; an ignored file stops the update" -LimitSec 150 {
+        [void](Get-GuestGit $project "reset -q --hard")
+        Push-OtherCommit "$root\other" "c.txt" "theirs" "their c"
+        Set-GuestFile "$project\src\a.txt" "a again`n"
+        Set-GuestFile "$project\added.txt" "added`n"
+        [void](Get-GuestGit $project "add added.txt")
+        Open-InApp $editor
+        Send-Keys "ctrl+t"
+        Wait-ScreenSettled -TimeoutSec 5 -What "Update Project"
+        Select-Named "Shelve"
+        Add-Picture "update-with-shelf"
+        Select-Named "OK"
+        $came = Wait-GuestFile "$project\c.txt" 'theirs' 30
+        $after = Wait-Value "the changes are back" { & $status } { param($now) $now -match 'src/a\.txt' -and $now -match 'A +added\.txt' } 20
+        Push-OtherCommit "$root\other" "local.env" "theirs" "their env"
+        Set-GuestFile "$project\.git\info\exclude" "local.env`n"
+        Set-GuestFile "$project\local.env" "mine`n"
+        $head = Get-GuestGit $project "rev-parse HEAD"
+        & $update
+        Hold-For 6 -Reason "T35.5: the update reads the remote"
+        Add-Picture "update-file-in-the-way"
+        $stopped = (Get-GuestGit $project "rev-parse HEAD") -eq $head -and (Get-GuestText "$project\local.env") -match 'mine'
+        [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$project\local.env' -Force" -InProcess)
+        & $update
+        $worked = Wait-GuestFile "$project\local.env" 'theirs' 30
+        Set-Checks @(
+            (New-Check "their c.txt" $came.Ok $came.Value),
+            (New-Check "a.txt edited and added.txt staged again" $after.Ok $after.Value),
+            (New-Check "nothing changed while local.env is in the way" $stopped "it went on"),
+            (New-Check "the update after local.env is gone" $worked.Ok $worked.Value)) -Look "a message that names local.env"
+    }
+
+    Invoke-Step -Id "T35.6" -Title "Do not ask again" -Expect "the next Ctrl+T asks nothing; the menu's entry asks" -LimitSec 100 {
+        Open-InApp $editor
+        Send-Keys "ctrl+t"
+        Wait-ScreenSettled -TimeoutSec 5 -What "Update Project"
+        Select-Named "Do not ask again"
+        Select-Named "OK"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the update"
+        Open-InApp $editor
+        Send-Keys "ctrl+t"
+        $silent = -not (Get-ControlPoint "Do not ask again" 4)
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the silent update"
+        Invoke-Palette "git: update project options"
+        $asked = [bool](Get-ControlPoint "Do not ask again")
+        Add-Picture "update-project-options"
+        if ($asked) {
+            Select-Named "Do not ask again"
+            Select-Named "OK"
+        }
+        Set-Checks @(
+            (New-Check "no dialog on the next Ctrl+T" $silent "it asked"),
+            (New-Check "a dialog from Update Project Options" $asked "none"))
+    }
+
+    Invoke-Step -Id "T35.7" -Title "A new worktree from the branches popup" -Expect "a second worktree on the branch wt" -LimitSec 90 {
+        Open-InApp $editor
+        Send-Keys "alt+backtick"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the branches popup"
+        Send-Text "New Worktree"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the fields of the worktree"
+        Send-Keys "ctrl+a"
+        Send-Text "wt"
+        Add-Picture "new-worktree-dialog"
+        Select-Named "Create"
+        $made = Wait-Value "a second worktree" { Get-GuestGit $project "worktree list" } { param($list) @($list -split "`r?`n").Count -eq 2 -and $list -match '\[wt\]' } 30
+        Set-Checks @(New-Check "two worktrees, one on wt" $made.Ok $made.Value)
+    }
+
+    Invoke-Step -Id "T35.8" -Title "Manage Remotes and a patch" -Expect "a remote is added and removed; a patch of the change is written" -LimitSec 120 {
+        Open-InApp $editor
+        Invoke-Palette "git: manage remotes"
+        Send-Keys "alt+insert"
+        Wait-ScreenSettled -TimeoutSec 4 -What "Add Remote"
+        Send-Text "second"
+        Send-Keys "tab", "ctrl+a"
+        Send-Text "$root\origin.git"
+        Send-Keys "enter"
+        $added = Wait-Value "the remote" { Get-GuestGit $project "remote" } { param($names) $names -match 'second' } 12
+        Add-Picture "git-remotes"
+        # The dialog comes back with its first remote, origin, selected.
+        Send-Keys "down", "delete"
+        $question = Wait-Question "second"
+        if ($question.Asked) { Send-Answer "Remove" }
+        $removed = Wait-Value "the remote is gone" { Get-GuestGit $project "remote" } { param($names) $names -notmatch 'second' } 12
+        Send-Keys "esc"
+        $patch = "C:\vmtest\gitwave\change.patch"
+        Set-GuestFile "$project\src\b.txt" "b for the patch`n"
+        Open-InApp $editor
+        Invoke-Palette "feather vcs: create patch"
+        [void](Wait-Question "." 10)
+        Send-Keys "ctrl+a"
+        Send-Text $patch
+        Send-Keys "enter"
+        $written = Wait-GuestFile $patch 'b for the patch' 12
+        Set-Checks @(
+            (New-Check "a remote 'second'" $added.Ok $added.Value),
+            (New-Check "a question, then no remote 'second'" ($question.Asked -and $removed.Ok) "$($question.Text); $($removed.Value)"),
+            (New-Check "a patch with the change of b.txt" $written.Ok $written.Value))
+    }
+
+    Invoke-Step -Id "T35.9" -Title "Collapse Linear Branches and Show My Branches" -Expect "read in the pictures" -LimitSec 100 {
+        Send-Keys "esc", "esc"
+        Open-InApp $editor
+        Send-Keys "alt+9"
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the Git log"
+        Select-Named "View Options"
+        Add-Picture "log-view-options"
+        Select-Named "Collapse Linear Branches"
+        Add-Picture "log-collapsed"
+        Select-Named "View Options"
+        Select-Named "Collapse Linear Branches"
+        Select-Named "Show My Branches"
+        Add-Picture "log-my-branches"
+        Select-Named "Show My Branches"
+        Set-Verdict -Status note -Observed "read the pictures: two rows for a line of commits when collapsed; 'Show My Branches' hides the branches of the other clone"
+        Send-Keys "alt+9"
+    }
+}
+
 # ---------------------------------------------------------------- the list
 
 $script:packageGroups = @(
@@ -2685,4 +3761,9 @@ $script:packageGroups = @(
     @{ Id = "T28"; Title = "Welcome screen and window"; Body = { Invoke-FrameGroup } }
     @{ Id = "T29"; Title = "Debugger and breakpoints"; Body = { Invoke-DebugGroup } }
     @{ Id = "T30"; Title = "Agent sessions"; Body = { Invoke-SessionPackageGroup } }
+    @{ Id = "T31"; Title = "Run window, results and Modify options"; Body = { Invoke-RunWaveGroup } }
+    @{ Id = "T32"; Title = "Table copies, diagrams and table updates"; Body = { Invoke-DataWaveGroup } }
+    @{ Id = "T33"; Title = "Terminal completion and OpenAPI icons"; Body = { Invoke-CompletionGroup } }
+    @{ Id = "T34"; Title = "Undock, Float and Maximize"; Body = { Invoke-OverlayGroup } }
+    @{ Id = "T35"; Title = "Git, the second package"; Body = { Invoke-GitWaveGroup } }
 )
