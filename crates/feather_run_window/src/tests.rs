@@ -17,9 +17,10 @@ use task::{
 };
 use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
 use ui::IconName;
-use util::paths::PathStyle;
+use util::{path, paths::PathStyle};
 use workspace::{
-    AppState, MultiWorkspace, Pane, SaveIntent, TerminalProvider, Workspace, dock::Panel as _,
+    AppState, MultiWorkspace, Pane, SaveIntent, SplitDirection, TerminalProvider, Workspace,
+    dock::Panel as _, pane::SplitMode,
 };
 
 #[cfg(windows)]
@@ -51,6 +52,14 @@ struct Fixture {
 }
 
 async fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    open_in(None, cx).await
+}
+
+/// With `files`, the project has a folder with them.
+async fn open_in(
+    files: Option<serde_json::Value>,
+    cx: &mut TestAppContext,
+) -> (Fixture, &mut VisualTestContext) {
     // The programs of the runs are real.
     cx.executor().allow_parking();
     let app_state = cx.update(|cx| {
@@ -62,7 +71,17 @@ async fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         crate::init(cx);
         app_state
     });
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let project = match files {
+        Some(files) => {
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(path!("/root"), files)
+                .await;
+            Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await
+        }
+        None => Project::test(app_state.fs.clone(), [], cx).await,
+    };
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace =
@@ -99,6 +118,9 @@ impl Fixture {
             command: command.to_string(),
             cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
             reveal_target: target,
+            // As tasks of files and configurations have them.
+            show_command: true,
+            show_summary: true,
             ..TaskTemplate::default()
         }
         .resolve_task("test", &TaskContext::default())
@@ -162,6 +184,25 @@ async fn a_run_has_a_tab_with_its_exit_code(cx: &mut TestAppContext) {
     fixture.views(cx)[0].read_with(cx, |view, cx| {
         assert_eq!(view.status(cx), "Process finished with exit code 3");
     });
+    // The command comes first and the exit code last, and nothing else is added.
+    let view = fixture.views(cx).remove(0);
+    cx.run_until_parked();
+    let output = shown_text(&view, cx);
+    let mut lines = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    // A pseudoterminal can draw a screen anew, so only the two ends are certain.
+    assert_eq!(lines.next(), Some("exit 3"), "{output}");
+    assert_eq!(
+        lines.next_back(),
+        Some("Process finished with exit code 3"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("Task `") && !output.contains("Command: "),
+        "{output}"
+    );
 
     // A second run takes the tab over, and another task gets its own.
     let first = fixture.views(cx)[0].entity_id();
@@ -263,12 +304,14 @@ async fn tests_that_cannot_be_built_say_why(cx: &mut TestAppContext) {
     fixture.wait_for_tabs(&[("Tests", ended(101))], cx).await;
     fixture.views(cx)[0].read_with(cx, |view, cx| {
         assert!(view.results().is_some());
-        assert_eq!(
-            view.status(cx),
-            "No tests were found. Process finished with exit code 101"
-        );
+        assert_eq!(view.status(cx), "No tests were found");
         let output = view.console().read(cx).terminal().read(cx).get_content();
         assert!(output.contains("missing-feather-project"), "{output}");
+        assert!(
+            output.contains("Process finished with exit code 101"),
+            "{output}"
+        );
+        assert!(!output.contains("Task `"), "{output}");
     });
 }
 
@@ -360,6 +403,235 @@ async fn a_test_run_shows_the_output_of_the_chosen_test(cx: &mut TestAppContext)
     assert_eq!(*reruns.borrow(), 1);
 }
 
+/// A tab of a test run whose events come from the returned sender.
+fn open_test_run(
+    fixture: &Fixture,
+    cx: &mut VisualTestContext,
+) -> (Entity<RunView>, mpsc::UnboundedSender<Vec<TestEvent>>) {
+    let (sender, events) = mpsc::unbounded();
+    let view = fixture.workspace.update_in(cx, |workspace, window, cx| {
+        let settings = TerminalSettings::get_global(cx).clone();
+        let builder = TerminalBuilder::new_display_only(
+            settings.cursor_shape,
+            settings.alternate_scroll,
+            settings.max_scroll_history_lines,
+            window.window_handle().window_id().as_u64(),
+            cx.background_executor(),
+            PathStyle::local(),
+        );
+        let run = NewRun {
+            task: SpawnInTerminal {
+                full_label: "Tests".to_string(),
+                command: Some("cargo test".to_string()),
+                ..SpawnInTerminal::default()
+            },
+            terminal: cx.new(|cx| builder.subscribe(cx)),
+            tests: Some(RunningTests {
+                command: detect("cargo test").expect("it runs tests"),
+                events,
+            }),
+            icon: IconName::Check,
+        };
+        cx.new(|cx| RunView::new(run, workspace, true, window, cx))
+    });
+    fixture.panel.update_in(cx, |panel, window, cx| {
+        panel.add_view(view.clone(), None, true, window, cx);
+    });
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_panel::<RunPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    (view, sender)
+}
+
+fn print(view: &Entity<RunView>, text: &str, cx: &mut VisualTestContext) {
+    let terminal = view.read_with(cx, |view, cx| view.console().read(cx).terminal().clone());
+    terminal.update(cx, |terminal, cx| {
+        terminal.write_output(text.as_bytes(), cx)
+    });
+    cx.run_until_parked();
+}
+
+fn shown_text(view: &Entity<RunView>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| {
+        view.shown_console()
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .get_content()
+    })
+}
+
+#[gpui::test]
+async fn paused_output_stands_still_until_it_goes_on(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let (view, sender) = open_test_run(&fixture, cx);
+    print(&view, "first\n", cx);
+    cx.dispatch_action(crate::PauseOutput);
+    cx.run_until_parked();
+    print(&view, "second\n", cx);
+    view.read_with(cx, |view, _| assert!(view.is_paused()));
+    let paused = shown_text(&view, cx);
+    assert!(
+        paused.contains("first") && !paused.contains("second"),
+        "{paused}"
+    );
+
+    cx.dispatch_action(crate::PauseOutput);
+    cx.run_until_parked();
+    assert!(shown_text(&view, cx).contains("second"));
+
+    // A run that has ended has nothing to hold.
+    drop(sender);
+    cx.run_until_parked();
+    cx.dispatch_action(crate::PauseOutput);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(!view.is_paused()));
+}
+
+#[gpui::test]
+async fn goes_up_and_down_the_places_of_the_output(cx: &mut TestAppContext) {
+    let files = serde_json::json!({ "src": { "a.rs": "one\ntwo\n", "b.rs": "one\n" } });
+    let (fixture, cx) = open_in(Some(files), cx).await;
+    let (view, _sender) = open_test_run(&fixture, cx);
+    print(
+        &view,
+        "  --> src/a.rs:2:1\nsee gone.rs:4\n  --> src/b.rs:1:1\n",
+        cx,
+    );
+    let opened = |cx: &mut VisualTestContext| {
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx))
+                .map(|path| path.path.as_unix_str().to_string())
+        })
+    };
+    for (action_goes_down, expected) in [
+        (true, "src/a.rs"),
+        (true, "src/b.rs"),
+        (false, "src/a.rs"),
+        (false, "src/b.rs"),
+    ] {
+        if action_goes_down {
+            cx.dispatch_action(crate::DownStackTrace);
+        } else {
+            cx.dispatch_action(crate::UpStackTrace);
+        }
+        cx.run_until_parked();
+        assert_eq!(opened(cx).as_deref(), Some(expected));
+    }
+}
+
+#[gpui::test]
+async fn test_runs_are_kept_and_files_of_results_are_shown(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_in(Some(serde_json::json!({})), cx).await;
+    let (view, sender) = open_test_run(&fixture, cx);
+    sender
+        .unbounded_send(vec![finished("adds", TestState::Failed)])
+        .expect("the view listens");
+    drop(sender);
+    cx.run_until_parked();
+    let history = fixture
+        .panel
+        .read_with(cx, |panel, _| panel.history().to_vec());
+    assert_eq!(history.len(), 1);
+    view.read_with(cx, |view, cx| {
+        let results = view.results().expect("it is a test run").read(cx);
+        assert_eq!(results.history_labels().len(), 1);
+    });
+
+    let kept = history[0].path.clone();
+    fixture.panel.update_in(cx, |panel, window, cx| {
+        panel.open_report(kept, false, window, cx)
+    });
+    cx.run_until_parked();
+    let views = fixture.views(cx);
+    assert_eq!(views.len(), 2);
+    views[1].read_with(cx, |view, cx| {
+        assert!(
+            view.status(cx).starts_with("Run of "),
+            "{}",
+            view.status(cx)
+        );
+        assert!(!view.is_running());
+    });
+    // A tab of a file is not one of a program.
+    fixture.panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.terminals(cx).len(), 1);
+    });
+
+    let fs = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.as_fake()
+        .insert_tree(
+            path!("/elsewhere"),
+            serde_json::json!({
+                "results.xml": "<testsuite name=\"s\"><testcase name=\"t\"/></testsuite>",
+                "bad.xml": "<!DOCTYPE a [<!ENTITY b \"c\">]><testsuites/>",
+            }),
+        )
+        .await;
+    for file in [path!("/elsewhere/bad.xml"), path!("/elsewhere/results.xml")] {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.open_report(PathBuf::from(file), true, window, cx)
+        });
+        cx.run_until_parked();
+    }
+    let views = fixture.views(cx);
+    assert_eq!(views.len(), 3);
+    views[2].read_with(cx, |view, cx| {
+        assert_eq!(
+            view.status(cx),
+            "Imported from results.xml. Tests passed: 1 of 1 test"
+        );
+    });
+}
+
+#[gpui::test]
+async fn tabs_stand_side_by_side_and_come_back(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.start("First", "exit 0", RevealTarget::Dock, cx);
+    fixture.wait_for_tabs(&[("First", ended(0))], cx).await;
+    fixture.start("Second", "exit 0", RevealTarget::Dock, cx);
+    fixture
+        .wait_for_tabs(&[("First", ended(0)), ("Second", ended(0))], cx)
+        .await;
+    let sizes = |cx: &mut VisualTestContext| {
+        fixture
+            .panel
+            .read_with(cx, |panel, cx| panel.group_sizes(cx))
+    };
+
+    fixture.pane.update_in(cx, |pane, window, cx| {
+        pane.split(SplitDirection::Right, SplitMode::ClonePane, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sizes(cx), [1, 1]);
+    assert_eq!(fixture.views(cx).len(), 2);
+
+    // A run takes the tab of its name over in its own group.
+    fixture.start("First", "exit 1", RevealTarget::Dock, cx);
+    for _ in 0..3000 {
+        cx.run_until_parked();
+        if fixture.tabs(cx).contains(&("First".to_string(), ended(1))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.background_executor.timer(Duration::from_millis(1)).await;
+    }
+    assert_eq!(sizes(cx), [1, 1]);
+
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_panel::<RunPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(crate::Unsplit);
+    cx.run_until_parked();
+    assert_eq!(sizes(cx), [2]);
+}
+
 fn command(command: &str, arguments: &[&str]) -> SpawnInTerminal {
     SpawnInTerminal {
         command: Some(command.to_string()),
@@ -379,40 +651,116 @@ fn shell() -> Shell {
 
 #[test]
 fn only_a_test_run_is_changed() {
-    let run = prepare(&command("cargo", &["test"]), shell(), false, true, &[])
-        .expect("nothing is asked for that it cannot do");
+    let run = prepare(
+        &command("cargo", &["test"]),
+        shell(),
+        false,
+        true,
+        &[],
+        None,
+    )
+    .expect("nothing is asked for that it cannot do");
     assert!(run.filter.is_some());
     assert_eq!(
         run.task.env.get("CARGO_TERM_COLOR").map(String::as_str),
         Some("always")
     );
 
-    let run = prepare(&command("pytest", &["tests"]), shell(), false, true, &[])
-        .expect("nothing is asked for that it cannot do");
+    let run = prepare(
+        &command("pytest", &["tests"]),
+        shell(),
+        false,
+        true,
+        &[],
+        None,
+    )
+    .expect("nothing is asked for that it cannot do");
     assert_eq!(run.task.command_label, "pytest -vv --durations=0 tests");
 
     for task in [
         command("cargo", &["run"]),
         command("cargo", &["test", "--", "--list"]),
     ] {
-        let run = prepare(&task, shell(), false, true, &[]).expect("it runs as it is");
+        let run = prepare(&task, shell(), false, true, &[], None).expect("it runs as it is");
         assert!(run.filter.is_none() && run.tests.is_none());
         assert!(run.task.env.is_empty());
     }
 
     // On another machine nothing is read on the way.
-    let run = prepare(&command("cargo", &["test"]), shell(), false, false, &[])
-        .expect("it runs as it is");
+    let run = prepare(
+        &command("cargo", &["test"]),
+        shell(),
+        false,
+        false,
+        &[],
+        None,
+    )
+    .expect("it runs as it is");
     assert!(run.filter.is_none() && run.tests.is_none());
+}
+
+#[test]
+fn the_command_line_is_written_before_the_run() {
+    let mut task = command("cargo", &["run"]);
+    task.show_command = true;
+    task.show_summary = true;
+    let run = prepare(&task, shell(), false, true, &[], None).expect("it runs as it is");
+    assert!(!run.task.show_command && !run.task.show_summary);
+    let script = run.task.args.last().expect("the shell gets a script");
+    assert!(
+        script.starts_with("printf ") && script.ends_with("\ncargo run"),
+        "{script}"
+    );
+
+    let powershell = Shell::Program("pwsh".to_string());
+    task.args = vec!["--features".to_string()];
+    task.command = Some("cargo run 'it\u{2019}s'".to_string());
+    let run = prepare(&task, powershell, true, true, &[], None).expect("it runs as it is");
+    let script = run.task.args.last().expect("the shell gets a script");
+    assert!(script.starts_with("Write-Host "), "{script}");
+    assert!(script.contains("''it''s''"), "{script}");
+
+    // A program that is no shell gets its text as it is.
+    let run = prepare(
+        &task,
+        Shell::Program("python".to_string()),
+        false,
+        true,
+        &[],
+        None,
+    )
+    .expect("it runs as it is");
+    let script = run.task.args.last().expect("it gets the text");
+    assert!(
+        !script.contains("printf") && !script.contains("Write-Host"),
+        "{script}"
+    );
 }
 
 #[test]
 fn chosen_tests_need_a_command_that_can_take_them() {
     let only = [vec!["demo".to_string(), "adds".to_string()]];
-    let run = prepare(&command("cargo", &["test"]), shell(), false, true, &only)
-        .expect("cargo takes names");
+    let run = prepare(
+        &command("cargo", &["test"]),
+        shell(),
+        false,
+        true,
+        &only,
+        None,
+    )
+    .expect("cargo takes names");
     assert_eq!(run.task.command_label, "cargo test -- --exact adds");
-    assert!(prepare(&command("cargo", &["run"]), shell(), false, true, &only).is_err());
+    assert!(
+        prepare(
+            &command("cargo", &["run"]),
+            shell(),
+            false,
+            true,
+            &only,
+            None
+        )
+        .is_err()
+    );
 }
 
 #[test]

@@ -7,6 +7,7 @@ mod run_panel;
 mod run_view;
 mod run_window_settings;
 mod test_command;
+mod test_report;
 mod test_results;
 mod test_tree;
 #[cfg(test)]
@@ -45,6 +46,16 @@ actions!(
         NextFailedTest,
         /// Goes to the previous test that failed.
         PreviousFailedTest,
+        /// Goes to the file and line that the output names before the last one.
+        UpStackTrace,
+        /// Goes to the next file and line that the output names.
+        DownStackTrace,
+        /// Holds the output as it is while the program runs on, or shows all of it again.
+        PauseOutput,
+        /// Puts the tabs of this group back together with those of another one.
+        Unsplit,
+        /// Shows the test results of an XML file.
+        ImportTests,
     ]
 );
 
@@ -53,6 +64,11 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<RunPanel>(window, cx);
+        });
+        workspace.register_action(|workspace, _: &ImportTests, window, cx| {
+            if let Some(panel) = workspace.panel::<RunPanel>(cx) {
+                panel.update(cx, |panel, cx| panel.import(window, cx));
+            }
         });
     })
     .detach();

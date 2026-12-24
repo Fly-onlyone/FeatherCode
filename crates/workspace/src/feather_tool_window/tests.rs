@@ -87,7 +87,7 @@ async fn test_the_choices_for_a_tool_window_are_remembered(cx: &mut TestAppConte
     let (_, _, cx) = init_test_panel(cx).await;
     cx.update(|_, cx| {
         ToolWindowLayout::set("TestPanel", cx, |preferences| {
-            preferences.is_unpinned = true;
+            preferences.mode = ToolWindowMode::DockUnpinned;
             preferences.order = Some(3);
         });
         ToolWindowLayout::toggle_names(cx);
@@ -98,7 +98,7 @@ async fn test_the_choices_for_a_tool_window_are_remembered(cx: &mut TestAppConte
         cx.set_global(ToolWindowLayout::default());
         ToolWindowLayout::load(cx);
         let preferences = ToolWindowLayout::preferences("TestPanel", cx);
-        assert!(preferences.is_unpinned);
+        assert_eq!(preferences.mode, ToolWindowMode::DockUnpinned);
         assert_eq!(preferences.order, Some(3));
         assert!(ToolWindowLayout::shows_names(cx));
     });
@@ -131,7 +131,7 @@ async fn test_an_unpinned_window_waits_for_a_dialog_and_hides_for_the_editor(
     let (workspace, _, cx) = init_test_panel(cx).await;
     cx.update(|_, cx| {
         ToolWindowLayout::set("TestPanel", cx, |preferences| {
-            preferences.is_unpinned = true
+            preferences.mode = ToolWindowMode::DockUnpinned
         })
     });
 
@@ -153,4 +153,43 @@ async fn test_an_unpinned_window_waits_for_a_dialog_and_hides_for_the_editor(
     workspace.read_with(cx, |workspace, cx| {
         assert!(!workspace.left_dock().read(cx).is_open());
     });
+}
+
+#[gpui::test]
+fn test_the_choices_of_an_older_and_a_later_version_are_read(cx: &mut TestAppContext) {
+    let saved = r#"{
+        "windows": {
+            "Project": { "is_unpinned": true, "order": 2 },
+            "Structure": { "is_unpinned": false },
+            "Run": { "mode": "a mode that this version does not know", "is_in_lower_half": true }
+        }
+    }"#;
+    let layout: ToolWindowLayout = serde_json::from_str(saved).unwrap();
+    cx.update(|cx| {
+        cx.set_global(layout);
+        let project = ToolWindowLayout::preferences("Project", cx);
+        assert_eq!(project.mode, ToolWindowMode::DockUnpinned);
+        assert_eq!(project.order, Some(2));
+        let structure = ToolWindowLayout::preferences("Structure", cx);
+        assert_eq!(structure.mode, ToolWindowMode::DockPinned);
+        let run = ToolWindowLayout::preferences("Run", cx);
+        assert_eq!(run.mode, ToolWindowMode::DockPinned);
+        assert!(run.is_in_lower_half);
+    });
+}
+
+#[test]
+fn test_every_mode_survives_a_restart() {
+    for (_, mode) in VIEW_MODES {
+        let preferences = ToolWindowPreferences {
+            mode,
+            floating_place: Some(FloatingPlace::default()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&preferences).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ToolWindowPreferences>(&json).unwrap(),
+            preferences
+        );
+    }
 }

@@ -113,6 +113,46 @@ function Set-Checks {
     Set-Verdict -Status $(if ($failed) { "fail" } else { "pass" }) -Observed $text -Output $Output
 }
 
+# Real key presses. Send-Text hands the guest characters that come with no key: they
+# reach a text field, and not a tree that searches as one types.
+function Send-Typing {
+    param([Parameter(Mandatory)][string]$Text)
+    $names = @{ " " = "space"; "." = "period"; "-" = "minus" }
+    Send-Keys @($Text.ToCharArray() | ForEach-Object { if ($names.ContainsKey("$_")) { $names["$_"] } else { "$_" } })
+}
+
+# A tool window, open and with the focus, whatever it was before: its key focuses it,
+# and closes it when it has the focus already. The app gives UI Automation the controls
+# of a tool window only in a frame that drew the window again, which a change of the
+# focus is; -Marker is a control that only the open window has.
+function Show-ToolWindow {
+    param([Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Marker)
+    foreach ($attempt in 1..3) {
+        Send-Keys $Key
+        Wait-ScreenSettled -TimeoutSec 4 -MinSec 1 -What "the tool window of $Key"
+        if (Invoke-NamedControl $Marker -NoClick -TimeoutSec 2) { return }
+    }
+    throw "the key $Key opened no window with '$Marker'; saw: $(@($script:seenNames | Select-Object -Unique) -join ', ')"
+}
+
+# The list of agent sessions, with its rows.
+function Show-SessionList {
+    Show-ToolWindow -Key "ctrl+alt+shift+j" -Marker "Add Folder"
+}
+
+# Whether no row of the list is like this. The list and its rows are read from one
+# frame, so that a list that is not given does not read as a row that is gone.
+function Test-SessionGone {
+    param([Parameter(Mandatory)][string]$Row)
+    foreach ($attempt in 1..3) {
+        Send-Keys "ctrl+alt+shift+j"
+        Wait-ScreenSettled -TimeoutSec 4 -MinSec 1 -What "the list of sessions"
+        $names = @(Get-AppElements -Until "Add Folder" -TimeoutSec 2 | ForEach-Object { $_.Name })
+        if ($names -contains "Add Folder") { return -not ($names | Where-Object { $_ -like $Row }) }
+    }
+    throw "the list of sessions was not given"
+}
+
 # A check that the app's controls include these names.
 function New-NameCheck {
     param([string[]]$Names, [string]$Where = "the app's controls", [switch]$Dialog)
@@ -284,7 +324,7 @@ function Invoke-QuickGroup {
         Open-InApp $input1
         Send-Keys "ctrl+home"
         Send-Text "VMRUN "
-        Send-Keys "menu"
+        Send-Keys "shift+f10"
         $seen = Wait-GuestFile $copy 'VMRUN' 20
         Add-Picture "run-saves-first"
         Set-Checks @(New-Check "run-saw.txt with VMRUN" $seen.Ok $seen.Value)
@@ -356,8 +396,8 @@ Set-File 'junk.txt' "junk`n"
 # Changes, src, a.txt, b.txt, root.txt, staged.txt, Unversioned Files and its files.
 function Show-CommitWindow {
     Send-Keys "esc", "esc"
-    Send-Keys "alt+0"
-    Wait-ScreenSettled -TimeoutSec 4 -What "the Commit window has the focus"
+    # Also "Unshelve Silently", of the Shelf tab.
+    Show-ToolWindow -Key "alt+0" -Marker "*Shelve Silently"
     Send-Keys "home"
 }
 
@@ -373,7 +413,7 @@ function Invoke-CommitGroup {
 
     Invoke-Step -Id "T16.1" -Title "The Commit window, its tree and its toolbar" -Expect "the toolbar's buttons have their names" -LimitSec 30 {
         Show-CommitWindow
-        $names = New-NameCheck @("Refresh", "Rollback", "Show Diff", "Changelists", "Shelve Silently", "Patches", "View Options", "Expand All", "Collapse All") "the toolbar"
+        $names = New-NameCheck @("Refresh", "Rollback*", "Show Diff", "Changelists", "Shelve Silently", "Patches", "View Options", "Expand All", "Collapse All") "the toolbar"
         Add-Picture "commit-window-tree"
         Set-Checks @($names) -Look "src with both files, root.txt without a folder, new.txt and junk.txt under Unversioned Files"
     }
@@ -645,6 +685,14 @@ Save-All 'main changes'
 '@
 }
 
+# Each step starts with Escape, which closes the dialog.
+function Show-ConflictsDialog {
+    Invoke-Palette "feather merge: show conflicts"
+    if (-not (Invoke-NamedControl "Accept Yours" -NoClick -TimeoutSec 10)) {
+        throw "the Conflicts dialog did not open; saw: $(@($script:seenNames | Select-Object -Unique) -join ', ')"
+    }
+}
+
 function Invoke-MergeGroup {
     $project = "$guestHome\Documents\Feather merge"
     Start-PackageGroup
@@ -665,7 +713,8 @@ function Invoke-MergeGroup {
         Set-Checks @((New-Check "a merge that waits" $stopped.Ok "MERGE_HEAD: $($stopped.Value)"), $names) -Look "columns Name, Yours (main), Theirs (topic); gone.txt shows Modified and Deleted"
     }
 
-    Invoke-Step -Id "T18.2" -Title "Take one side of a whole file" -Expect "gone.txt is deleted by Accept Theirs, image.png is main's by Accept Yours" -LimitSec 50 {
+    Invoke-Step -Id "T18.2" -Title "Take one side of a whole file" -Expect "gone.txt is deleted by Accept Theirs, image.png is main's by Accept Yours" -LimitSec 75 {
+        Show-ConflictsDialog
         # file.txt, folder\a.txt, gone.txt, image.png
         Send-Keys "home", "down", "down"
         Select-Named "Accept Theirs"
@@ -681,6 +730,7 @@ function Invoke-MergeGroup {
     }
 
     Invoke-Step -Id "T18.3" -Title "The merge window: both sides of a conflict" -Expect "non-conflicting lines apply, both sides of line 5 are taken, CRLF stays" -LimitSec 90 {
+        Show-ConflictsDialog
         Send-Keys "home"
         Select-Named "Merge?"
         $window = Wait-Title "Merge Revisions for file\.txt" 15
@@ -708,7 +758,8 @@ function Invoke-MergeGroup {
             (New-Check "lines 1, main 2, 3, 4, main 5, topic 5, 6, 7, topic 8, 9 with CRLF" ($text -ceq $wanted) ($text -replace "`r", '\r'))) -Look "three panes, the shapes that join the changes"
     }
 
-    Invoke-Step -Id "T18.4" -Title "Continue Merge after the last file" -Expect "the dialog offers it and Git has a merge commit" -LimitSec 50 {
+    Invoke-Step -Id "T18.4" -Title "Continue Merge after the last file" -Expect "the dialog offers it and Git has a merge commit" -LimitSec 75 {
+        Show-ConflictsDialog
         Send-Keys "home"
         Select-Named "Accept Yours"
         $none = Wait-Value "no conflict is left" { Get-GuestGit $project "ls-files -u" } { param($files) -not $files } 12
@@ -836,12 +887,12 @@ function Invoke-RunGroup {
 
     Invoke-Step -Id "T19.2" -Title "A second start asks" -Expect "Cancel keeps the run; 'Stop and Rerun' starts it anew" -LimitSec 60 {
         Open-InApp $readme
-        Send-Keys "menu"
+        Send-Keys "shift+f10"
         $question = Wait-Question "not allowed to run in parallel"
         Add-Picture "run-in-parallel-question"
         if ($question.Asked) { Send-Answer "Cancel" }
         $kept = & $calls 'args=run'
-        Send-Keys "menu"
+        Send-Keys "shift+f10"
         if ((Wait-Question "parallel").Asked) { Send-Answer "Stop and Rerun" }
         $again = Wait-Value "the second run" { & $calls 'args=run' } { param($count) $count -eq 2 } 20
         $running = Get-CommandCount 'made-up-cargo\.ps1'
@@ -876,11 +927,9 @@ function Invoke-RunGroup {
         Start-Configuration "tests"
         $ran = Wait-Value "cargo test" { & $calls 'args=test' } { param($count) $count -ge 1 } 20
         Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the tree of tests"
+        Show-ToolWindow -Key "alt+4" -Marker "Rerun Failed Tests"
         $names = New-NameCheck @("Rerun Failed Tests") "the Run window of a test"
         Add-Picture "test-results"
-        Send-Keys "esc", "esc"
-        Send-Keys "alt+4"
-        Wait-ScreenSettled -TimeoutSec 3 -What "the tree has the focus"
         # The failed test is the last row.
         Send-Keys "end", "enter"
         Wait-ScreenSettled -TimeoutSec 5 -What "the file of the test"
@@ -897,6 +946,7 @@ function Invoke-RunGroup {
     }
 
     Invoke-Step -Id "T19.5" -Title "Rerun Failed Tests" -Expect "cargo is asked for the failed test only" -LimitSec 45 {
+        Show-ToolWindow -Key "alt+4" -Marker "Rerun Failed Tests"
         Select-Named "Rerun Failed Tests"
         $again = Wait-Value "the second test run" { & $calls 'args=test.*fails' } { param($count) $count -ge 1 } 20
         Wait-ScreenSettled -TimeoutSec 5 -QuietMs 1200 -What "the tree of the failed test"
@@ -994,10 +1044,15 @@ function Invoke-HttpPackageGroup {
         Wait-ScreenSettled -TimeoutSec 4 -What "the actions at the caret"
         Add-Picture "http-generate-action"
         Send-Keys "enter"
+        $opened = Wait-Title "generated-requests\.http" 10
+        Add-Picture "http-generated-request"
+        # The request is in a tab with unsaved changes until it is saved.
+        Send-Keys "ctrl+s"
         $file = "$guestHome\AppData\Local\FeatherCode\scratches\generated-requests.http"
         $made = Wait-GuestFile $file 'localhost:18765/items' 10
-        Add-Picture "http-generated-request"
-        Set-Checks @(New-Check "generated-requests.http with the address of client.py" $made.Ok $made.Value)
+        Set-Checks @(
+            (New-Check "a tab generated-requests.http" $opened.Ok $opened.Value),
+            (New-Check "generated-requests.http with the address of client.py" $made.Ok $made.Value))
     }
 
     Invoke-Step -Id "T20.4" -Title "A terminal tab with another shell, and it comes back" -Expect "Command Prompt from the arrow runs cmd.exe, also after a restart" -LimitSec 100 {
@@ -1178,14 +1233,14 @@ function Invoke-DataGroup {
     Invoke-Step -Id "T21.4" -Title "Deleting a table asks with the statement" -Expect "the question names DROP TABLE and the rows; Cancel keeps the table" -LimitSec 45 {
         Open-InApp "$project\readme.txt"
         Show-DatabaseWindow
-        Send-Text "ord"
+        Send-Typing "ord"
         Send-Keys "delete"
         $question = Wait-Question "DROP TABLE"
         Add-Picture "database-drop-question"
         if ($question.Asked) { Send-Answer "Cancel" }
         $count = Get-GuestRows "SELECT count(*) FROM orders"
         Set-Checks @(
-            (New-Check "a question with 'DROP TABLE' and '3 rows'" ($question.Asked -and $question.Text -match '3 rows') $question.Text),
+            (New-Check "a question with 'DROP TABLE', 'orders' and '3 rows'" ($question.Asked -and $question.Text -match 'orders' -and $question.Text -match '3 rows') $question.Text),
             (New-Check "orders with 3 rows after Cancel" ($count -eq "3") $count))
         Send-Keys "esc"
     }
@@ -1193,7 +1248,7 @@ function Invoke-DataGroup {
     Invoke-Step -Id "T21.5" -Title "Import a CSV file into a table" -Expect "the mapping is shown and Import adds Dora" -LimitSec 60 {
         Open-InApp "$project\readme.txt"
         Show-DatabaseWindow
-        Send-Text "cus"
+        Send-Typing "cus"
         Send-Keys "menu"
         Wait-ScreenSettled -TimeoutSec 4 -What "the menu of customers"
         Add-Picture "database-tree-menu"
@@ -1307,7 +1362,11 @@ function Invoke-BranchGroup {
         $shown = @($bar | Sort-Object X | ForEach-Object { $_.Name }) -join " "
         $exit = [bool]($elements | Where-Object { $_.Name -eq "Exit" })
         Add-Picture "main-menu-file"
-        Select-Named "Git"
+        # The menu of the bar, not the button of the Git window, which has the same name.
+        $menuOfGit = $bar | Where-Object { $_.Name -ceq "Git" }
+        if (-not $menuOfGit) { throw "the menu bar has no 'Git'" }
+        Send-Click -X $menuOfGit.X -Y $menuOfGit.Y
+        Wait-ScreenSettled -TimeoutSec 3 -What "the Git menu"
         $git = New-NameCheck @("Commit*", "Push*", "Update Project*", "Pull*", "Fetch", "Merge*", "Rebase*", "Branches*", "New Branch*", "New Tag*", "Reset HEAD*") "the Git menu"
         Add-Picture "main-menu-git"
         Set-Checks @(
@@ -1570,6 +1629,14 @@ function Invoke-EditorPackageGroup {
 
 # ---------------------------------------------------------------- T24, settings
 
+# Each step starts with Escape, which is Cancel in the Settings window.
+function Show-Settings {
+    if (@(Get-AppWindows).Count -gt 1) { return }
+    Send-Keys "ctrl+alt+s"
+    [void](Wait-Step "the settings window" 15 { @(Get-AppWindows).Count -gt 1 })
+    Wait-ScreenSettled -TimeoutSec 5 -What "the settings are drawn"
+}
+
 function Invoke-SettingsGroup {
     $project = "$guestHome\Documents\Feather settings"
     $config = "$guestHome\AppData\Roaming\FeatherCode"
@@ -1591,16 +1658,28 @@ function Invoke-SettingsGroup {
         Send-Keys "ctrl+alt+s"
         [void](Wait-Step "the settings window" 15 { @(Get-AppWindows).Count -gt $before })
         Wait-ScreenSettled -TimeoutSec 5 -What "the settings are drawn"
-        $order = "Appearance & Behavior", "Keymap", "Editor", "Version Control", "Languages & Frameworks", "Tools", "Backup and Sync"
+        $order = "Appearance & Behavior", "Keymap", "Editor", "Version Control", "Languages & Frameworks", "Tools"
         $elements = @(Get-AppElements -Until "Apply")
         $rows = @($order | ForEach-Object { $name = $_; $elements | Where-Object { $_.Name -eq $name } | Sort-Object X | Select-Object -First 1 })
         $shown = @($rows | Sort-Object Y | ForEach-Object { $_.Name }) -join ", "
         Add-Picture "settings-window"
         $buttons = New-NameCheck @("OK", "Cancel", "Apply") "the window"
-        Set-Checks @((New-Check "the tree with $($order -join ', ')" ($shown -eq ($order -join ", ")) $shown), $buttons)
+        # The tree is taller than the window: its last group is below what it shows at first.
+        Send-Keys "ctrl+shift+e", "end"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the end of the tree"
+        $below = @(Get-AppElements -Until "Backup and Sync")
+        $last = $below | Where-Object { $_.Name -eq "Backup and Sync" } | Sort-Object X | Select-Object -First 1
+        $lower = @($order | ForEach-Object { $name = $_; $below | Where-Object { $_.Name -eq $name } | Sort-Object X | Select-Object -First 1 } |
+            Where-Object { $last -and $_.Y -ge $last.Y } | ForEach-Object { $_.Name })
+        Add-Picture "settings-window-end"
+        Set-Checks @(
+            (New-Check "the tree with $($order -join ', ')" ($shown -eq ($order -join ", ")) $shown),
+            (New-Check "'Backup and Sync' at the end of the tree" ($last -and -not $lower) $(if ($last) { "below it: $($lower -join ', ')" } else { "not listed: $(@($below | ForEach-Object { $_.Name }) -join ', ')" })),
+            $buttons)
     }
 
-    Invoke-Step -Id "T24.2" -Title "Search, change a switch, reset it" -Expect "'Enable Ligatures' off writes calt, Reset removes it, the comment stays" -LimitSec 60 {
+    Invoke-Step -Id "T24.2" -Title "Search, change a switch, reset it" -Expect "'Enable Ligatures' off writes calt, Reset removes it, the comment stays" -LimitSec 80 {
+        Show-Settings
         Select-Named "Search Settings"
         Send-Text "ligatures"
         Wait-ScreenSettled -TimeoutSec 5 -What "the option is found"
@@ -1619,6 +1698,7 @@ function Invoke-SettingsGroup {
 
     Invoke-Step -Id "T24.3" -Title "Color Scheme: Duplicate, then Cancel" -Expect "a theme file is made and Cancel removes it" -LimitSec 60 {
         $themes = "@(Get-ChildItem '$config\themes' -Filter '*.json' -ErrorAction SilentlyContinue).Count"
+        Show-Settings
         Select-Named "Search Settings"
         Send-Keys "ctrl+a"
         Send-Text "color scheme"
@@ -1678,7 +1758,7 @@ function Invoke-SettingsGroup {
         Wait-ScreenSettled -TimeoutSec 4 -What "the view modes"
         Send-Text "Compact"
         Send-Keys "enter"
-        $compact = Wait-GuestFile $settings '"ui_density"\s*:\s*"compact"' 10
+        $compact = Wait-GuestFile $settings '"unstable\.ui_density"\s*:\s*"compact"' 10
         Wait-ScreenSettled -TimeoutSec 4 -What "the compact interface"
         Add-Picture "compact-view-mode"
         Set-Checks @(New-Check "ui_density compact in settings.json" $compact.Ok $compact.Value)
@@ -1721,7 +1801,7 @@ function Select-ProjectEntry {
     Send-Keys "alt+1"
     Wait-ScreenSettled -TimeoutSec 3 -What "the Project window has the focus"
     Send-Keys "home"
-    Send-Text $Text
+    Send-Typing $Text
     Wait-ScreenSettled -TimeoutSec 3 -What "'$Text' is selected"
     Send-Keys "esc"
 }
@@ -1747,7 +1827,7 @@ function Invoke-ProjectGroup {
         $menu = New-NameCheck @("New", "Cut", "Copy", "Paste", "Find Usages", "Refactor", "Delete*", "Open In", "Local History", "Git", "Reload from Disk") "the menu of a file"
         Add-Picture "project-context-menu"
         Send-Keys "esc"
-        Send-Text "zz"
+        Send-Typing "zz"
         Add-Picture "project-speed-search-no-match"
         Send-Keys "esc"
         foreach ($view in "project-files", "open-files", "changed-files") {
@@ -2450,13 +2530,14 @@ Invoke-Git commit -q -m 'vm sessions'
         Send-Keys "enter"
         [void](Wait-AgentLine ' out \{.*"stopReason":"end_turn"' 20 "the end of the turn")
         Add-Picture "session-tab"
-        Switch-SessionList
+        Show-SessionList
         $rows = New-NameCheck @("Project Feather sessions, branch main*", "*, made-up, *") "the list of sessions"
         Add-Picture "session-list"
         Set-Checks @($rows) -Look "the session as a tab of the editor area, with its header"
     }
 
     Invoke-Step -Id "T30.2" -Title "The lines changed since the session began" -Expect "'Review Code' counts three new lines" -LimitSec 45 {
+        Show-SessionList
         Select-Named "*, made-up, *"
         Set-GuestFile "$project\made.txt" "1`n2`n3`n"
         $counted = Invoke-NamedControl "Review Code, 3 lines added, 0 removed" -NoClick -TimeoutSec 15
@@ -2465,7 +2546,7 @@ Invoke-Git commit -q -m 'vm sessions'
     }
 
     Invoke-Step -Id "T30.3" -Title "Rename and pin from the list" -Expect "the row has the new name, under 'Pinned'" -LimitSec 60 {
-        Switch-SessionList
+        Show-SessionList
         Select-Named "*, made-up, *" -Button right
         Add-Picture "session-row-menu"
         Select-Named "Rename*"
@@ -2482,7 +2563,7 @@ Invoke-Git commit -q -m 'vm sessions'
 
     Invoke-Step -Id "T30.4" -Title "New Session starts at once" -Expect "no dialog; the agent gets a second session" -LimitSec 45 {
         $before = & $started
-        Switch-SessionList
+        Show-SessionList
         Send-Keys "alt+insert"
         $second = Wait-Value "a second session at the agent" { & $started } { param($count) $count -gt $before } 25
         Wait-ScreenSettled -TimeoutSec 4 -What "the second tab"
@@ -2490,11 +2571,11 @@ Invoke-Git commit -q -m 'vm sessions'
         Set-Checks @(New-Check "$($before + 1) sessions at the agent" $second.Ok "$($second.Value) sessions")
     }
 
-    Invoke-Step -Id "T30.5" -Title "Archive and delete" -Expect "an archived session leaves the list, is shown under Archived, and Delete asks" -LimitSec 75 {
-        Switch-SessionList
+    Invoke-Step -Id "T30.5" -Title "Archive and delete" -Expect "an archived session leaves the list, is shown under Archived, and Delete asks" -LimitSec 100 {
+        Show-SessionList
         Select-Named "vm renamed, made-up, *" -Button right
         Select-Named "Archive"
-        $gone = -not (Invoke-NamedControl "vm renamed, *" -NoClick -TimeoutSec 3)
+        $gone = Test-SessionGone "vm renamed, *"
         Select-Named "View Options"
         Add-Picture "session-view-options"
         Select-Named "Archived"
@@ -2508,14 +2589,14 @@ Invoke-Git commit -q -m 'vm sessions'
             $question = Wait-Question "vm renamed"
             if ($question.Asked) { Send-Answer "Delete" }
         }
-        $deleted = -not (Invoke-NamedControl "vm renamed, *" -NoClick -TimeoutSec 3)
+        $deleted = Test-SessionGone "vm renamed, *"
         Set-Checks @(
             (New-Check "no row after Archive" $gone "the row stayed"),
             (New-Check "the row under Archived" $archived $seen),
             (New-Check "a question before Delete" $question.Asked $question.Text),
             (New-Check "no row after Delete" $deleted "the row stayed"))
         Select-Named "View Options"
-        Select-Named "Archived"
+        Select-Named "Active"
     }
 
     Invoke-Step -Id "T30.6" -Title "A session in a worktree of its own" -Expect "a worktree and a branch are made, and the window stays on the project" -LimitSec 75 {
@@ -2526,6 +2607,8 @@ Invoke-Git commit -q -m 'vm sessions'
             Select-Named "Feather Agent"
             Select-Named "made-up"
         }
+        # The dialog opens with the caret in "Task", which it needs.
+        Send-Text "vm task in a worktree"
         Add-Picture "new-session-worktree-dialog"
         Select-Named "Start Session"
         $made = Wait-Value "a second worktree" { Get-GuestGit $project "worktree list" } { param($list) @($list -split "`r?`n").Count -eq 2 } 30

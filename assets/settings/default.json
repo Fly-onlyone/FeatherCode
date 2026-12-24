@@ -2638,6 +2638,9 @@
     "show_count_badge": false,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
+    // Whether to offer commands, options, files, branches and earlier commands while you type at
+    // the prompt of PowerShell or Git Bash.
+    "completion": true,
   },
   "code_actions_on_format": {},
   // Settings related to running tasks.

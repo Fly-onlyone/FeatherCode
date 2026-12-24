@@ -153,6 +153,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Terminal | `Alt+F12` |
 | Hide the current tool window | `Shift+Escape` |
 | Hide all tool windows | `Ctrl+Shift+F12` |
+| Maximize the current tool window, or restore its size | `Ctrl+Shift+'` |
 | New file or folder (in the project tree) | `Alt+Insert` |
 | New scratch file | `Ctrl+Alt+Shift+Insert` |
 | Close the tab | `Ctrl+F4` |

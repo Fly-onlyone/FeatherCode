@@ -11,6 +11,8 @@
 //! | `node --test` | `--test-reporter=tap` |
 //! | Jest | `--verbose` |
 //! | Vitest | `--reporter=verbose` |
+//! | Mocha | `--reporter=json-stream` |
+//! | `bun test` | the XML file of `--reporter=junit`, after the run |
 //! | `go test` | `-json`, which `go doc test2json` describes |
 
 mod go;
@@ -40,6 +42,15 @@ pub trait LineParser: Send {
     fn end(&mut self, _events: &mut Vec<TestEvent>) {}
 }
 
+/// For a framework that says nothing that can be read on the way.
+struct Unread;
+
+impl LineParser for Unread {
+    fn line(&mut self, _: &str, _: &mut Vec<TestEvent>) -> Shown {
+        Shown::Unchanged
+    }
+}
+
 fn parser(framework: Framework) -> Box<dyn LineParser> {
     match framework {
         Framework::CargoTest => Box::new(rust::Libtest::default()),
@@ -49,6 +60,8 @@ fn parser(framework: Framework) -> Box<dyn LineParser> {
         Framework::NodeTest => Box::new(node_tap::Tap::default()),
         Framework::Jest => Box::new(javascript::Jest::default()),
         Framework::Vitest => Box::new(javascript::Vitest::default()),
+        Framework::Mocha => Box::new(javascript::Mocha::default()),
+        Framework::BunTest => Box::new(Unread),
         Framework::GoTest => Box::new(go::GoTest::default()),
     }
 }
@@ -112,7 +125,7 @@ fn output(path: &TestPath, line: &str) -> TestEvent {
 }
 
 /// `path/to/file.ext:12`, also with a column behind it. The path can have a drive letter.
-fn parse_place(text: &str) -> Option<TestPlace> {
+pub fn parse_place(text: &str) -> Option<TestPlace> {
     let mut rest = text.trim();
     let mut numbers = Vec::new();
     while let Some((before, number)) = rest.rsplit_once(':') {

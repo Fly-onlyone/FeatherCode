@@ -2,7 +2,8 @@
 //! It has a connection of its own, which ends with its last editor.
 
 use crate::{
-    CancelStatement, Commit, Execute, ExplainPlan, QueryHistory, RollBack,
+    CancelStatement, Commit, Execute, ExplainAnalyse, ExplainPlan, QueryHistory, RollBack,
+    ViewParameters,
     console_dialogs::{HistoryDialog, ParameterDialog},
     results_panel::{ConsoleStatement, ResultsPanel, RunRequest},
     session::{self, Session},
@@ -16,8 +17,8 @@ use editor::{
     RunMarkState,
 };
 use feather_database::{
-    Completions, Engine, SchemaSnapshot, TransactionMode, bind, complete, explain_statement,
-    placeholders, split_statements, statement_at, value_literal,
+    Completions, Engine, Placeholder, SchemaSnapshot, TransactionMode, analyze_refusal, bind,
+    complete, explain_statement, placeholders, split_statements, statement_at, value_literal,
 };
 use fs::{CreateOptions, Fs};
 use gpui::{
@@ -492,6 +493,18 @@ pub fn register(workspace: &mut Workspace, store: &Entity<DatabaseStore>) {
             execute(workspace, &store, Purpose::Explain, window, cx)
         }
     });
+    workspace.register_action({
+        let store = store.clone();
+        move |workspace, _: &ExplainAnalyse, window, cx| {
+            execute(workspace, &store, Purpose::Analyse, window, cx)
+        }
+    });
+    workspace.register_action({
+        let store = store.clone();
+        move |workspace, _: &ViewParameters, window, cx| {
+            execute(workspace, &store, Purpose::Parameters, window, cx)
+        }
+    });
     workspace.register_action(move |workspace, _: &QueryHistory, window, cx| {
         show_history(workspace, &store, window, cx)
     });
@@ -518,6 +531,10 @@ pub fn register(workspace: &mut Workspace, store: &Entity<DatabaseStore>) {
 enum Purpose {
     Run,
     Explain,
+    /// Runs the statement and says how it went.
+    Analyse,
+    /// Only shows and keeps the values of the parameters.
+    Parameters,
 }
 
 /// The statements of a console that are about to run.
@@ -531,7 +548,8 @@ struct Run {
     console_pane: WeakEntity<Pane>,
 }
 
-/// Runs the selected statements, or the one at the cursor, or asks for their plan.
+/// Runs the selected statements, or the one at the cursor, asks for their plan, or shows their
+/// parameters.
 fn execute(
     workspace: &mut Workspace,
     store: &Entity<DatabaseStore>,
@@ -594,8 +612,15 @@ fn execute(
         show_notice(workspace, "There is no statement at the cursor.", cx);
         return;
     }
-    if purpose == Purpose::Explain && statements.len() != 1 {
+    if matches!(purpose, Purpose::Explain | Purpose::Analyse) && statements.len() != 1 {
         show_notice(workspace, "Select one statement to see its plan.", cx);
+        return;
+    }
+    // Asked before the values of the parameters, which would be typed for nothing.
+    if purpose == Purpose::Analyse
+        && let Some(reason) = analyze_refusal(engine, None)
+    {
+        show_notice(workspace, reason, cx);
         return;
     }
     let run = Run {
@@ -618,25 +643,13 @@ fn ask_for_parameters(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let mut found = Vec::new();
-    let mut names: Vec<String> = Vec::new();
-    // Each `?` is a value of its own, also across several statements.
-    let mut questions = 0;
-    for statement in &run.statements {
-        let mut parameters = placeholders(&statement.text, run.engine);
-        for parameter in &mut parameters {
-            if parameter.name.starts_with('?') {
-                questions += 1;
-                parameter.name = format!("?{questions}");
-            }
-            if !names.contains(&parameter.name) {
-                names.push(parameter.name.clone());
-            }
-        }
-        found.push(parameters);
-    }
+    let (found, names) = parameters_of(&run.statements, run.engine);
     if names.is_empty() {
-        start(workspace, run, window, cx);
+        if run.purpose == Purpose::Parameters {
+            show_notice(workspace, "The statement has no parameters.", cx);
+        } else {
+            start(workspace, run, window, cx);
+        }
         return;
     }
     let worktree = run.session.read(cx).source.worktree_id;
@@ -652,13 +665,22 @@ fn ask_for_parameters(
         .collect();
     let store = store.clone();
     let handle = workspace.weak_handle();
+    let verb = if run.purpose == Purpose::Parameters {
+        "OK"
+    } else {
+        "Execute"
+    };
     ParameterDialog::open(
         workspace,
         parameters,
+        verb,
         move |values, window, cx| {
             store.update(cx, |store, cx| {
                 store.set_parameter_values(worktree, &values, cx)
             });
+            if run.purpose == Purpose::Parameters {
+                return;
+            }
             let mut run = run;
             let engine = run.engine;
             for (statement, parameters) in run.statements.iter_mut().zip(found) {
@@ -684,6 +706,31 @@ fn ask_for_parameters(
     );
 }
 
+/// The parameters of each statement, and their names in the order in which they are asked for.
+fn parameters_of(
+    statements: &[ConsoleStatement],
+    engine: Engine,
+) -> (Vec<Vec<Placeholder>>, Vec<String>) {
+    let mut found = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    // Each `?` is a value of its own, also across several statements.
+    let mut questions = 0;
+    for statement in statements {
+        let mut parameters = placeholders(&statement.text, engine);
+        for parameter in &mut parameters {
+            if parameter.name.starts_with('?') {
+                questions += 1;
+                parameter.name = format!("?{questions}");
+            }
+            if !names.contains(&parameter.name) {
+                names.push(parameter.name.clone());
+            }
+        }
+        found.push(parameters);
+    }
+    (found, names)
+}
+
 fn start(workspace: &mut Workspace, run: Run, window: &mut Window, cx: &mut Context<Workspace>) {
     let Run {
         purpose,
@@ -695,6 +742,18 @@ fn start(workspace: &mut Workspace, run: Run, window: &mut Window, cx: &mut Cont
         console_pane,
     } = run;
     match purpose {
+        Purpose::Parameters => {}
+        Purpose::Analyse => {
+            let Some(statement) = statements.into_iter().next() else {
+                return;
+            };
+            workspace.open_panel::<ResultsPanel>(window, cx);
+            if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                panel.update(cx, |panel, cx| {
+                    panel.analyse(session, statement.text, statement.original, window, cx)
+                });
+            }
+        }
         Purpose::Run => {
             if !is_in_editor {
                 workspace.open_panel::<ResultsPanel>(window, cx);

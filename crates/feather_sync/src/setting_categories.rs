@@ -377,6 +377,7 @@ const TOOLS: &[&str] = &[
     "terminal/minimum_contrast",
     "terminal/show_count_badge",
     "terminal/bell",
+    "terminal/completion",
     "git/auto_fetch",
     "git/blame",
     "git/branch_picker",

@@ -6,8 +6,9 @@
 use crate::{new_request, show_notice};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Render, Task, WeakEntity, Window,
+    Render, Task, TaskExt as _, WeakEntity, Window,
 };
+use language::TextBufferSnapshot;
 use picker::{Picker, PickerDelegate};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -15,10 +16,10 @@ use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
 
-const METHODS: [&str; 8] = [
+pub const METHODS: [&str; 8] = [
     "get", "post", "put", "patch", "delete", "head", "options", "trace",
 ];
-const LONGEST_DESCRIPTION: usize = 8 * 1024 * 1024;
+pub const LONGEST_DESCRIPTION: usize = 8 * 1024 * 1024;
 /// References can form a circle, and a few of them can multiply into millions of values.
 const DEEPEST_EXAMPLE: usize = 8;
 const MOST_EXAMPLE_VALUES: usize = 500;
@@ -593,7 +594,7 @@ fn without_variables(mut text: String) -> String {
     text
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     let line = text
         .chars()
         .map(|character| {
@@ -714,23 +715,45 @@ pub fn endpoint_at(text: &str, row: u32, endpoints: &[Endpoint]) -> Option<usize
         .or_else(|| endpoints.iter().position(|endpoint| endpoint.path == path))
 }
 
-/// Asks for an endpoint of the description, and writes its request.
+/// Asks for an endpoint of the description, and writes its request. A large description takes a
+/// while to read, so that happens away from the window.
 pub fn choose_endpoint(
-    workspace: &mut Workspace,
-    text: &str,
+    _: &mut Workspace,
+    file: TextBufferSnapshot,
     row: u32,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let description = match Description::parse(text) {
-        Ok(description) => description,
-        Err(error) => return show_notice(workspace, error, cx),
-    };
-    let endpoints = description.endpoints();
-    if endpoints.is_empty() {
-        return show_notice(workspace, "This API description has no endpoint.", cx);
-    }
-    let selected = endpoint_at(text, row, &endpoints).unwrap_or(0);
+    let read = cx.background_spawn(async move {
+        let text = file.text();
+        let description = Description::parse(&text)?;
+        let endpoints = description.endpoints();
+        if endpoints.is_empty() {
+            return Err("This API description has no endpoint.".to_string());
+        }
+        let selected = endpoint_at(&text, row, &endpoints).unwrap_or(0);
+        Ok((description, endpoints, selected))
+    });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let read = read.await;
+        workspace.update_in(cx, |workspace, window, cx| match read {
+            Ok((description, endpoints, selected)) => {
+                show_endpoints(workspace, description, endpoints, selected, window, cx);
+            }
+            Err(error) => show_notice(workspace, error, cx),
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+fn show_endpoints(
+    workspace: &mut Workspace,
+    description: Description,
+    endpoints: Vec<Endpoint>,
+    selected: usize,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let weak_workspace = cx.weak_entity();
     workspace.toggle_modal(window, cx, |window, cx| {
         let delegate = EndpointDelegate {
