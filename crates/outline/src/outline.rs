@@ -39,6 +39,8 @@ pub enum StructureOption {
     SortByName,
     SortByVisibility,
     Fields,
+    /// Only the tool window has them.
+    Inherited,
 }
 
 impl StructureOption {
@@ -49,6 +51,7 @@ impl StructureOption {
                 options.sort_by_visibility = !options.sort_by_visibility
             }
             StructureOption::Fields => options.hide_fields = !options.hide_fields,
+            StructureOption::Inherited => options.show_inherited = !options.show_inherited,
         }
     }
 }
@@ -265,6 +268,21 @@ struct OutlineViewDelegate {
 
 enum OutlineRowHighlights {}
 
+/// Feather: the symbols in the order of the options.
+fn arranged(
+    items: &[OutlineItem<Anchor>],
+    options: StructureOptions,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Vec<OutlineItem<Anchor>> {
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    feather_arrange::arrange(items.to_vec(), options, |item: &OutlineItem<Anchor>| {
+        let start = editor::ToOffset::to_offset(&item.range.start, &snapshot);
+        let name = editor::ToOffset::to_offset(&item.selection_range.start, &snapshot);
+        (start < name).then(|| snapshot.text_for_range(start..name).collect())
+    })
+}
+
 impl OutlineViewDelegate {
     fn new(
         outline_view: WeakEntity<OutlineView>,
@@ -273,10 +291,7 @@ impl OutlineViewDelegate {
 
         cx: &mut Context<OutlineView>,
     ) -> Self {
-        let outline = Outline::new(feather_arrange::arrange(
-            items.clone(),
-            StructureOptions::get(cx),
-        ));
+        let outline = Outline::new(arranged(&items, StructureOptions::get(cx), &editor, cx));
         Self {
             items,
             outline_view,
@@ -293,9 +308,11 @@ impl OutlineViewDelegate {
         let mut options = StructureOptions::get(cx);
         option.toggle(&mut options);
         options.set(cx);
-        self.outline = Arc::new(Outline::new(feather_arrange::arrange(
-            self.items.clone(),
+        self.outline = Arc::new(Outline::new(arranged(
+            &self.items,
             options,
+            &self.active_editor,
+            cx,
         )));
         self.matches = Vec::new();
     }

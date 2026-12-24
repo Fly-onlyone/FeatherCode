@@ -7,11 +7,17 @@ icon: window-maximize
 
 The toolbar at the top holds the run configuration, **Run**, **Debug**, **Search Everywhere** and **Settings**. Tool window buttons sit on the left and right edges. The editor is in the middle.
 
+To change the toolbar, right-click one of its buttons and choose **Customize Toolbar…**, or use **Customize…** in Settings. Add an action, add a separator, remove an item or move it up and down. The toolbar has a left, a middle and a right part, and an item moves within its part. The project and branch buttons stay at the start of the left part; you can remove them. **Restore Defaults** brings back the usual toolbar.
+
 The status bar at the bottom shows where you are. Right-click it to show or hide its widgets, and drag a widget to move it. A lock shows that a file is read-only. Click a running task to see all background tasks and to cancel those that can be cancelled.
 
-`Alt+Home` opens the list of files of the current folder in the navigation bar. Click a part of the bar to open its files or members.
+`Alt+Home` moves the focus to the navigation bar, at the folder of the current file. `Left` and `Right` go from one part to the next, `Down` or `Enter` opens its list and `Escape` goes back to the editor. A click on a part opens its list too.
 
-A window without a project shows the welcome screen with your recent projects.
+In a list, type to filter it. `Enter` opens what is marked. With nothing typed, `Right` goes into a folder and `Left` out of it, and at the ends they go to the next part of the bar.
+
+A window without a project shows the welcome screen with your recent projects, those on other computers included.
+
+To put projects into groups, right-click a project and choose **Move to Group**. **New Project Group…** makes a group. Right-click a group to rename or remove it. Removing a group keeps its projects in the list.
 
 * [Tool windows](tool-windows.md)
 * [Search Everywhere and actions](search.md)

@@ -103,7 +103,7 @@ impl Fixture {
         self.workspace.update_in(cx, |workspace, window, cx| {
             let project = workspace.project().clone();
             let weak_workspace = workspace.weak_handle();
-            let key = function_breakpoints::key(workspace);
+            let key = function_breakpoints::key(workspace, cx);
             workspace.toggle_modal(window, cx, |window, cx| {
                 BreakpointsDialog::new(project, weak_workspace, key, None, None, window, cx)
             });

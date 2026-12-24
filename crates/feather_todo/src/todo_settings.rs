@@ -6,6 +6,10 @@ use workspace::dock::DockPosition;
 pub(crate) struct TodoPattern {
     pub pattern: String,
     pub case_sensitive: bool,
+    /// Empty for a pattern that is a filter of its own.
+    pub name: String,
+    /// As "#rrggbb".
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, RegisterSetting)]
@@ -36,6 +40,8 @@ impl Settings for TodoSettings {
                 .map(|pattern| TodoPattern {
                     pattern: pattern.pattern,
                     case_sensitive: pattern.case_sensitive.unwrap_or(false),
+                    name: pattern.name.unwrap_or_default(),
+                    color: pattern.color.filter(|color| !color.is_empty()),
                 })
                 .collect(),
         }

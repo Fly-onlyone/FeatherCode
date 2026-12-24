@@ -270,7 +270,12 @@ nix = { workspace = true, features = ["user"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 etw_tracing.workspace = true
 raw-window-handle = "0.6.2"
-windows = { workspace = true, features = ["Win32_System_Console", "Win32_System_Pipes"] }
+windows = { workspace = true, features = [
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    # Feather: a window opens where a dragged tab is dropped.
+    "Win32_UI_HiDpi",
+] }
 gpui = { workspace = true, features = ["profiler", "windows-manifest"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]

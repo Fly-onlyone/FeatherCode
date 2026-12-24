@@ -56,11 +56,15 @@ pub fn send(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if store.update(cx, |store, cx| store.send(request, window, cx)) {
-        workspace.open_panel::<HttpClientPanel>(window, cx);
-    } else {
-        ask_for_trust(workspace, cx);
-    }
+    let store = store.clone();
+    // The answer shows in a tool window.
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        if store.update(cx, |store, cx| store.send(request, window, cx)) {
+            workspace.open_panel::<HttpClientPanel>(window, cx);
+        } else {
+            ask_for_trust(workspace, cx);
+        }
+    });
 }
 
 struct TrustNotice;

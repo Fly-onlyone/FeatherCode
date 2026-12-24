@@ -24,6 +24,14 @@ pub fn path() -> Arc<RelPath> {
     feather_file_path()
 }
 
+/// The JSON text of a component in the text of a project file, `None` without one.
+pub fn component_json(text: &str, component: FeatherComponent) -> Result<Option<String>> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    feather::json(&IdeaDocument::parse(text.to_string())?, component)
+}
+
 /// The component that takes the place of a file of the `.zed` folder.
 pub fn component_of_zed_file(path: &RelPath) -> Option<FeatherComponent> {
     zed_files()

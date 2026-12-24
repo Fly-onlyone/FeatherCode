@@ -1,6 +1,6 @@
 use gpui::{
     AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, ManagedView,
-    MouseButton, Subscription, WeakFocusHandle,
+    MouseButton, Point, Subscription, WeakFocusHandle, anchored,
 };
 use ui::prelude::*;
 
@@ -58,6 +58,12 @@ pub trait ModalView: ManagedView {
     fn fade_out_background(&self) -> bool {
         false
     }
+
+    /// Feather: where the top left corner of the modal goes in the window, such as below the
+    /// caret. Without one it is centered near the top.
+    fn anchor_position(&self) -> Option<Point<Pixels>> {
+        None
+    }
 }
 
 trait ModalViewHandle {
@@ -66,6 +72,7 @@ trait ModalViewHandle {
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn subscribe_dismiss(&self, window: &mut Window, cx: &mut Context<ModalLayer>) -> Subscription;
     fn fade_out_background(&self, cx: &mut App) -> bool;
+    fn anchor_position(&self, cx: &App) -> Option<Point<Pixels>>;
 }
 
 impl<V: ModalView> ModalViewHandle for Entity<V> {
@@ -89,6 +96,10 @@ impl<V: ModalView> ModalViewHandle for Entity<V> {
 
     fn fade_out_background(&self, cx: &mut App) -> bool {
         self.read(cx).fade_out_background()
+    }
+
+    fn anchor_position(&self, cx: &App) -> Option<Point<Pixels>> {
+        self.read(cx).anchor_position()
     }
 }
 
@@ -284,6 +295,14 @@ impl Render for ModalLayer {
         let Some(active_modal) = &self.active_modal else {
             return div().into_any_element();
         };
+        let modal = h_flex()
+            .occlude()
+            .child(active_modal.modal.view())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+        // Feather: a modal about the caret stays there, inside the window.
+        let position = active_modal.modal.anchor_position(cx);
 
         div()
             .absolute()
@@ -304,17 +323,17 @@ impl Render for ModalLayer {
             .child(
                 v_flex()
                     .h(px(0.0))
-                    .top_20()
                     .items_center()
                     .track_focus(&active_modal.focus_handle)
-                    .child(
-                        h_flex()
-                            .occlude()
-                            .child(active_modal.modal.view())
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            }),
-                    ),
+                    .map(|this| match position {
+                        Some(position) => this.child(
+                            anchored()
+                                .position(position)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(modal),
+                        ),
+                        None => this.top_20().child(modal),
+                    }),
             )
             .into_any_element()
     }

@@ -45,12 +45,13 @@ struct Target {
 
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, action: &CommitFile, window, cx| {
-        if let Some(target) = target_of(workspace, action.entry_id, window, cx)
-            && let Some(panel) = workspace.focus_panel::<CommitPanel>(window, cx)
-        {
-            panel.update(cx, |panel, cx| {
-                let paths = changed_paths(panel, &target, cx);
-                panel.commit_files(&paths, window, cx);
+        if let Some((target, panel)) = target_and_panel(workspace, action.entry_id, window, cx) {
+            workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                workspace.focus_panel::<CommitPanel>(window, cx);
+                panel.update(cx, |panel, cx| {
+                    let paths = changed_paths(panel, &target, cx);
+                    panel.commit_files(&paths, window, cx);
+                });
             });
         }
     });
@@ -72,9 +73,11 @@ pub fn register(workspace: &mut Workspace) {
     });
     workspace.register_action(|workspace, action: &RollbackFile, window, cx| {
         if let Some((target, panel)) = target_and_panel(workspace, action.entry_id, window, cx) {
-            panel.update(cx, |panel, cx| {
-                let paths = changed_paths(panel, &target, cx);
-                panel.ask_to_roll_back(paths, window, cx);
+            workspace.show_in_main_window(window, cx, move |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    let paths = changed_paths(panel, &target, cx);
+                    panel.ask_to_roll_back(paths, window, cx);
+                });
             });
         }
     });
@@ -85,9 +88,11 @@ pub fn register(workspace: &mut Workspace) {
         let is_changed = panel.read(cx).changes.read(cx).file(&target.key).is_some();
         if is_changed {
             // The panel looks at the tabs of the workspace, which is being updated right now.
-            window.defer(cx, move |window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.show_file(&target.key, true, window, cx)
+            workspace.show_in_main_window(window, cx, move |_, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.show_file(&target.key, true, window, cx)
+                    });
                 });
             });
         } else {
@@ -165,7 +170,7 @@ fn target_and_panel(
     cx: &mut Context<Workspace>,
 ) -> Option<(Target, Entity<CommitPanel>)> {
     let target = target_of(workspace, entry_id, window, cx)?;
-    Some((target, workspace.panel::<CommitPanel>(cx)?))
+    Some((target, workspace.panel_of_project::<CommitPanel>(cx)?))
 }
 
 /// Shows why there is no target.
@@ -582,7 +587,7 @@ fn get_version(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<Result<()>> {
-    let Some(panel) = workspace.panel::<CommitPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<CommitPanel>(cx) else {
         return Task::ready(Ok(()));
     };
     let changes = panel.read(cx).changes.clone();
@@ -626,7 +631,7 @@ fn use_changes(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<Result<()>> {
-    let Some(panel) = workspace.panel::<CommitPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<CommitPanel>(cx) else {
         return Task::ready(Ok(()));
     };
     let changes = panel.read(cx).changes.clone();

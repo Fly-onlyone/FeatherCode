@@ -887,3 +887,42 @@ async fn test_the_session_of_a_project_in_the_background_opens_as_a_tab_on_the_s
         })
         .unwrap();
 }
+
+#[gpui::test]
+async fn test_side_windows_hide_and_come_back_with_their_window(cx: &mut TestAppContext) {
+    use workspace::feather_side_windows::open_for_test;
+
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let (side_window, _) = open_for_test(project.window, cx);
+    let connection = StubAgentConnection::new();
+    let session_id = project.send(&connection, cx);
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    assert_eq!(
+        fixture.changes(),
+        [
+            (Change::Hidden, project.window),
+            (Change::Hidden, side_window)
+        ]
+    );
+    assert!(cx.windows().contains(&side_window.into()));
+
+    cx.update(|cx| assert!(show_latest(cx)));
+    cx.run_until_parked();
+    assert!(!project.is_hidden(cx));
+    assert_eq!(
+        fixture.changes()[2..],
+        [
+            (Change::Shown, side_window),
+            (Change::Shown, project.window)
+        ]
+    );
+
+    project.close(cx);
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    wait(Duration::from_secs(70), cx);
+    assert!(cx.windows().is_empty());
+}

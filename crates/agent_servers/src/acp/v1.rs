@@ -612,7 +612,8 @@ impl AcpConnection {
             commands,
             debug_log,
             cx,
-        )?;
+        )
+        .await?;
         Self::over_process(
             agent_id,
             original_command,

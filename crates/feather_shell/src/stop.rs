@@ -23,7 +23,9 @@ enum Running {
 }
 
 fn running_programs(workspace: &Workspace, cx: &App) -> Vec<(String, Running)> {
-    let mut running = running_task_terminals(workspace, cx)
+    let main = workspace.main_workspace();
+    let main = main.as_ref().map_or(workspace, |main| main.read(cx));
+    let mut running = running_task_terminals(main, cx)
         .into_iter()
         .filter_map(|terminal| {
             let label = terminal.read(cx).task()?.spawned_task.label.clone();

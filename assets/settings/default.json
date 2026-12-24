@@ -665,6 +665,17 @@
     "show_project_items": true,
     // Feather: whether to show the run, search and settings buttons in the titlebar.
     "show_main_toolbar": true,
+    // Feather: what the main toolbar holds, changed by "Customize Toolbar". An item is
+    // "run_widget", "new_session", "search_everywhere", "settings", "separator" or the name of an
+    // action, such as "editor::Format".
+    "main_toolbar": {
+      // After the branch name.
+      "left": [],
+      // In the middle.
+      "center": [],
+      // At the right.
+      "right": ["run_widget", "new_session", "search_everywhere", "settings"],
+    },
     // Whether to show onboarding banners in the titlebar.
     "show_onboarding_banner": false,
     // Whether to show user picture in the titlebar.
@@ -1092,7 +1103,8 @@
     "default_height": 300,
     // Regular expressions that are matched against one line at a time, inside comments. A file
     // whose language has no grammar is searched in all of its lines. Each pattern has its own
-    // "case_sensitive", which is off unless it is set.
+    // "case_sensitive", which is off unless it is set, and may have a "name" for the filter of
+    // the TODO tool window and a "color" such as "#ff8800" for its matches there.
     "patterns": [
       { "pattern": "\\bTODO\\b", "case_sensitive": false },
       { "pattern": "\\bFIXME\\b", "case_sensitive": false },
@@ -1167,6 +1179,8 @@
   },
   // Feather: the Bookmarks tool window.
   "bookmarks_panel": {
+    // Whether the line bookmarks of a file are shown together below the file.
+    "group_line_bookmarks": true,
     // Whether to show the button of the Bookmarks tool window.
     "button": true,
     // Where to dock it. Can be 'left', 'right' or 'bottom'.

@@ -326,10 +326,11 @@ async fn test_patterns_come_from_the_settings(cx: &mut TestAppContext) {
         TodoPatternContent {
             pattern: "HACK".into(),
             case_sensitive: Some(true),
+            ..Default::default()
         },
         TodoPatternContent {
             pattern: "(unclosed".into(),
-            case_sensitive: None,
+            ..Default::default()
         },
     ]);
 
@@ -474,4 +475,78 @@ async fn test_scope_of_open_files_and_grouping_by_directory(cx: &mut TestAppCont
             ]
         );
     });
+}
+
+#[gpui::test]
+async fn test_a_filter_lists_its_patterns_alone(cx: &mut TestAppContext) {
+    let mut test = open_project(json!({ "a.rs": "// TODO: a\n// HACK: b\n" }), cx).await;
+    test.show_panel();
+    test.set_patterns(vec![
+        TodoPatternContent {
+            pattern: "TODO".into(),
+            ..Default::default()
+        },
+        TodoPatternContent {
+            pattern: "HACK".into(),
+            name: Some("Debt".into()),
+            color: Some("#ff8800".into()),
+            ..Default::default()
+        },
+    ]);
+    assert_eq!(test.rows(), ["a.rs", "  1: // TODO: a", "  2: // HACK: b"]);
+
+    test.panel.update(test.cx, |panel, cx| {
+        assert_eq!(panel.patterns.filters(), ["TODO", "Debt"]);
+        panel.shown_filter = Some("Debt".into());
+        panel.show(cx);
+    });
+    test.settle();
+    assert_eq!(test.rows(), ["a.rs", "  2: // HACK: b"]);
+}
+
+#[gpui::test]
+async fn test_the_filters_are_written_only_by_ok(cx: &mut TestAppContext) {
+    let mut test = open_project(json!({ "a.rs": "// TODO: a\n" }), cx).await;
+    test.show_panel();
+
+    let open = |test: &mut TestPanel<'_>| {
+        test.cx.dispatch_action(EditFilters);
+        test.settle();
+        test.workspace.read_with(test.cx, |workspace, cx| {
+            workspace
+                .active_modal::<FiltersDialog>(cx)
+                .expect("the dialog is open")
+        })
+    };
+    let set_pattern = |test: &mut TestPanel<'_>, dialog: &Entity<FiltersDialog>, pattern: &str| {
+        dialog.update_in(test.cx, |dialog, window, cx| {
+            let field = dialog.rows.first().expect("a pattern").pattern.clone();
+            let editor = field.read(cx).editor().clone();
+            editor.set_text(pattern, window, cx);
+        });
+    };
+
+    let dialog = open(&mut test);
+    set_pattern(&mut test, &dialog, "NOTE");
+    test.cx.dispatch_action(menu::Cancel);
+    test.settle();
+    let written = test.app_state.fs.load(paths::settings_file()).await;
+    assert!(!written.unwrap_or_default().contains("NOTE"));
+
+    let dialog = open(&mut test);
+    set_pattern(&mut test, &dialog, "(unclosed");
+    dialog.update(test.cx, |dialog, cx| dialog.save(cx));
+    test.settle();
+    dialog.read_with(test.cx, |dialog, _| assert!(dialog.error.is_some()));
+
+    set_pattern(&mut test, &dialog, "NOTE");
+    dialog.update(test.cx, |dialog, cx| dialog.save(cx));
+    test.settle();
+    let written = test
+        .app_state
+        .fs
+        .load(paths::settings_file())
+        .await
+        .expect("the settings are written");
+    assert!(written.contains("NOTE"), "{written}");
 }

@@ -70,7 +70,9 @@ impl AppSession {
     pub fn new(session: Session, cx: &Context<Self>) -> Self {
         let _subscriptions = vec![cx.on_app_quit(Self::app_will_quit)];
 
-        let _serialization_task = if cfg!(not(any(test, feature = "test-support"))) {
+        // Feather: Windows does not tell the order of the windows, so there this would only wake the
+        // main thread twice a second.
+        let _serialization_task = if cfg!(not(any(test, feature = "test-support", windows))) {
             let db = KeyValueStore::global(cx);
             cx.spawn(async move |_, cx| {
                 // Disabled in tests: the infinite loop bypasses "parking forbidden" checks,

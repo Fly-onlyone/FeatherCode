@@ -13,7 +13,8 @@ name = "ui"
 path = "src/ui.rs"
 
 [dependencies]
-chrono.workspace = true
+# Feather: `format_distance` asks for the local time, which the workspace's chrono leaves out.
+chrono = { workspace = true, features = ["clock"] }
 component.workspace = true
 documented.workspace = true
 gpui.workspace = true

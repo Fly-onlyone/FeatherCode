@@ -111,6 +111,75 @@ async fn test_a_project_of_the_list_is_removed_only_after_a_question(cx: &mut Te
     });
 }
 
+fn listed(name: &str) -> RecentProject {
+    RecentProject {
+        workspace: RecentWorkspace {
+            workspace_id: Default::default(),
+            location: SerializedWorkspaceLocation::Local,
+            paths: Default::default(),
+            identity_paths: Default::default(),
+            path_style: None,
+            timestamp: Default::default(),
+        },
+        folders: vec![PathBuf::from(name)],
+        name: name.to_string().into(),
+        path: name.to_string().into(),
+        branch: None,
+    }
+}
+
+fn line_names(lines: Vec<Line>) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| match line {
+            Line::Group { name, .. } => format!("[{name}]"),
+            Line::Project { project, .. } => project.name.to_string(),
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn test_project_groups_are_listed_and_kept(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    let screen = workspace
+        .read_with(cx, |workspace, _| workspace.welcome_screen())
+        .and_then(|view| view.downcast::<WelcomeScreen>().ok())
+        .expect("the welcome screen");
+    let projects = [listed("shop"), listed("blog")];
+    screen.update_in(cx, |screen, window, cx| {
+        screen.recent = Some(projects.to_vec());
+        screen.start_naming(Naming::New(Some(projects[1].key())), window, cx);
+    });
+    cx.run_until_parked();
+    screen.update_in(cx, |screen, window, cx| {
+        // A group without a name is not made.
+        screen.confirm_name(window, cx);
+        assert!(screen.groups.0.is_empty());
+        let field = screen.name_field.clone().expect("the name field");
+        field.update(cx, |field, cx| field.set_text("Work", window, cx));
+        screen.confirm_name(window, cx);
+        assert_eq!(line_names(screen.lines(cx)), ["[Work]", "blog", "shop"]);
+
+        screen.groups.toggle(0);
+        assert_eq!(line_names(screen.lines(cx)), ["[Work]", "shop"]);
+        assert_eq!(screen.matching_projects(cx).len(), 1);
+        screen.save_groups(cx);
+    });
+    cx.run_until_parked();
+
+    screen.update(cx, |screen, cx| {
+        screen.groups = ProjectGroups::default();
+        screen.load_recent_projects(cx);
+    });
+    cx.run_until_parked();
+    screen.update(cx, |screen, cx| {
+        screen.recent = Some(projects.to_vec());
+        assert_eq!(line_names(screen.lines(cx)), ["[Work]", "shop"]);
+        screen.groups.remove(0);
+        assert_eq!(line_names(screen.lines(cx)), ["shop", "blog"]);
+    });
+}
+
 #[gpui::test]
 async fn test_tab_leaves_the_search_field(cx: &mut TestAppContext) {
     let (workspace, cx) = init_window(cx).await;

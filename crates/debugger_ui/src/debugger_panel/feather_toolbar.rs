@@ -1,16 +1,21 @@
 //! Feather: the top of the Debug window as in JetBrains IDEs, a tab for each session and the
 //! toolbar, and the actions that open the windows of the debugger.
 
-use std::{path::Path, sync::Arc};
+use std::{any::TypeId, path::Path, sync::Arc};
 
 use dap::{Capabilities, debugger_settings::DebuggerSettings};
-use editor::{Editor, actions::ToggleInlineValues};
+use editor::{
+    Editor,
+    actions::{EvaluateSelectedText, RunToCursor, ToggleInlineValues},
+};
 use feather_debug::{
     BreakpointId, BreakpointsDialog, DebugTarget, EvaluateDialog, EvaluateExpression,
     ForceRunToCursor, QuickEvaluate, QuickEvaluatePopup, ShowExecutionPoint, SmartStepInto,
     StepTargetsDialog, ViewBreakpoints, function_breakpoints,
 };
-use gpui::{Action, Anchor, App, Context, Entity, Focusable as _, WeakEntity, Window};
+use gpui::{
+    Action, Anchor, App, Context, DispatchPhase, Entity, Focusable as _, WeakEntity, Window,
+};
 use language::{Language, Point, language_settings::all_language_settings};
 use project::debugger::{
     breakpoint_store::{BreakpointState, BreakpointStore, SourceBreakpoint},
@@ -43,7 +48,7 @@ fn show_notice(workspace: &mut Workspace, message: &'static str, cx: &mut Contex
 
 /// The session that the Debug window shows, unless it has ended.
 fn debug_target(workspace: &Workspace, cx: &App) -> Option<DebugTarget> {
-    let panel = workspace.panel::<DebugPanel>(cx)?;
+    let panel = workspace.panel_of_project::<DebugPanel>(cx)?;
     let session = panel.read(cx).active_session()?;
     let running = session.read(cx).running_state().read(cx);
     let session = running.session().clone();
@@ -99,13 +104,13 @@ fn view_breakpoints(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     function_breakpoints::load(workspace, cx);
     // Exception and data breakpoints belong to the session, also while the program runs.
     let session = workspace
-        .panel::<DebugPanel>(cx)
+        .panel_of_project::<DebugPanel>(cx)
         .and_then(|panel| panel.read(cx).active_session())
         .map(|session| session.read(cx).session(cx));
     let initial = caret_line(workspace, cx).map(|(path, row)| BreakpointId::Line { path, row });
     let project = workspace.project().clone();
     let weak_workspace = workspace.weak_handle();
-    let key = function_breakpoints::key(workspace);
+    let key = function_breakpoints::key(workspace, cx);
     workspace.toggle_modal(window, cx, |window, cx| {
         BreakpointsDialog::new(project, weak_workspace, key, session, initial, window, cx)
     });
@@ -160,7 +165,7 @@ fn show_execution_point(
     cx: &mut Context<Workspace>,
 ) {
     let Some(session) = workspace
-        .panel::<DebugPanel>(cx)
+        .panel_of_project::<DebugPanel>(cx)
         .and_then(|panel| panel.read(cx).active_session())
     else {
         return;
@@ -217,7 +222,60 @@ fn smart_step_into(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     .detach_and_log_err(cx);
 }
 
-fn force_run_to_cursor(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+/// The actions of the debugger that an editor has: in a side window they find the session only when
+/// they are used.
+pub(crate) fn register_in_side_window(
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let dap_store = workspace.read(cx).project().read(cx).dap_store();
+    let mut is_debugged = false;
+    let mut is_stopped = false;
+    for session in dap_store.read(cx).sessions() {
+        let session = session.read(cx);
+        is_debugged |= !session.is_terminated();
+        is_stopped |= !session.is_terminated() && session.any_stopped_thread();
+    }
+    window.on_action_when(is_stopped, TypeId::of::<RunToCursor>(), {
+        let workspace = workspace.downgrade();
+        move |_, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                workspace
+                    .update(cx, |workspace, cx| run_to_cursor(workspace, false, cx))
+                    .log_err();
+            }
+        }
+    });
+    window.on_action_when(is_debugged, TypeId::of::<EvaluateSelectedText>(), {
+        let workspace = workspace.downgrade();
+        move |_, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                workspace.update(cx, evaluate_selected_text).log_err();
+            }
+        }
+    });
+}
+
+fn evaluate_selected_text(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(target) = debug_target(workspace, cx) else {
+        return;
+    };
+    let (text, _) = selection_and_language(workspace, cx);
+    target.session.update(cx, |session, cx| {
+        session
+            .evaluate(
+                text,
+                Some(dap::EvaluateArgumentsContext::Repl),
+                target.frame_id,
+                None,
+                cx,
+            )
+            .detach();
+    });
+}
+
+fn run_to_cursor(workspace: &mut Workspace, is_forced: bool, cx: &mut Context<Workspace>) {
     let Some(target) = debug_target(workspace, cx) else {
         return;
     };
@@ -237,7 +295,11 @@ fn force_run_to_cursor(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         state: BreakpointState::Enabled,
     };
     target.session.update(cx, |session, cx| {
-        session.force_run_to_position(breakpoint, thread_id, cx)
+        if is_forced {
+            session.force_run_to_position(breakpoint, thread_id, cx);
+        } else {
+            session.run_to_position(breakpoint, thread_id, cx);
+        }
     });
 }
 
@@ -259,7 +321,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
             smart_step_into(workspace, window, cx)
         })
         .register_action(|workspace, _: &ForceRunToCursor, _, cx| {
-            force_run_to_cursor(workspace, cx)
+            run_to_cursor(workspace, true, cx)
         });
 }
 

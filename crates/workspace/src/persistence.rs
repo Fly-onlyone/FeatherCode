@@ -2344,7 +2344,10 @@ impl WorkspaceDb {
         Ok(workspaces)
     }
 
-    fn get_center_pane_group(&self, workspace_id: WorkspaceId) -> Result<SerializedPaneGroup> {
+    pub(crate) fn get_center_pane_group(
+        &self,
+        workspace_id: WorkspaceId,
+    ) -> Result<SerializedPaneGroup> {
         Ok(self
             .get_pane_group(workspace_id, None)?
             .into_iter()
@@ -2433,7 +2436,7 @@ impl WorkspaceDb {
         .collect::<Result<_>>()
     }
 
-    fn save_pane_group(
+    pub(crate) fn save_pane_group(
         conn: &Connection,
         workspace_id: WorkspaceId,
         pane_group: &SerializedPaneGroup,

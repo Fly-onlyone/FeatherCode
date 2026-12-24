@@ -98,6 +98,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // Feather: a window with some tabs of a project has neither the menu nor the toolbar.
+        if workspace.is_side_window() {
+            return;
+        }
         let window_tabs = cx.new(|_| SystemWindowTabs::new());
         workspace.set_window_tabs_item(AnyView::from(window_tabs), cx);
         apply_title_bar_visibility(workspace, window, cx);
@@ -231,6 +235,9 @@ pub struct TitleBar {
     _diagnostics_subscription: Option<gpui::Subscription>,
     // Feather: the run widget and the other buttons of `feather_shell`, set from there.
     main_toolbar: Option<AnyView>,
+    // Feather: what Customize Toolbar adds after the branch name and in the middle.
+    main_toolbar_left: Option<AnyView>,
+    main_toolbar_center: Option<AnyView>,
 }
 
 impl Render for TitleBar {
@@ -373,16 +380,25 @@ impl Render for TitleBar {
                                 )
                         })
                 })
+                // Feather: the left part of the main toolbar.
+                .children(self.main_toolbar_left.clone())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .into_any_element(),
         );
 
         // Feather: the list asks for the full width, which would take it from the project name.
+        // The middle part of the main toolbar takes a share of it only when it holds something.
         children.push(
-            div()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .child(self.render_collaborator_list(window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_collaborator_list(window, cx)),
+                )
+                .children(self.main_toolbar_center.clone())
                 .into_any_element(),
         );
 
@@ -570,6 +586,8 @@ impl TitleBar {
             screen_share_popover_handle: PopoverMenuHandle::default(),
             _diagnostics_subscription: None,
             main_toolbar: None,
+            main_toolbar_left: None,
+            main_toolbar_center: None,
         };
 
         this.observe_diagnostics(cx);
@@ -588,6 +606,17 @@ impl TitleBar {
 
     pub fn set_main_toolbar(&mut self, main_toolbar: AnyView, cx: &mut Context<Self>) {
         self.main_toolbar = Some(main_toolbar);
+        cx.notify();
+    }
+
+    pub fn set_main_toolbar_parts(
+        &mut self,
+        left: AnyView,
+        center: AnyView,
+        cx: &mut Context<Self>,
+    ) {
+        self.main_toolbar_left = Some(left);
+        self.main_toolbar_center = Some(center);
         cx.notify();
     }
 
@@ -923,6 +952,7 @@ impl TitleBar {
         let metrics = Metrics::get(cx);
         let has_several_folders = self.worktree_count(cx) > 1;
         ButtonLike::new("project_name_trigger")
+            .aria_label(format!("Project: {display_name}"))
             .size(ButtonSize::Medium)
             .height(metrics.toolbar_button.rems().into())
             .tab_index(0isize)

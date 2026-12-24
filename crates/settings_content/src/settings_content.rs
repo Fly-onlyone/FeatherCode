@@ -1696,6 +1696,15 @@ pub struct TodoPatternContent {
     ///
     /// Default: false
     pub case_sensitive: Option<bool>,
+    /// The filter of the TODO tool window that the pattern belongs to. Patterns with one name
+    /// are one filter.
+    ///
+    /// Default: the pattern itself
+    pub name: Option<String>,
+    /// The colour of the matches in the TODO tool window, as "#rrggbb".
+    ///
+    /// Default: the accent colour of the theme
+    pub color: Option<String>,
 }
 
 #[with_fallible_options]
@@ -1812,6 +1821,10 @@ pub struct LiveTemplatesSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct BookmarksPanelSettingsContent {
+    /// Whether the line bookmarks of a file are shown together below the file.
+    ///
+    /// Default: true
+    pub group_line_bookmarks: Option<bool>,
     /// Whether to show the button of the Bookmarks tool window.
     ///
     /// Default: true

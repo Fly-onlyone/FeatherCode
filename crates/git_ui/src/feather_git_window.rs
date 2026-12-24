@@ -140,20 +140,22 @@ pub(crate) fn show_log(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> bool {
-    let Some(git_window) = workspace.focus_panel::<GitWindow>(window, cx) else {
+    let Some(git_window) = workspace.panel_of_project::<GitWindow>(cx) else {
         return false;
     };
-    git_window.update(cx, |this, cx| match log_source {
-        LogSource::Path(path) => this.show_history(repository_id, path.clone(), window, cx),
-        _ => {
-            let commit = commit
-                .and_then(|sha| Oid::try_from(sha).log_err())
-                .map(|sha| LogCommit {
-                    repository: repository_id,
-                    sha,
-                });
-            this.show_log_of(repository_id, commit, window, cx);
-        }
+    let log_source = log_source.clone();
+    let commit = commit
+        .and_then(|sha| Oid::try_from(sha).log_err())
+        .map(|sha| LogCommit {
+            repository: repository_id,
+            sha,
+        });
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        workspace.focus_panel::<GitWindow>(window, cx);
+        git_window.update(cx, |this, cx| match log_source {
+            LogSource::Path(path) => this.show_history(repository_id, path, window, cx),
+            _ => this.show_log_of(repository_id, commit, window, cx),
+        });
     });
     true
 }

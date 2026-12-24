@@ -2,7 +2,7 @@
 //! visible. The crate that knows the agents decides that and hides the window; this module knows
 //! which windows are hidden, so that nothing here offers one of them to the user as open.
 
-use crate::{CloseIntent, MultiWorkspace, PathList, Workspace};
+use crate::{CloseIntent, MultiWorkspace, PathList, Workspace, feather_side_windows};
 use anyhow::{Context as _, Result};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, Task, WindowHandle, WindowId};
 use std::path::PathBuf;
@@ -13,7 +13,8 @@ pub struct HiddenWindowHooks {
     /// Asks about commands and other work of the user that ends with the window. `false` keeps the
     /// window open.
     pub may_close: fn(WindowHandle<MultiWorkspace>, &mut App) -> Task<bool>,
-    /// Called instead of removing a window. `true` when the window is hidden and stays alive.
+    /// Called instead of removing a window. `true` when the window is hidden and stays alive, with
+    /// its side windows.
     pub keep_alive: fn(WindowHandle<MultiWorkspace>, &mut App) -> Task<bool>,
     /// Makes a hidden window visible again. It is not among the hidden windows any more when this
     /// is called.
@@ -45,7 +46,10 @@ pub fn init(hooks: HiddenWindowHooks, cx: &mut App) {
     .detach();
 }
 
+/// A side window hides with its main window.
 pub fn is_hidden(window_id: WindowId, cx: &App) -> bool {
+    let window_id = feather_side_windows::main_window_of(window_id, cx)
+        .map_or(window_id, |main_window| main_window.window_id());
     cx.try_global::<HiddenWindows>().is_some_and(|hidden| {
         hidden
             .windows
@@ -69,10 +73,11 @@ pub fn visible_windows(cx: &App) -> Vec<AnyWindowHandle> {
         .collect()
 }
 
+/// The windows with projects. Those with tabs of such a window are not among them.
 pub fn visible_workspace_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
-    visible_windows(cx)
+    feather_side_windows::main_windows(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .filter(|window| !is_hidden(window.window_id(), cx))
         .collect()
 }
 
@@ -95,6 +100,7 @@ pub fn unmark_hidden(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> bool
 
 /// Shows a hidden window again. Does nothing for a window that is visible. The caller activates it.
 pub fn show(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
+    let window = feather_side_windows::main_window_of(window.window_id(), cx).unwrap_or(window);
     let Some(hook) = cx
         .try_global::<HiddenWindows>()
         .map(|hidden| hidden.hooks.show)
@@ -116,6 +122,10 @@ pub async fn close(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> R
         && keep_alive.await
     {
         return Ok(());
+    }
+    // Its side windows go first. The user can have typed in one after all questions were answered.
+    if !feather_side_windows::close_side_windows(window, cx).await {
+        return cx.update(|cx| return_to_session(window, cx));
     }
     window
         .update(cx, |_, window, _| window.remove_window())

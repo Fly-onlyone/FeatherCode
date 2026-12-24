@@ -1,20 +1,34 @@
 //! Feather: what `feather_editor` needs from the editor and cannot reach from outside, and the
 //! parts of the editor's own popups and mouse handling that Feather adds to.
 
+use std::path::Path;
+
 use anyhow::{Context as _, Result};
 use gpui::{ClickEvent, Entity, Global, Modifiers, Task, TaskExt as _, WeakEntity};
 use language::{Buffer, Point};
 use markdown::{Markdown, MarkdownStyle};
 use multi_buffer::{Anchor, ToPoint as _};
-use project::{CodeAction, project_settings::DiagnosticSeverity};
+use project::{
+    CodeAction, Project, bookmark_store::BookmarkStore, project_settings::DiagnosticSeverity,
+};
 use settings::{BaseKeymap, ScrollbarDiagnostics, Settings as _};
-use ui::{Tooltip, prelude::*};
+use text::Bias;
+use ui::{ButtonLike, Tooltip, prelude::*};
 
 use crate::{
-    ColumnarMode, ColumnarSelectionState, DisplayPoint, Editor, EditorSettings, EditorSnapshot,
-    RowExt as _, SelectMode, SelectionEffects, ToDisplayPoint as _, actions::GoToDefinition,
-    code_lens, scroll::Autoscroll,
+    ColumnarMode, ColumnarSelectionState, DisplayPoint, DisplayRow, Editor, EditorSettings,
+    EditorSnapshot, RowExt as _, SelectMode, SelectionEffects, ToDisplayPoint as _,
+    actions::{GoToDefinition, ToggleBookmark},
+    code_lens,
+    scroll::Autoscroll,
 };
+
+/// The digit or letter of the bookmark at a line of a file, counted from zero. The bookmarks tool
+/// window knows them.
+#[derive(Clone, Copy)]
+pub struct FeatherBookmarkMnemonic(pub fn(&Entity<Project>, &Path, u32, &App) -> Option<char>);
+
+impl Global for FeatherBookmarkMnemonic {}
 
 /// Builds the right-click menu of a file in place of the one the editor has.
 #[derive(Clone, Copy)]
@@ -55,6 +69,86 @@ pub(crate) struct StripeProblem {
 }
 
 impl Editor {
+    /// Where a popup about the caret goes: just below it, in the window. `None` while the caret
+    /// is not in sight.
+    pub fn feather_caret_popup_position(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<gpui::Point<Pixels>> {
+        let caret = self.pixel_position_of_newest_cursor?;
+        if !self.last_bounds?.contains(&caret) {
+            return None;
+        }
+        let line_height = self.style(cx).text.line_height_in_pixels(window.rem_size());
+        Some(gpui::point(caret.x, caret.y + line_height / 2.))
+    }
+
+    /// The mnemonic of the bookmark that the gutter shows at a row.
+    pub fn feather_bookmark_mnemonic(
+        &self,
+        row: DisplayRow,
+        cx: &mut Context<Self>,
+    ) -> Option<char> {
+        let FeatherBookmarkMnemonic(mnemonic_of) = *cx.try_global::<FeatherBookmarkMnemonic>()?;
+        let point = self
+            .display_snapshot(cx)
+            .display_point_to_point(DisplayPoint::new(row, 0), Bias::Left);
+        let multi_buffer = self.buffer.read(cx);
+        let snapshot = multi_buffer.snapshot(cx);
+        let (anchor, _) = snapshot.anchor_to_buffer_anchor(snapshot.anchor_before(point))?;
+        let buffer = multi_buffer.buffer(anchor.buffer_id)?;
+        let path = BookmarkStore::abs_path_from_buffer(&buffer, cx)?;
+        let row = buffer
+            .read(cx)
+            .text_snapshot()
+            .summary_for_anchor::<Point>(&anchor)
+            .row;
+        mnemonic_of(self.project.as_ref()?, &path, row, cx)
+    }
+
+    /// The gutter mark of a bookmark with a mnemonic: the digit or letter in a frame. It does what
+    /// the plain mark does.
+    pub(crate) fn render_mnemonic_bookmark(
+        &self,
+        row: DisplayRow,
+        mnemonic: char,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus_handle = self.focus_handle.clone();
+        ButtonLike::new(("bookmark indicator", row.0 as usize))
+            .size(ButtonSize::None)
+            .style(ButtonStyle::Transparent)
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.toggle_bookmark_at_row(row, cx);
+            }))
+            .on_right_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
+                editor.set_gutter_context_menu(row, None, event.position(), window, cx);
+            }))
+            .tooltip(move |_, cx| {
+                Tooltip::with_meta_in(
+                    "Remove Bookmark",
+                    Some(&ToggleBookmark),
+                    SharedString::from("Right-click for more options"),
+                    &focus_handle,
+                    cx,
+                )
+            })
+            .child(
+                div()
+                    .px_0p5()
+                    .border_1()
+                    .rounded_sm()
+                    .border_color(Color::Info.color(cx))
+                    .child(
+                        Label::new(mnemonic.to_string())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Info),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Limits the problems shown in this editor, whatever the setting says. `None` follows it.
     pub fn set_feather_highlight_limit(
         &mut self,
