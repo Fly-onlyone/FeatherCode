@@ -1680,7 +1680,9 @@ impl MultiWorkspace {
     pub fn flush_serialization(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self._serialize_task.take();
         let serialization = self.serialize_now(cx);
-        cx.spawn(async move |_, _| serialization.await)
+        // Feather: the end of the program waits for this while it blocks the main thread, where a
+        // task would never run: nothing was written, and every exit took the whole time limit.
+        cx.background_spawn(serialization)
     }
 
     pub fn flush_pending_serialization(

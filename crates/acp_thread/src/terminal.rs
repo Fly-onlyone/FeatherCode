@@ -892,6 +892,14 @@ impl Terminal {
         self.started_at
     }
 
+    /// Feather: an agent announces the terminal of a command before it asks whether the command may
+    /// run, so the time that the user took to answer is not the time of the command.
+    pub(crate) fn restart_clock(&mut self) {
+        if self.output.is_none() {
+            self.started_at = Instant::now();
+        }
+    }
+
     pub fn output(&self) -> Option<&TerminalOutput> {
         self.output.as_ref()
     }

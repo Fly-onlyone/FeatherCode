@@ -121,14 +121,21 @@ pub(super) struct StartedProcess {
     pub debug_log: AcpDebugLog,
 }
 
-pub(super) fn start(
+pub(super) async fn start(
     mut launch: Launch,
     commands: CommandSource,
     debug_log: AcpDebugLog,
     cx: &AsyncApp,
 ) -> Result<StartedProcess> {
-    let launched = launch()?;
     let executor = cx.background_executor().clone();
+    // Finding the shell and starting a program can take half a second on Windows.
+    let (launch, launched) = executor
+        .spawn(async move {
+            let launched = launch();
+            (launch, launched)
+        })
+        .await;
+    let launched = launched?;
     let shared = Arc::new(Shared {
         ledger: Mutex::new(Ledger::new(executor.now())),
         child: Mutex::new(ChildSlot::default()),
