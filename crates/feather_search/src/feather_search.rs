@@ -198,6 +198,20 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_search_everywhere_keeps_its_size(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "other.txt": "" }), cx).await;
+        let picker = open_search_everywhere(&workspace, cx);
+        set_query("other", &picker, cx);
+        let with_results = cx.debug_bounds("search-everywhere").expect("the popup");
+
+        set_query("zzzzzzzz", &picker, cx);
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.rows.is_empty()));
+
+        let without_results = cx.debug_bounds("search-everywhere").expect("the popup");
+        assert_eq!(without_results.size, with_results.size);
+    }
+
+    #[gpui::test]
     async fn test_newer_query_replaces_older_results(cx: &mut TestAppContext) {
         let (workspace, cx) = open_project(
             json!({ "alpha.txt": "", "beta.txt": "", "other.md": "" }),

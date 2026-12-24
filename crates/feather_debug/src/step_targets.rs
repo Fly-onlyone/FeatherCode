@@ -83,6 +83,7 @@ impl Render for StepTargetsDialog {
             .enumerate()
             .map(|(index, target)| {
                 ListItem::new(("step-target", index))
+                    .aria_label(target.label.clone())
                     .toggle_state(index == self.selected)
                     .on_click(cx.listener(move |this, _, _, cx| this.step_into(index, cx)))
                     .child(Label::new(target.label.clone()).single_line().truncate())

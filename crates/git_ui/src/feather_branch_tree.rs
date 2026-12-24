@@ -16,17 +16,58 @@ use git::{
     repository::Branch,
 };
 use gpui::{
-    Action as _, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, actions, anchored, deferred, point, px, uniform_list,
+    Action as _, Anchor, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, actions, anchored, deferred, point, px,
+    uniform_list,
 };
 use menu::{Confirm, SecondaryConfirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::git_store::{Repository, RepositoryEvent, RepositoryId};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 use ui::{
-    ContextMenu, ListItem, ListItemSpacing, Metrics, Tooltip, WithScrollbar as _, prelude::*,
+    ContextMenu, ListItem, ListItemSpacing, Metrics, PopoverMenu, Tooltip, WithScrollbar as _,
+    prelude::*,
 };
 use util::ResultExt as _;
+
+/// "More" of the toolbar: how the tree lists the branches.
+fn more_menu(tree: Entity<BranchTree>, window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
+    let (is_flat, hides_tags) = tree.read(cx).view_options();
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let folders = |is_open: bool| {
+            let tree = tree.clone();
+            move |_: &mut Window, cx: &mut App| {
+                tree.update(cx, |tree, cx| tree.set_all_folders_open(is_open, cx));
+            }
+        };
+        let show = |is_flat: bool, hides_tags: bool| {
+            let tree = tree.clone();
+            move |_: &mut Window, cx: &mut App| {
+                tree.update(cx, |tree, cx| {
+                    tree.set_view_options(is_flat, hides_tags, cx);
+                    cx.emit(BranchTreeEvent::StateChanged);
+                });
+            }
+        };
+        menu.entry("Expand All", None, folders(true))
+            .entry("Collapse All", None, folders(false))
+            .separator()
+            .toggleable_entry(
+                "Group by Directory",
+                !is_flat,
+                IconPosition::Start,
+                None,
+                show(!is_flat, hides_tags),
+            )
+            .toggleable_entry(
+                "Show Tags",
+                !hides_tags,
+                IconPosition::Start,
+                None,
+                show(is_flat, !hides_tags),
+            )
+    })
+}
 
 actions!(
     git_branch_tree,
@@ -1196,8 +1237,11 @@ impl BranchTree {
                 .tooltip(Tooltip::text(label))
         };
 
+        let tree = cx.weak_entity();
+
         h_flex()
-            .flex_wrap()
+            .id("branches-toolbar")
+            .overflow_x_scroll()
             .px(Metrics::get(cx).panel_toolbar_inset_x.rems())
             .gap_0p5()
             .child(
@@ -1270,33 +1314,19 @@ impl BranchTree {
                         }
                     })),
             )
+            // Feather: what a narrow pane has no room for, as a second row of buttons would take
+            // the place of branches.
             .child(
-                button("branches-expand", IconName::ExpandVertical, "Expand All")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_all_folders_open(true, cx))),
-            )
-            .child(
-                button("branches-collapse", IconName::FoldVertical, "Collapse All")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_all_folders_open(false, cx))),
-            )
-            .child(
-                button(
-                    "branches-directories",
-                    IconName::ListTree,
-                    "Group by Directory",
-                )
-                .toggle_state(!self.is_flat)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_view_options(!this.is_flat, this.hides_tags, cx);
-                    cx.emit(BranchTreeEvent::StateChanged);
-                })),
-            )
-            .child(
-                button("branches-tags", IconName::Hash, "Show Tags")
-                    .toggle_state(!self.hides_tags)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_view_options(this.is_flat, !this.hides_tags, cx);
-                        cx.emit(BranchTreeEvent::StateChanged);
-                    })),
+                PopoverMenu::new("branches-more-menu")
+                    .trigger_with_tooltip(
+                        IconButton::new("branches-more", IconName::Ellipsis)
+                            .icon_size(IconSize::Small)
+                            .tab_index(0isize)
+                            .aria_label("More"),
+                        Tooltip::text("More"),
+                    )
+                    .anchor(Anchor::TopRight)
+                    .menu(move |window, cx| Some(more_menu(tree.upgrade()?, window, cx))),
             )
     }
 
@@ -1339,6 +1369,7 @@ impl BranchTree {
                     ));
                 match &row.row {
                     Row::AllBranches => item
+                        .aria_label("All Branches")
                         .indent_level(1)
                         .toggle_state(is_selected || self.shown_references.is_empty())
                         .start_slot(tree_icon(IconName::GitGraph, Color::Muted))
@@ -1352,6 +1383,7 @@ impl BranchTree {
                     } => {
                         let (key, is_open) = (key.clone(), *is_open);
                         item.toggle_state(is_selected)
+                            .aria_label(name.clone())
                             .indent_level(*depth + 1)
                             .toggle(is_open)
                             .always_show_disclosure_icon(true)
@@ -1395,6 +1427,7 @@ impl BranchTree {
                             .target_at(index)
                             .and_then(|target| tracking_arrows(&self.branches_of(&target, cx)));
                         item.toggle_state(is_selected || is_shown)
+                            .aria_label(name.clone())
                             .indent_level(*depth + 1)
                             .start_slot(icon)
                             .end_slot::<AnyElement>(arrows)

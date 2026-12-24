@@ -170,15 +170,28 @@ impl DatabasePanel {
         workspace: WeakEntity<Workspace>,
         mut cx: AsyncWindowContext,
     ) -> Result<Entity<Self>> {
-        workspace.update_in(&mut cx, |workspace, _, cx| Self::new(workspace, cx))
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            Self::new(workspace, window, cx)
+        })
     }
 
-    pub fn new(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Entity<Self> {
+    pub fn new(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
         let project = workspace.project().clone();
         let store = DatabaseStore::of_project(&project, cx);
         let workspace = workspace.weak_handle();
         cx.new(|cx| {
+            let focus_handle = cx.focus_handle();
             let subscriptions = vec![
+                // What is typed later, somewhere else, is no part of the search.
+                cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, cx| {
+                    if this.search.take().is_some() {
+                        cx.notify();
+                    }
+                }),
                 cx.observe(&store, |this: &mut Self, _, cx| this.rebuild(cx)),
                 cx.subscribe(&store, |this, _, event, cx| {
                     if let StoreEvent::Opened(source) = event {
@@ -188,7 +201,7 @@ impl DatabasePanel {
                 cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
             ];
             let mut this = Self {
-                focus_handle: cx.focus_handle(),
+                focus_handle,
                 project,
                 workspace,
                 store,
@@ -696,6 +709,11 @@ impl DatabasePanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn speed_search(&self) -> Option<&str> {
+        self.search.as_deref()
+    }
+
     pub(crate) fn search_for(&mut self, text: &str, cx: &mut Context<Self>) {
         self.search.get_or_insert_default().push_str(text);
         self.select_match(true, true, cx);
@@ -840,6 +858,9 @@ impl DatabasePanel {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            cx.notify();
+        }
         let Some(key) = self.selected.clone() else {
             return;
         };
@@ -1988,6 +2009,7 @@ impl DatabasePanel {
         let toggled = row.key.clone();
         Some(
             tree_row(ListItem::new(("database-node", index)), row.depth, cx)
+                .aria_label(row.label.clone())
                 .spacing(ListItemSpacing::Dense)
                 .toggle_state(is_selected)
                 .toggle(row.is_open)

@@ -4421,6 +4421,11 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: a right click outside the selection selects the commit, so that the details show
+        // what the menu acts on.
+        if !self.feather.is_selected(entry_idx) {
+            self.select_entry(entry_idx, ScrollStrategy::Nearest, cx);
+        }
         self.deploy_entry_context_menu(event.position, entry_idx, None, window, cx);
         cx.stop_propagation();
     }
@@ -4716,6 +4721,10 @@ impl GitGraph {
 
             h_flex()
                 .size_full()
+                // Feather: the room that is left for it. As an ordinary child it took the height
+                // of the column with the search bar, and the details below reached out of the
+                // window.
+                .absolute()
                 // Feather: a narrow log has the details below the commits.
                 .when(has_details_below, |this| this.flex_col())
                 .child(

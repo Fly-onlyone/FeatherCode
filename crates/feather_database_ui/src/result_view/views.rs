@@ -644,6 +644,7 @@ impl ResultView {
                     .is_some_and(|value| value.style != CellStyle::Plain);
                 Some(
                     ListItem::new(("database-tree-line", index))
+                        .aria_label(line.label.clone())
                         .spacing(ListItemSpacing::Dense)
                         .height(height)
                         .indent_level(line.depth)

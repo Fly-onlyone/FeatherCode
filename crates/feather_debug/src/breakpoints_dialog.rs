@@ -19,7 +19,10 @@ use project::{
         session::Session,
     },
 };
-use ui::{Checkbox, ListItem, Modal, ModalFooter, ModalHeader, ToggleState, Tooltip, prelude::*};
+use ui::{
+    Checkbox, ListItem, Modal, ModalFooter, ModalHeader, TintColor, ToggleState, Tooltip,
+    prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView, Workspace};
 use zed_actions::{ToggleEnableBreakpoint, UnsetBreakpoint};
@@ -653,6 +656,7 @@ impl BreakpointsDialog {
             let toggled_id = entry.id.clone();
             rows.push(
                 ListItem::new(("breakpoint", index))
+                    .aria_label(entry.label.clone())
                     .toggle_state(self.selected.as_ref() == Some(&entry.id))
                     .start_slot(
                         Checkbox::new(
@@ -808,6 +812,8 @@ impl BreakpointsDialog {
                 )
                 .child(
                     Button::new("selected-go-to-source", "Jump to Source")
+                        .for_dialog()
+                        .style(ButtonStyle::Outlined)
                         .tab_index(0isize)
                         .on_click(cx.listener(|this, _, window, cx| this.go_to_source(window, cx))),
                 )
@@ -951,7 +957,8 @@ impl Render for BreakpointsDialog {
                         ModalFooter::new().end_slot(
                             Button::new("breakpoints-done", "Done")
                                 .for_dialog()
-                                .style(ButtonStyle::Filled)
+                                // The default button stands out from the others.
+                                .style(ButtonStyle::Tinted(TintColor::Accent))
                                 .tab_index(0isize)
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                         ),

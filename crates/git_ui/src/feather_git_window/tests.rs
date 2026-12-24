@@ -268,6 +268,36 @@ async fn test_details_go_below_the_commits_of_a_narrow_log(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn test_a_right_click_selects_the_commit_and_shows_its_details(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    // Narrow enough for the details to go below the commits.
+    cx.simulate_resize(gpui::size(px(800.), px(720.)));
+    settle(cx);
+    let graph = test.graph(cx);
+    assert!(!graph.read_with(cx, |graph, _| graph.has_selection()));
+
+    // A row below the headings.
+    let commits = cx
+        .debug_bounds("git-graph-commits")
+        .expect("the commits are drawn");
+    let row = gpui::point(commits.center().x, commits.top() + px(50.));
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, gpui::Modifiers::none());
+    settle(cx);
+
+    assert!(graph.read_with(cx, |graph, _| graph.has_selection()));
+    let details = cx
+        .debug_bounds("commit-details-below")
+        .expect("the details of a narrow log are below the commits");
+    // They are in the window as a whole, high enough to read who made the commit.
+    assert!(
+        details.bottom() <= px(720.) && details.size.height >= px(100.),
+        "{details:?}"
+    );
+}
+
+#[gpui::test]
 async fn test_each_history_has_one_tab(cx: &mut TestAppContext) {
     let (test, cx) = open_window(cx).await;
     test.focus(cx);

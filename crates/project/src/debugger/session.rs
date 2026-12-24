@@ -1725,6 +1725,8 @@ impl Session {
             && request.type_id() != TypeId::of::<ThreadsCommand>())
             || self.selected_snapshot_index.is_some()
             || self.is_session_terminated
+            // Feather: no adapter can answer yet, and the failure would be logged and kept.
+            || self.is_building()
         {
             return;
         }

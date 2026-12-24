@@ -712,7 +712,8 @@ impl Render for NewProjectDialog {
                                 "Create"
                             },
                         )
-                        .style(ButtonStyle::Filled)
+                        // The default button stands out from the others.
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
                         .tab_index(0isize)
                         .disabled(self.is_creating)
                         .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),

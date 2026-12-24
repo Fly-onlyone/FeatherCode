@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::rc::Rc;
 
 use crate::prelude::*;
-use crate::{Color, KeyBinding, Label, LabelSize, h_flex, v_flex};
+use crate::{Color, KeyBinding, Label, LabelSize, a_menu_has_focus, h_flex, v_flex};
 use gpui::{Action, AnyElement, AnyView, AppContext, FocusHandle, IntoElement, Render};
 
 #[derive(RegisterComponent)]
@@ -184,7 +184,11 @@ impl Tooltip {
 }
 
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Feather: a tooltip of what is under or beside an open menu would lie over the menu.
+        if a_menu_has_focus(window, cx) {
+            return gpui::Empty.into_any_element();
+        }
         tooltip_container(cx, |el, _| {
             el.child(
                 h_flex()
@@ -202,6 +206,7 @@ impl Render for Tooltip {
                 )
             })
         })
+        .into_any_element()
     }
 }
 

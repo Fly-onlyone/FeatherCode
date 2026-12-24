@@ -240,6 +240,8 @@ enum ContextMenuPlacement {
 }
 
 const CONTEXT_MENU_KEYBOARD_OFFSET: Point<Pixels> = point(px(2.), px(2.));
+/// Feather: how far a context menu that is moved into the window stays from its edges.
+const CONTEXT_MENU_WINDOW_MARGIN: Pixels = px(4.);
 
 struct DeployedContextMenu {
     menu: Entity<ContextMenu>,
@@ -7684,6 +7686,7 @@ impl Render for ProjectPanel {
                     .w_full()
                     .relative()
                     .child(self.render_tree(window, cx))
+                    .children(self.render_empty_view())
                     .children(self.render_speed_search(cx)),
             )
     }
@@ -8331,13 +8334,21 @@ impl ProjectPanel {
                     cx,
                 )
                 .children(self.context_menu.as_ref().map(|context_menu| {
+                    // Feather: a menu near an edge keeps off it, and off the status bar.
+                    let is_below = context_menu.anchor.is_none_or(|anchor| !anchor.is_bottom());
+                    let status_bar = Metrics::get(cx).status_bar_height.rems();
                     deferred(
                         anchored()
                             .position(context_menu.position)
                             .when_some(context_menu.anchor, |anchored, anchor| {
                                 anchored.anchor(anchor)
                             })
-                            .child(context_menu.menu.clone()),
+                            .snap_to_window_with_margin(CONTEXT_MENU_WINDOW_MARGIN)
+                            .child(
+                                div()
+                                    .when(is_below, |this| this.pb(status_bar))
+                                    .child(context_menu.menu.clone()),
+                            ),
                     )
                     .with_priority(3)
                 }))

@@ -1607,6 +1607,7 @@ impl DataSourceDialog {
                             .enumerate()
                             .map(|(index, (id, name, engine))| {
                                 ListItem::new(("data-source-item", index))
+                                    .aria_label(name.clone())
                                     .spacing(ListItemSpacing::Dense)
                                     .toggle_state(id == selected)
                                     .child(

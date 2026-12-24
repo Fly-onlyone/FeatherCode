@@ -63,6 +63,8 @@ pub struct DiagramView {
     /// Where the corner of the picture is, from the corner of the window.
     offset: Point<Pixels>,
     zoom: f32,
+    /// Set for a picture that was just read, until the size of the view is known.
+    needs_fit: bool,
     selected: Option<usize>,
     drag: Option<Drag>,
     /// Where the picture is on the screen, as of the last frame.
@@ -103,6 +105,7 @@ pub fn open(
         message: None,
         offset: Point::default(),
         zoom: 1.,
+        needs_fit: false,
         selected: None,
         drag: None,
         viewport: Rc::default(),
@@ -153,7 +156,7 @@ impl DiagramView {
                     Ok((schema, diagram)) => {
                         this.schema = Some(schema);
                         this.diagram = diagram;
-                        this.offset = Point::default();
+                        this.needs_fit = true;
                         this.selected = None;
                         this.drag = None;
                     }
@@ -167,6 +170,53 @@ impl DiagramView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Shows the whole picture from its corner, shrunk as far as that takes and never enlarged.
+    fn fit(&mut self, cx: &mut Context<Self>) {
+        let bounds = self.viewport.get();
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            return;
+        }
+        self.needs_fit = false;
+        self.offset = Point::default();
+        self.zoom = 1.;
+        let tables = &self.diagram.tables;
+        if !tables.is_empty() {
+            // As much stays free behind the boxes as before them.
+            let left = tables.iter().map(|table| table.x).fold(f32::MAX, f32::min);
+            let top = tables.iter().map(|table| table.y).fold(f32::MAX, f32::min);
+            let right = tables
+                .iter()
+                .map(|table| table.x + table.width())
+                .fold(0., f32::max);
+            let bottom = tables
+                .iter()
+                .map(|table| table.y + table.height())
+                .fold(0., f32::max);
+            let across = f32::from(bounds.size.width) / (right + left.max(0.));
+            let down = f32::from(bounds.size.height) / (bottom + top.max(0.));
+            self.zoom = across.min(down).clamp(SMALLEST_ZOOM, 1.);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn is_all_in_view(&self) -> bool {
+        let bounds = self.viewport.get();
+        self.zoom <= 1.
+            && self.diagram.tables.iter().all(|table| {
+                let place = self.place(table);
+                place.origin.x >= px(0.)
+                    && place.origin.y >= px(0.)
+                    && place.right() <= bounds.size.width
+                    && place.bottom() <= bounds.size.height
+            })
+    }
+
+    #[cfg(test)]
+    pub fn fit_for_test(&mut self, cx: &mut Context<Self>) {
+        self.fit(cx);
     }
 
     fn title(&self) -> SharedString {
@@ -466,7 +516,7 @@ impl DiagramView {
     }
 
     /// The lines of the foreign keys, below the boxes.
-    fn render_relations(&self, cx: &App) -> AnyElement {
+    fn render_relations(&self, cx: &Context<Self>) -> AnyElement {
         let routes: Vec<[(f32, f32); 4]> = self
             .diagram
             .relations
@@ -476,8 +526,17 @@ impl DiagramView {
         let (offset, zoom) = (self.offset, self.zoom);
         let color = cx.theme().colors().text_muted;
         let viewport = self.viewport.clone();
+        let fits = self.needs_fit.then(|| cx.weak_entity());
         canvas(
-            move |bounds, _, _| viewport.set(bounds),
+            move |bounds, _, cx| {
+                viewport.set(bounds);
+                if let Some(view) = fits {
+                    // The tab was closed when this fails.
+                    cx.defer(move |cx| {
+                        view.update(cx, |view, cx| view.fit(cx)).ok();
+                    });
+                }
+            },
             move |bounds, (), window, _| {
                 let on_screen = |(x, y): (f32, f32)| {
                     point(

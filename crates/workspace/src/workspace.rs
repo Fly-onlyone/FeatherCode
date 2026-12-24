@@ -3784,7 +3784,10 @@ impl Workspace {
             if path_prompt_options.prompt.is_none() {
                 path_prompt_options.prompt = match mode {
                     OpenPathPromptMode::SelectPath => None,
-                    OpenPathPromptMode::CurrentWindow => Some("Open in This Window"),
+                    // Feather: not the window, where it is asked for afterwards.
+                    OpenPathPromptMode::CurrentWindow => {
+                        Some(feather_open_project::open_here_button(cx))
+                    }
                     OpenPathPromptMode::NewWindow => Some("Open in New Window"),
                 }
                 .map(SharedString::from);

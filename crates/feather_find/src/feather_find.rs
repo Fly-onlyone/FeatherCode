@@ -1307,6 +1307,7 @@ impl FindPanel {
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(selected)
                     .toggle(Some(tab.results.is_expanded(key)))
+                    .aria_label(label.clone())
                     .on_toggle(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_group(&toggle_key, window, cx);
@@ -1356,6 +1357,12 @@ impl FindPanel {
                         .single_line()
                 });
                 tree_row(ListItem::new(("find-row", index)), *depth, cx)
+                    .aria_label(format!(
+                        "{}:{} {}",
+                        usage.file_name,
+                        usage.row + 1,
+                        usage.text
+                    ))
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(selected)
                     .child(

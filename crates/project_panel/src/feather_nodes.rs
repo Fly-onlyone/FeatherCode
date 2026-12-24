@@ -1101,6 +1101,7 @@ impl ProjectPanel {
                 )
                 .child(
                     ListItem::new(element_id)
+                        .aria_label(row.node.label.clone())
                         .indent_level(row.depth)
                         .indent_step_size(px(indent_size))
                         .height(match entry_spacing {

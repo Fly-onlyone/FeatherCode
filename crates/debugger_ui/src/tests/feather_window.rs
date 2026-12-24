@@ -265,6 +265,35 @@ async fn a_stop_shows_frames_and_variables_and_marks_what_a_step_changed(
 }
 
 #[gpui::test]
+async fn threads_asked_for_while_the_adapter_boots_are_asked_for_again(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    // As the Debug window does when it draws a session that is still starting.
+    cx.update(|cx| {
+        cx.observe_new::<project::debugger::session::Session>(|session, _, cx| {
+            session.threads(cx);
+        })
+        .detach();
+    });
+
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::default());
+    })
+    .expect("the session starts");
+    cx.run_until_parked();
+    session.update(cx, |session, cx| {
+        session.threads(cx);
+    });
+    cx.run_until_parked();
+
+    let threads = session.update(cx, |session, cx| session.threads(cx));
+    assert_eq!(threads.len(), 1);
+}
+
+#[gpui::test]
 async fn a_temporary_breakpoint_goes_once_hit(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,

@@ -399,6 +399,7 @@ impl UpdateDialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         ListItem::new(label)
+            .aria_label(label)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(is_chosen)
             .start_slot(
@@ -1081,6 +1082,7 @@ impl CommitListView {
         v_flex()
             .child(
                 ListItem::new(SharedString::from(format!("commit-{section}-{index}")))
+                    .aria_label(commit.subject.clone())
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(self.selected == Some(position))
                     .toggle(is_expanded)
@@ -1119,6 +1121,7 @@ impl CommitListView {
                     ListItem::new(SharedString::from(format!(
                         "file-{section}-{index}-{file_index}"
                     )))
+                    .aria_label(path.clone())
                     .spacing(ListItemSpacing::Dense)
                     .indent_level(2)
                     .child(

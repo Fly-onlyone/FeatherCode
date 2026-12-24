@@ -22,7 +22,7 @@ use project::{
     lsp_store::CompletionDocumentation,
     search_history::{SearchHistory, SearchHistoryCursor},
 };
-use settings::Settings;
+use settings::{CurrentLineHighlight, Settings};
 use std::{ops::Range, rc::Rc};
 use theme::Theme;
 use theme_settings::ThemeSettings;
@@ -448,6 +448,16 @@ impl Render for Console {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query_focus_handle = self.query_bar.focus_handle(cx);
         self.update_output(window, cx);
+        // Feather: a marked line says where the caret is, which needs the focus and some text.
+        self.console.update(cx, |console, cx| {
+            let has_caret = console.focus_handle(cx).is_focused(window)
+                && console
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .is_some_and(|buffer| !buffer.read(cx).is_empty());
+            console.set_current_line_highlight((!has_caret).then_some(CurrentLineHighlight::None));
+        });
 
         v_flex()
             .track_focus(&self.focus_handle)

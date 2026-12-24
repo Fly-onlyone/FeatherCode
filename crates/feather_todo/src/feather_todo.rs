@@ -1267,6 +1267,7 @@ impl TodoPanel {
                     .filter(|_| self.groups_by_directory())
                     .and_then(|file| file.path.file_name().map(str::to_string));
                 tree_row(ListItem::new(("tool-window-row", index)), 1, cx)
+                    .aria_label(format!("{}: {}", line.row + 1, line.text))
                     .toggle_state(selected)
                     .child(
                         h_flex()

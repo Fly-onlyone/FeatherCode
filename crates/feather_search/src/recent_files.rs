@@ -26,7 +26,7 @@ use crate::{
 
 pub(crate) const POPUP_WIDTH_REMS: f32 = 44.;
 const TOOL_WINDOW_COLUMN_WIDTH_REMS: f32 = 15.;
-const COLUMN_MAX_HEIGHT_REMS: f32 = 24.;
+const COLUMN_MAX_HEIGHT_REMS: f32 = 30.;
 /// "Show edited only" stays as it was, over a restart too.
 const EDITED_ONLY_KEY: &str = "feather_recent_files_edited_only";
 
@@ -266,6 +266,7 @@ impl TwoColumns {
                 let entry = entries.entries.get(*index)?;
                 Some(
                     ListItem::new((id, position))
+                        .aria_label(entry.name.clone())
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)
                         .toggle_state(self.focused == column && position == entries.selected)

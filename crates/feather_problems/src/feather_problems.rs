@@ -653,6 +653,7 @@ impl ProblemsPanel {
                 };
                 let message = problem.message.clone();
                 tree_row(ListItem::new(("tool-window-row", index)), 1, cx)
+                    .aria_label(problem.summary.clone())
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(selected)
                     .start_slot(Icon::new(icon).size(IconSize::Small).color(color))

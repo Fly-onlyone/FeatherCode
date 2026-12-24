@@ -1431,6 +1431,7 @@ impl BranchesPopup {
                         .child(Divider::horizontal())
                         .into_any_element(),
                     PopupRow::Action(action) => item
+                        .aria_label(action.label())
                         .start_slot(
                             Icon::new(action.icon())
                                 .size(IconSize::Small)
@@ -1451,6 +1452,7 @@ impl BranchesPopup {
                     }) => {
                         let (key, is_open) = (key.clone(), *is_open);
                         item.indent_level(*depth + 1)
+                            .aria_label(name.clone())
                             .toggle(is_open)
                             .always_show_disclosure_icon(true)
                             .on_toggle(cx.listener(move |this, _, _, cx| {
@@ -1487,6 +1489,7 @@ impl BranchesPopup {
                                 .and_then(|branch| tracking_arrows([branch]))
                         });
                         item.indent_level(*depth + 1)
+                            .aria_label(name.clone())
                             .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
                             .child(
                                 Label::new(name.clone())

@@ -1,9 +1,10 @@
 //! Several selected commits and the actions of the log window, on top of the upstream graph.
 
 use super::{
-    ChangedFileEntry, GRAPH_COLUMN_INDEX, GitGraph, LANE_WIDTH, LEFT_PADDING, LogCommit,
-    REFS_COLUMN_INDEX, ScrollStrategy,
+    ChangedFileEntry, GRAPH_COLUMN_INDEX, GitGraph, GitGraphSettings, LANE_WIDTH, LEFT_PADDING,
+    LogCommit, REFS_COLUMN_INDEX, ScrollStrategy,
     feather_linear::{CollapseLinearBranches, ExpandLinearBranches},
+    format_timestamp,
 };
 use crate::{
     commit_context_menu::{git_context_menu_tasks, git_task_context},
@@ -23,12 +24,14 @@ use git::{
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use gpui::{
-    Action as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, Hsla,
-    Modifiers, Pixels, PromptLevel, SharedString, Task, UniformListScrollHandle, Window, actions,
-    point, px, uniform_list,
+    Action as _, AnyElement, App, ClipboardItem, Context, DefiniteLength, Entity, Focusable as _,
+    FontWeight, Hsla, Modifiers, Pixels, PromptLevel, SharedString, Task, TextRun,
+    UniformListScrollHandle, Window, actions, point, px, uniform_list,
 };
 use project::git_store::{CommitDataState, Repository, RepositoryId};
+use settings::{GitDateStyle, Settings as _};
 use std::{collections::BTreeSet, ops::Range, rc::Rc, str::FromStr as _, time::Duration};
+use theme_settings::ThemeSettings;
 use time::{OffsetDateTime, UtcOffset};
 use ui::{ContextMenu, Metrics, Tooltip, WithScrollbar as _, prelude::*, table_row::TableRow};
 use util::ResultExt as _;
@@ -82,6 +85,14 @@ const WIDE_LOG_REMS: f32 = 50.;
 const REFS_COLUMN_MIN_REMS: f32 = 42.;
 const AUTHOR_COLUMN_MIN_REMS: f32 = 34.;
 const LONG_DATE_MIN_REMS: f32 = 28.;
+/// The room of the column of the authors, with their pictures.
+const AUTHOR_COLUMN_REMS: f32 = 9.;
+/// What a cell of the table has beside its text.
+const CELL_PADDING_REMS: f32 = 1.25;
+/// The description is never narrower than this share of the commits.
+const LEAST_DESCRIPTION_SHARE: f32 = 0.2;
+/// 28 December 2000, a date with wide digits.
+const SAMPLE_TIMESTAMP: i64 = 978_037_080;
 /// The details beside the commits are never narrower.
 const DETAILS_MIN_WIDTH: Pixels = px(300.);
 
@@ -118,6 +129,66 @@ impl LogLayout {
             _ => width,
         }
     }
+}
+
+/// The shares of all columns, those that are not shown included. `date` and `author` are the shares
+/// of the shown width that they ask for, and `description` is where their columns start. The other
+/// columns keep the shares that they start with.
+fn column_shares(
+    initial: &[f32],
+    hidden: &[bool],
+    description: usize,
+    date: f32,
+    author: f32,
+) -> Vec<f32> {
+    let is_shown = |column: usize| !hidden.get(column).copied().unwrap_or(false);
+    let shown_total: f32 = initial
+        .iter()
+        .enumerate()
+        .filter(|(column, _)| is_shown(*column))
+        .map(|(_, share)| share)
+        .sum();
+    if shown_total <= 0. || !is_shown(description) {
+        return initial.to_vec();
+    }
+    let date_column = description + 1;
+    let author_column = description + 2;
+    let others: f32 = initial
+        .iter()
+        .enumerate()
+        .filter(|(column, _)| {
+            is_shown(*column) && ![description, date_column, author_column].contains(column)
+        })
+        .map(|(_, share)| share / shown_total)
+        .sum();
+    let date = if is_shown(date_column) { date } else { 0. };
+    let author = if is_shown(author_column) { author } else { 0. };
+    // In a narrow log both give way, so that the description can still be read.
+    let room = (1. - others - LEAST_DESCRIPTION_SHARE).max(0.);
+    let scale = if date + author > room {
+        room / (date + author)
+    } else {
+        1.
+    };
+    let rest = 1. - others - (date + author) * scale;
+
+    initial
+        .iter()
+        .enumerate()
+        .map(|(column, &share)| {
+            if !is_shown(column) {
+                share
+            } else if column == description {
+                rest * shown_total
+            } else if column == date_column {
+                date * scale * shown_total
+            } else if column == author_column {
+                author * scale * shown_total
+            } else {
+                share
+            }
+        })
+        .collect()
 }
 
 /// The room of the lanes of a graph in a narrow log.
@@ -1362,7 +1433,7 @@ impl GitGraph {
     }
 
     /// Decides what the log shows in this width.
-    pub(super) fn fit_into(&mut self, width: Pixels, window: &Window, cx: &App) {
+    pub(super) fn fit_into(&mut self, width: Pixels, window: &Window, cx: &mut App) {
         let details = self
             .selected_entry_idx
             .is_some()
@@ -1376,6 +1447,67 @@ impl GitGraph {
             && self.is_column_visible(self.table_column_offset());
         self.feather.fitted_graph =
             is_fitted.then(|| (LogLayout::commits_width(width, details, rem_size), rem_size));
+        self.fit_columns(
+            LogLayout::commits_width(width, details, rem_size),
+            window,
+            cx,
+        );
+    }
+
+    /// Gives the date the room of its text, the author a fixed one and the description the rest.
+    fn fit_columns(&self, commits_width: Pixels, window: &Window, cx: &mut App) {
+        let width = commits_width - self.fitted_graph_width().unwrap_or_default();
+        if width <= px(0.) {
+            return;
+        }
+        let initial = self
+            .column_widths
+            .read(cx)
+            .initial_widths()
+            .as_slice()
+            .iter()
+            .map(|length| match length {
+                DefiniteLength::Fraction(fraction) => *fraction,
+                DefiniteLength::Absolute(_) => 0.,
+            })
+            .collect::<Vec<_>>();
+        let hidden = self.hidden_shared_columns();
+        let date = self.date_column_width(window, cx);
+        let author = window.rem_size() * AUTHOR_COLUMN_REMS;
+        let shares = column_shares(
+            &initial,
+            hidden.as_slice(),
+            self.table_column_offset(),
+            date / width,
+            author / width,
+        );
+        self.column_widths
+            .update(cx, |columns, _| columns.fit(&shares));
+    }
+
+    /// The width of a wide date in the form that the log shows now.
+    fn date_column_width(&self, window: &Window, cx: &App) -> Pixels {
+        let text = self.short_date(SAMPLE_TIMESTAMP).unwrap_or_else(|| {
+            let style = GitGraphSettings::get_global(cx).date_style;
+            let sample = if style == GitDateStyle::Relative {
+                // "11 months ago"
+                OffsetDateTime::now_utc().unix_timestamp() - 330 * 24 * 60 * 60
+            } else {
+                SAMPLE_TIMESTAMP
+            };
+            format_timestamp(sample, style, cx)
+        });
+        let run = TextRun {
+            len: text.len(),
+            font: ThemeSettings::get_global(cx).ui_font.clone(),
+            ..TextRun::default()
+        };
+        let font_size = TextSize::Default.rems(cx).to_pixels(window.rem_size());
+        let text_width = window
+            .text_system()
+            .shape_line(text.into(), font_size, &[run], None)
+            .width();
+        text_width + window.rem_size() * CELL_PADDING_REMS
     }
 
     pub(super) fn fitted_graph_width(&self) -> Option<Pixels> {
@@ -1775,6 +1907,31 @@ where
 mod tests {
     use super::*;
     use time::Month;
+
+    #[test]
+    fn test_date_and_author_get_their_room_and_the_description_the_rest() {
+        // Refs, graph, description, date, author and commit, of which the commit is not shown.
+        let initial = [0.2, 0.1, 0.3, 0.2, 0.1, 0.1];
+        let hidden = [false, false, false, false, false, true];
+        // The shares of the shown width, as the table makes them.
+        let shown = |date, author| {
+            let shares = column_shares(&initial, &hidden, 2, date, author);
+            let total: f32 = shares[..5].iter().sum();
+            assert!(
+                (shares.iter().sum::<f32>() - 1.).abs() < 0.001,
+                "{shares:?}"
+            );
+            shares
+                .iter()
+                .take(5)
+                .map(|share| (share / total * 1000.).round() / 1000.)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(shown(0.15, 0.1), [0.222, 0.111, 0.417, 0.15, 0.1]);
+        // Where there is no room for both, the description keeps its least share.
+        assert_eq!(shown(0.6, 0.6), [0.222, 0.111, 0.2, 0.233, 0.233]);
+    }
 
     #[test]
     fn test_a_narrow_log_leaves_out_one_column_after_the_other() {
