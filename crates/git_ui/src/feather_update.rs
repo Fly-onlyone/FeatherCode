@@ -872,7 +872,7 @@ impl GitActions {
                         Some(note),
                         Vec::new(),
                     ));
-                    self.reload_waiting_operation(repository.clone(), cx);
+                    self.reload_waiting_operation(repository, cx);
                 }
                 Err(error) => {
                     if is_only_one {
