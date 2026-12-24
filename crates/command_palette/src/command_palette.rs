@@ -901,7 +901,17 @@ pub fn humanize_action_name(name: &str) -> String {
     // Feather: the namespace is shown with this product's name; action identifiers keep theirs.
     let name = match name.strip_prefix("zed::") {
         Some(action) => Cow::Owned(format!("feather::{action}")),
-        None => Cow::Borrowed(name),
+        None => match name.split_once("::") {
+            // Feather: a conversation with an agent is a session everywhere else in the program.
+            // The threads of a debugged program keep their name.
+            Some((namespace @ ("agent" | "agents_sidebar" | "multi_workspace"), action)) => {
+                Cow::Owned(format!(
+                    "{namespace}::{}",
+                    action.replace("Thread", "Session")
+                ))
+            }
+            _ => Cow::Borrowed(name),
+        },
     };
     let chars = name.chars().collect::<Vec<_>>();
     let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
@@ -1033,6 +1043,18 @@ mod tests {
         assert_eq!(
             humanize_action_name("agent::OpenProjectAGENTS.mdRules"),
             "agent: open project AGENTS.md rules"
+        );
+        assert_eq!(
+            humanize_action_name("agent::CopyThreadToClipboard"),
+            "agent: copy session to clipboard"
+        );
+        assert_eq!(
+            humanize_action_name("agents_sidebar::ImportThreads"),
+            "agents sidebar: import sessions"
+        );
+        assert_eq!(
+            humanize_action_name("debugger::ContinueThread"),
+            "debugger: continue thread"
         );
         assert_eq!(humanize_action_name("editor::OpenURL"), "editor: open URL");
         assert_eq!(

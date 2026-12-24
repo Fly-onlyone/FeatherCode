@@ -203,6 +203,8 @@ fn markdown_style(main_message: bool, window: &Window, cx: &App) -> MarkdownStyl
     MarkdownStyle {
         base_text_style,
         selection_background_color: cx.theme().colors().element_selection_background,
+        // Feather: the callers write one entry on each line, as a system dialog shows it.
+        soft_break_as_hard_break: true,
         ..Default::default()
     }
 }
