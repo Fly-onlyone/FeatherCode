@@ -753,6 +753,9 @@ impl AgentSessionsPanel {
             };
         }
         let agent_id = AgentId::new(session.agent.clone());
+        if let Some(agent) = self.terminal_agent_of(session, cx) {
+            return (Icon::new(agent.icon), agent.name.into());
+        }
         let agent = Agent::from(agent_id.clone());
         if agent.is_native() {
             return (Icon::new(IconName::ZedAgent), agent.label());
@@ -818,7 +821,19 @@ impl AgentSessionsPanel {
             spoken.push_str(", in ");
             spoken.push_str(project);
         }
-        let hint: SharedString = format!("{} ({agent_name}, {state})", session.title).into();
+        let running = session.elsewhere.running;
+        if running.is_some() {
+            spoken.push_str(", open in another program");
+        }
+        let hint = if running.is_some() {
+            format!(
+                "{} ({agent_name}, {state}, open in another program)",
+                session.title
+            )
+        } else {
+            format!("{} ({agent_name}, {state})", session.title)
+        };
+        let hint = SharedString::from(hint);
 
         let title = match &self.rename {
             Some(rename) if rename.target == RenameTarget::Session(conversation) => {
@@ -864,6 +879,14 @@ impl AgentSessionsPanel {
                                 .color(Color::Muted),
                         )
                         .tooltip(Tooltip::text(jobs_text(&jobs))),
+                )
+            })
+            .when(running.is_some(), |this| {
+                this.child(
+                    Label::new("Open elsewhere")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .single_line(),
                 )
             })
             .when_some(cost, |this, cost| {
@@ -1250,11 +1273,16 @@ impl Panel for AgentSessionsPanel {
         Box::new(ToggleFocus)
     }
 
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_active == active {
             return;
         }
         self.is_active = active;
+        let panel = cx.entity();
+        let window_id = window.window_handle().window_id();
+        self.list.update(cx, |list, cx| {
+            list.set_shown(&panel, window_id, active, cx);
+        });
         if !active {
             self.age_task = Task::ready(());
             return;

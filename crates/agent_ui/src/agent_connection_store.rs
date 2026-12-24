@@ -146,6 +146,22 @@ impl AgentConnectionStore {
         }
     }
 
+    /// Feather: the external agents that run already.
+    pub fn connected_agents(&self, cx: &App) -> Vec<(project::AgentId, Rc<dyn AgentConnection>)> {
+        self.entries
+            .iter()
+            .filter(|(agent, _)| !agent.is_native())
+            .filter_map(|(agent, entry)| match entry.read(cx) {
+                AgentConnectionEntry::Connected(state) => {
+                    Some((agent.id(), state.connection.clone()))
+                }
+                AgentConnectionEntry::Connecting { .. } | AgentConnectionEntry::Error { .. } => {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub fn active_acp_connections(&self, cx: &App) -> Vec<ActiveAcpConnection> {
         self.entries
             .values()

@@ -24,8 +24,8 @@ use zed_actions::feather_agent_sessions::{ToggleArchived, TogglePinned};
 use crate::{
     AgentSessionsPanel,
     model::{
-        Grouping, MORE_ROWS, Project, ProjectKey, Row, RowId, Scope, Section, Session, Status,
-        View, ViewOptions, age, build_rows, cost_text, counters,
+        Elsewhere, Grouping, MORE_ROWS, Project, ProjectKey, Row, RowId, Scope, Section, Session,
+        Status, View, ViewOptions, age, build_rows, cost_text, counters,
     },
     session_list::REFRESH_DELAY,
 };
@@ -51,6 +51,7 @@ fn session(folder: &str, title: &str, minutes: i64) -> Session {
         archived: false,
         work: ThreadWork::Idle,
         extras: SessionExtras::default(),
+        elsewhere: Elsewhere::default(),
     }
 }
 

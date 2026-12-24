@@ -14,6 +14,7 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 mod feather_model_name;
+pub mod feather_outside_sessions;
 pub mod feather_session_store;
 mod inline_assistant;
 mod inline_prompt_editor;

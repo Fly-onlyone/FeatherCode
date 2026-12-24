@@ -85,8 +85,13 @@ pub struct SessionExtras {
     pub pinned_at: Option<DateTime<Utc>>,
     pub group: Option<SessionGroupId>,
     pub unread: bool,
-    /// Threads have a flag of their own in `ThreadMetadata`.
+    /// Threads have a flag of their own in `ThreadMetadata`. For a session that was not started in
+    /// Feather, this says that the user archived it, and not the import.
     pub terminal_archived: bool,
+    /// The name that the user gave to a session that Feather has no entry for.
+    pub name: Option<SharedString>,
+    /// The user took the session off the list. The agent still has it.
+    pub hidden: bool,
     /// The commit that each repository, named by its folder, had checked out when the session
     /// began.
     pub start_commits: Vec<(PathBuf, String)>,
@@ -462,38 +467,44 @@ pub struct SessionStoreDb(ThreadSafeConnection);
 impl Domain for SessionStoreDb {
     const NAME: &str = stringify!(SessionStoreDb);
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE feather_agent_sessions(
-            session TEXT PRIMARY KEY,
-            pinned_at INTEGER,
-            group_id INTEGER,
-            unread INTEGER NOT NULL DEFAULT 0,
-            terminal_archived INTEGER NOT NULL DEFAULT 0,
-            start_commits TEXT,
-            lines_added INTEGER,
-            lines_removed INTEGER
-        ) STRICT;
-        CREATE TABLE feather_agent_session_groups(
-            id INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            position INTEGER NOT NULL
-        ) STRICT;
-        CREATE TABLE feather_agent_session_costs(
-            session TEXT NOT NULL,
-            source TEXT NOT NULL,
-            currency TEXT NOT NULL,
-            settled INTEGER NOT NULL,
-            current INTEGER NOT NULL,
-            PRIMARY KEY(session, source, currency)
-        ) STRICT;
-        CREATE TABLE feather_agent_session_tabs(
-            workspace_id INTEGER,
-            item_id INTEGER,
-            session TEXT NOT NULL,
-            folders TEXT NOT NULL,
-            PRIMARY KEY(workspace_id, item_id)
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE feather_agent_sessions(
+                session TEXT PRIMARY KEY,
+                pinned_at INTEGER,
+                group_id INTEGER,
+                unread INTEGER NOT NULL DEFAULT 0,
+                terminal_archived INTEGER NOT NULL DEFAULT 0,
+                start_commits TEXT,
+                lines_added INTEGER,
+                lines_removed INTEGER
+            ) STRICT;
+            CREATE TABLE feather_agent_session_groups(
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE feather_agent_session_costs(
+                session TEXT NOT NULL,
+                source TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                settled INTEGER NOT NULL,
+                current INTEGER NOT NULL,
+                PRIMARY KEY(session, source, currency)
+            ) STRICT;
+            CREATE TABLE feather_agent_session_tabs(
+                workspace_id INTEGER,
+                item_id INTEGER,
+                session TEXT NOT NULL,
+                folders TEXT NOT NULL,
+                PRIMARY KEY(workspace_id, item_id)
+            ) STRICT;
+        ),
+        sql!(
+            ALTER TABLE feather_agent_sessions ADD COLUMN name TEXT;
+            ALTER TABLE feather_agent_sessions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+        ),
+    ];
 }
 
 db::static_connection!(SessionStoreDb, []);
@@ -507,12 +518,14 @@ type ExtrasRow = (
     Option<String>,
     Option<u32>,
     Option<u32>,
+    Option<String>,
+    bool,
 );
 
 type CountRow = (String, String, String, i64, i64);
 
 const SELECT_EXTRAS: &str = "SELECT session, pinned_at, group_id, unread, terminal_archived, \
-     start_commits, lines_added, lines_removed FROM feather_agent_sessions";
+     start_commits, lines_added, lines_removed, name, hidden FROM feather_agent_sessions";
 const SELECT_COUNTS: &str =
     "SELECT session, source, currency, settled, current FROM feather_agent_session_costs";
 
@@ -618,12 +631,16 @@ fn extras_from_row(row: ExtrasRow) -> Result<(SessionConversation, SessionExtras
         start_commits,
         lines_added,
         lines_removed,
+        name,
+        hidden,
     ) = row;
     let extras = SessionExtras {
         pinned_at: pinned_at.and_then(DateTime::from_timestamp_millis),
         group: group.map(SessionGroupId),
         unread,
         terminal_archived,
+        name: name.map(SharedString::from),
+        hidden,
         start_commits: start_commits
             .map(|commits| serde_json::from_str(&commits))
             .transpose()
@@ -659,8 +676,8 @@ fn save_extras(
         .transpose()?;
     connection.exec_bound::<ExtrasRow>(
         "INSERT INTO feather_agent_sessions(session, pinned_at, group_id, unread, \
-             terminal_archived, start_commits, lines_added, lines_removed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             terminal_archived, start_commits, lines_added, lines_removed, name, hidden) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT(session) DO UPDATE SET \
              pinned_at = excluded.pinned_at, \
              group_id = excluded.group_id, \
@@ -668,7 +685,9 @@ fn save_extras(
              terminal_archived = excluded.terminal_archived, \
              start_commits = excluded.start_commits, \
              lines_added = excluded.lines_added, \
-             lines_removed = excluded.lines_removed",
+             lines_removed = excluded.lines_removed, \
+             name = excluded.name, \
+             hidden = excluded.hidden",
     )?((
         session_key(session)?,
         extras.pinned_at.map(|time| time.timestamp_millis()),
@@ -678,6 +697,8 @@ fn save_extras(
         start_commits,
         extras.lines.map(|lines| lines.added),
         extras.lines.map(|lines| lines.removed),
+        extras.name.as_ref().map(ToString::to_string),
+        extras.hidden,
     ))
 }
 
@@ -787,6 +808,8 @@ mod tests {
             group: Some(group),
             unread: true,
             terminal_archived: true,
+            name: Some("Release it".into()),
+            hidden: true,
             start_commits: vec![(PathBuf::from("/code/shop"), "0a1b2c".to_string())],
             lines: Some(LineCounts {
                 added: 12,

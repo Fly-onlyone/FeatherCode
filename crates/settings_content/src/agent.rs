@@ -276,6 +276,11 @@ pub struct AgentSettingsContent {
     ///
     /// Default: [".env*"]
     pub session_copy_files: Option<Vec<String>>,
+    /// Whether the list of agent sessions also shows the sessions that were not started in Feather:
+    /// those of Claude Code on this computer, and those that a connected agent lists.
+    ///
+    /// Default: true
+    pub show_outside_sessions: Option<bool>,
     /// Ready-made choices for new agent sessions, which the New Session menus list by name.
     ///
     /// Default: []

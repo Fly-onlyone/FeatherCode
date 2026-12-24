@@ -24,6 +24,7 @@ chrono.workspace = true
 collections.workspace = true
 db.workspace = true
 editor.workspace = true
+feather_efficiency.workspace = true
 feather_schedules.workspace = true
 feather_sessions.workspace = true
 feather_shell.workspace = true

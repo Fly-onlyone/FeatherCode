@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 feather_schedules.workspace = true
 icons.workspace = true
 serde = { workspace = true, features = ["derive"] }

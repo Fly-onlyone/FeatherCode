@@ -292,6 +292,7 @@ const TOOLS: &[&str] = &[
     "agent/idle_process_minutes",
     "agent/background_answer_minutes",
     "agent/session_copy_files",
+    "agent/show_outside_sessions",
     "agent/threads_sidebar",
     "agent/default_width",
     "agent/default_height",

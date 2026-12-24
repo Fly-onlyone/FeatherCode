@@ -1,6 +1,7 @@
 //! The coding agents that run in a terminal: how they are found, how they start, how they continue
 //! a conversation, and how they tell Feather what they do.
 
+pub mod claude_sessions;
 mod find;
 mod report;
 
