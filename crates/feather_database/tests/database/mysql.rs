@@ -494,3 +494,31 @@ fn the_schema_with_its_details() {
         }
     });
 }
+
+#[test]
+fn an_analysis_and_a_diagram() {
+    with_database("feather_analysis", async |connection, _, _| {
+        run(&connection, "CREATE TABLE a (id int PRIMARY KEY)")
+            .await
+            .unwrap();
+        run(
+            &connection,
+            "CREATE TABLE b (id int PRIMARY KEY, a int, FOREIGN KEY (a) REFERENCES a (id))",
+        )
+        .await
+        .unwrap();
+        let server = connection.server();
+        let statement =
+            feather_database::analyze_statement(server, "SELECT * FROM b JOIN a ON a.id = b.a")
+                .unwrap();
+        let answer = result(&connection, &statement).await;
+        let plan = feather_database::read_analysis(server.engine, &answer.rows).unwrap();
+        assert!(!plan.is_empty());
+        let cache = SchemaCache::new(server.engine);
+        let diagram = feather_database::read_diagram(&connection, &cache, "feather_analysis", None)
+            .await
+            .unwrap();
+        assert_eq!(diagram.tables.len(), 2);
+        assert_eq!(diagram.relations.len(), 1);
+    });
+}
