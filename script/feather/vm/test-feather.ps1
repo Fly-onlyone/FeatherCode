@@ -852,7 +852,7 @@ $global:LASTEXITCODE = 0
             -Observed "read the screenshot: Projects, Customize and Learn at the left, on Customize with 'Done', the icon, no sign-in button or account entry anywhere in the window, no telemetry switches, no 'Zed' text"
     }
 
-    $expectNetwork = "only api.github.com and cdn.agentclientprotocol.com, never a zed.dev host"
+    $expectNetwork = "only Feather's releases on GitHub, the agent registry and what Windows asks about certificates, never a zed.dev host"
     Test-Case "NET1" "Hosts contacted at first run" $expectNetwork {
         Hold-For 45 -Reason "NET1: the running app's name lookups are watched; that nothing else is asked only shows over a window of time"
         $run = Invoke-InGuest -TimeoutSec 180 -ArgumentList $script:dnsMark -ScriptBlock {
@@ -866,14 +866,17 @@ $global:LASTEXITCODE = 0
         if (-not $run.Completed -or -not ($run.Output -like "processes=*")) { throw "the guest gave no name lookups: $($run.Errors -join '; ')" }
         $queried = @($run.Output | Where-Object { $_ -like "query=*" } | ForEach-Object { $_.Substring(6).TrimEnd('.').ToLowerInvariant() } | Sort-Object -Unique)
         $cached = @($run.Output | Where-Object { $_ -like "cache=*" } | ForEach-Object { $_.Substring(6).TrimEnd('.').ToLowerInvariant() } | Sort-Object -Unique)
-        $allowed = "api.github.com", "cdn.agentclientprotocol.com"
+        # docs/guide/reference/privacy.md: the releases hold the updates and the language support.
+        $allowed = "api.github.com", "github.com", "release-assets.githubusercontent.com", "cdn.agentclientprotocol.com"
+        # Windows asks these in the app's process to check a server's certificate.
+        $certificates = '^(ctldl\.windowsupdate\.com|[a-z0-9]+\.pki\.goog|ocsp\.sectigo\.com|[a-z0-9]+\.[a-z]\.lencr\.org)$'
         $zed = @($queried + $cached | Where-Object { $_ -match '(^|\.)zed\.dev$' } | Sort-Object -Unique)
-        $other = @($queried | Where-Object { $allowed -notcontains $_ -and $_ -ne "localhost" })
+        $other = @($queried | Where-Object { $allowed -notcontains $_ -and $_ -notmatch $certificates -and $_ -ne "localhost" })
         $zedLines = @((Get-GuestText $app.Log) -split "`r?`n" | Where-Object { $_ -match 'zed\.dev' })
         $status = if ($zed) { "fail" } elseif (-not $queried) { "note" } elseif ($other) { "fail" } else { "pass" }
         Add-Result -Id "NET1" -Title "Hosts contacted at first run" -Expect $expectNetwork -Status $status `
             -Output "asked by the app: $($queried -join ', ')`nDNS cache of the guest: $($cached -join ', ')`nlog lines naming zed.dev:`n$($zedLines -join "`n")" `
-            -Observed "asked by the app: $(if ($queried) { $queried -join ', ' } else { 'nothing attributed to its processes, so not proven' }); zed.dev: $(if ($zed) { $zed -join ', ' } else { 'none' }); log lines naming zed.dev: $($zedLines.Count)"
+            -Observed "not allowed: $(if ($other) { $other -join ', ' } else { 'none' }); asked by the app: $(if ($queried) { $queried -join ', ' } else { 'nothing attributed to its processes, so not proven' }); zed.dev: $(if ($zed) { $zed -join ', ' } else { 'none' }); log lines naming zed.dev: $($zedLines.Count)"
     }
 
     Test-Case "U1" "Update check" "the log shows 'Auto Update: checking for updates' and no failure" {
@@ -1009,25 +1012,29 @@ $global:LASTEXITCODE = 0
     }
 
     # ---------------------------------------------------------------- I, restart
-    Test-Case "I1" "Restart Windows" "nothing of the app starts by itself; it starts again from the Start menu" {
+    $expectRestart = "only the tray icon starts by itself, as the wizard's option says; the app starts again from the Start menu"
+    Test-Case "I1" "Restart Windows" $expectRestart {
         Restart-Guest
         Wait-Guest -TimeoutSec 900
         Hold-For 40 -Reason "I1: nothing of the app may start by itself after a restart, which only a window of this length that is watched can show"
         $a = Shot "after-restart"
         $facts = Get-Facts "after-restart"
+        $tray = @($facts.processes | Where-Object { $_.name -eq "feathercode-tray.exe" }).Count
+        $others = @($facts.processes | Where-Object { $_.name -ne "feathercode-tray.exe" }).Count
+        $atLogin = "tray icon processes right after the restart: $tray; others of the app: $others"
         $search = Start-FromStartMenu
         $b = Shot "start-after-restart"
         if ($starved) {
             Close-AppByKeyboard
-            Add-Result -Id "I1" -Title "Restart Windows" -Expect "no autostart; the app starts again" -Status $(if (@($facts.processes).Count) { "fail" } else { "note" }) -Shots @($a, $search, $b) `
-                -Observed "processes right after the restart: $(@($facts.processes).Count); $($script:startText); read the screenshot for the second start"
+            Add-Result -Id "I1" -Title "Restart Windows" -Expect $expectRestart -Status $(if ($others -or $tray -ne 1) { "fail" } else { "note" }) -Shots @($a, $search, $b) `
+                -Observed "$atLogin; $($script:startText); read the screenshot for the second start"
             return
         }
         $second = Get-Facts "start-after-restart" -TimeoutSec 120
         $windows = @($second.processes | Where-Object { $_.window })
-        $ok = @($facts.processes).Count -eq 0 -and $windows.Count -ge 1
-        Add-Result -Id "I1" -Title "Restart Windows" -Expect "no autostart; the app starts again" -Status $(if ($ok) { "pass" } else { "fail" }) -Shots @($a, $search, $b) `
-            -Observed "processes right after the restart: $(@($facts.processes).Count); $($script:startText); windows after starting it again: $($windows.Count), title '$($windows.title -join ',')'"
+        $ok = $others -eq 0 -and $tray -eq 1 -and $windows.Count -ge 1
+        Add-Result -Id "I1" -Title "Restart Windows" -Expect $expectRestart -Status $(if ($ok) { "pass" } else { "fail" }) -Shots @($a, $search, $b) `
+            -Observed "$atLogin; $($script:startText); windows after starting it again: $($windows.Count), title '$($windows.title -join ',')'"
     }
 
     # ---------------------------------------------------------------- K, uninstall
@@ -1042,7 +1049,7 @@ $global:LASTEXITCODE = 0
         $status = if (-not $running) { "note" } elseif ($whole -or $gone) { "pass" } else { "fail" }
         Add-Result -Id "K1" -Title "Uninstall while the app runs" -Expect "it refuses and leaves the install whole, or it removes everything" `
             -Status $status -Shots @(Shot "uninstall-while-running") -Output $run.Output `
-            -Observed "main processes before: $running; $($run.Output); outcome: $(if ($gone) { 'removed' } elseif ($whole) { 'refused, install untouched' } else { 'half removed' }); files now: $(@($facts.files).Count) of $(@($before.files).Count)"
+            -Observed "main processes before: $running; $($run.Output); outcome: $(if ($gone) { 'removed' } elseif ($whole) { 'refused, install untouched' } else { 'half removed' }); files now: $(@($facts.files).Count) of $(@($before.files).Count); PATH entries: $($facts.onUserPath), before $($before.onUserPath); shortcuts: $(@($facts.shortcuts).Count), before $(@($before.shortcuts).Count)"
     }
 
     Test-Case "K2" "Uninstall after closing the app" "files, PATH entry, shortcut and registrations are gone; what stays is listed" {

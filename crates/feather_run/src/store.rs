@@ -10,9 +10,10 @@ use feather_idea::{
     document::element_children,
     run_configuration::{
         ConfigurationReference, RunConfiguration, RunConfigurationKind, add_configuration,
-        configuration_templates, copy_configuration, copy_configuration_as, find_configuration,
-        new_configuration_file, remove_configuration, rename_references, run_configurations,
-        run_manager_state, update_configuration, update_template,
+        add_configuration_from_template, configuration_templates, copy_configuration,
+        copy_configuration_as, find_configuration, new_configuration_file, remove_configuration,
+        rename_references, run_configurations, run_manager_state, update_configuration,
+        update_template,
     },
 };
 use fs::{Fs, RemoveOptions};
@@ -125,6 +126,8 @@ pub enum Change {
         worktree_id: WorktreeId,
         configuration: RunConfiguration,
         storage: Storage,
+        /// The user made it from the template of its type.
+        from_template: bool,
     },
     Update {
         id: ConfigurationId,
@@ -903,8 +906,9 @@ async fn write(
         Change::Add {
             configuration,
             storage,
+            from_template,
             ..
-        } => add(fs, root, configuration, storage, cx).await,
+        } => add(fs, root, configuration, storage, from_template, cx).await,
         Change::Update {
             id,
             base,
@@ -930,7 +934,7 @@ async fn write(
             storage,
         } => {
             if source.place == Place::Temporary || storage == Storage::Temporary {
-                return add(fs, root, edited, storage, cx).await;
+                return add(fs, root, edited, storage, false, cx).await;
             }
             copy(fs, root, source, base, edited, storage, cx).await
         }
@@ -986,6 +990,7 @@ async fn add(
     root: Arc<Path>,
     mut configuration: RunConfiguration,
     storage: Storage,
+    from_template: bool,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Written> {
     let reference = configuration.reference();
@@ -996,9 +1001,23 @@ async fn add(
     let place = cx
         .background_spawn(async move {
             let place = new_place(fs.as_ref(), &root, storage, &configuration.name).await?;
-            edit(fs.as_ref(), &root, &place, move |document| {
-                add_configuration(document, &configuration)
-            })
+            // The templates are those of `workspace.xml`, whatever file the new one goes into.
+            let templates = if from_template {
+                workspace_file::read(fs.as_ref(), &root).await?
+            } else {
+                None
+            };
+            edit(
+                fs.as_ref(),
+                &root,
+                &place,
+                move |document| match &templates {
+                    Some(templates) => {
+                        add_configuration_from_template(document, templates, &configuration)
+                    }
+                    None => add_configuration(document, &configuration),
+                },
+            )
             .await?;
             anyhow::Ok(place)
         })
@@ -1016,7 +1035,7 @@ async fn update(
     cx: &mut gpui::AsyncApp,
 ) -> Result<Written> {
     if place == Place::Temporary {
-        return add(fs, root, edited, storage, cx).await;
+        return add(fs, root, edited, storage, false, cx).await;
     }
     edited.is_temporary &= storage == Storage::Temporary;
     let old_reference = base.reference();

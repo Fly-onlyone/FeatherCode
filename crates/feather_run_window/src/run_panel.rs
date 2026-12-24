@@ -3,10 +3,11 @@
 use crate::{
     ToggleFocus,
     parsers::TestOutputReader,
-    run_view::{NewRun, RunView, RunViewEvent, RunningTests, running_views, show_notice},
+    run_view::{NewRun, Recorded, RunView, RunViewEvent, RunningTests, running_views, show_notice},
     run_window_settings::{RunWindowSettings, content_position},
-    test_command::{detect, is_plain_command},
-    test_tree::TestPath,
+    test_command::{Framework, detect, detect_script, is_plain_command, script_call},
+    test_report::{HistoryEntry, history_folder, list_runs, read_report, readable_time, save_run},
+    test_tree::{SortOrder, TestPath},
 };
 use anyhow::{Context as _, Result, bail};
 use collections::HashMap;
@@ -14,36 +15,53 @@ use feather_run::{Mode, RunStore};
 use futures::{FutureExt as _, channel::mpsc};
 use gpui::{
     Action, App, AsyncWindowContext, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, Pixels, PromptLevel, Render, Subscription, Task, TaskExt as _, WeakEntity, Window,
+    Focusable, PathPromptOptions, Pixels, PromptLevel, Render, Subscription, Task, TaskExt as _,
+    WeakEntity, Window,
 };
-use project::Project;
+use project::{Event as ProjectEvent, Project};
 use settings::{Settings as _, SettingsStore};
-use std::{process::ExitStatus, time::Duration};
+use std::{
+    path::PathBuf,
+    process::ExitStatus,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 use task::{RevealStrategy, Shell, ShellKind, SpawnInTerminal};
 use terminal::OutputFilter;
 use terminal_view::{TerminalView, terminal_panel::prepare_task_for_spawn};
 use ui::{ToolWindowHeader, prelude::*};
+use util::ResultExt as _;
 use workspace::{
-    Pane, Workspace,
+    ActivePaneDecorator, Pane, PaneGroup, SplitDirection, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
     feather_close_questions::MoreItemQuestions,
     item::ItemHandle,
-    pane,
+    move_item, pane,
 };
 
 const PANEL_KEY: &str = "RunWindow";
 /// How long a run may take to end before the next one starts anyway.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A larger `package.json` is not read.
+const MAX_PACKAGE_JSON_BYTES: u64 = 1024 * 1024;
 
 pub struct RunPanel {
     focus_handle: FocusHandle,
-    pane: Entity<Pane>,
+    /// The groups of tabs that stand side by side.
+    center: PaneGroup,
+    /// The group that was used last, where a new run goes.
+    active_pane: Entity<Pane>,
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     run_store: Entity<RunStore>,
     /// What the user chose last, for the next run.
     wraps_lines: bool,
+    sort: SortOrder,
+    /// The kept test runs of the project, the newest first.
+    history: Vec<HistoryEntry>,
+    _history_load: Task<()>,
     view_subscriptions: HashMap<EntityId, Subscription>,
+    pane_subscriptions: HashMap<EntityId, [Subscription; 2]>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,31 +143,81 @@ impl RunPanel {
         let run_store = RunStore::of_project(&project, cx);
         let pane = new_pane(workspace.weak_handle(), project.clone(), window, cx);
         let subscriptions = vec![
-            cx.subscribe_in(&pane, window, Self::on_pane_event),
-            cx.observe(&pane, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+            // The history belongs to the first folder, which can come after the panel.
+            cx.subscribe(&project, |this, _, event: &ProjectEvent, cx| {
+                if matches!(event, ProjectEvent::WorktreeAdded(_)) {
+                    this.refresh_history(cx);
+                }
+            }),
         ];
-        Self {
+        let mut this = Self {
             focus_handle: cx.focus_handle(),
-            pane,
+            center: PaneGroup::new(pane.clone()),
+            active_pane: pane.clone(),
             workspace: workspace.weak_handle(),
             project,
             run_store,
             wraps_lines: true,
+            sort: SortOrder::default(),
+            history: Vec::new(),
+            _history_load: Task::ready(()),
             view_subscriptions: HashMap::default(),
+            pane_subscriptions: HashMap::default(),
             _subscriptions: subscriptions,
-        }
+        };
+        this.watch_pane(&pane, window, cx);
+        this.refresh_history(cx);
+        this
+    }
+
+    fn watch_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let subscriptions = [
+            cx.subscribe_in(pane, window, Self::on_pane_event),
+            cx.observe(pane, |_, _, cx| cx.notify()),
+        ];
+        self.pane_subscriptions
+            .insert(pane.entity_id(), subscriptions);
     }
 
     pub fn views(&self, cx: &App) -> Vec<Entity<RunView>> {
-        self.pane.read(cx).items_of_type::<RunView>().collect()
+        self.center
+            .panes()
+            .into_iter()
+            .flat_map(|pane| pane.read(cx).items_of_type::<RunView>())
+            .collect()
+    }
+
+    fn pane_of(&self, view: EntityId, cx: &App) -> Option<Entity<Pane>> {
+        self.center
+            .panes()
+            .into_iter()
+            .find(|pane| pane.read(cx).items().any(|item| item.item_id() == view))
+            .cloned()
+    }
+
+    /// How many tabs each group has.
+    #[cfg(test)]
+    pub(crate) fn group_sizes(&self, cx: &App) -> Vec<usize> {
+        self.center
+            .panes()
+            .into_iter()
+            .map(|pane| pane.read(cx).items_len())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history(&self) -> &[HistoryEntry] {
+        &self.history
     }
 
     /// The terminals of the programs, for those who look after what the user has started.
     pub fn terminals(&self, cx: &App) -> Vec<Entity<TerminalView>> {
         self.views(cx)
             .iter()
-            .map(|view| view.read(cx).console().clone())
+            .map(|view| view.read(cx))
+            .filter(|view| !view.is_recorded())
+            .map(|view| view.console().clone())
             .collect()
     }
 
@@ -173,9 +241,11 @@ impl RunPanel {
         for view in self.views(cx) {
             view.update(cx, |view, cx| view.stop(cx));
             self.view_subscriptions.remove(&view.entity_id());
-            self.pane.update(cx, |pane, cx| {
-                pane.remove_item(view.entity_id(), false, false, window, cx);
-            });
+            if let Some(pane) = self.pane_of(view.entity_id(), cx) {
+                pane.update(cx, |pane, cx| {
+                    pane.remove_item(view.entity_id(), false, false, window, cx);
+                });
+            }
         }
     }
 
@@ -203,6 +273,9 @@ impl RunPanel {
     }
 
     fn rerun(&mut self, view: &Entity<RunView>, window: &mut Window, cx: &mut Context<Self>) {
+        if view.read(cx).is_recorded() {
+            return;
+        }
         let task = view.read(cx).task().clone();
         // The settings of a configuration can have changed since, and steps can come before it.
         if feather_run::is_configuration_task(&task.id) {
@@ -296,18 +369,267 @@ impl RunPanel {
         })
     }
 
-    /// The tab that a new run of a task takes over: one with the same name that is not pinned.
-    fn reusable_view(&self, label: &str, cx: &App) -> Option<(usize, Entity<RunView>)> {
-        let pane = self.pane.read(cx);
-        let pinned = pane.pinned_count();
-        pane.items()
-            .enumerate()
-            .skip(pinned)
-            .filter_map(|(index, item)| Some((index, item.downcast::<RunView>()?)))
-            .find(|(_, view)| {
-                let view = view.read(cx);
-                !view.is_running() && view.task().full_label == label
+    /// The tab that a new run of a task takes over: one with the same name that is not pinned, in
+    /// the group that was used last before the others.
+    fn reusable_view(
+        &self,
+        label: &str,
+        cx: &App,
+    ) -> Option<(Entity<Pane>, usize, Entity<RunView>)> {
+        std::iter::once(&self.active_pane)
+            .chain(self.center.panes())
+            .find_map(|pane| {
+                let pinned = pane.read(cx).pinned_count();
+                pane.read(cx)
+                    .items()
+                    .enumerate()
+                    .skip(pinned)
+                    .filter_map(|(index, item)| Some((index, item.downcast::<RunView>()?)))
+                    .find(|(_, view)| {
+                        let view = view.read(cx);
+                        !view.is_running() && !view.is_recorded() && view.task().full_label == label
+                    })
+                    .map(|(index, view)| (pane.clone(), index, view))
             })
+    }
+
+    /// Puts a new tab into its group, in place of `previous` when there is one.
+    pub(crate) fn add_view(
+        &mut self,
+        view: Entity<RunView>,
+        previous: Option<(Entity<Pane>, usize, Entity<RunView>)>,
+        takes_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        self.view_subscriptions
+            .insert(view.entity_id(), subscription);
+        view.update(cx, |view, cx| {
+            view.set_history(self.history.clone(), cx);
+            if let Some(results) = view.results() {
+                let sort = self.sort;
+                results.update(cx, |results, cx| results.set_sort(sort, cx));
+            }
+        });
+        let pane = previous
+            .as_ref()
+            .map_or_else(|| self.active_pane.clone(), |(pane, _, _)| pane.clone());
+        self.active_pane = pane.clone();
+        pane.update(cx, |pane, cx| {
+            pane.add_item(
+                Box::new(view),
+                false,
+                takes_focus,
+                previous.as_ref().map(|(_, index, _)| *index),
+                window,
+                cx,
+            );
+            if let Some((_, _, previous)) = &previous {
+                pane.remove_item(previous.entity_id(), false, false, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Moves the chosen tab of a group into a new one beside it.
+    fn split(
+        &mut self,
+        pane: &Entity<Pane>,
+        direction: SplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = pane.read(cx);
+        if source.items_len() < 2 {
+            return;
+        }
+        let Some(item) = source.active_item() else {
+            return;
+        };
+        let was_pinned = source
+            .index_for_item(item.as_ref())
+            .is_some_and(|index| index < source.pinned_count());
+        let new_pane = new_pane(self.workspace.clone(), self.project.clone(), window, cx);
+        self.watch_pane(&new_pane, window, cx);
+        self.center.split(pane, &new_pane, direction);
+        move_item(pane, &new_pane, item.item_id(), 0, true, window, cx);
+        if was_pinned {
+            new_pane.update(cx, |pane, _| pane.set_pinned_count(1));
+        }
+        self.active_pane = new_pane;
+        cx.notify();
+    }
+
+    /// Puts the tabs of the group of a tab into another group, which ends this one.
+    fn unsplit(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.pane_of(view, cx) else {
+            return;
+        };
+        let Some(target) = self
+            .center
+            .panes()
+            .into_iter()
+            .find(|pane| **pane != source)
+            .cloned()
+        else {
+            return;
+        };
+        let items = source
+            .read(cx)
+            .items()
+            .map(|item| item.item_id())
+            .collect::<Vec<_>>();
+        for item in items {
+            let index = target.read(cx).items_len();
+            move_item(&source, &target, item, index, item == view, window, cx);
+        }
+        self.active_pane = target;
+        cx.notify();
+    }
+
+    /// Tells each tab whether it can move into a group of its own, and whether there are groups.
+    fn update_split_state(&self, cx: &mut Context<Self>) {
+        let panes = self.center.panes();
+        let is_split = panes.len() > 1;
+        for pane in panes {
+            let views = pane.read(cx).items_of_type::<RunView>().collect::<Vec<_>>();
+            let can_split = pane.read(cx).items_len() > 1;
+            for view in views {
+                view.update(cx, |view, cx| view.set_split(can_split, is_split, cx));
+            }
+        }
+    }
+
+    fn history_folder(&self, cx: &App) -> Option<PathBuf> {
+        let project = self.project.read(cx);
+        if !project.is_local() {
+            return None;
+        }
+        let worktree = project.visible_worktrees(cx).next()?;
+        Some(history_folder(&worktree.read(cx).abs_path()))
+    }
+
+    fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.history_folder(cx) else {
+            return;
+        };
+        let fs = self.project.read(cx).fs().clone();
+        let runs = cx.background_spawn(async move { list_runs(fs.as_ref(), &folder).await });
+        self._history_load = cx.spawn(async move |this, cx| {
+            let Some(runs) = runs.await.log_err() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                for view in this.views(cx) {
+                    view.update(cx, |view, cx| view.set_history(runs.clone(), cx));
+                }
+                this.history = runs;
+            })
+            .log_err();
+        });
+    }
+
+    fn keep_in_history(&mut self, view: &Entity<RunView>, cx: &mut Context<Self>) {
+        let Some(folder) = self.history_folder(cx) else {
+            return;
+        };
+        let Some(report) = view.read(cx).test_report(cx) else {
+            return;
+        };
+        let fs = self.project.read(cx).fs().clone();
+        let saving =
+            cx.background_spawn(async move { save_run(fs.as_ref(), &folder, &report).await });
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = saving.await {
+                let message = format!("The test run was not kept in the history: {error:#}");
+                workspace.update(cx, |workspace, cx| show_notice(workspace, message, cx))?;
+            }
+            this.update(cx, |this, cx| this.refresh_history(cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Asks for an XML file of test results and shows it in a new tab.
+    pub(crate) fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            match chosen.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.update_in(cx, |this, window, cx| {
+                            this.open_report(path, true, window, cx)
+                        })?;
+                    }
+                }
+                Ok(Err(error)) => {
+                    let message = format!("The file dialog did not open: {error:#}");
+                    workspace.update(cx, |workspace, cx| show_notice(workspace, message, cx))?;
+                }
+                Ok(Ok(None)) | Err(_) => {}
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Shows the results in a file: with `is_import` one that the user chose, else one of the
+    /// history.
+    pub(crate) fn open_report(
+        &mut self,
+        path: PathBuf,
+        is_import: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fs = self.project.read(cx).fs().clone();
+        let workspace = self.workspace.clone();
+        let wraps_lines = self.wraps_lines;
+        cx.spawn_in(window, async move |this, cx| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let report = cx
+                .background_spawn(async move { read_report(fs.as_ref(), &path, is_import).await })
+                .await;
+            let report = match report {
+                Ok(report) => report,
+                Err(error) => {
+                    let message = format!("{name} was not opened: {error:#}");
+                    workspace.update(cx, |workspace, cx| show_notice(workspace, message, cx))?;
+                    return anyhow::Ok(());
+                }
+            };
+            let origin = if is_import {
+                format!("Imported from {name}")
+            } else {
+                format!("Run of {}", readable_time(&report.started_at))
+            };
+            let recorded = Recorded {
+                report,
+                origin,
+                is_from_elsewhere: is_import,
+            };
+            let view = workspace.update_in(cx, |workspace, window, cx| {
+                let view =
+                    cx.new(|cx| RunView::recorded(recorded, workspace, wraps_lines, window, cx));
+                workspace.focus_panel::<RunPanel>(window, cx);
+                view
+            })?;
+            this.update_in(cx, |this, window, cx| {
+                this.add_view(view, None, true, window, cx)
+            })?;
+            Ok(())
+        })
+        .detach_and_log_err(cx);
     }
 
     fn icon(&self, task: &SpawnInTerminal, is_test_run: bool, cx: &App) -> IconName {
@@ -334,13 +656,15 @@ impl RunPanel {
             RunViewEvent::RerunRequested => self.rerun(view, window, cx),
             RunViewEvent::RerunFailedRequested => self.rerun_failed(view, window, cx),
             RunViewEvent::ConsoleChanged => {
-                let is_active = self
-                    .pane
+                let Some(pane) = self.pane_of(view.entity_id(), cx) else {
+                    return;
+                };
+                let is_active = pane
                     .read(cx)
                     .active_item()
                     .is_some_and(|item| item.item_id() == view.entity_id());
                 if is_active {
-                    let toolbar = self.pane.read(cx).toolbar().clone();
+                    let toolbar = pane.read(cx).toolbar().clone();
                     toolbar.update(cx, |toolbar, cx| {
                         toolbar.set_active_item(Some(view as &dyn ItemHandle), window, cx);
                     });
@@ -350,6 +674,13 @@ impl RunPanel {
                 self.wraps_lines = view.read(cx).wraps_lines();
                 cx.notify();
             }
+            RunViewEvent::TestsFinished => self.keep_in_history(view, cx),
+            RunViewEvent::ImportRequested => self.import(window, cx),
+            RunViewEvent::OpenFromHistoryRequested(path) => {
+                self.open_report(path.clone(), false, window, cx)
+            }
+            RunViewEvent::SortChanged(sort) => self.sort = *sort,
+            RunViewEvent::UnsplitRequested => self.unsplit(view.entity_id(), window, cx),
             RunViewEvent::CloseRequested => {}
         }
     }
@@ -368,24 +699,57 @@ impl RunPanel {
                         item.added_to_pane(workspace, pane.clone(), window, cx);
                     });
                 }
+                self.update_split_state(cx);
             }
             pane::Event::RemovedItem { item } => {
-                self.view_subscriptions.remove(&item.item_id());
+                // A tab that moved into another group stays.
+                if self.pane_of(item.item_id(), cx).is_none() {
+                    self.view_subscriptions.remove(&item.item_id());
+                }
+                self.update_split_state(cx);
                 cx.notify();
             }
-            pane::Event::Remove { .. } => {
-                pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
-                cx.emit(PanelEvent::Close);
+            pane::Event::Remove { focus_on_pane } => {
+                if self.center.panes().len() > 1 {
+                    let had_focus = pane.focus_handle(cx).contains_focused(window, cx);
+                    if self.center.remove(pane).log_err() == Some(true) {
+                        self.pane_subscriptions.remove(&pane.entity_id());
+                    }
+                    let next = focus_on_pane
+                        .clone()
+                        .filter(|next| self.center.panes().contains(&next))
+                        .unwrap_or_else(|| self.center.first_pane());
+                    if had_focus {
+                        window.focus(&next.focus_handle(cx), cx);
+                    }
+                    self.active_pane = next;
+                    self.update_split_state(cx);
+                    cx.notify();
+                } else {
+                    pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
+                    cx.emit(PanelEvent::Close);
+                }
+            }
+            pane::Event::Split { direction, .. } => self.split(pane, *direction, window, cx),
+            pane::Event::Focus => {
+                self.active_pane = pane.clone();
+                cx.notify();
             }
             pane::Event::ZoomIn => {
-                pane.update(cx, |pane, cx| pane.set_zoomed(true, cx));
+                self.zoom_panes(true, cx);
                 cx.emit(PanelEvent::ZoomIn);
             }
             pane::Event::ZoomOut => {
-                pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
+                self.zoom_panes(false, cx);
                 cx.emit(PanelEvent::ZoomOut);
             }
             _ => {}
+        }
+    }
+
+    fn zoom_panes(&self, is_zoomed: bool, cx: &mut Context<Self>) {
+        for pane in self.center.panes() {
+            pane.update(cx, |pane, cx| pane.set_zoomed(is_zoomed, cx));
         }
     }
 }
@@ -463,22 +827,47 @@ pub(crate) struct PreparedRun {
     pub tests: Option<RunningTests>,
 }
 
+/// The command of a task with its arguments, as one line.
+fn command_line(task: &SpawnInTerminal, kind: ShellKind) -> Option<String> {
+    task.command.as_ref().map(|command| {
+        task.args.iter().fold(command.clone(), |line, argument| {
+            format!("{line} {}", kind.to_shell_variable(argument))
+        })
+    })
+}
+
+/// A file for the report of one run.
+fn report_file() -> PathBuf {
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("feather-tests-{}-{number}.xml", std::process::id()))
+}
+
+/// With `script`, the text of the script of `package.json` that the task starts.
 pub(crate) fn prepare(
     task: &SpawnInTerminal,
     shell: Shell,
     is_windows: bool,
     reads_tests: bool,
     only: &[TestPath],
+    script: Option<&str>,
 ) -> Result<PreparedRun> {
     let kind = shell.shell_kind(is_windows);
     let mut prepared = task.clone();
-    let line = task.command.as_ref().map(|command| {
-        task.args.iter().fold(command.clone(), |line, argument| {
-            format!("{line} {}", kind.to_shell_variable(argument))
-        })
+    let line = command_line(task, kind);
+    let mut command = line.as_deref().filter(|_| reads_tests).and_then(|line| {
+        script
+            .and_then(|script| detect_script(line, script))
+            .or_else(|| detect(line))
     });
-    let command = line.as_deref().filter(|_| reads_tests).and_then(detect);
+    if let Some(command) = &mut command
+        && command.framework == Framework::BunTest
+    {
+        command.set_report_file(&report_file());
+    }
     let mut shown_line = None;
+    // The command line as the first line of the output.
+    let shows_command = task.show_command;
     if let Some(command) = &command {
         let selected = if only.is_empty() {
             None
@@ -495,27 +884,58 @@ pub(crate) fn prepare(
                 .entry(name.to_string())
                 .or_insert_with(|| value.to_string());
         }
+        if let Some(option) = command.node_options() {
+            let options = prepared
+                .env
+                .get("NODE_OPTIONS")
+                .cloned()
+                .or_else(|| std::env::var("NODE_OPTIONS").ok())
+                .filter(|options| !options.is_empty())
+                .map_or_else(
+                    || option.to_string(),
+                    |options| format!("{options} {option}"),
+                );
+            prepared.env.insert("NODE_OPTIONS".to_string(), options);
+        }
         shown_line = Some(selected.as_ref().unwrap_or(command).reporting_line(kind));
     } else if !only.is_empty() {
         bail!("The tests of this command cannot be run one by one.");
     } else if line.as_deref().is_some_and(is_plain_command) {
-        shown_line = line;
+        shown_line = line.clone();
     }
     if let Some(line) = &shown_line {
         prepared.command = Some(with_exit_code(line, kind));
         prepared.args.clear();
     }
+    let first_line = shown_line.clone().or(line).filter(|_| shows_command);
+    // The output of a test run goes through Feather, which writes the line itself. That of another
+    // run comes from a pseudoterminal, so the shell has to write it, before the command.
+    if command.is_none()
+        && let Some(first_line) = &first_line
+        && let Some(print) = print_line(first_line, &shell, kind)
+        && let Some(command_text) = &prepared.command
+    {
+        prepared.command = Some(format!("{print}{command_text}"));
+    }
     let mut prepared = prepare_task_for_spawn(&prepared, &shell, is_windows);
     if let Some(line) = shown_line {
         prepared.command_label = line;
     }
+    // The Run window says how the run ended in its own words.
+    prepared.show_summary = false;
+    prepared.show_command = false;
     let (filter, tests) = match command {
         Some(command) => {
             let (sender, events) = mpsc::unbounded();
             let mut reader = TestOutputReader::new(command.framework);
+            let mut first_line = first_line.map(|line| muted_line(&line));
             let filter: OutputFilter = Box::new(move |bytes: &[u8]| {
                 let mut events = Vec::new();
-                let shown = reader.read(bytes, &mut events);
+                let mut shown = reader.read(bytes, &mut events);
+                if let Some(mut first_line) = first_line.take() {
+                    first_line.append(&mut shown);
+                    shown = first_line;
+                }
                 if !events.is_empty() {
                     // Nobody listens anymore when the tab is closed.
                     sender.unbounded_send(events).ok();
@@ -533,6 +953,51 @@ pub(crate) fn prepare(
     })
 }
 
+fn muted_line(line: &str) -> Vec<u8> {
+    let line = terminal::strip_ansi_text(line.replace("\r\n", "\n").as_bytes());
+    format!("\x1b[90m{line}\x1b[0m\n").into_bytes()
+}
+
+/// What makes a shell write `line` in gray before it runs what follows. `None` for a shell whose
+/// language is another one, and for a program that only stands where a shell does.
+fn print_line(line: &str, shell: &Shell, kind: ShellKind) -> Option<String> {
+    let program = match shell {
+        Shell::System => None,
+        Shell::Program(program) | Shell::WithArguments { program, .. } => Some(
+            program
+                .rsplit(['/', '\\'])
+                .next()?
+                .trim_end_matches(".exe")
+                .to_ascii_lowercase(),
+        ),
+    };
+    if let Some(program) = program
+        && !matches!(
+            program.as_str(),
+            "powershell" | "pwsh" | "bash" | "sh" | "zsh"
+        )
+    {
+        return None;
+    }
+    let line = line.replace("\r\n", "\n");
+    match kind {
+        ShellKind::PowerShell | ShellKind::Pwsh => {
+            // PowerShell takes the typographic marks for quotes as well.
+            let literal = line
+                .replace(['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'], "'")
+                .replace('\'', "''");
+            Some(format!(
+                "Write-Host -ForegroundColor DarkGray '{literal}'; "
+            ))
+        }
+        ShellKind::Posix => Some(format!(
+            "printf '\\033[90m%s\\033[0m\\n' '{}'\n",
+            line.replace('\'', "'\\''")
+        )),
+        _ => None,
+    }
+}
+
 /// PowerShell ends with 1 whatever the program ended with, so the Run window would show the wrong
 /// code.
 pub(crate) fn with_exit_code(line: &str, kind: ShellKind) -> String {
@@ -545,6 +1010,31 @@ pub(crate) fn with_exit_code(line: &str, kind: ShellKind) -> String {
     }
 }
 
+/// The text of the script of `package.json` that a task starts, when it starts one.
+async fn script_of(
+    project: &Entity<Project>,
+    task: &SpawnInTerminal,
+    cx: &mut AsyncWindowContext,
+) -> Option<String> {
+    let call = script_call(&command_line(task, ShellKind::Posix)?)?;
+    let file = task.cwd.as_ref()?.join("package.json");
+    let fs = project.read_with(cx, |project, _| {
+        project.is_local().then(|| project.fs().clone())
+    })?;
+    let metadata = fs.metadata(&file).await.log_err()??;
+    if metadata.len > MAX_PACKAGE_JSON_BYTES {
+        return None;
+    }
+    let text = fs.load(&file).await.log_err()?;
+    // A file that is no JSON leaves the plain console, and npm says what is wrong with it.
+    let package = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    package
+        .get("scripts")?
+        .get(&call.script)?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// Starts the program and shows its tab.
 async fn start(
     panel: &WeakEntity<RunPanel>,
@@ -552,13 +1042,10 @@ async fn start(
     only: Vec<TestPath>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Entity<RunView>> {
-    let (project, workspace, pane) = panel.read_with(cx, |panel, _| {
-        (
-            panel.project.clone(),
-            panel.workspace.clone(),
-            panel.pane.clone(),
-        )
+    let (project, workspace) = panel.read_with(cx, |panel, _| {
+        (panel.project.clone(), panel.workspace.clone())
     })?;
+    let script = script_of(&project, &task, cx).await;
     let (terminal, tests) = project.update(cx, |project, cx| {
         if project.is_via_collab() {
             bail!("cannot spawn tasks as a guest");
@@ -575,7 +1062,14 @@ async fn start(
         };
         let is_windows = project.path_style(cx).is_windows();
         // On another machine a program needs the terminal, so tests there keep the plain console.
-        let run = prepare(&task, shell, is_windows, project.is_local(), &only)?;
+        let run = prepare(
+            &task,
+            shell,
+            is_windows,
+            project.is_local(),
+            &only,
+            script.as_deref(),
+        )?;
         let terminal = project.create_filtered_terminal_task(run.task, run.filter, cx);
         anyhow::Ok((terminal, run.tests))
     })?;
@@ -595,7 +1089,7 @@ async fn start(
         tests,
         icon,
     };
-    let view = workspace.update_in(cx, |workspace, window, cx| {
+    let (view, takes_focus) = workspace.update_in(cx, |workspace, window, cx| {
         let view = cx.new(|cx| RunView::new(run, workspace, wraps_lines, window, cx));
         let takes_focus =
             reveal == RevealStrategy::Always && !workspace.has_active_modal(window, cx);
@@ -608,27 +1102,10 @@ async fn start(
             }
             RevealStrategy::Never => {}
         }
-        pane.update(cx, |pane, cx| {
-            pane.add_item(
-                Box::new(view.clone()),
-                false,
-                takes_focus,
-                previous.as_ref().map(|(index, _)| *index),
-                window,
-                cx,
-            );
-            if let Some((_, previous)) = &previous {
-                pane.remove_item(previous.entity_id(), false, false, window, cx);
-            }
-        });
-        view
+        (view, takes_focus)
     })?;
     panel.update_in(cx, |panel, window, cx| {
-        let subscription = cx.subscribe_in(&view, window, RunPanel::on_view_event);
-        panel
-            .view_subscriptions
-            .insert(view.entity_id(), subscription);
-        cx.notify();
+        panel.add_view(view.clone(), previous, takes_focus, window, cx);
     })?;
     Ok(view)
 }
@@ -642,8 +1119,13 @@ impl Focusable for RunPanel {
 }
 
 impl Render for RunPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = if self.pane.read(cx).items_len() == 0 {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_empty = self
+            .center
+            .panes()
+            .into_iter()
+            .all(|pane| pane.read(cx).items_len() == 0);
+        let content = if is_empty {
             v_flex()
                 .size_full()
                 .child(ToolWindowHeader::new("run-window-header").title("Run"))
@@ -657,7 +1139,15 @@ impl Render for RunPanel {
                 )
                 .into_any_element()
         } else {
-            self.pane.clone().into_any_element()
+            self.center
+                .render(
+                    None,
+                    None,
+                    &ActivePaneDecorator::new(&self.active_pane, &self.workspace),
+                    window,
+                    cx,
+                )
+                .into_any_element()
         };
         let content = v_flex().size_full().relative().child(content).child(
             // Over the end of the tab bar, whose own buttons can be switched off.
@@ -672,7 +1162,7 @@ impl Render for RunPanel {
             .try_global::<workspace::PaneSearchBarCallbacks>()
             .map(|callbacks| callbacks.wrap_div_with_search_actions);
         let root = match search_actions {
-            Some(wrap) => wrap(div(), self.pane.clone()),
+            Some(wrap) => wrap(div(), self.active_pane.clone()),
             None => div(),
         };
         root.id("run-panel")
@@ -694,10 +1184,10 @@ impl Panel for RunPanel {
     }
 
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.pane.read(cx).items_len() == 0 {
+        if self.active_pane.read(cx).items_len() == 0 {
             self.focus_handle.clone()
         } else {
-            self.pane.focus_handle(cx)
+            self.active_pane.focus_handle(cx)
         }
     }
 
@@ -725,11 +1215,11 @@ impl Panel for RunPanel {
     }
 
     fn is_zoomed(&self, _: &Window, cx: &App) -> bool {
-        self.pane.read(cx).is_zoomed()
+        self.active_pane.read(cx).is_zoomed()
     }
 
     fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
-        self.pane.update(cx, |pane, cx| pane.set_zoomed(zoomed, cx));
+        self.zoom_panes(zoomed, cx);
         cx.notify();
     }
 
@@ -748,7 +1238,7 @@ impl Panel for RunPanel {
     }
 
     fn pane(&self) -> Option<Entity<Pane>> {
-        Some(self.pane.clone())
+        Some(self.active_pane.clone())
     }
 
     fn activation_priority(&self) -> u32 {

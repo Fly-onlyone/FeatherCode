@@ -2,7 +2,7 @@ mod mappings;
 
 mod alacritty;
 mod feather_piped_output;
-pub use feather_piped_output::OutputFilter;
+pub use feather_piped_output::{OutputFilter, OutputLine, OutputScreen};
 mod feather_sessions;
 pub use feather_sessions::UserInput;
 mod pty_info;

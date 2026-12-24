@@ -208,9 +208,10 @@ impl Planner<'_> {
                     label: label.clone(),
                 }),
                 BeforeLaunchStep::DoneByTool => {}
-                BeforeLaunchStep::Unknown(name) => self.notices.push(format!(
-                    "“{label}” was started without its step “{name}” before the launch, which \
-                     Feather cannot do."
+                BeforeLaunchStep::Unknown(step) => self.notices.push(format!(
+                    "“{label}” was started without its step “{}” before the launch, which Feather \
+                     cannot do.",
+                    step.name
                 )),
             }
         }
