@@ -2,20 +2,23 @@
 //! Nothing connects before the user opens a data source or runs something.
 
 use crate::{
-    CopyDefinition, CopyName, Disconnect, DropObject, EditDataSource, Export, GenerateSql, GoToDdl,
-    ImportCsv, ModifyTable, NewConsole, NewDataSource, NewObject, OpenConsole, OpenContextMenu,
-    OpenTable, Refresh, RemoveDataSource, RenameObject, SpeedSearchDelete, ToggleFocus,
-    TruncateTable,
+    CopyDefinition, CopyName, CopyTable, Disconnect, DropObject, EditDataSource, Export,
+    GenerateSql, GoToDdl, ImportCsv, ModifyTable, NewConsole, NewDataSource, NewObject,
+    OpenConsole, OpenContextMenu, OpenTable, Refresh, RemoveDataSource, RenameObject, ShowDiagram,
+    SpeedSearchDelete, ToggleFocus, TruncateTable,
     console::{open_console, open_console_file},
+    copy_dialog::CopyDialog,
     data_editor::{self, TableRequest},
     data_source_dialog::DataSourceDialog,
     database_settings::{DatabaseSettings, content_position},
-    describe_error, import_dialog,
+    describe_error, diagram_view, import_dialog,
     results_panel::ResultsPanel,
     schema_changes,
     schema_dialog::{Asked, SchemaDialog},
     session::{self, Session},
-    store::{DatabaseStore, Level, NOT_TRUSTED, ShownSchemas, Source, SourceId, StoreEvent},
+    store::{
+        DatabaseStore, Level, NOT_TRUSTED, ShownSchemas, Source, SourceId, StoreEvent, TreeView,
+    },
     update_in,
 };
 use anyhow::Result;
@@ -39,8 +42,8 @@ use project::Project;
 use settings::{Settings as _, SettingsStore};
 use std::{ops::Range, sync::Arc};
 use ui::{
-    Banner, ContextMenu, HighlightedLabel, ListItem, ListItemSpacing, Severity, ToolWindowHeader,
-    Tooltip, WithScrollbar as _, prelude::*,
+    Banner, ContextMenu, HighlightedLabel, ListItem, ListItemSpacing, PopoverMenu, Severity,
+    ToolWindowHeader, Tooltip, WithScrollbar as _, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -227,7 +230,8 @@ impl DatabasePanel {
         let store = self.store.read(cx);
         for source in store.sources() {
             let shown = store.options(&source.id).schemas;
-            self.add_source(source, &shown, &mut rows);
+            let view = store.tree_view(source.id.worktree_id);
+            self.add_source(source, &shown, &view, &mut rows);
         }
         // The selection stays near when its row is gone.
         if let Some(selected) = &self.selected
@@ -259,7 +263,13 @@ impl DatabasePanel {
         if chosen.is_empty() { all } else { chosen }
     }
 
-    fn add_source(&self, source: &Source, shown: &ShownSchemas, rows: &mut Vec<TreeRow>) {
+    fn add_source(
+        &self,
+        source: &Source,
+        shown: &ShownSchemas,
+        view: &TreeView,
+        rows: &mut Vec<TreeRow>,
+    ) {
         let key = NodeKey::Source(source.id.clone());
         let (detail, is_open, color) = match &source.data.support {
             Support::Supported(settings) => {
@@ -299,7 +309,7 @@ impl DatabasePanel {
         }
         self.add_message(source, &key, 1, rows);
         for schema in &schemas {
-            self.add_schema(source, schema, rows);
+            self.add_schema(source, schema, view, rows);
         }
     }
 
@@ -329,7 +339,13 @@ impl DatabasePanel {
         });
     }
 
-    fn add_schema(&self, source: &Source, schema: &Schema, rows: &mut Vec<TreeRow>) {
+    fn add_schema(
+        &self,
+        source: &Source,
+        schema: &Schema,
+        view: &TreeView,
+        rows: &mut Vec<TreeRow>,
+    ) {
         let id = &source.id;
         let key = NodeKey::Schema(id.clone(), schema.name.clone());
         let is_open = self.open_nodes.contains(&key);
@@ -374,48 +390,63 @@ impl DatabasePanel {
             (Group::Sequences, objects.sequences.len()),
             (Group::Types, objects.enums.len()),
         ] {
-            if count == 0 {
+            let is_empty = count == 0;
+            if view.hidden.contains(group.name())
+                || is_empty && !(view.groups_by_kind && view.shows_empty_groups)
+            {
                 continue;
             }
             let key = NodeKey::Group(id.clone(), schema.name.clone(), group);
-            let is_open = self.open_nodes.contains(&key);
-            rows.push(TreeRow {
-                badge: None,
-                key: key.clone(),
-                depth: 2,
-                label: group.name().into(),
-                detail: count.to_string().into(),
-                icon: None,
-                icon_color: Color::Muted,
-                color: Color::Default,
-                is_open: Some(is_open),
-            });
-            if !is_open {
-                continue;
-            }
+            let depth = if view.groups_by_kind {
+                let is_open = self.open_nodes.contains(&key);
+                rows.push(TreeRow {
+                    badge: None,
+                    key: key.clone(),
+                    depth: 2,
+                    label: group.name().into(),
+                    detail: count.to_string().into(),
+                    icon: None,
+                    icon_color: Color::Muted,
+                    color: if is_empty {
+                        Color::Muted
+                    } else {
+                        Color::Default
+                    },
+                    is_open: (!is_empty).then_some(is_open),
+                });
+                if !is_open {
+                    continue;
+                }
+                3
+            } else {
+                // Without the folders, the objects stand in the schema itself.
+                2
+            };
             match group {
                 Group::Tables | Group::Views => {
                     for table in &objects.tables {
                         if is_view(table) == (group == Group::Views) {
-                            self.add_table(source, &schema.name, table, rows);
+                            self.add_table(source, &schema.name, table, depth, rows);
                         }
                     }
                 }
                 Group::Routines => {
                     for routine in &objects.routines {
-                        rows.push(routine_row(id, &schema.name, routine));
+                        let mut row = routine_row(id, &schema.name, routine);
+                        row.depth = depth;
+                        rows.push(row);
                     }
                 }
                 Group::Sequences => {
                     for name in &objects.sequences {
-                        rows.push(leaf_row(&key, 3, name, String::new(), IconName::Hash));
+                        rows.push(leaf_row(&key, depth, name, String::new(), IconName::Hash));
                     }
                 }
                 Group::Types => {
                     for (name, values) in &objects.enums {
                         rows.push(leaf_row(
                             &key,
-                            3,
+                            depth,
                             name,
                             values.join(", "),
                             IconName::ListTree,
@@ -436,7 +467,14 @@ impl DatabasePanel {
         }
     }
 
-    fn add_table(&self, source: &Source, schema: &str, table: &Table, rows: &mut Vec<TreeRow>) {
+    fn add_table(
+        &self,
+        source: &Source,
+        schema: &str,
+        table: &Table,
+        depth: usize,
+        rows: &mut Vec<TreeRow>,
+    ) {
         let key = NodeKey::Table(source.id.clone(), schema.to_string(), table.name.clone());
         let is_open = self.open_nodes.contains(&key);
         let kind = match table.kind {
@@ -453,7 +491,7 @@ impl DatabasePanel {
         rows.push(TreeRow {
             badge: None,
             key: key.clone(),
-            depth: 3,
+            depth,
             label: table.name.clone().into(),
             detail: detail.into(),
             icon: Some(
@@ -470,7 +508,8 @@ impl DatabasePanel {
         if !is_open {
             return;
         }
-        self.add_message(source, &key, 4, rows);
+        let depth = depth + 1;
+        self.add_message(source, &key, depth, rows);
         for column in table.columns.iter().flatten() {
             let mut detail = column.type_name.clone();
             if !column.is_nullable {
@@ -489,7 +528,7 @@ impl DatabasePanel {
             } else {
                 IconName::Dash
             };
-            let mut row = leaf_row(&key, 4, &column.name, detail, icon);
+            let mut row = leaf_row(&key, depth, &column.name, detail, icon);
             if column.is_primary_key {
                 row.detail = format!("key, {}", row.detail).into();
                 row.icon_color = Color::Accent;
@@ -502,7 +541,7 @@ impl DatabasePanel {
             } else {
                 format!("index, {}", one_comment(&index.definition))
             };
-            let mut row = leaf_row(&key, 4, &index.name, detail, IconName::ListTree);
+            let mut row = leaf_row(&key, depth, &index.name, detail, IconName::ListTree);
             row.key = NodeKey::Index(
                 source.id.clone(),
                 schema.to_string(),
@@ -1480,6 +1519,120 @@ impl DatabasePanel {
         .detach();
     }
 
+    fn copy_table(&mut self, _: &CopyTable, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((source, schema, table)) = self.selected_table() else {
+            return;
+        };
+        if let Err(error) = self
+            .store
+            .update(cx, |store, cx| store.check_trust(source.worktree_id, cx))
+        {
+            return self.fail(error.message, cx);
+        }
+        let workspace = self.workspace.clone();
+        let store = self.store.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    CopyDialog::open(workspace, store, source, schema, table, window, cx)
+                })
+                .log_err();
+        });
+    }
+
+    /// The tables of the selected schema, or the selected table with those that its keys join.
+    fn show_diagram(&mut self, _: &ShowDiagram, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.selected_source() else {
+            return;
+        };
+        if self.store.read(cx).engine(&source).is_none() {
+            return;
+        }
+        let table = self.selected_table().map(|(_, _, table)| table);
+        // Without one, the diagram takes the default schema once it is connected.
+        let schema = self.selected_schema();
+        let workspace = self.workspace.clone();
+        let store = self.store.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    diagram_view::open(workspace, &store, source, schema, table, window, cx)
+                })
+                .log_err();
+        });
+    }
+
+    fn render_view_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = self
+            .selected_source()
+            .map(|source| source.worktree_id)
+            .or_else(|| self.store.read(cx).first_folder())
+            .map(|worktree_id| self.store.read(cx).tree_view(worktree_id))
+            .unwrap_or_default();
+        let store = self.store.clone();
+        PopoverMenu::new("database-view-options")
+            .trigger_with_tooltip(
+                ToolWindowHeader::button("database-view-options-button", IconName::Eye)
+                    .aria_label("View Options")
+                    .tab_index(0isize),
+                Tooltip::text("View Options"),
+            )
+            .anchor(Anchor::TopLeft)
+            .menu(move |window, cx| {
+                let view = view.clone();
+                let store = store.clone();
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    let entry =
+                        |menu: ContextMenu, label: &'static str, is_on: bool, changed: TreeView| {
+                            let store = store.clone();
+                            menu.toggleable_entry(
+                                label,
+                                is_on,
+                                IconPosition::Start,
+                                None,
+                                move |_, cx| {
+                                    store.update(cx, |store, cx| store.set_tree_view(&changed, cx));
+                                },
+                            )
+                        };
+                    let mut grouped = view.clone();
+                    grouped.groups_by_kind = !view.groups_by_kind;
+                    let mut menu = entry(
+                        menu.header("View in Groups"),
+                        "Schema Objects",
+                        view.groups_by_kind,
+                        grouped,
+                    );
+                    let mut empty = view.clone();
+                    empty.shows_empty_groups = !view.shows_empty_groups;
+                    menu = entry(
+                        menu.header("Show Elements"),
+                        "Empty Groups",
+                        view.shows_empty_groups,
+                        empty,
+                    );
+                    menu = menu.header("Filter");
+                    for (label, group) in [
+                        ("Tables", Group::Tables),
+                        ("Views", Group::Views),
+                        ("Routines", Group::Routines),
+                        ("Sequences", Group::Sequences),
+                        ("Types", Group::Types),
+                    ] {
+                        let is_shown = !view.hidden.contains(group.name());
+                        let mut changed = view.clone();
+                        if is_shown {
+                            changed.hidden.insert(group.name().to_string());
+                        } else {
+                            changed.hidden.remove(group.name());
+                        }
+                        menu = entry(menu, label, is_shown, changed);
+                    }
+                    menu
+                }))
+            })
+    }
+
     fn go_to_ddl(&mut self, _: &GoToDdl, window: &mut Window, cx: &mut Context<Self>) {
         let Some((source, schema, object, name)) = self.selected_definition(cx) else {
             return;
@@ -1632,6 +1785,8 @@ impl DatabasePanel {
         let can_change = self.selected_object().is_some() && !is_routine;
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.context(focus_handle.clone());
+            // The submenu below takes the handle with it.
+            let diagram_focus = focus_handle.clone();
             menu = menu
                 .submenu("New", move |menu, _, _| {
                     add_new_entries(
@@ -1675,8 +1830,15 @@ impl DatabasePanel {
             if has_table {
                 menu = menu
                     .separator()
+                    .action("Copy Table to…", CopyTable.boxed_clone())
                     .action("Import Data from CSV…", ImportCsv.boxed_clone())
                     .action("Export…", Export.boxed_clone());
+            }
+            if is_supported && !is_routine {
+                menu = menu.submenu("Diagrams", move |menu, _, _| {
+                    menu.context(diagram_focus.clone())
+                        .action("Show Diagram", ShowDiagram.boxed_clone())
+                });
             }
             if is_table {
                 menu = menu.action("Truncate…", TruncateTable.boxed_clone());
@@ -1963,6 +2125,7 @@ impl DatabasePanel {
                 Box::new(EditDataSource),
                 self.selected_source().is_some(),
             ))
+            .action(self.render_view_options(cx))
             // Feather: Options and Hide, as every tool window has them.
             .action(workspace::tool_window_actions(cx.entity_id(), cx))
     }
@@ -2213,6 +2376,8 @@ impl Render for DatabasePanel {
             .on_action(cx.listener(Self::truncate))
             .on_action(cx.listener(Self::drop_selected))
             .on_action(cx.listener(Self::import_csv))
+            .on_action(cx.listener(Self::copy_table))
+            .on_action(cx.listener(Self::show_diagram))
             .on_action(cx.listener(Self::go_to_ddl))
             .on_action(cx.listener(Self::generate_sql))
             .on_action(cx.listener(Self::delete_from_search))

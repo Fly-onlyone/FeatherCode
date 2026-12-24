@@ -760,3 +760,28 @@ fn statements_with_parameters_are_explained() {
         assert_eq!(error.kind, ErrorKind::Unsupported);
     });
 }
+
+#[test]
+fn a_diagram_has_the_tables_and_their_keys() {
+    block_on(async {
+        let database = Database::new(
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER REFERENCES Customers);
+            CREATE VIEW names AS SELECT name FROM customers;",
+        );
+        let connection = database.connect().await;
+        let cache = SchemaCache::new(Engine::Sqlite);
+        let diagram = feather_database::read_diagram(&connection, &cache, "main", None)
+            .await
+            .unwrap();
+        let titles: Vec<&str> = diagram
+            .tables
+            .iter()
+            .map(|table| table.title.as_str())
+            .collect();
+        assert_eq!(titles, ["customers", "orders"]);
+        let relation = &diagram.relations[0];
+        assert_eq!((relation.from, relation.to), (1, 0));
+        assert_eq!(relation.to_columns, ["id"]);
+    });
+}

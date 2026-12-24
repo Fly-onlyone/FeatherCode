@@ -3,7 +3,7 @@
 
 use crate::{
     Anchor, Editor, EditorSnapshot,
-    display_map::{DisplayRow, ToDisplayPoint as _},
+    display_map::{DisplayPoint, DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{App, ClickEvent, Context, Focusable as _, SharedString, Window};
 use multi_buffer::{MultiBufferRow, ToPoint as _};
@@ -45,13 +45,16 @@ impl Editor {
             .flat_map(|addon| addon.run_marks(cx))
             .filter_map(|mark| {
                 let point = mark.position.to_point(snapshot.buffer_snapshot());
+                // A large file has many marks, and few of them can be seen.
+                if point < range.start || range.end < point {
+                    return None;
+                }
                 let is_hidden = snapshot.is_line_folded(MultiBufferRow(point.row))
                     && point
                         .row
                         .checked_sub(1)
                         .is_some_and(|row| snapshot.is_line_folded(MultiBufferRow(row)));
-                (range.start <= point && point <= range.end && !is_hidden)
-                    .then(|| point.to_display_point(snapshot).row())
+                (!is_hidden).then(|| point.to_display_point(snapshot).row())
             })
             .collect()
     }
@@ -70,9 +73,11 @@ impl Editor {
             return None;
         }
         let snapshot = self.display_snapshot(cx);
-        let mark = marks
-            .into_iter()
-            .find(|mark| mark.position.to_display_point(&snapshot).row() == row)?;
+        let buffer_row = DisplayPoint::new(row, 0).to_point(&snapshot).row;
+        let mark = marks.into_iter().find(|mark| {
+            mark.position.to_point(snapshot.buffer_snapshot()).row == buffer_row
+                && mark.position.to_display_point(&snapshot).row() == row
+        })?;
         let (icon, color) = match mark.state {
             RunMarkState::Ready => (IconName::PlayOutlined, Color::Success),
             RunMarkState::Running => (IconName::PlayOutlined, Color::Accent),

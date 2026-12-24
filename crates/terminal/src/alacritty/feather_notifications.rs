@@ -1,5 +1,6 @@
 //! Feather: programs announce that they need the user with the escape sequences `OSC 9` and
 //! `OSC 777`. The terminal emulator drops both, so they are read from the output on its way there.
+//! So are the marks of the shell.
 
 use std::{io, sync::Arc};
 
@@ -10,10 +11,16 @@ use alacritty_terminal::{
 use polling::{Event, PollMode, Poller};
 
 use super::{AlacrittyPty, ZedListener};
-use crate::{PtyEvent, TerminalBackendEvent};
+use crate::{
+    PtyEvent, TerminalBackendEvent,
+    feather_shell_marks::{LONGEST_QUESTION, ShellMark, question},
+};
 
 /// Longer sequences carry something else, such as an image.
 const MAX_SEQUENCE_LENGTH: usize = 4096;
+/// The search path of a shell can be long, and it is encoded.
+const MAX_MARK_LENGTH: usize = 64 * 1024;
+const MARK_START: &[u8] = b"133;";
 const MAX_MESSAGE_CHARACTERS: usize = 200;
 
 const ESCAPE: u8 = 0x1b;
@@ -30,15 +37,16 @@ enum ScannerState {
     SequenceEscape(Vec<u8>),
 }
 
-/// Finds notifications in terminal output that arrives in pieces.
+/// Finds operating system commands in terminal output that arrives in pieces.
 #[derive(Default)]
-pub(crate) struct NotificationScanner {
+struct SequenceScanner {
     state: ScannerState,
 }
 
-impl NotificationScanner {
-    pub(crate) fn advance(&mut self, mut bytes: &[u8]) -> Vec<String> {
-        let mut notifications = Vec::new();
+impl SequenceScanner {
+    /// Gives each command without its start and its end, and how many of the bytes it ends after.
+    fn advance(&mut self, mut bytes: &[u8], mut found: impl FnMut(&[u8], usize)) {
+        let length = bytes.len();
         while let Some((byte, rest)) = bytes.split_first() {
             match &mut self.state {
                 ScannerState::Text => {
@@ -58,18 +66,23 @@ impl NotificationScanner {
                 }
                 ScannerState::Sequence(sequence) => match *byte {
                     BELL => {
-                        notifications.extend(parse_notification(sequence));
+                        found(sequence, length - rest.len());
                         self.state = ScannerState::Text;
                     }
                     ESCAPE => {
                         self.state = ScannerState::SequenceEscape(std::mem::take(sequence));
                     }
-                    _ if sequence.len() >= MAX_SEQUENCE_LENGTH => self.state = ScannerState::Text,
+                    _ if sequence.len() >= MAX_SEQUENCE_LENGTH
+                        && (sequence.len() >= MAX_MARK_LENGTH
+                            || !sequence.starts_with(MARK_START)) =>
+                    {
+                        self.state = ScannerState::Text;
+                    }
                     byte => sequence.push(byte),
                 },
                 ScannerState::SequenceEscape(sequence) => {
                     if *byte == b'\\' {
-                        notifications.extend(parse_notification(sequence));
+                        found(sequence, length - rest.len());
                         self.state = ScannerState::Text;
                     } else {
                         // The sequence was cut off, and this byte belongs to the next one.
@@ -80,7 +93,77 @@ impl NotificationScanner {
             }
             bytes = rest;
         }
-        notifications
+    }
+}
+
+/// Looks at the output of a program on its way to the emulator.
+pub(crate) struct OutputReader {
+    scanner: SequenceScanner,
+    /// What the marks of the shell carry, when Feather started it with the script for them.
+    identifier: Option<String>,
+    marks: u64,
+}
+
+impl OutputReader {
+    pub(crate) fn new(identifier: Option<String>) -> Self {
+        Self {
+            scanner: SequenceScanner::default(),
+            identifier,
+            marks: 0,
+        }
+    }
+
+    /// How much room `take` needs behind the output.
+    fn room(&self) -> usize {
+        if self.identifier.is_some() {
+            LONGEST_QUESTION
+        } else {
+            0
+        }
+    }
+
+    /// Looks at the first `length` bytes. When the prompt ends in them and nothing ran yet, a
+    /// question for the emulator is put behind the prompt, so the output gets longer.
+    pub(crate) fn take(
+        &mut self,
+        buffer: &mut [u8],
+        length: usize,
+    ) -> (usize, Vec<TerminalBackendEvent>) {
+        let mut events = Vec::new();
+        let mut prompt_end = None;
+        let Self {
+            scanner,
+            identifier,
+            marks,
+        } = self;
+        let output = buffer.get(..length).unwrap_or_default();
+        scanner.advance(output, |sequence, end| {
+            if let Some(mark) = identifier
+                .as_deref()
+                .and_then(|identifier| ShellMark::parse(sequence, identifier))
+            {
+                *marks += 1;
+                prompt_end = (mark == ShellMark::PromptEnd).then_some(end);
+                events.push(TerminalBackendEvent::ShellMark {
+                    mark,
+                    number: *marks,
+                });
+            } else if let Some(message) = parse_notification(sequence) {
+                events.push(TerminalBackendEvent::Notification(message));
+            }
+        });
+        if let Some(end) = prompt_end {
+            let question = question(*marks);
+            let longer = length + question.len();
+            if longer <= buffer.len() {
+                buffer.copy_within(end..length, end + question.len());
+                if let Some(place) = buffer.get_mut(end..end + question.len()) {
+                    place.copy_from_slice(question.as_bytes());
+                }
+                return (longer, events);
+            }
+        }
+        (length, events)
     }
 }
 
@@ -124,18 +207,22 @@ fn parse_notification(sequence: &[u8]) -> Option<String> {
     (!message.is_empty()).then(|| message.to_string())
 }
 
-/// A pseudoterminal that reports the notifications in its output.
+/// A pseudoterminal that reports the notifications and the marks in its output.
 pub(super) struct NotifyingPty {
     pty: AlacrittyPty,
-    scanner: NotificationScanner,
+    reader: OutputReader,
     listener: ZedListener,
 }
 
 impl NotifyingPty {
-    pub(super) fn new(pty: AlacrittyPty, listener: ZedListener) -> Self {
+    pub(super) fn new(
+        pty: AlacrittyPty,
+        listener: ZedListener,
+        shell_identifier: Option<String>,
+    ) -> Self {
         Self {
             pty,
-            scanner: NotificationScanner::default(),
+            reader: OutputReader::new(shell_identifier),
             listener,
         }
     }
@@ -143,16 +230,21 @@ impl NotifyingPty {
 
 impl io::Read for NotifyingPty {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.pty.reader().read(buffer)?;
-        let output = buffer.get(..count).unwrap_or_default();
-        for message in self.scanner.advance(output) {
+        // An almost full buffer is read to its end, and a prompt in it stays without completion.
+        let room = Some(self.reader.room())
+            .filter(|room| buffer.len() > room * 2)
+            .unwrap_or_default();
+        let readable = buffer.len() - room;
+        let count = self
+            .pty
+            .reader()
+            .read(buffer.get_mut(..readable).unwrap_or_default())?;
+        let (count, events) = self.reader.take(buffer, count);
+        for event in events {
             // The channel is closed only when the terminal is gone.
             self.listener
                 .sender
-                .unbounded_send(PtyEvent::Event(
-                    TerminalBackendEvent::Notification(message),
-                    self.listener.generation,
-                ))
+                .unbounded_send(PtyEvent::Event(event, self.listener.generation))
                 .ok();
         }
         Ok(count)
@@ -213,11 +305,51 @@ mod tests {
     use super::*;
 
     fn scan(pieces: &[&[u8]]) -> Vec<String> {
-        let mut scanner = NotificationScanner::default();
+        let mut reader = OutputReader::new(None);
         pieces
             .iter()
-            .flat_map(|piece| scanner.advance(piece))
+            .flat_map(|piece| reader.take(&mut piece.to_vec(), piece.len()).1)
+            .filter_map(|event| match event {
+                TerminalBackendEvent::Notification(message) => Some(message),
+                _ => None,
+            })
             .collect()
+    }
+
+    #[test]
+    fn test_a_question_follows_the_last_prompt() {
+        let read = |reader: &mut OutputReader, output: &str| {
+            let mut buffer = output.as_bytes().to_vec();
+            buffer.resize(output.len() + reader.room(), 0);
+            let (length, events) = reader.take(&mut buffer, output.len());
+            buffer.truncate(length);
+            (String::from_utf8(buffer).unwrap(), events.len())
+        };
+        let mut reader = OutputReader::new(Some("test".to_string()));
+        let prompt = "$ \x1b]133;B;aid=test\x07";
+        assert_eq!(
+            read(&mut reader, &format!("{prompt}ls")),
+            (format!("{prompt}{}ls", question(1)), 1)
+        );
+        // The mark arrives in pieces.
+        assert_eq!(
+            read(&mut reader, "$ \x1b]133;B;ai"),
+            ("$ \x1b]133;B;ai".to_string(), 0)
+        );
+        assert_eq!(
+            read(&mut reader, "d=test\x1b\\ls"),
+            (format!("d=test\x1b\\{}ls", question(2)), 1)
+        );
+        // A command ran already, or the mark is not of this shell.
+        for (output, events) in [
+            (format!("{prompt}ls\x1b]133;C;aid=test\x07"), 2),
+            ("$ \x1b]133;B\x07".to_string(), 0),
+        ] {
+            assert_eq!(read(&mut reader, &output), (output.clone(), events));
+        }
+        let path = format!("\x1b]133;P;path={};aid=test\x07", "x".repeat(20_000));
+        assert_eq!(read(&mut reader, &path).1, 1);
+        assert_eq!(read(&mut OutputReader::new(None), prompt).1, 0);
     }
 
     #[test]

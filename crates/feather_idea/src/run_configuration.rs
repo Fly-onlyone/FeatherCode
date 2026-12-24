@@ -15,6 +15,8 @@ const CONFIGURATION_STEP: &str = "RunConfigurationTask";
 /// A step of Feather's own. JetBrains IDEs keep steps that they do not know.
 const TASK_STEP: &str = "FeatherTask";
 const TASK_LABEL: &str = "task";
+const SHOW_TOOL_WINDOW: &str = "activateToolWindowBeforeRun";
+const FOCUS_TOOL_WINDOW: &str = "focusToolWindowBeforeRun";
 /// The elements that JetBrains writes after the fields.
 const TRAILING_ELEMENTS: &[&str] = &["envs", "EXTENSION", "toRun", "method"];
 
@@ -377,8 +379,28 @@ pub enum BeforeLaunchStep {
     Task(String),
     /// The tool that the configuration starts does this itself.
     DoneByTool,
-    /// A step that Feather cannot do, by the name to show.
-    Unknown(String),
+    /// A step that Feather cannot do.
+    Unknown(UnknownStep),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct UnknownStep {
+    /// The name to show.
+    pub name: String,
+    /// All that the step's element holds, written in one way whatever the layout of its file is.
+    /// Two steps with the same name are not the same step, and the user must lose only the one that
+    /// was removed.
+    content: String,
+}
+
+/// What a step holds can be a secret, so it stays out of every log.
+impl fmt::Debug for UnknownStep {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("UnknownStep")
+            .field(&self.name)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -519,6 +541,12 @@ impl RunConfiguration {
         if self.allows_parallel_runs != base.allows_parallel_runs {
             rebased.allows_parallel_runs = self.allows_parallel_runs;
         }
+        if self.shows_tool_window != base.shows_tool_window {
+            rebased.shows_tool_window = self.shows_tool_window;
+        }
+        if self.focuses_tool_window != base.focuses_tool_window {
+            rebased.focuses_tool_window = self.focuses_tool_window;
+        }
         if self.members != base.members {
             rebased.members.clone_from(&self.members);
         }
@@ -626,6 +654,51 @@ pub fn add_configuration(
     Ok(())
 }
 
+/// Adds a configuration that the user made from the template of its type. The template's element is
+/// copied, so that a new configuration has also what Feather does not know about, and then gets the
+/// values of `configuration`. Without a template in `templates` it is written from the values alone.
+pub fn add_configuration_from_template(
+    document: &mut IdeaDocument,
+    templates: &IdeaDocument,
+    configuration: &RunConfiguration,
+) -> Result<()> {
+    let kind = configuration
+        .kind
+        .context("Feather does not write a run configuration that it cannot run")?;
+    let Some((template, _)) = find_template(templates, kind)? else {
+        return add_configuration(document, configuration);
+    };
+    ensure_new(document, &configuration.reference())?;
+    let container = find_or_create_container(document)?;
+    let path = document.copy_element(&container, templates, &template)?;
+    document.set_attribute(&path, "name", &configuration.name)?;
+    document.remove_attribute(&path, "default")?;
+    document.remove_attribute(&path, "nameIsGenerated")?;
+    document.remove_attribute(&path, "temporary")?;
+    let current = {
+        let tree = document.tree()?;
+        read_configuration(resolve(&tree, &path)?)
+            .context("the new configuration cannot be read")?
+    };
+    write_changes(document, &path, kind, &current, &current, configuration)
+}
+
+fn find_template(
+    document: &IdeaDocument,
+    kind: RunConfigurationKind,
+) -> Result<Option<(ElementPath, RunConfiguration)>> {
+    let Some(container) = container(document)? else {
+        return Ok(None);
+    };
+    let tree = document.tree()?;
+    Ok(element_children(resolve(&tree, &container)?)
+        .filter(|element| is_template(element))
+        .find_map(|element| {
+            let configuration = read_unnamed_configuration(element)?;
+            (configuration.kind == Some(kind)).then(|| (ElementPath::of(element), configuration))
+        }))
+}
+
 /// Copies a configuration with everything in it, also what Feather does not know.
 pub fn copy_configuration(
     document: &mut IdeaDocument,
@@ -728,17 +801,7 @@ pub fn update_template(
         .kind
         .context("Feather does not change a template of a type that it cannot run")?;
     let container = find_or_create_container(document)?;
-    let find = |document: &IdeaDocument| -> Result<Option<(ElementPath, RunConfiguration)>> {
-        let tree = document.tree()?;
-        Ok(element_children(resolve(&tree, &container)?)
-            .filter(|element| is_template(element))
-            .find_map(|element| {
-                let configuration = read_unnamed_configuration(element)?;
-                (configuration.kind == Some(kind))
-                    .then(|| (ElementPath::of(element), configuration))
-            }))
-    };
-    let (path, current) = match find(document)? {
+    let (path, current) = match find_template(document, kind)? {
         Some(found) => found,
         None => {
             let mut element = NewElement::new("configuration")
@@ -749,7 +812,7 @@ pub fn update_template(
             }
             let element = element.child(NewElement::new("method").attribute("v", "2"));
             document.insert_element(&container, 0, &element)?;
-            find(document)?.context("the new template cannot be read")?
+            find_template(document, kind)?.context("the new template cannot be read")?
         }
     };
     write_changes(document, &path, kind, base, &current, edited).map_err(|error| {
@@ -807,6 +870,18 @@ fn write_changes(
         &base.allows_parallel_runs,
         &current.allows_parallel_runs,
         &edited.allows_parallel_runs,
+    );
+    let shows_tool_window = merge.change(
+        "Open run/debug tool window when started",
+        &base.shows_tool_window,
+        &current.shows_tool_window,
+        &edited.shows_tool_window,
+    );
+    let focuses_tool_window = merge.change(
+        "Focus run/debug tool window when started",
+        &base.focuses_tool_window,
+        &current.focuses_tool_window,
+        &edited.focuses_tool_window,
     );
     let inherits = merge.change(
         "Include System Environment Variables",
@@ -871,6 +946,21 @@ fn write_changes(
     }
     if let Some(parallel) = parallel {
         document.set_attribute(path, "singleton", &(!parallel).to_string())?;
+    }
+    // JetBrains IDEs write these two only when they differ from their defaults.
+    if let Some(shows) = shows_tool_window {
+        if *shows {
+            document.remove_attribute(path, SHOW_TOOL_WINDOW)?;
+        } else {
+            document.set_attribute(path, SHOW_TOOL_WINDOW, "false")?;
+        }
+    }
+    if let Some(focuses) = focuses_tool_window {
+        if *focuses {
+            document.set_attribute(path, FOCUS_TOOL_WINDOW, "true")?;
+        } else {
+            document.remove_attribute(path, FOCUS_TOOL_WINDOW)?;
+        }
     }
     if let Some(inherits) = inherits {
         write_inheritance(document, path, kind, *inherits)?;
@@ -1090,8 +1180,8 @@ fn read_unnamed_configuration(element: Node) -> Option<RunConfiguration> {
         // JetBrains' default depends on the type. These are all types that run once at a time,
         // except for the compound, whose members decide for themselves.
         allows_parallel_runs: element.attribute("singleton") == Some("false"),
-        shows_tool_window: element.attribute("activateToolWindowBeforeRun") != Some("false"),
-        focuses_tool_window: is_true(element.attribute("focusToolWindowBeforeRun")),
+        shows_tool_window: element.attribute(SHOW_TOOL_WINDOW) != Some("false"),
+        focuses_tool_window: is_true(element.attribute(FOCUS_TOOL_WINDOW)),
         values,
         environment: read_environment(element),
         members: element_children(element)
@@ -1207,12 +1297,44 @@ fn read_step(step: Node) -> Option<BeforeLaunchStep> {
         }),
         TASK_STEP => BeforeLaunchStep::Task(step.attribute(TASK_LABEL)?.to_string()),
         "CARGO.BUILD_TASK_PROVIDER" => BeforeLaunchStep::DoneByTool,
-        "Make" | "MakeProject" => BeforeLaunchStep::Unknown("Build".to_string()),
-        "NpmBeforeRunTask" => BeforeLaunchStep::Unknown("Run an npm script".to_string()),
-        "GoBeforeRunTask" => BeforeLaunchStep::Unknown("Run a Go command".to_string()),
-        "ToolBeforeRunTask" => BeforeLaunchStep::Unknown("Run an external tool".to_string()),
-        name => BeforeLaunchStep::Unknown(name.to_string()),
+        "Make" | "MakeProject" => unknown_step(step, "Build"),
+        "NpmBeforeRunTask" => unknown_step(step, "Run an npm script"),
+        "GoBeforeRunTask" => unknown_step(step, "Run a Go command"),
+        "ToolBeforeRunTask" => unknown_step(step, "Run an external tool"),
+        name => unknown_step(step, name),
     })
+}
+
+fn unknown_step(step: Node, name: &str) -> BeforeLaunchStep {
+    BeforeLaunchStep::Unknown(UnknownStep {
+        name: name.to_string(),
+        content: canonical_text(step),
+    })
+}
+
+/// The element with its attributes in one order and without the white space between its children,
+/// so that a copy in another file, with another indentation, is equal to it.
+fn canonical_text(element: Node) -> String {
+    let mut attributes = element
+        .attributes()
+        .map(|attribute| format!("{}={:?}", attribute.name(), attribute.value()))
+        .collect::<Vec<_>>();
+    attributes.sort();
+    let children = element_children(element)
+        .map(canonical_text)
+        .collect::<Vec<_>>();
+    let text = element
+        .children()
+        .filter(|child| child.is_text())
+        .filter_map(|child| child.text())
+        .map(str::trim)
+        .collect::<String>();
+    format!(
+        "{}[{}]({}){text:?}",
+        element.tag_name().name(),
+        attributes.join(" "),
+        children.join(",")
+    )
 }
 
 /// `None` for a step that only the file of a JetBrains IDE can describe.
@@ -1332,6 +1454,12 @@ fn new_element(configuration: &RunConfiguration) -> Result<NewElement> {
     }
     if configuration.allows_parallel_runs {
         element = element.attribute("singleton", "false");
+    }
+    if !configuration.shows_tool_window {
+        element = element.attribute(SHOW_TOOL_WINDOW, "false");
+    }
+    if configuration.focuses_tool_window {
+        element = element.attribute(FOCUS_TOOL_WINDOW, "true");
     }
     let is_written = |field: &&Field| {
         let value = configuration.value(field.name);
@@ -1617,21 +1745,19 @@ mod tests {
 
         let serve = found(&document, "serve");
         assert_eq!(serve.folder.as_deref(), Some("Servers"));
+        assert!(serve.shows_tool_window && !serve.focuses_tool_window);
         assert_eq!(serve.value("command"), r#"run --bin serve -- "a b""#);
         assert_eq!(serve.value("workingDirectory"), "$PROJECT_DIR$");
         assert_eq!(serve.value("channel"), "NIGHTLY");
         assert_eq!(serve.value("backtrace"), "SHORT");
-        assert_eq!(
-            serve.before_launch,
+        assert!(matches!(
+            serve.before_launch.as_slice(),
             [
                 BeforeLaunchStep::DoneByTool,
-                BeforeLaunchStep::RunConfiguration(ConfigurationReference {
-                    type_id: "ShConfigurationType".into(),
-                    name: "prepare".into(),
-                }),
-                BeforeLaunchStep::Unknown("Run an npm script".into()),
-            ]
-        );
+                BeforeLaunchStep::RunConfiguration(reference),
+                BeforeLaunchStep::Unknown(unknown),
+            ] if reference.name == "prepare" && unknown.name == "Run an npm script"
+        ));
         assert_eq!(serve.obstacle, None);
         Ok(())
     }
@@ -1778,6 +1904,8 @@ mod tests {
             let mut configuration = RunConfiguration::new(kind, "A & \"B\"");
             configuration.folder = Some("Folder".into());
             configuration.allows_parallel_runs = true;
+            configuration.shows_tool_window = false;
+            configuration.focuses_tool_window = true;
             for field in kind.fields().iter().filter(|field| !field.label.is_empty()) {
                 let value = match field.format {
                     FieldFormat::Toggle if field.default == "true" => "false",
@@ -1940,6 +2068,131 @@ mod tests {
                 .iter()
                 .any(|template| template.value("backtrace") == "FULL")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_is_removed_and_not_one_of_the_same_name() -> Result<()> {
+        const STEPS: &str = r#"<component name="ProjectRunConfigurationManager">
+  <configuration name="serve" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+    <method v="2">
+      <option name="Make" enabled="true" />
+      <option name="MakeProject" enabled="true" />
+      <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_A" />
+      <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_B" />
+    </method>
+  </configuration>
+</component>"#;
+        for (removed, line) in [
+            (0, "      <option name=\"Make\" enabled=\"true\" />\n"),
+            (
+                2,
+                "      <option name=\"ToolBeforeRunTask\" enabled=\"true\" actionId=\"Tool_A\" />\n",
+            ),
+        ] {
+            assert_edit(STEPS, &[(line, "")], |document| {
+                let base = found(document, "serve");
+                let mut edited = base.clone();
+                edited.before_launch.remove(removed);
+                update_configuration(document, &base, &edited)
+            });
+        }
+        // The layout of another file does not make another step.
+        let one_line = IdeaDocument::parse(STEPS.replace("\n    ", ""))?;
+        assert_eq!(
+            found(&one_line, "serve"),
+            found(&IdeaDocument::parse(STEPS)?, "serve")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_options_of_the_tool_window_are_written_as_jetbrains_writes_them() {
+        assert_edit(
+            WORKSPACE,
+            &[(
+                " folderName=\"Servers\">",
+                " folderName=\"Servers\" activateToolWindowBeforeRun=\"false\" \
+                 focusToolWindowBeforeRun=\"true\">",
+            )],
+            |document| {
+                let original = document.text().to_string();
+                let base = found(document, "serve");
+                let mut edited = base.clone();
+                edited.shows_tool_window = false;
+                edited.focuses_tool_window = true;
+                update_configuration(document, &base, &edited)?;
+                // And back, which takes the two attributes away again.
+                let mut again = edited.clone();
+                again.shows_tool_window = true;
+                again.focuses_tool_window = false;
+                update_configuration(document, &edited, &again)?;
+                assert_eq!(document.text(), original);
+                update_configuration(document, &again, &edited)
+            },
+        );
+    }
+
+    #[test]
+    fn a_new_configuration_has_all_that_its_template_has() -> Result<()> {
+        const TEMPLATE: &str = r#"<project version="4">
+  <component name="RunManager">
+    <configuration default="true" type="CargoCommandRunConfiguration" factoryName="Cargo Command" later="yes">
+      <option name="command" value="test" />
+      <future a = 'b'><inner /></future>
+      <envs>
+        <env name="FROM_TEMPLATE" value="1" />
+      </envs>
+      <method v="2">
+        <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_A" />
+        <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_B" />
+        <option name="Off" enabled="false" />
+      </method>
+    </configuration>
+  </component>
+</project>"#;
+        let templates = IdeaDocument::parse(TEMPLATE)?;
+        let template = configuration_templates(&templates)?
+            .pop()
+            .context("there is one")?;
+        let mut configuration = template.clone();
+        configuration.name = "new".into();
+        configuration.set_value("command", "run");
+        configuration.environment.variables = vec![("OWN".into(), "2".into())];
+        configuration.before_launch.remove(0);
+        configuration.shows_tool_window = false;
+
+        // Into a file of its own and into the file that holds the template.
+        for mut document in [new_configuration_file()?, templates.clone()] {
+            add_configuration_from_template(&mut document, &templates, &configuration)?;
+            assert_eq!(found(&document, "new"), configuration);
+            let text = document.text();
+            let added = text
+                .get(text.find("name=\"new\"").context("it is there")?..)
+                .context("it is there")?;
+            for kept in [
+                "later=\"yes\"",
+                "<future a = 'b'><inner /></future>",
+                "actionId=\"Tool_B\"",
+                "<option name=\"Off\" enabled=\"false\" />",
+            ] {
+                assert!(added.contains(kept), "{kept} is not in {added}");
+            }
+            assert!(
+                !added.contains("Tool_A") && !added.contains("default="),
+                "{added}"
+            );
+            assert!(!added.contains("FROM_TEMPLATE"), "{added}");
+            assert!(
+                add_configuration_from_template(&mut document, &templates, &configuration).is_err()
+            );
+        }
+        assert_eq!(configuration_templates(&templates)?, [template]);
+
+        // Without a template it is written from its values.
+        let mut document = new_configuration_file()?;
+        add_configuration_from_template(&mut document, &new_configuration_file()?, &configuration)?;
+        assert_eq!(found(&document, "new").value("command"), "run");
         Ok(())
     }
 

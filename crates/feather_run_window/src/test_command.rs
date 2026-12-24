@@ -2,6 +2,7 @@
 //! only some of them again. Nothing here starts a program.
 
 use feather_run::cargo_filter_position;
+use std::path::{Path, PathBuf};
 use task::ShellKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,8 @@ pub enum Framework {
     NodeTest,
     Jest,
     Vitest,
+    Mocha,
+    BunTest,
     GoTest,
 }
 
@@ -45,6 +48,96 @@ pub struct TestCommand {
     tokens: Vec<Token>,
     /// The first token after the words that name the framework, such as `cargo test`.
     arguments: usize,
+    /// Set when the command starts a script of `package.json`, which runs the framework.
+    script: Option<Script>,
+    /// Where `bun test` writes its report.
+    report_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Script {
+    /// The first word of the command behind the name of the script.
+    arguments: usize,
+    /// npm takes the options behind a script for its own unless there is a `--` before them.
+    needs_separator: bool,
+    /// The words of the script behind those that name the framework.
+    values: Vec<String>,
+}
+
+/// A command that runs a script of `package.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptCall {
+    pub script: String,
+    arguments: usize,
+    needs_separator: bool,
+}
+
+/// `None` for a command that starts no script, or that takes the script from another package.
+pub fn script_call(line: &str) -> Option<ScriptCall> {
+    let values = tokenize(line)?
+        .into_iter()
+        .map(|token| token.value)
+        .collect::<Vec<_>>();
+    let start = usize::from(values.first().is_some_and(|value| value == "&"));
+    let program = program_name(values.get(start)?);
+    let rest = values.get(start + 1..)?;
+    let (script, position) = match (program.as_str(), rest.first()?.as_str()) {
+        ("npm", "test" | "t" | "tst") => ("test".to_string(), 1),
+        ("npm", "run" | "run-script" | "rum" | "urn") | ("bun", "run") => (rest.get(1)?.clone(), 2),
+        _ => return None,
+    };
+    let elsewhere = [
+        "-w",
+        "--workspace",
+        "--workspaces",
+        "--prefix",
+        "--filter",
+        "--cwd",
+    ];
+    if script.starts_with('-')
+        || rest
+            .iter()
+            .take_while(|value| *value != "--")
+            .any(|value| is_option(value, &elsewhere))
+    {
+        return None;
+    }
+    let has_separator = rest.iter().skip(position).any(|value| value == "--");
+    Some(ScriptCall {
+        script,
+        arguments: start + 1 + position,
+        needs_separator: program == "npm" && !has_separator,
+    })
+}
+
+/// The test run of a command that starts a script of `package.json`, when the script is one plain
+/// command of a framework that can report its tests.
+pub fn detect_script(line: &str, script: &str) -> Option<TestCommand> {
+    let call = script_call(line)?;
+    let inner = detect(script)?;
+    if !matches!(
+        inner.framework,
+        Framework::Jest
+            | Framework::Vitest
+            | Framework::Mocha
+            | Framework::NodeTest
+            | Framework::BunTest
+    ) {
+        return None;
+    }
+    let tokens = tokenize(line)?;
+    let command = TestCommand {
+        framework: inner.framework,
+        arguments: tokens.len(),
+        script: Some(Script {
+            arguments: call.arguments,
+            needs_separator: call.needs_separator,
+            values: inner.values().map(str::to_string).collect(),
+        }),
+        report_file: None,
+        tokens,
+    };
+    command.is_readable().then_some(command)
 }
 
 /// `None` for a command that does not run tests, or not in a form whose output Feather can read.
@@ -63,6 +156,7 @@ pub fn detect(line: &str) -> Option<TestCommand> {
         "cargo" => cargo_framework(rest)?,
         "pytest" | "py.test" => (Framework::Pytest, 0),
         "go" if rest.first() == Some(&"test") => (Framework::GoTest, 1),
+        "bun" if rest.first() == Some(&"test") => (Framework::BunTest, 1),
         "node" => {
             let position = rest.iter().position(|value| *value == "--test")?;
             // Before a file it is an option of Node.js, and behind one it belongs to the program.
@@ -96,6 +190,8 @@ pub fn detect(line: &str) -> Option<TestCommand> {
         framework,
         arguments: start + 1 + length,
         tokens,
+        script: None,
+        report_file: None,
     };
     command.is_readable().then_some(command)
 }
@@ -122,11 +218,12 @@ fn cargo_framework(values: &[&str]) -> Option<(Framework, usize)> {
     }
 }
 
-/// Jest and Vitest by their own names or behind a package manager.
+/// Jest, Vitest and Mocha by their own names or behind a package manager.
 fn javascript_framework(program: &str, values: &[&str]) -> Option<(Framework, usize)> {
     let framework = |name: &str| match program_name(name).as_str() {
         "jest" => Some(Framework::Jest),
         "vitest" => Some(Framework::Vitest),
+        "mocha" => Some(Framework::Mocha),
         _ => None,
     };
     if let Some(framework) = framework(program) {
@@ -273,11 +370,21 @@ fn remove_filters(tokens: &mut Vec<Token>, are_for_program: bool) {
 }
 
 impl TestCommand {
+    /// The arguments of the framework, also those in the script and behind its name.
     fn values(&self) -> impl Iterator<Item = &str> {
-        self.tokens
-            .iter()
-            .skip(self.arguments)
-            .map(|token| token.value.as_str())
+        let in_script = self.script.iter().flat_map(|script| &script.values);
+        // The words that call the script are not the framework's.
+        let start = self
+            .script
+            .as_ref()
+            .map_or(self.arguments, |script| script.arguments);
+        in_script.map(String::as_str).chain(
+            self.tokens
+                .iter()
+                .skip(start)
+                .map(|token| token.value.as_str())
+                .filter(|value| *value != "--"),
+        )
     }
 
     fn has(&self, names: &[&str]) -> bool {
@@ -329,10 +436,115 @@ impl TestCommand {
                         matches!(value, "watch" | "dev" | "bench" | "list" | "init")
                     })
             }
+            Framework::Mocha => {
+                self.has(&[
+                    "--watch",
+                    "-w",
+                    "--reporter",
+                    "-R",
+                    "--help",
+                    "-h",
+                    "--dry-run",
+                ]) || self.values().next() == Some("init")
+            }
+            Framework::BunTest => self.has(&[
+                "--watch",
+                "--hot",
+                "--reporter",
+                "--reporter-outfile",
+                "--help",
+                "-h",
+            ]),
             Framework::GoTest => self.has(&[
                 "-c", "-n", "-list", "--list", "-bench", "--bench", "-fuzz", "--fuzz", "-exec",
             ]),
         }
+    }
+
+    /// Whether some of the tests can be run again by their names.
+    pub fn can_select_tests(&self) -> bool {
+        match (&self.script, self.framework) {
+            (_, Framework::BunTest) => false,
+            // Its options go into a variable of the environment, which takes no such names, and a
+            // filter in the script cannot be taken out of it.
+            (Some(_), Framework::NodeTest) => false,
+            (Some(script), _) => !script.values.iter().any(|value| {
+                is_option(
+                    value,
+                    &["-t", "--testNamePattern", "-g", "--grep", "-f", "--fgrep"],
+                )
+            }),
+            (None, _) => true,
+        }
+    }
+
+    /// Where `bun test` is to write its report.
+    pub fn set_report_file(&mut self, file: &Path) {
+        self.report_file = Some(file.to_path_buf());
+    }
+
+    pub fn report_file(&self) -> Option<&Path> {
+        self.report_file.as_deref()
+    }
+
+    /// The words that a script of `package.json` gets behind its own.
+    fn add_to_script(&mut self, added: Vec<Token>, shell: ShellKind) {
+        if added.is_empty() {
+            return;
+        }
+        if self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.needs_separator)
+        {
+            let mut separator = Token::plain("--");
+            // The script that starts npm would lose a bare one.
+            if matches!(shell, ShellKind::PowerShell | ShellKind::Pwsh) {
+                separator.raw = "'--'".to_string();
+            }
+            self.tokens.push(separator);
+            if let Some(script) = &mut self.script {
+                script.needs_separator = false;
+            }
+        }
+        self.tokens.extend(added);
+    }
+
+    /// The options that make the framework report its tests, for a script of `package.json`.
+    fn script_reporting_options(&self, shell: ShellKind) -> Vec<Token> {
+        match self.framework {
+            Framework::Jest if !self.has(&["--verbose"]) => vec![Token::plain("--verbose")],
+            Framework::Vitest => {
+                let mut options = Vec::new();
+                // Without this it can go on to watch the files.
+                if !self.has(&["--run"])
+                    && !self
+                        .values()
+                        .any(|value| matches!(value, "run" | "related"))
+                {
+                    options.push(Token::plain("--run"));
+                }
+                options.push(Token::plain("--reporter=verbose"));
+                options
+            }
+            // `json-stream` does not work in parallel, which a file of settings can ask for.
+            Framework::Mocha => vec![
+                Token::plain("--reporter=json-stream"),
+                Token::plain("--no-parallel"),
+            ],
+            Framework::BunTest => self.bun_report_options(shell),
+            _ => Vec::new(),
+        }
+    }
+
+    fn bun_report_options(&self, shell: ShellKind) -> Vec<Token> {
+        let Some(option) = self.report_file.as_ref().and_then(|file| {
+            let option = format!("--reporter-outfile={}", file.to_string_lossy());
+            Token::quoted(&option, shell)
+        }) else {
+            return Vec::new();
+        };
+        vec![Token::plain("--reporter=junit"), option]
     }
 
     fn insert(&mut self, position: usize, arguments: &[&str]) {
@@ -363,6 +575,19 @@ impl TestCommand {
     /// the documentation of the frameworks.
     pub fn reporting_line(&self, shell: ShellKind) -> String {
         let mut command = self.clone();
+        if command.script.is_some() {
+            if matches!(shell, ShellKind::PowerShell | ShellKind::Pwsh) {
+                // As below, for a `--` that the user wrote.
+                for token in &mut command.tokens {
+                    if token.value == "--" {
+                        token.raw = "'--'".to_string();
+                    }
+                }
+            }
+            let options = command.script_reporting_options(shell);
+            command.add_to_script(options, shell);
+            return command.line();
+        }
         let start = command.arguments;
         if matches!(shell, ShellKind::PowerShell | ShellKind::Pwsh) {
             // The script that starts npm would lose a bare one, and npm take the options for its own.
@@ -395,6 +620,11 @@ impl TestCommand {
                     command.insert(start, &["--verbose"]);
                 }
             }
+            Framework::Mocha => command.insert(start, &["--reporter=json-stream", "--no-parallel"]),
+            Framework::BunTest => {
+                let options = command.bun_report_options(shell);
+                command.tokens.splice(start..start, options);
+            }
             Framework::Vitest => {
                 let has_subcommand = command
                     .values()
@@ -424,8 +654,20 @@ impl TestCommand {
             Framework::Pytest | Framework::Unittest => {
                 &[("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8")]
             }
-            Framework::NodeTest | Framework::Jest | Framework::Vitest | Framework::GoTest => &[],
+            Framework::NodeTest
+            | Framework::Jest
+            | Framework::Vitest
+            | Framework::Mocha
+            | Framework::BunTest
+            | Framework::GoTest => &[],
         }
+    }
+
+    /// What `NODE_OPTIONS` has to hold as well. A script of `package.json` takes no options of
+    /// Node.js behind its files.
+    pub fn node_options(&self) -> Option<&'static str> {
+        (self.script.is_some() && self.framework == Framework::NodeTest)
+            .then_some("--test-reporter=tap")
     }
 
     /// The command that runs only these tests, given by their places in the tree. `None` when there
@@ -435,12 +677,22 @@ impl TestCommand {
             .iter()
             .filter_map(|path| self.framework.test_name(path))
             .collect::<Vec<_>>();
-        if names.is_empty() {
+        if names.is_empty() || !self.can_select_tests() {
             return None;
         }
         let mut command = self.clone();
         let start = command.arguments;
         let mut added = Vec::new();
+        if command.script.is_some() {
+            let option = match command.framework {
+                Framework::Mocha => "--grep",
+                _ => "--testNamePattern",
+            };
+            let pattern = format!("{option}=^(?! )({})$", alternatives(&names));
+            added.push(Token::quoted(&pattern, shell)?);
+            command.add_to_script(added, shell);
+            return Some(command);
+        }
         match self.framework {
             Framework::CargoTest => {
                 let mut program_arguments = command.remove_cargo_filters();
@@ -506,6 +758,14 @@ impl TestCommand {
                 command.tokens.splice(position..position, added);
                 return Some(command);
             }
+            Framework::Mocha => {
+                command.remove_option(&["-g", "--grep", "-f", "--fgrep"]);
+                // As for Jest, the space makes the shell put it in quotes.
+                let pattern = format!("--grep=^(?! )({})$", alternatives(&names));
+                added.push(Token::quoted(&pattern, shell)?);
+            }
+            // It has no filter that takes the full name of a test.
+            Framework::BunTest => return None,
             Framework::GoTest => {
                 command.remove_option(&["-run", "--run"]);
                 added.extend([
@@ -565,7 +825,7 @@ impl Framework {
             Self::GoTest => names.first()?.clone(),
             Self::Pytest => names.last()?.clone(),
             Self::NodeTest => names.last()?.clone(),
-            Self::Jest | Self::Vitest => names.join(" "),
+            Self::Jest | Self::Vitest | Self::Mocha | Self::BunTest => names.join(" "),
         })
     }
 }
@@ -614,6 +874,9 @@ mod tests {
             ("npm.cmd exec -- vitest run", Framework::Vitest),
             ("pnpm vitest", Framework::Vitest),
             ("go test ./...", Framework::GoTest),
+            ("npx mocha test", Framework::Mocha),
+            ("mocha --recursive", Framework::Mocha),
+            ("bun test", Framework::BunTest),
         ] {
             assert_eq!(framework(line), Some(expected), "{line}");
         }
@@ -642,6 +905,10 @@ mod tests {
             "go test -bench .",
             "go build",
             "echo 'cargo test",
+            "mocha --watch",
+            "mocha -R dot",
+            "bun test --reporter=dots",
+            "bun run build",
         ] {
             assert_eq!(framework(line), None, "{line}");
         }
@@ -750,6 +1017,96 @@ mod tests {
             command.for_tests(&[vec!["demo (src/lib.rs)".to_string()]], ShellKind::Pwsh),
             None
         );
+    }
+
+    #[test]
+    fn reads_the_tests_of_a_script() {
+        let reporting = |line: &str, script: &str, shell: ShellKind| {
+            detect_script(line, script).map(|command| command.reporting_line(shell))
+        };
+        for (line, script, expected) in [
+            ("npm run test", "jest", "npm run test -- --verbose"),
+            ("npm.cmd test", "jest --ci", "npm.cmd test -- --verbose"),
+            (
+                "npm run test -- a.test.js",
+                "vitest",
+                "npm run test -- a.test.js --run --reporter=verbose",
+            ),
+            (
+                "npm run unit",
+                "vitest run",
+                "npm run unit -- --reporter=verbose",
+            ),
+            (
+                "bun run test",
+                "mocha test",
+                "bun run test --reporter=json-stream --no-parallel",
+            ),
+            ("npm run test", "node --test", "npm run test"),
+        ] {
+            assert_eq!(
+                reporting(line, script, ShellKind::Posix).as_deref(),
+                Some(expected),
+                "{line}: {script}"
+            );
+        }
+        assert_eq!(
+            reporting("npm.cmd run test", "jest", ShellKind::Pwsh).as_deref(),
+            Some("npm.cmd run test '--' --verbose")
+        );
+        let node = detect_script("npm test", "node --test a.test.js").expect("it runs tests");
+        assert_eq!(node.node_options(), Some("--test-reporter=tap"));
+        assert!(!node.can_select_tests());
+
+        for (line, script) in [
+            ("npm run test", "jest && eslint ."),
+            ("npm run test", "jest --watch"),
+            ("npm run test -- --watch", "jest"),
+            ("npm run test", "tsc"),
+            ("npm run test", "cargo test"),
+            ("npm run test", "node --test --test-reporter=dot"),
+            ("npm run test --workspace a", "jest"),
+            ("npm install", "jest"),
+            ("yarn run test", "jest"),
+        ] {
+            assert_eq!(detect_script(line, script), None, "{line}: {script}");
+        }
+        assert_eq!(
+            script_call("npm run build").expect("a script").script,
+            "build"
+        );
+
+        let only = vec![vec![
+            "a.test.js".to_string(),
+            "sum".to_string(),
+            "adds".to_string(),
+        ]];
+        let selected = |line: &str, script: &str| {
+            detect_script(line, script)
+                .expect("it runs tests")
+                .for_tests(&only, ShellKind::Pwsh)
+                .map(|command| command.line())
+        };
+        assert_eq!(
+            selected("npm run test", "jest").as_deref(),
+            Some("npm run test '--' '--testNamePattern=^(?! )(sum adds)$'")
+        );
+        assert_eq!(selected("npm run test", "jest -t other"), None);
+        assert_eq!(
+            rerun("npx mocha --fgrep old", &[&["a.js", "sum", "adds"]]),
+            "npx mocha '--grep=^(?! )(sum adds)$'"
+        );
+    }
+
+    #[test]
+    fn bun_writes_its_report_into_a_file() {
+        let mut command = detect("bun test unit").expect("it runs tests");
+        command.set_report_file(Path::new("report file.xml"));
+        assert_eq!(
+            command.reporting_line(ShellKind::Pwsh),
+            "bun test --reporter=junit '--reporter-outfile=report file.xml' unit"
+        );
+        assert!(!command.can_select_tests());
     }
 
     #[test]

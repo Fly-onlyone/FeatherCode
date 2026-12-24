@@ -28,6 +28,27 @@
       "ctrl-shift-f10": "feather_database::OpenConsole",
       "menu": "feather_database::OpenContextMenu",
       "shift-f10": "feather_database::OpenContextMenu",
+      "ctrl-alt-shift-u": "feather_database::ShowDiagram",
+      "ctrl-alt-u": "feather_database::ShowDiagram",
+    },
+  },
+  {
+    "context": "DatabaseDiagram",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "feather_database::DiagramNextTable",
+      "shift-tab": "feather_database::DiagramPreviousTable",
+      "left": "feather_database::DiagramLeft",
+      "right": "feather_database::DiagramRight",
+      "up": "feather_database::DiagramUp",
+      "down": "feather_database::DiagramDown",
+      "escape": "menu::Cancel",
+      "ctrl-s": "feather_database::ExportDiagram",
+      "ctrl-=": "feather_database::DiagramZoomIn",
+      "ctrl-+": "feather_database::DiagramZoomIn",
+      "ctrl--": "feather_database::DiagramZoomOut",
+      "f5": "feather_database::ReloadDiagram",
+      "ctrl-f5": "feather_database::ReloadDiagram",
     },
   },
   {
@@ -144,7 +165,7 @@
   },
   {
     // Tab goes through the fields. An editor would take it for itself.
-    "context": "DatabaseSourceDialog || (DatabaseSourceDialog > Editor) || DatabasePasswordPrompt || (DatabasePasswordPrompt > Editor) || DatabaseExportDialog || (DatabaseExportDialog > Editor) || DatabaseImportDialog || DatabaseSchemaDialog || (DatabaseSchemaDialog > Editor) || DatabaseParameterDialog || (DatabaseParameterDialog > Editor)",
+    "context": "DatabaseSourceDialog || (DatabaseSourceDialog > Editor) || DatabasePasswordPrompt || (DatabasePasswordPrompt > Editor) || DatabaseExportDialog || (DatabaseExportDialog > Editor) || DatabaseImportDialog || DatabaseSchemaDialog || (DatabaseSchemaDialog > Editor) || DatabaseParameterDialog || (DatabaseParameterDialog > Editor) || DatabaseCopyDialog || (DatabaseCopyDialog > Editor)",
     "use_key_equivalents": true,
     "bindings": {
       "tab": "menu::SelectNext",
