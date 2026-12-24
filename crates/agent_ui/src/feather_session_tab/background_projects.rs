@@ -359,14 +359,14 @@ fn unload(workspace: &WeakEntity<Workspace>, window: &Window, cx: &mut App) {
 }
 
 impl AgentPanel {
-    /// Whether a session works, waits, starts, or holds something that is saved nowhere.
+    /// Whether a session works, waits, starts, has planned a job, or holds something that is saved nowhere.
     fn would_lose_something(&self, cx: &App) -> bool {
         self.pending_terminal_spawn.is_some()
             || self.starts_agents()
             || self
                 .loaded_sessions(cx)
                 .iter()
-                .any(|session| session.work != ThreadWork::Idle)
+                .any(|session| session.work != ThreadWork::Idle || !session.jobs.is_empty())
             || self.conversation_views().iter().any(|view| {
                 let view = view.read(cx);
                 if view.is_loading() || view.has_pending_selections() || view.has_saved_input() {

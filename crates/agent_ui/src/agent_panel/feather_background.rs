@@ -1,7 +1,7 @@
 //! Feather: the sessions of a window that closes, or that was closed while they work.
 
 use super::*;
-use crate::ThreadWork;
+use crate::{ScheduledJob, ThreadWork};
 use acp_thread::RunningCommand;
 use agent_servers::TerminalCommands;
 
@@ -12,6 +12,8 @@ pub struct PanelSession {
     pub agent: SharedString,
     pub title: SharedString,
     pub work: ThreadWork,
+    /// What the agent will do by itself later. They run only while its process runs.
+    pub jobs: Vec<ScheduledJob>,
     pub(super) source: PanelSessionSource,
 }
 
@@ -103,6 +105,9 @@ impl AgentPanel {
                 agent: conversation.agent_name(cx),
                 title: conversation.session_title(cx),
                 work: conversation.work(cx),
+                jobs: conversation
+                    .root_thread(cx)
+                    .map_or_else(Vec::new, |thread| thread.read(cx).scheduled_jobs()),
                 source: PanelSessionSource::Thread {
                     thread: conversation.root_thread(cx),
                     view: view.clone(),
