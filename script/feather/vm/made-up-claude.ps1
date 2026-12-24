@@ -5,6 +5,9 @@
 # event as JSON on their input, and reacts to lines typed into its terminal:
 #   work N  UserPromptSubmit, a line every second for N seconds, then Stop
 #   ask     PermissionRequest, waits for a line, then goes on and Stop
+#   plan    UserPromptSubmit, then Stop with a job every hour at :23
+#   once    the same with a job that runs one time, three minutes from now
+#   unplan  UserPromptSubmit, then Stop with no job
 #   exit    ends
 # Every step is written with its time and the process id to claude.log beside
 # this file, so that the test reads no text off the screen.
@@ -50,7 +53,7 @@ Write-Log "session=$session"
 function Invoke-Hooks([string]$Name, [hashtable]$Extra = @{}) {
     $data = [ordered]@{ hook_event_name = $Name; session_id = $session; cwd = (Get-Location).ProviderPath }
     foreach ($key in $Extra.Keys) { $data[$key] = $Extra[$key] }
-    $bytes = $utf8.GetBytes((ConvertTo-Json -InputObject $data -Compress))
+    $bytes = $utf8.GetBytes((ConvertTo-Json -InputObject $data -Depth 5 -Compress))
     $hooks = @($settings.hooks.$Name | ForEach-Object { $_.hooks } | Where-Object { $_ })
     if (-not $hooks.Count) {
         Write-Log "hook $Name none"
@@ -87,7 +90,7 @@ if ($resumed) {
 }
 Invoke-Hooks 'SessionStart' @{ source = $(if ($resumed) { 'resume' } else { 'startup' }) }
 Write-Host "Made-up claude, session $session"
-Write-Host 'work N, ask or exit'
+Write-Host 'work N, ask, plan, once, unplan or exit'
 
 while ($true) {
     Write-Host -NoNewline '> '
@@ -115,6 +118,17 @@ while ($true) {
         Write-Log "answer $answer"
         Invoke-Hooks 'PostToolUse' @{ tool_name = 'Bash' }
         Invoke-Hooks 'Stop'
+        Write-Host 'Done.'
+    } elseif ($line -eq 'plan' -or $line -eq 'once' -or $line -eq 'unplan') {
+        Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
+        $jobs = @()
+        if ($line -eq 'plan') {
+            $jobs = @(@{ id = '1a2b3c4d'; schedule = '23 * * * *'; recurring = $true; prompt = 'Check the build' })
+        } elseif ($line -eq 'once') {
+            $time = (Get-Date).AddMinutes(3)
+            $jobs = @(@{ id = '1a2b3c4d'; schedule = ('{0} {1} * * *' -f $time.Minute, $time.Hour); recurring = $false; prompt = 'Look once' })
+        }
+        Invoke-Hooks 'Stop' @{ session_crons = $jobs }
         Write-Host 'Done.'
     } else {
         Write-Host 'Nothing to do.'

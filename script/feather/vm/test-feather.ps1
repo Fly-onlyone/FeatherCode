@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T40 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T43 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -55,6 +55,11 @@
 #        in all.
 #   T40  sessions of Claude Code started elsewhere, from made-up session files; one
 #        is resumed with the made-up claude.
+#   T41  editor tabs and the Project window in windows of their own.
+#   T42  repairs a user notices: one file moved alone, names and size of popups,
+#        the Project menu low in the window, the Debug window without a session.
+#   T43  scheduled jobs of agents, with the made-up claude: the mark in the list,
+#        the window closed while a job waits, the tray, the question of Exit.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -82,7 +87,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14 to T40, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T43, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #

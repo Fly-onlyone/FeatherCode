@@ -1,5 +1,5 @@
 # The groups T15 to T30, one for each package of the JetBrains behaviour, T31 to T35
-# for the second wave of five packages, and T36 to T40 for the packages after them.
+# for the second wave of five packages, and T36 to T43 for the packages after them.
 # test-feather.ps1 dot-sources this file after feature-groups.ps1, whose helpers it
 # uses. Every group installs the app when it is missing, makes its own project and
 # starts it, so each runs alone, as -Only T22.
@@ -196,6 +196,14 @@ function Select-Named {
         throw "expected a control '$Name'; saw: $(@($script:seenNames | Select-Object -Unique) -join ', ')"
     }
     Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' was clicked"
+}
+
+# A control by its name, or at this place when the app gives it no name.
+function Select-NamedOrAt {
+    param([string]$Name, [int]$X, [int]$Y)
+    if (Get-ControlPoint $Name 3) { Select-Named $Name; return }
+    Send-Click -X $X -Y $Y
+    Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' was clicked by its place"
 }
 
 # Wait until the script block gives $true, and give the last value of -Value either way.
@@ -3144,7 +3152,7 @@ function Invoke-DataWaveGroup {
             Send-Click -X $tab.X -Y $tab.Y
             Wait-ScreenSettled -TimeoutSec 3 -What "the tab Options"
             # The switch has no accessible name: it stands at the right of the page, under the tabs.
-            Send-Click -X ($tab.X + 592) -Y ($tab.Y + 43)
+            Select-NamedOrAt "Read-only" ($tab.X + 592) ($tab.Y + 43)
             Wait-ScreenSettled -TimeoutSec 3 -What "the switch"
             Add-Picture "database-options-read-only"
             Select-Named "OK"
@@ -3192,7 +3200,7 @@ function Invoke-DataWaveGroup {
         $one = & $saveAs "$project\orders.svg"
         Set-Checks @(
             (New-Check "customers, orders and picky in shop.svg, and not the view" ($all -match '>customers<' -and $all -match '>orders<' -and $all -match '>picky<' -and $all -notmatch '>names<') $all),
-            (New-Check "orders and customers in orders.svg, without picky" ($one -match '>orders<' -and $one -match '>customers<' -and $one -notmatch '>picky<') $one)) -Look "a line from orders to customers with the arrow at customers; 144% after two zoom steps"
+            (New-Check "orders and customers in orders.svg, without picky" ($one -match '>orders<' -and $one -match '>customers<' -and $one -notmatch '>picky<') $one)) -Look "a line from orders to customers with the arrow at customers; the diagram opens whole, at most 100%, and two zoom steps make it larger"
     }
 }
 
@@ -3703,8 +3711,7 @@ function Invoke-GitWaveGroup {
         Wait-ScreenSettled -TimeoutSec 5 -What "Update Project"
         $ok = Get-ControlPoint "OK"
         if (-not $ok) { throw "Update Project has no 'OK'" }
-        Send-Click -X ($ok.X - 430) -Y ($ok.Y - 62)
-        Wait-ScreenSettled -TimeoutSec 3 -What "'Shelve' is chosen"
+        Select-NamedOrAt "Shelve" ($ok.X - 430) ($ok.Y - 62)
         Add-Picture "update-with-shelf"
         Select-Named "OK"
         $came = Wait-GuestFile "$project\c.txt" 'theirs' 30
@@ -3734,7 +3741,7 @@ function Invoke-GitWaveGroup {
         $ok = Get-ControlPoint "OK"
         if (-not $ok) { throw "Update Project has no 'OK'" }
         # The box "Do not ask again", which has no accessible name.
-        Send-Click -X ($ok.X - 472) -Y ($ok.Y - 32)
+        Select-NamedOrAt "Do not ask again" ($ok.X - 472) ($ok.Y - 32)
         Wait-ScreenSettled -TimeoutSec 3 -What "the box"
         Add-Picture "update-do-not-ask"
         Select-Named "OK"
@@ -3750,7 +3757,7 @@ function Invoke-GitWaveGroup {
             $ok = Get-ControlPoint "OK"
             if (-not $ok) { throw "Update Project has no 'OK'" }
             # The box "Do not ask again", which has no accessible name.
-            Send-Click -X ($ok.X - 472) -Y ($ok.Y - 32)
+            Select-NamedOrAt "Do not ask again" ($ok.X - 472) ($ok.Y - 32)
             Wait-ScreenSettled -TimeoutSec 3 -What "the box"
             Add-Picture "update-do-not-ask"
             Select-Named "OK"
@@ -4201,12 +4208,15 @@ Invoke-Git commit -q -m 'vm search'
         Wait-ScreenSettled -TimeoutSec 4 -What "Search Everywhere"
         Send-Text "TODO"
         Wait-ScreenSettled -TimeoutSec 5 -QuietMs 1200 -What "the results"
-        # The arrow at the right, under the tabs; it has no accessible name.
-        $tab = @(Get-AppElements -Until "Symbols" | Where-Object { $_.Name -eq "Text" })[0]
-        if (-not $tab) { throw "Search Everywhere has no tab 'Text'" }
-        $git = @(Get-AppElements -Until "Text" | Where-Object { $_.Name -eq "Git" -and [math]::Abs($_.Y - $tab.Y) -le 4 })[0]
-        if (-not $git) { throw "Search Everywhere has no tab 'Git'" }
-        Send-Click -X ($git.X + 360) -Y ($git.Y + 34)
+        if (Get-ControlPoint "Open in Find Window" 3) { Select-Named "Open in Find Window" }
+        else {
+            # Without a name: the arrow at the right, under the tabs.
+            $tab = @(Get-AppElements -Until "Symbols" | Where-Object { $_.Name -eq "Text" })[0]
+            if (-not $tab) { throw "Search Everywhere has no tab 'Text'" }
+            $git = @(Get-AppElements -Until "Text" | Where-Object { $_.Name -eq "Git" -and [math]::Abs($_.Y - $tab.Y) -le 4 })[0]
+            if (-not $git) { throw "Search Everywhere has no tab 'Git'" }
+            Send-Click -X ($git.X + 360) -Y ($git.Y + 34)
+        }
         Wait-ScreenSettled -TimeoutSec 4 -What "the Find window"
         Add-Picture "find-window-occurrences"
         Send-Keys "ctrl+e"
@@ -4552,6 +4562,330 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T41, windows of their own
+
+function Invoke-WindowsGroup {
+    $project = "$guestHome\Documents\Feather windows"
+    $b = "$project\b.txt"
+    $c = "$project\c.txt"
+    $windows = { param($expected) Wait-Value "$expected window(s)" { @(Get-AppWindows).Count } { param($count) $count -eq $expected } 12 }
+    $titles = { @(Get-AppWindows) -join " / " }
+    Start-PackageGroup -Minutes 10
+
+    Invoke-Step -Id "T41.0" -Title "Three text files, without automatic saving" -Expect "the app opens them" -LimitSec 90 -Setup {
+        Start-PackageProject $project (Get-Fixture -Project $project -Files ([ordered]@{ "a.txt" = "a`n"; "b.txt" = "b`n"; "c.txt" = "c`n" })) -Settings @{ autosave = "off" }
+        Open-InApp "$project\a.txt"
+        Open-InApp $b
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T41.1" -Title "Shift+F4: the tab in a window of its own, and Dock" -Expect "a second window with b.txt and a button 'Dock'; typing there changes the file; Dock brings one window back" -LimitSec 100 {
+        Send-Keys "shift+f4"
+        $two = & $windows 2
+        $names = New-NameCheck @("Dock") "the side window"
+        Send-Keys "ctrl+end"
+        Send-Text "VMSIDE"
+        Send-Keys "ctrl+s"
+        $typed = Wait-GuestFile $b 'VMSIDE' 10
+        Add-Picture "side-window"
+        Select-Named "Dock"
+        $one = & $windows 1
+        Add-Picture "side-window-docked"
+        Set-Checks @(
+            (New-Check "two windows after Shift+F4" $two.Ok "$($two.Value): $(& $titles)"),
+            $names,
+            (New-Check "VMSIDE typed in the side window is in b.txt" $typed.Ok $typed.Value),
+            (New-Check "one window after Dock" $one.Ok "$($one.Value)")) -Look "the title of the side window says b.txt and the project; after Dock b.txt is a tab of the main window"
+    }
+
+    Invoke-Step -Id "T41.2" -Title "Closing a side window with an unsaved text asks" -Expect "Cancel keeps the window; Save writes the file" -LimitSec 100 {
+        Open-InApp $c
+        Send-Keys "shift+f4"
+        [void](& $windows 2)
+        Send-Keys "ctrl+end"
+        Send-Text "VMUNSAVED"
+        Send-Keys "alt+f4"
+        $question = Wait-Question "Save" 8
+        Add-Picture "side-window-save-question"
+        if ($question.Asked) { Send-Answer "Cancel" }
+        $kept = & $windows 2
+        $before = Get-GuestText $c
+        Send-Keys "alt+f4"
+        [void](Wait-Question "Save" 8)
+        Send-Answer "Save"
+        $closed = & $windows 1
+        $saved = Wait-GuestFile $c 'VMUNSAVED' 8
+        Set-Checks @(
+            (New-Check "a question with Save" $question.Asked $question.Text),
+            (New-Check "the window and the unsaved text stay after Cancel" ($kept.Ok -and $before -notmatch 'VMUNSAVED') "$($kept.Value) windows; file: $before"),
+            (New-Check "the file written and the window closed after Save" ($saved.Ok -and $closed.Ok) "$($closed.Value) windows; file: $($saved.Value)"))
+    }
+
+    Invoke-Step -Id "T41.3" -Title "The Project window in a window of its own" -Expect "View Mode > Window opens a second window; a file opens from it in the main window" -LimitSec 120 {
+        Open-InApp "$project\a.txt"
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        Set-ViewMode "Window"
+        $two = & $windows 2
+        Add-Picture "tool-window-own"
+        Send-Typing "c.txt"
+        Send-Keys "enter"
+        $opened = Wait-Title "c\.txt" 10
+        Add-Picture "tool-window-own-opened"
+        Set-Checks @(
+            (New-Check "two windows with View Mode Window" $two.Ok "$($two.Value): $(& $titles)"),
+            (New-Check "c.txt opened from that window" $opened.Ok $opened.Value)) -Look "the second window holds only Project; c.txt is a tab of the main window"
+    }
+
+    Invoke-Step -Id "T41.4" -Title "Both windows come back after a restart" -Expect "the main window, the Project window and a side window" -LimitSec 150 {
+        Open-InApp $b
+        Send-Keys "shift+f4"
+        $three = & $windows 3
+        Invoke-Palette "feather: quit"
+        [void](Wait-Value "no window" { @(Get-AppWindows).Count } { param($count) $count -eq 0 } 20)
+        $script:openProject = ""
+        Start-Feather $project
+        $back = & $windows 3
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the windows are back"
+        Add-Picture "windows-after-restart"
+        Set-Checks @(
+            (New-Check "three windows before Exit" $three.Ok "$($three.Value)"),
+            (New-Check "three windows after the restart" $back.Ok "$($back.Value): $(& $titles)"))
+    }
+
+    Invoke-Step -Id "T41.5" -Title "Back to the main window" -Expect "Dock and Dock Pinned leave one window" -LimitSec 100 {
+        if (Get-ControlPoint "Dock" 3) { Select-Named "Dock" }
+        [void](& $windows 2)
+        Send-Keys "alt+1"
+        Wait-ScreenSettled -TimeoutSec 4 -MinSec 1 -What "the Project window has the keyboard"
+        Set-ViewMode "Dock Pinned"
+        $one = & $windows 1
+        Add-Picture "windows-docked-again"
+        Set-Checks @(New-Check "one window" $one.Ok "$($one.Value): $(& $titles)")
+    }
+
+    Stop-App
+    $script:openProject = ""
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T42, repairs that a user notices
+
+function Invoke-LooksGroup {
+    $project = "$guestHome\Documents\Feather looks"
+    $root = "C:\vmtest\looks"
+    Start-PackageGroup -Minutes 10
+
+    Invoke-Step -Id "T42.0" -Title "A clone with two changed files" -Expect "the app opens it" -LimitSec 100 -Setup {
+        $fixture = Get-Fixture -Project $project -GitFolder $script:guestGit -Clear $root -Script @'
+New-Item -ItemType Directory -Force '__ROOT__' | Out-Null
+Invoke-Git init -q --bare -b main '__ROOT__\origin.git'
+Invoke-Git clone -q '__ROOT__\origin.git' .
+Set-Identity
+Invoke-Git checkout -q -B main
+Set-File 'a.txt' "a`n"
+Set-File 'b.txt' "b`n"
+Invoke-Git add -A
+Invoke-Git commit -q -m 'vm looks'
+Invoke-Git push -q -u origin main
+Set-File 'a.txt' "a changed`n"
+Set-File 'b.txt' "b changed`n"
+'@.Replace('__ROOT__', $root)
+        Start-PackageProject $project $fixture
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T42.1" -Title "One file of a single changelist moves alone" -Expect "a.txt is in the new list, b.txt stays" -LimitSec 90 {
+        Show-CommitWindow -File "$project\a.txt"
+        # Changes, a.txt, b.txt.
+        Send-Keys "home", "down", "alt+shift+m"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the changelists"
+        Send-Text "Aside"
+        Send-Keys "enter"
+        $moved = Wait-GuestFile "$project\.idea\workspace.xml" 'name="Aside"' 10
+        Add-Picture "commit-one-file-moved"
+        $list = [regex]::Match($moved.Value, '(?s)<list[^>]*name="Aside".*?(</list>|/>)').Value
+        Set-Checks @(New-Check "a.txt and not b.txt in 'Aside'" ($moved.Ok -and $list -match 'a\.txt' -and $list -notmatch 'b\.txt') $moved.Value)
+    }
+
+    Invoke-Step -Id "T42.2" -Title "The Git log: names, one row of buttons, a right-click selects" -Expect "the branch row and 'More' have names; the clicked commit is selected" -LimitSec 90 {
+        Open-InApp "$project\a.txt"
+        Show-ToolWindow -Key "alt+9" -Marker "More"
+        $names = New-NameCheck @("main", "More") "the Git log"
+        Select-Named "More"
+        $more = New-NameCheck @("Expand All", "Collapse All", "Group by Directory", "Show Tags") "the menu More"
+        Add-Picture "git-log-more"
+        Send-Keys "esc"
+        Send-Keys "ctrl+g"
+        Send-Text "HEAD"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 4 -What "the commit is selected"
+        Send-Keys "shift+f10"
+        Add-Picture "git-log-commit-selected"
+        Send-Keys "esc"
+        Set-Checks @($names, $more) -Look "the date whole and the author readable; the details below name who made the commit, inside the window"
+        Send-Keys "alt+9"
+    }
+
+    Invoke-Step -Id "T42.3" -Title "Search Everywhere keeps its size, and opens the Find window" -Expect "the popup is as high without results; the arrow has a name" -LimitSec 90 {
+        Open-InApp "$project\a.txt"
+        Send-Keys "shift", "shift"
+        Wait-ScreenSettled -TimeoutSec 4 -What "Search Everywhere"
+        $arrow = New-NameCheck @("Open in Find Window") "Search Everywhere"
+        Add-Picture "search-everywhere-full"
+        Send-Text "zzzznothing"
+        Wait-ScreenSettled -TimeoutSec 5 -QuietMs 1200 -What "no result"
+        Add-Picture "search-everywhere-nothing"
+        Send-Keys "esc", "esc"
+        Set-Checks @($arrow) -Look "both pictures show a popup of the same height; 'Recent Locations' of Ctrl+E is not cut"
+        Send-Keys "ctrl+e"
+        Wait-ScreenSettled -TimeoutSec 3 -What "Recent Files"
+        Add-Picture "recent-files-header"
+        Send-Keys "esc"
+    }
+
+    Invoke-Step -Id "T42.4" -Title "Views of the Project window, and its menu low in the window" -Expect "'Changed Files' is read whole; the menu stays above the status bar" -LimitSec 90 {
+        Open-InApp "$project\b.txt"
+        Show-ToolWindow -Key "alt+1" -Marker "Hide"
+        $status = Get-ControlPoint "Status bar"
+        $row = Get-ControlPoint "b.txt" 3
+        if ($row) { Send-Click -X $row.X -Y $row.Y -Button right } else { Send-Keys "shift+f10" }
+        Wait-ScreenSettled -TimeoutSec 3 -What "the menu"
+        Add-Picture "project-menu-low"
+        $last = @(Get-AppElements -Until "Reload from Disk" | Where-Object { $_.Name -like "Reload from Disk*" })[0]
+        $above = $status -and $last -and $last.Y -lt $status.Y
+        Send-Keys "esc"
+        Invoke-Palette "feather project: view changed files"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the view"
+        Add-Picture "view-changed-files"
+        Invoke-Palette "feather project: view project"
+        Set-Checks @(New-Check "the last entry of the menu above the status bar" $above "entry at $($last.Y), status bar at $($status.Y)") -Look "the whole title 'Changed Files'; no entry of the menu selected after the right-click"
+    }
+
+    Invoke-Step -Id "T42.5" -Title "The Debug window without a session" -Expect "'Edit Configurations...' opens the dialog" -LimitSec 90 {
+        Open-InApp "$project\a.txt"
+        Send-Keys "alt+5"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the Debug window"
+        Add-Picture "debug-window-no-session"
+        Select-Named "Edit Configurations*"
+        $dialog = New-NameCheck @("OK", "Cancel") "the run configurations"
+        Add-Picture "debug-edit-configurations"
+        Send-Keys "esc"
+        Set-Checks @($dialog) -Look "one header row in the Debug window"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T43, scheduled jobs of agents
+
+function Invoke-ScheduleGroup {
+    $project = "$guestHome\Documents\Feather schedules"
+    $tray = "$($app.Target)\tools\feathercode-tray.exe"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $waiting = "*, waits for its next scheduled run*"
+    # One typed line, and the made-up claude's turn is over.
+    $say = {
+        param($line)
+        Skip-ClaudeLines
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Text $line
+        Send-Keys "enter"
+        [void](Wait-ClaudeLine " read $line`$" 10 "the typed line at the made-up claude")
+        [void](Wait-ClaudeLine ' hook Stop ' 30 "the end of the turn")
+    }
+    # Whether the row says that it waits, read from a list that is shown.
+    $rowWaits = {
+        Switch-SessionList
+        $found = Invoke-NamedControl $waiting -NoClick -TimeoutSec 5
+        if (-not (Invoke-NamedControl "Add Folder" -NoClick -TimeoutSec 2)) { throw "the list of sessions is not shown" }
+        Add-Picture "schedule-list"
+        Switch-SessionList
+        $found
+    }
+    Start-PackageGroup -Minutes 10
+    $script:claudeReport = $null
+
+    Invoke-Step -Id "T43.0" -Title "The made-up claude, the tray and a session" -Expect "a session of Claude Code in a terminal" -LimitSec 150 -Setup {
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code "Remove-Item '$($script:claudeFolder)' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$($script:claudeFolder)' | Out-Null" -InProcess)
+        Copy-ToGuest -Path (Join-Path $PSScriptRoot "made-up-claude.ps1") -GuestDirectory $script:claudeFolder
+        Set-GuestFile "$($script:claudeFolder)\claude.cmd" "$($script:claudeCommand)`r`n"
+        $script:guestExtraPath = $script:claudeFolder
+        Start-PackageProject $project (Get-Fixture -Project $project -Files @{ "notes.md" = "# Notes`n" }) -Keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        if (-not (Test-GuestProcess "feathercode-tray")) { Start-GuestExe -Exe $tray }
+        Open-InApp "$project\notes.md"
+        Skip-ClaudeLines
+        Select-Named "Agents and Presets"
+        Select-Named "Claude Code in Terminal"
+        [void](Wait-ClaudeLine ' hook SessionStart ' 40 "the SessionStart hook")
+        Wait-ScreenSettled -TimeoutSec 5 -What "the terminal is drawn"
+        Set-Check $true "session started"
+    }
+
+    Invoke-Step -Id "T43.1" -Title "A scheduled job marks the session" -Expect "the row waits after 'plan', and not after 'unplan'" -LimitSec 100 {
+        & $say "plan"
+        $planned = & $rowWaits
+        & $say "unplan"
+        $unplanned = -not (& $rowWaits)
+        Set-Checks @(
+            (New-Check "the row's name ends with 'waits for its next scheduled run'" $planned (@($script:seenNames) -join ', ')),
+            (New-Check "no such row after 'unplan'" $unplanned "still there")) -Look "a small clock at the right of the row in the first picture"
+    }
+
+    Invoke-Step -Id "T43.2" -Title "Closing the window keeps Feather for the job" -Expect "a notification; the processes stay past the idle time; the tray's window says why" -LimitSec 200 {
+        & $say "plan"
+        $closed = Close-AgentWindow
+        Add-ToastPicture "schedule-toast-closed"
+        Hold-For 15 -Reason "T43.2: the second notification"
+        Add-Picture "schedule-toast-waiting"
+        Hold-For 75 -Reason "T43.2: past the idle time of a finished agent"
+        $main = @(Get-AppProcesses | Where-Object { $_.Main }).Count
+        $claude = @(Get-ClaudeProcesses).Count
+        $popup = Open-TrayPopup -Arguments "--popup"
+        Add-Picture "schedule-tray-popup"
+        Send-Keys "esc"
+        Set-Checks @(
+            (New-Check "no window after Alt+F4" $closed "a window stayed"),
+            (New-Check "Feather and the made-up claude still run after 90 s" ($main -ge 1 -and $claude -ge 1) "$main of Feather, $claude of claude"),
+            (New-Check "the tray's window" $popup.Alive "none")) -Look "'1 agent waits for its next scheduled run.'; in the tray's window 'Waits for its next scheduled run: Check the build, every hour at :23' with Stop"
+    }
+
+    Invoke-Step -Id "T43.3" -Title "The restarted window, and the question of Exit" -Expect "the clock is back; Cancel changes nothing; 'Stop Agents and Exit' ends all" -LimitSec 150 {
+        # A second start reaches the Feather that waits: its window comes back with the session.
+        [void](Invoke-GuestCode -Code "Start-Process -FilePath '$($app.Target)\feathercode.exe' -ArgumentList '`"$project`"'")
+        [void](Wait-Value "the window is back" { @(Get-AppWindows).Count } { param($count) $count -ge 1 } 20)
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the window is drawn"
+        $back = & $rowWaits
+        Invoke-Palette "feather: quit"
+        $question = Wait-Question "scheduled" 10
+        Add-Picture "schedule-exit-question"
+        if ($question.Asked) { Send-Answer "Cancel" }
+        $kept = @(Get-AppWindows).Count -ge 1 -and @(Get-ClaudeProcesses).Count -ge 1
+        $processes = @(Get-AppProcesses)
+        Invoke-Palette "feather: quit"
+        [void](Wait-Question "scheduled" 10)
+        Send-Answer "Stop Agents and Exit"
+        $gone = Wait-ProcessesGone $processes 30
+        Set-Checks @(
+            (New-Check "the row waits again after the restart" $back (@($script:seenNames) -join ', ')),
+            (New-Check "a question that names the job" ($question.Asked -and $question.Text -match 'Check the build') $question.Text),
+            (New-Check "the window and the agent stay after Cancel" $kept "gone"),
+            (New-Check "all processes ended" ($gone.Left.Count -eq 0 -and @(Get-ClaudeProcesses).Count -eq 0) ($gone.Left -join ' ; ')))
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
 # ---------------------------------------------------------------- the list
 
 $script:packageGroups = @(
@@ -4581,4 +4915,7 @@ $script:packageGroups = @(
     @{ Id = "T38"; Title = "Bookmarks, TODO filters and popups"; Body = { Invoke-SearchWaveGroup } }
     @{ Id = "T39"; Title = "One log of several repositories"; Body = { Invoke-ReposGroup } }
     @{ Id = "T40"; Title = "Sessions of other programs"; Body = { Invoke-OutsideGroup } }
+    @{ Id = "T41"; Title = "Tabs and tool windows in windows of their own"; Body = { Invoke-WindowsGroup } }
+    @{ Id = "T42"; Title = "Repairs that a user notices"; Body = { Invoke-LooksGroup } }
+    @{ Id = "T43"; Title = "Scheduled jobs of agents"; Body = { Invoke-ScheduleGroup } }
 )
