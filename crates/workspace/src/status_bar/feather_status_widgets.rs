@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 
 use super::*;
-use crate::{ModalView, Workspace, feather_tool_window::write_in_order};
+use crate::{ModalView, Workspace, dock::PanelButtons, feather_tool_window::write_in_order};
 
 actions!(
     feather_status_bar,
@@ -103,6 +103,7 @@ fn widget_label(type_name: &'static str) -> &'static str {
         "MergeConflictIndicator" => "Merge Conflicts",
         "GitBlameStatus" => "Git Blame",
         "ReadOnlyIndicator" => "Read-Only Lock",
+        "PanelButtons" => "Tool Windows",
         _ => name,
     }
 }
@@ -169,12 +170,19 @@ impl StatusBar {
         widgets
     }
 
+    /// The widgets that can be chosen, each once: every dock has its own buttons under one name.
     pub(super) fn widget_names(&self, cx: &App) -> Vec<&'static str> {
-        [false, true]
-            .into_iter()
-            .flat_map(|is_right| self.ordered_widgets(is_right, cx))
-            .map(|(name, _)| name)
-            .collect()
+        let has_stripes = WorkspaceSettings::get_global(cx).tool_window_stripes;
+        let mut names = Vec::new();
+        for is_right in [false, true] {
+            for (name, _) in self.ordered_widgets(is_right, cx) {
+                let is_empty = has_stripes && name == std::any::type_name::<PanelButtons>();
+                if !is_empty && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 
     pub(super) fn render_widgets(&self, is_right: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
