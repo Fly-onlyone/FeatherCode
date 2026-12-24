@@ -1,6 +1,7 @@
 //! The TODO tool window: the comments of the project, or of the current file, that match a
 //! pattern.
 
+mod filters_dialog;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -22,8 +23,8 @@ use feather_shell::{
 };
 use gpui::{
     Action, AnyElement, App, AsyncApp, AsyncWindowContext, ClickEvent, Context, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, KeyContext, Pixels, SharedString, Subscription, Task,
-    WeakEntity, Window, actions, uniform_list,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, KeyContext, Pixels,
+    SharedString, StyledText, Subscription, Task, WeakEntity, Window, actions, uniform_list,
 };
 use language::{Buffer, BufferEvent, Point};
 use menu::{
@@ -38,7 +39,8 @@ use project::{
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    HighlightedLabel, ListItem, ToolWindowHeader, ToolWindowTab, Tooltip, WithScrollbar, prelude::*,
+    ContextMenu, HighlightedLabel, ListItem, PopoverMenu, ToolWindowHeader, ToolWindowTab, Tooltip,
+    WithScrollbar, prelude::*,
 };
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -48,6 +50,7 @@ use workspace::{
 };
 
 use crate::{
+    filters_dialog::FiltersDialog,
     scan::{Patterns, Scan, TodoLine, scan_buffer},
     todo_settings::{TodoPattern, TodoSettings},
 };
@@ -59,8 +62,47 @@ actions!(
         ToggleFocus,
         /// Switches between the TODO items of the project and of the current file.
         SwitchScope,
+        /// Edits the TODO patterns, with their names, colours and case.
+        EditFilters,
     ]
 );
+
+/// The changelist that new changes go to, by project. The Commit window tells it.
+#[derive(Default)]
+struct ActiveChangelists(std::collections::HashMap<EntityId, ActiveChangelist>);
+
+impl Global for ActiveChangelists {}
+
+struct ActiveChangelist {
+    name: SharedString,
+    files: HashSet<ProjectPath>,
+}
+
+/// What "Current Changelist" lists: the files of the changelist that new changes go to.
+pub fn set_active_changelist(
+    project: &Entity<Project>,
+    name: SharedString,
+    files: impl IntoIterator<Item = ProjectPath>,
+    cx: &mut App,
+) {
+    let id = project.entity_id();
+    let files = files.into_iter().collect::<HashSet<_>>();
+    let known = cx
+        .try_global::<ActiveChangelists>()
+        .and_then(|all| all.0.get(&id));
+    if known.is_some_and(|known| known.name == name && known.files == files) {
+        return;
+    }
+    if known.is_none() {
+        cx.observe_release(project, move |_, cx| {
+            cx.default_global::<ActiveChangelists>().0.remove(&id);
+        })
+        .detach();
+    }
+    cx.default_global::<ActiveChangelists>()
+        .0
+        .insert(id, ActiveChangelist { name, files });
+}
 
 const PANEL_KEY: &str = "TodoPanel";
 const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -101,8 +143,16 @@ pub fn init(cx: &mut App) {
                 workspace.close_panel::<TodoPanel>(window, cx);
             }
         });
+        workspace.register_action(|workspace, _: &EditFilters, window, cx| {
+            edit_filters(workspace, window, cx);
+        });
     })
     .detach();
+}
+
+fn edit_filters(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let fs = workspace.app_state().fs.clone();
+    workspace.toggle_modal(window, cx, |window, cx| FiltersDialog::new(fs, window, cx));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +198,8 @@ pub struct TodoPanel {
     tree: FileTree<Option<ProjectPath>>,
     scope: Scope,
     chosen_scope: ChosenScope,
+    /// The filter whose items alone are listed, by its name.
+    shown_filter: Option<String>,
     /// The files of the open tabs, read while the workspace can be read.
     open_files: HashSet<ProjectPath>,
     group_by_directory: bool,
@@ -240,6 +292,11 @@ impl TodoPanel {
                     }
                 }),
                 cx.observe_global::<SettingsStore>(Self::settings_changed),
+                cx.observe_global::<ActiveChangelists>(|this, cx| {
+                    if this.scope == Scope::Changelist {
+                        this.show(cx);
+                    }
+                }),
                 cx.observe_global::<IdeaModels>(Self::excluded_folders_changed),
             ];
 
@@ -252,6 +309,7 @@ impl TodoPanel {
                 tree: FileTree::default(),
                 scope: Scope::Project,
                 chosen_scope: ChosenScope::default(),
+                shown_filter: None,
                 open_files: HashSet::default(),
                 group_by_directory: false,
                 grouped: Vec::new(),
@@ -293,6 +351,13 @@ impl TodoPanel {
         if settings.patterns != self.pattern_settings {
             self.pattern_settings = settings.patterns.clone();
             self.patterns = Arc::new(Patterns::new(&self.pattern_settings));
+            let is_gone = self
+                .shown_filter
+                .as_deref()
+                .is_some_and(|shown| !self.patterns.filters().contains(&shown));
+            if is_gone {
+                self.shown_filter = None;
+            }
             self.restart(cx);
         }
         cx.notify();
@@ -728,7 +793,10 @@ impl TodoPanel {
                 .iter()
                 .enumerate()
                 .filter(|(_, line)| {
-                    query.is_empty() || path_matches || line.text.to_lowercase().contains(&query)
+                    self.is_shown_by_filter(line)
+                        && (query.is_empty()
+                            || path_matches
+                            || line.text.to_lowercase().contains(&query))
                 })
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>();
@@ -787,6 +855,18 @@ impl TodoPanel {
         cx.notify();
     }
 
+    fn is_shown_by_filter(&self, line: &TodoLine) -> bool {
+        self.shown_filter
+            .as_deref()
+            .is_none_or(|filter| self.patterns.is_in_filter(line, filter))
+    }
+
+    fn active_changelist<'a>(&self, cx: &'a App) -> Option<&'a ActiveChangelist> {
+        cx.try_global::<ActiveChangelists>()?
+            .0
+            .get(&self.project.entity_id())
+    }
+
     /// Which files of the project the scope lists, `None` for all of them.
     fn scope_filter(&self, cx: &App) -> Option<Box<dyn Fn(&ProjectPath) -> bool>> {
         let listed: HashSet<ProjectPath> = match self.scope {
@@ -809,20 +889,24 @@ impl TodoPanel {
                     }));
                 }
             },
-            Scope::Changelist => self
-                .project
-                .read(cx)
-                .active_repository(cx)
-                .map(|repository| {
-                    let repository = repository.read(cx);
-                    repository
-                        .cached_status()
-                        .filter_map(|entry| {
-                            repository.repo_path_to_project_path(&entry.repo_path, cx)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            // Without the Commit window, every file with uncommitted changes.
+            Scope::Changelist => match self.active_changelist(cx) {
+                Some(changelist) => changelist.files.clone(),
+                None => self
+                    .project
+                    .read(cx)
+                    .active_repository(cx)
+                    .map(|repository| {
+                        let repository = repository.read(cx);
+                        repository
+                            .cached_status()
+                            .filter_map(|entry| {
+                                repository.repo_path_to_project_path(&entry.repo_path, cx)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            },
         };
         Some(Box::new(move |path: &ProjectPath| listed.contains(path)))
     }
@@ -856,7 +940,12 @@ impl TodoPanel {
     /// How many items a row of a file or a directory holds.
     fn item_count_under(&self, key: &Option<ProjectPath>) -> usize {
         if !self.groups_by_directory() {
-            return self.lines(key.as_ref()).map_or(0, <[TodoLine]>::len);
+            return self.lines(key.as_ref()).map_or(0, |lines| {
+                lines
+                    .iter()
+                    .filter(|line| self.is_shown_by_filter(line))
+                    .count()
+            });
         }
         let Some(directory) = key else {
             return 0;
@@ -1191,14 +1280,7 @@ impl TodoPanel {
                                     .size(LabelSize::Small)
                                     .color(Color::Placeholder),
                             )
-                            .child(
-                                HighlightedLabel::from_ranges(
-                                    line.text.clone(),
-                                    line.highlights.clone(),
-                                )
-                                .single_line()
-                                .truncate(),
-                            ),
+                            .child(self.render_line_text(line, cx)),
                     )
             }
         };
@@ -1212,6 +1294,92 @@ impl TodoPanel {
             }))
             .into_any_element(),
         )
+    }
+
+    /// The text of an item with its matches, in the colours of their patterns.
+    fn render_line_text(&self, line: &TodoLine, cx: &App) -> AnyElement {
+        let has_colors = line
+            .highlight_patterns
+            .iter()
+            .any(|pattern| self.patterns.color(*pattern).is_some());
+        if !has_colors {
+            return HighlightedLabel::from_ranges(line.text.clone(), line.highlights.clone())
+                .single_line()
+                .truncate()
+                .into_any_element();
+        }
+        let accent = cx.theme().colors().text_accent;
+        let highlights = line
+            .highlights
+            .iter()
+            .zip(&line.highlight_patterns)
+            .map(|(range, pattern)| {
+                let style = HighlightStyle {
+                    color: Some(self.patterns.color(*pattern).unwrap_or(accent)),
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                };
+                (range.clone(), style)
+            })
+            .collect::<Vec<_>>();
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ui(cx)
+            .child(StyledText::new(line.text.clone()).with_highlights(highlights))
+            .into_any_element()
+    }
+
+    /// "Filter TODO Items": one of the filters, or all patterns.
+    fn render_filter_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let panel = cx.weak_entity();
+        let filters = self
+            .patterns
+            .filters()
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let shown = self.shown_filter.clone();
+        PopoverMenu::new("todo-filter-menu")
+            .trigger_with_tooltip(
+                ToolWindowHeader::button("todo-filter", IconName::Filter)
+                    .aria_label("Filter TODO Items")
+                    .toggle_state(shown.is_some())
+                    .tab_index(0isize),
+                Tooltip::text("Filter TODO Items"),
+            )
+            .menu(move |window, cx| {
+                let panel = panel.clone();
+                let filters = filters.clone();
+                let shown = shown.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    let choices = std::iter::once(None).chain(filters.into_iter().map(Some));
+                    for choice in choices {
+                        let label: SharedString = choice
+                            .clone()
+                            .map_or_else(|| "All Patterns".into(), SharedString::from);
+                        let panel = panel.clone();
+                        menu = menu.toggleable_entry(
+                            label,
+                            choice == shown,
+                            IconPosition::Start,
+                            None,
+                            move |_, cx| {
+                                let choice = choice.clone();
+                                panel
+                                    .update(cx, |panel, cx| {
+                                        panel.shown_filter = choice;
+                                        panel.show(cx);
+                                    })
+                                    .log_err();
+                            },
+                        );
+                    }
+                    menu.separator()
+                        .action("Edit Filters…", Box::new(EditFilters))
+                }))
+            })
     }
 
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1241,6 +1409,15 @@ impl TodoPanel {
                     this.show(cx);
                 }))
         });
+        // The list that "Current Changelist" is of.
+        let changelist = (self.scope == Scope::Changelist)
+            .then(|| self.active_changelist(cx))
+            .flatten()
+            .map(|changelist| {
+                Label::new(changelist.name.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+            });
         ToolWindowHeader::new("todo-header")
             .tab(project_tab)
             .tab(current_file_tab)
@@ -1248,6 +1425,8 @@ impl TodoPanel {
             .tab(changelist_tab)
             .child(filter_field(&self.filter_editor, filter_is_focused, cx))
             .children(chosen_scope)
+            .children(changelist)
+            .action(self.render_filter_menu(cx))
             .action(
                 ToolWindowHeader::button("todo-previous", IconName::ArrowUp)
                     .tooltip(Tooltip::text("Previous TODO"))
@@ -1320,7 +1499,7 @@ impl TodoPanel {
 
     fn empty_sentence(&self, cx: &App) -> &'static str {
         if self.patterns.is_empty() {
-            return "Add a pattern to the setting todo.patterns to find TODO items.";
+            return "Add a pattern with Edit Filters to find TODO items.";
         }
         let is_filtered = !self.filter_editor.read(cx).text(cx).is_empty();
         match self.scope {

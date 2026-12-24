@@ -101,6 +101,18 @@ pub enum TitleBarVisibility {
     HideInFullScreen,
 }
 
+// Feather: Customize Toolbar.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct MainToolbarContent {
+    /// The items after the branch name.
+    pub left: Option<Vec<String>>,
+    /// The items in the middle of the title bar.
+    pub center: Option<Vec<String>>,
+    /// The items at the right of the title bar.
+    pub right: Option<Vec<String>>,
+}
+
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
 pub struct TitleBarSettingsContent {
@@ -139,6 +151,13 @@ pub struct TitleBarSettingsContent {
     ///
     /// Default: true
     pub show_main_toolbar: Option<bool>,
+    // Feather: Customize Toolbar.
+    /// What the main toolbar holds, in its left, middle and right part. An item is
+    /// `run_widget`, `new_session`, `search_everywhere`, `settings`, `separator` or the name of
+    /// an action.
+    ///
+    /// Default: the run widget, New Session, Search Everywhere and Settings at the right
+    pub main_toolbar: Option<MainToolbarContent>,
     /// Whether to show the sign in button in the title bar.
     ///
     /// Default: true

@@ -27,7 +27,10 @@ use agent_ui::SessionTabHeader;
 use feather_shell::NewSessionSlot;
 use gpui::App;
 use settings::{AgentSessionPresetContent, RegisterSetting, Settings};
-use workspace::Workspace;
+use workspace::{Workspace, feather_side_windows::pass_on};
+use zed_actions::feather_sessions::{
+    BringSessionBack, NewSession, NewSessionInWorktree, RemoveSession,
+};
 
 pub use new_session::{new_session_button, start_session_now};
 pub use new_session_modal::open_worktree_dialog;
@@ -57,6 +60,11 @@ impl Settings for SessionSettings {
 pub fn init(cx: &mut App) {
     cx.set_global(NewSessionSlot(new_session_button));
     cx.set_global(SessionTabHeader(session_header::session_header));
+    // Feather: a side window leaves these to its main window.
+    pass_on::<NewSession>(cx);
+    pass_on::<NewSessionInWorktree>(cx);
+    pass_on::<BringSessionBack>(cx);
+    pass_on::<RemoveSession>(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         new_session::register(workspace);
         new_session_modal::register(workspace);

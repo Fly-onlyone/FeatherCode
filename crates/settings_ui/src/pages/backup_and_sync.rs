@@ -110,7 +110,7 @@ pub(crate) fn backup_and_sync_page() -> SettingsPage {
         ),
         category_item!(
             "Keymap",
-            "The keymap, the base keymap, and Vim and Helix mode.",
+            "The keymap and its copies, the base keymap, and Vim and Helix mode.",
             "backup_and_sync.categories.keymap",
             keymap
         ),

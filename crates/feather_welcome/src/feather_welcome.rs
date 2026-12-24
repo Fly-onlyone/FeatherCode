@@ -2,6 +2,7 @@
 //! dialog that creates a project.
 
 mod new_project;
+mod project_groups;
 
 use std::{
     path::{Path, PathBuf},
@@ -16,6 +17,9 @@ use gpui::{
     Anchor, AnyView, ClickEvent, ClipboardItem, Entity, ExternalPaths, FocusHandle, Focusable,
     Global, KeyDownEvent, PromptLevel, ScrollHandle, Subscription, Task, WeakEntity, actions,
 };
+use recent_projects::{RemoteSettings, open_remote_project};
+use remote::RemoteConnectionOptions;
+use settings::Settings as _;
 use ui::{
     ContextMenu, Headline, HeadlineSize, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip,
     WithScrollbar as _, prelude::*, right_click_menu,
@@ -23,10 +27,12 @@ use ui::{
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
 use workspace::{
-    AppState, OpenMode, OpenOptions, RecentWorkspace, SerializedWorkspaceLocation, Workspace,
-    WorkspaceDb, notifications::DetachAndPromptErr as _, open_new, open_paths,
+    AppState, MultiWorkspace, OpenMode, OpenOptions, RecentWorkspace, SerializedWorkspaceLocation,
+    Workspace, WorkspaceDb, notifications::DetachAndPromptErr as _, open_new, open_paths,
 };
 use zed_actions::feather_project::NewProject;
+
+use crate::project_groups::{ProjectGroups, STORE_KEY};
 
 pub use new_project::{NewProjectDialog, ProjectCommand, ProjectRunner, ProjectTemplate};
 
@@ -62,6 +68,8 @@ impl Global for Installed {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(Installed);
+    // Feather: a side window leaves these to its main window.
+    workspace::feather_side_windows::pass_on::<NewProject>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &NewProject, window, cx| {
             NewProjectDialog::open(workspace, window, cx);
@@ -69,6 +77,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // A window for some tabs closes with the last one.
+        if workspace.is_side_window() {
+            return;
+        }
         let weak_workspace = workspace.weak_handle();
         let app_state = workspace.app_state().clone();
         let project = workspace.project().clone();
@@ -133,7 +145,50 @@ struct RecentProject {
     branch: Option<SharedString>,
 }
 
+/// A line of the list: a group, or a project of a group or of none.
+#[derive(Clone)]
+enum Line {
+    Group {
+        index: usize,
+        name: SharedString,
+        is_open: bool,
+    },
+    Project {
+        project: Box<RecentProject>,
+        in_group: bool,
+    },
+}
+
+/// The name field above the list.
+#[derive(Clone)]
+enum Naming {
+    /// A new group, with the project that moves into it.
+    New(Option<String>),
+    Rename(usize),
+}
+
 impl RecentProject {
+    /// The computer that the project is on, when it is not this one.
+    fn remote(&self) -> Option<&RemoteConnectionOptions> {
+        match &self.workspace.location {
+            SerializedWorkspaceLocation::Local => None,
+            SerializedWorkspaceLocation::Remote(options) => Some(options),
+        }
+    }
+
+    /// Names the project in the groups.
+    fn key(&self) -> String {
+        let mut key = self
+            .remote()
+            .map(|options| options.display_name())
+            .unwrap_or_default();
+        for folder in &self.folders {
+            key.push('\n');
+            key.push_str(&folder.to_string_lossy());
+        }
+        key
+    }
+
     fn matches(&self, query: &str) -> bool {
         query.is_empty()
             || self.name.to_lowercase().contains(query)
@@ -172,15 +227,19 @@ async fn read_branch(folder: &Path, fs: &dyn Fs) -> Option<SharedString> {
 async fn read_recent_projects(db: WorkspaceDb, fs: Arc<dyn Fs>) -> Result<Vec<RecentProject>> {
     let mut projects = Vec::new();
     for workspace in db.recent_project_workspaces(fs.as_ref()).await? {
-        // Remote projects stay in "Open Remote".
-        if !matches!(workspace.location, SerializedWorkspaceLocation::Local) {
-            continue;
-        }
         let folders: Vec<PathBuf> = workspace.paths.ordered_paths().cloned().collect();
         let Some(first) = folders.first() else {
             continue;
         };
-        let branch = read_branch(first, fs.as_ref()).await;
+        let host = match &workspace.location {
+            SerializedWorkspaceLocation::Local => None,
+            SerializedWorkspaceLocation::Remote(options) => Some(options.display_name()),
+        };
+        // The folders of another computer cannot be read without a connection.
+        let branch = match host {
+            None => read_branch(first, fs.as_ref()).await,
+            Some(_) => None,
+        };
         let name = folders
             .iter()
             .filter_map(|folder| folder.file_name())
@@ -188,6 +247,10 @@ async fn read_recent_projects(db: WorkspaceDb, fs: Arc<dyn Fs>) -> Result<Vec<Re
             .collect::<Vec<_>>()
             .join(", ");
         let path = first.to_string_lossy().into_owned();
+        let path = match host {
+            Some(host) => format!("{host}: {path}"),
+            None => path,
+        };
         projects.push(RecentProject {
             name: if name.is_empty() {
                 path.clone().into()
@@ -211,6 +274,9 @@ pub struct WelcomeScreen {
     page: WelcomePage,
     search: Option<Entity<InputField>>,
     recent: Option<Vec<RecentProject>>,
+    groups: ProjectGroups,
+    naming: Option<Naming>,
+    name_field: Option<Entity<InputField>>,
     /// The index of the marked project among those that match the search.
     selected: usize,
     error: Option<SharedString>,
@@ -249,6 +315,9 @@ impl WelcomeScreen {
             page: WelcomePage::Projects,
             search: None,
             recent: None,
+            groups: ProjectGroups::default(),
+            naming: None,
+            name_field: None,
             selected: 0,
             error: None,
             load: None,
@@ -295,9 +364,23 @@ impl WelcomeScreen {
     fn load_recent_projects(&mut self, cx: &mut Context<Self>) {
         let db = WorkspaceDb::global(cx);
         let fs = self.app_state.fs.clone();
+        let store = KeyValueStore::global(cx);
         self.load = Some(cx.spawn(async move |this, cx| {
             let loaded = read_recent_projects(db, fs).await;
+            let groups = store.read_kvp(STORE_KEY).and_then(|text| {
+                Ok(match text {
+                    Some(text) => serde_json::from_str::<ProjectGroups>(&text)?,
+                    None => ProjectGroups::default(),
+                })
+            });
             this.update(cx, |this, cx| {
+                match groups {
+                    Ok(groups) => this.groups = groups,
+                    Err(error) => {
+                        this.error =
+                            Some(format!("The project groups cannot be read: {error:#}").into());
+                    }
+                }
                 match loaded {
                     Ok(projects) => this.recent = Some(projects),
                     Err(error) => {
@@ -312,18 +395,160 @@ impl WelcomeScreen {
         }));
     }
 
-    fn matching_projects(&self, cx: &App) -> Vec<RecentProject> {
+    /// The groups with their projects, then the projects of no group. A search opens the groups
+    /// and leaves out those without a match.
+    fn lines(&self, cx: &App) -> Vec<Line> {
         let query = self
             .search
             .as_ref()
             .map(|search| search.read(cx).text(cx).trim().to_lowercase())
             .unwrap_or_default();
-        self.recent
+        let projects: Vec<(Option<usize>, &RecentProject)> = self
+            .recent
             .iter()
             .flatten()
             .filter(|project| project.matches(&query))
-            .cloned()
+            .map(|project| (self.groups.group_of(&project.key()), project))
+            .collect();
+        let add_projects_of = |index: Option<usize>, lines: &mut Vec<Line>| {
+            for (group, project) in &projects {
+                if *group == index {
+                    lines.push(Line::Project {
+                        project: Box::new((*project).clone()),
+                        in_group: index.is_some(),
+                    });
+                }
+            }
+        };
+        let mut lines = Vec::new();
+        for (index, group) in self.groups.0.iter().enumerate() {
+            let is_open = !query.is_empty() || !group.collapsed;
+            let has_match = projects.iter().any(|(of, _)| *of == Some(index));
+            if !query.is_empty() && !has_match {
+                continue;
+            }
+            lines.push(Line::Group {
+                index,
+                name: group.name.clone().into(),
+                is_open,
+            });
+            if is_open {
+                add_projects_of(Some(index), &mut lines);
+            }
+        }
+        add_projects_of(None, &mut lines);
+        lines
+    }
+
+    /// The projects that are listed now, in their order.
+    fn matching_projects(&self, cx: &App) -> Vec<RecentProject> {
+        self.lines(cx)
+            .into_iter()
+            .filter_map(|line| match line {
+                Line::Project { project, .. } => Some(*project),
+                Line::Group { .. } => None,
+            })
             .collect()
+    }
+
+    fn save_groups(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let text = match serde_json::to_string(&self.groups) {
+            Ok(text) => text,
+            Err(error) => {
+                self.error = Some(format!("The project groups cannot be kept: {error}").into());
+                return;
+            }
+        };
+        let store = KeyValueStore::global(cx);
+        db::write_and_log(cx, move || async move {
+            store.write_kvp(STORE_KEY.to_string(), text).await
+        });
+    }
+
+    fn start_naming(&mut self, naming: Naming, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match &naming {
+            Naming::Rename(index) => self
+                .groups
+                .0
+                .get(*index)
+                .map(|group| group.name.clone())
+                .unwrap_or_default(),
+            Naming::New(_) => String::new(),
+        };
+        let field = cx.new(|cx| InputField::new(window, cx, "Group name").tab_index(0));
+        field.update(cx, |field, cx| field.set_text(&name, window, cx));
+        let focus_handle = field.focus_handle(cx);
+        self.name_field = Some(field);
+        self.naming = Some(naming);
+        self.error = None;
+        // The menu that asked for the name takes the focus back when it closes.
+        window.defer(cx, move |window, cx| window.focus(&focus_handle, cx));
+        cx.notify();
+    }
+
+    fn confirm_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(naming), Some(field)) = (self.naming.clone(), self.name_field.as_ref()) else {
+            return;
+        };
+        let name = field.read(cx).text(cx).trim().to_string();
+        let current = match &naming {
+            Naming::Rename(index) => Some(*index),
+            Naming::New(_) => None,
+        };
+        if let Some(refusal) = self.groups.refusal(&name, current) {
+            self.error = Some(refusal.into());
+            cx.notify();
+            return;
+        }
+        match naming {
+            Naming::New(project) => self.groups.create(name, project.as_deref()),
+            Naming::Rename(index) => self.groups.rename(index, name),
+        }
+        self.end_naming(window, cx);
+        self.save_groups(cx);
+    }
+
+    fn end_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming = None;
+        self.name_field = None;
+        self.error = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn open_project(
+        &mut self,
+        project: RecentProject,
+        in_new_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(options) = project.remote().cloned() else {
+            if in_new_window {
+                self.open_in_new_window(project.folders, window, cx);
+            } else {
+                self.open(project.folders, window, cx);
+            }
+            return;
+        };
+        let mut options = options;
+        if let RemoteConnectionOptions::Ssh(ssh) = &mut options {
+            RemoteSettings::get_global(cx).fill_connection_options_from_settings(ssh);
+        }
+        let open_options = OpenOptions {
+            requesting_window: (!in_new_window)
+                .then(|| window.window_handle().downcast::<MultiWorkspace>())
+                .flatten(),
+            ..Default::default()
+        };
+        let app_state = self.app_state.clone();
+        let folders = project.folders;
+        cx.spawn_in(window, async move |_, cx| {
+            open_remote_project(options, folders, app_state, open_options, cx).await?;
+            anyhow::Ok(())
+        })
+        .detach_and_prompt_err("Cannot open the project", window, cx, |_, _, _| None);
     }
 
     fn open(&mut self, folders: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -382,6 +607,9 @@ impl WelcomeScreen {
             this.update(cx, |this, cx| {
                 if let Err(error) = removed {
                     this.error = Some(format!("Cannot remove the project: {error:#}").into());
+                } else if this.groups.group_of(&project.key()).is_some() {
+                    this.groups.move_to(&project.key(), None);
+                    this.save_groups(cx);
                 }
                 this.recent = None;
                 this.load = None;
@@ -393,6 +621,14 @@ impl WelcomeScreen {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .name_field
+            .as_ref()
+            .is_some_and(|field| field.focus_handle(cx).contains_focused(window, cx))
+        {
+            self.confirm_name(window, cx);
+            return;
+        }
         // A focused button answers Enter itself.
         let is_in_list = self.page == WelcomePage::Projects
             && (self.focus_handle.is_focused(window)
@@ -402,7 +638,7 @@ impl WelcomeScreen {
                     .is_some_and(|search| search.focus_handle(cx).contains_focused(window, cx)));
         let project = self.matching_projects(cx).into_iter().nth(self.selected);
         match project {
-            Some(project) if is_in_list => self.open(project.folders, window, cx),
+            Some(project) if is_in_list => self.open_project(project, false, window, cx),
             _ => cx.propagate(),
         }
     }
@@ -429,7 +665,17 @@ impl WelcomeScreen {
         } else {
             (self.selected + count - 1) % count
         };
-        self.scroll_handle.scroll_to_item(self.selected);
+        // The groups take lines of their own.
+        let line = self
+            .lines(cx)
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(line, Line::Project { .. }))
+            .nth(self.selected)
+            .map(|(line, _)| line);
+        if let Some(line) = line {
+            self.scroll_handle.scroll_to_item(line);
+        }
         cx.notify();
     }
 
@@ -497,16 +743,32 @@ impl WelcomeScreen {
     ) -> impl Fn(&mut Window, &mut App) -> Entity<ContextMenu> + 'static + use<> {
         let this = cx.weak_entity();
         let project = project.clone();
+        let names: Vec<String> = self
+            .groups
+            .0
+            .iter()
+            .map(|group| group.name.clone())
+            .collect();
+        let key = project.key();
+        let current = self.groups.group_of(&key);
         move |window, cx| {
             let this = this.clone();
             let project = project.clone();
+            let names = names.clone();
+            let key = key.clone();
             ContextMenu::build(window, cx, move |menu, _, _| {
-                let new_window = (this.clone(), project.folders.clone());
+                let new_window = (this.clone(), project.clone());
                 let folders = project.folders.clone();
-                let shown = project.folders.first().cloned();
+                // A folder of another computer cannot be shown here.
+                let shown = project
+                    .remote()
+                    .is_none()
+                    .then(|| project.folders.first().cloned())
+                    .flatten();
+                let group_menu = (this.clone(), names.clone(), key.clone());
                 menu.entry("Open in New Window", None, move |window, cx| {
-                    let (this, folders) = new_window.clone();
-                    this.update(cx, |this, cx| this.open_in_new_window(folders, window, cx))
+                    let (this, project) = new_window.clone();
+                    this.update(cx, |this, cx| this.open_project(project, true, window, cx))
                         .log_err();
                 })
                 .entry("Copy Path", None, move |_, cx| {
@@ -517,12 +779,49 @@ impl WelcomeScreen {
                         .join("\n");
                     cx.write_to_clipboard(ClipboardItem::new_string(paths));
                 })
-                .entry("Show in Explorer", None, move |_, cx| {
-                    if let Some(folder) = &shown {
-                        cx.reveal_path(folder);
-                    }
+                .when_some(shown, |menu, folder| {
+                    menu.entry("Show in Explorer", None, move |_, cx| {
+                        cx.reveal_path(&folder);
+                    })
                 })
                 .separator()
+                .submenu("Move to Group", move |mut menu, _, _| {
+                    let (this, names, key) = group_menu.clone();
+                    for (index, name) in names.into_iter().enumerate() {
+                        let (this, key) = (this.clone(), key.clone());
+                        menu = menu.toggleable_entry(
+                            name,
+                            current == Some(index),
+                            IconPosition::Start,
+                            None,
+                            move |_, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.groups.move_to(&key, Some(index));
+                                    this.save_groups(cx);
+                                })
+                                .log_err();
+                            },
+                        );
+                    }
+                    let new_group = (this.clone(), key.clone());
+                    menu = menu.entry("New Project Group…", None, move |window, cx| {
+                        let (this, key) = new_group.clone();
+                        this.update(cx, |this, cx| {
+                            this.start_naming(Naming::New(Some(key)), window, cx)
+                        })
+                        .log_err();
+                    });
+                    if current.is_some() {
+                        menu = menu.entry("Remove from Group", None, move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.groups.move_to(&key, None);
+                                this.save_groups(cx);
+                            })
+                            .log_err();
+                        });
+                    }
+                    menu
+                })
                 .entry("Remove from Recent Projects", None, move |window, cx| {
                     let project = project.clone();
                     this.update(cx, |this, cx| this.remove_from_recent(project, window, cx))
@@ -530,6 +829,91 @@ impl WelcomeScreen {
                 })
             })
         }
+    }
+
+    fn group_menu(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&mut Window, &mut App) -> Entity<ContextMenu> + 'static + use<> {
+        let this = cx.weak_entity();
+        move |window, cx| {
+            let this = this.clone();
+            ContextMenu::build(window, cx, move |menu, _, _| {
+                let (rename, create) = (this.clone(), this.clone());
+                menu.entry("Rename Group…", None, move |window, cx| {
+                    rename
+                        .update(cx, |this, cx| {
+                            this.start_naming(Naming::Rename(index), window, cx)
+                        })
+                        .log_err();
+                })
+                .entry("New Project Group…", None, move |window, cx| {
+                    create
+                        .update(cx, |this, cx| {
+                            this.start_naming(Naming::New(None), window, cx)
+                        })
+                        .log_err();
+                })
+                .separator()
+                .entry("Remove Group", None, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.groups.remove(index);
+                        this.save_groups(cx);
+                    })
+                    .log_err();
+                })
+            })
+        }
+    }
+
+    /// The line of a group. Its projects stay when it is removed.
+    fn render_group(
+        &self,
+        index: usize,
+        name: SharedString,
+        is_open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button_menu = self.group_menu(index, cx);
+        let row_menu = self.group_menu(index, cx);
+        let row = h_flex()
+            .id(("project-group", index))
+            .w_full()
+            .gap_1()
+            .child(
+                Button::new(("project-group-toggle", index), name)
+                    .start_icon(
+                        Icon::new(if is_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                    )
+                    .tab_index(0isize)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.groups.toggle(index);
+                        this.save_groups(cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                PopoverMenu::new(("project-group-menu", index))
+                    .trigger_with_tooltip(
+                        IconButton::new(("project-group-more", index), IconName::Ellipsis)
+                            .tab_index(0isize)
+                            .aria_label("Group Actions"),
+                        Tooltip::text("Group Actions"),
+                    )
+                    .anchor(Anchor::TopRight)
+                    .menu(move |window, cx| Some(button_menu(window, cx))),
+            );
+        right_click_menu(("project-group-context", index))
+            .trigger(move |_, _, _| row)
+            .menu(row_menu)
+            .into_any_element()
     }
 
     fn render_project(
@@ -547,12 +931,9 @@ impl WelcomeScreen {
         let hover_background = cx.theme().colors().ghost_element_hover;
         let button_menu = self.render_project_menu(&project, cx);
         let row_menu = self.render_project_menu(&project, cx);
+        let opened = project.clone();
         let RecentProject {
-            folders,
-            name,
-            path,
-            branch,
-            ..
+            name, path, branch, ..
         } = project;
 
         // The button of the menu lies beside the part that opens, not in it, so that a click on
@@ -608,7 +989,7 @@ impl WelcomeScreen {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.selected = index;
-                this.open(folders.clone(), window, cx);
+                this.open_project(opened.clone(), false, window, cx);
             }));
         let menu_button = PopoverMenu::new(("recent-project-menu", index))
             .when(is_selected, |this| {
@@ -648,15 +1029,64 @@ impl WelcomeScreen {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let search = self.search_field(window, cx);
-        let projects = self.matching_projects(cx);
-        self.selected = self.selected.min(projects.len().saturating_sub(1));
+        let lines = self.lines(cx);
+        let count = lines
+            .iter()
+            .filter(|line| matches!(line, Line::Project { .. }))
+            .count();
+        self.selected = self.selected.min(count.saturating_sub(1));
         let is_loading = self.recent.is_none();
         let has_none = self.recent.as_ref().is_some_and(Vec::is_empty);
-        let rows: Vec<_> = projects
+        let mut index = 0;
+        let rows: Vec<AnyElement> = lines
             .into_iter()
-            .enumerate()
-            .map(|(index, project)| self.render_project(index, project, cx))
+            .map(|line| match line {
+                Line::Group {
+                    index,
+                    name,
+                    is_open,
+                } => self.render_group(index, name, is_open, cx),
+                Line::Project { project, in_group } => {
+                    let row = self.render_project(index, *project, cx);
+                    index += 1;
+                    div()
+                        .w_full()
+                        .when(in_group, |this| this.pl_4())
+                        .child(row)
+                        .into_any_element()
+                }
+            })
             .collect();
+        let name_row = self
+            .name_field
+            .clone()
+            .filter(|_| self.naming.is_some())
+            .map(|field| {
+                h_flex()
+                    .gap_2()
+                    .on_action(
+                        cx.listener(|this, _: &menu::Cancel, window, cx| {
+                            this.end_naming(window, cx)
+                        }),
+                    )
+                    .child(div().w(rems(20.)).child(field))
+                    .child(
+                        Button::new("project-group-ok", "OK")
+                            .style(ButtonStyle::Filled)
+                            .tab_index(0isize)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_name(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("project-group-cancel", "Cancel")
+                            .style(ButtonStyle::Outlined)
+                            .tab_index(0isize)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.end_naming(window, cx)),
+                            ),
+                    )
+            });
 
         v_flex()
             .flex_1()
@@ -697,6 +1127,7 @@ impl WelcomeScreen {
                             }),
                     ),
             )
+            .children(name_row)
             .when_some(self.error.clone(), |this, error| {
                 this.child(Label::new(error).color(Color::Error))
             })

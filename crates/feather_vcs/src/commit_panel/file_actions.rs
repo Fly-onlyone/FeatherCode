@@ -7,13 +7,14 @@ use crate::{
     commit_diff::{DiffSource, commit_diff_tab, open_diff, show_error_of},
 };
 use anyhow::{Context as _, Result};
+use collections::HashSet;
 use git::repository::{LogSource, RepoPath};
-use git_ui::{git_graph::open_or_reuse_graph, git_panel::feather_commit_window::open_file_changes};
+use git_ui::git_graph::open_or_reuse_graph;
 use gpui::{App, ClipboardItem, Context, Entity, Focusable as _, PromptLevel, Task, Window};
 use project::git_store::Repository;
-use std::path::Path;
 use ui::ContextMenu;
 use util::ResultExt as _;
+use zed_actions::feather_merge::MergeConflictedFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum IgnoreFile {
@@ -23,19 +24,21 @@ pub(super) enum IgnoreFile {
 }
 
 impl CommitPanel {
-    /// The changed files that the selected row stands for.
+    /// The changed files that the selected rows stand for, each of them once.
     pub(super) fn selected_paths(&self, cx: &App) -> Vec<String> {
-        let Some(row) = self.selected_row() else {
-            return Vec::new();
-        };
-        match row {
-            Row::File { path, .. } | Row::Hunk { path, .. } => vec![path.clone()],
-            _ => self
-                .files_of_group(row, cx)
-                .into_iter()
-                .map(|file| file.path.clone())
-                .collect(),
-        }
+        let mut known = HashSet::default();
+        self.selected_rows()
+            .into_iter()
+            .flat_map(|row| match row {
+                Row::File { path, .. } | Row::Hunk { path, .. } => vec![path.clone()],
+                _ => self
+                    .files_of_group(row, cx)
+                    .into_iter()
+                    .map(|file| file.path.clone())
+                    .collect(),
+            })
+            .filter(|path| known.insert(path.clone()))
+            .collect()
     }
 
     pub(super) fn selected_files(&self, cx: &App) -> Vec<ChangedFile> {
@@ -91,18 +94,16 @@ impl CommitPanel {
         cx: &mut Context<Self>,
     ) {
         let workspace = self.workspace.clone();
-        // A file with conflicts needs the buttons that resolve them.
+        // Its differences are those of three versions, which the merge window shows.
         if file.status.is_conflicted() {
-            let opened = open_file_changes(
-                file.repository,
-                file.repo_path,
-                file.status,
-                file.diff_stat,
-                workspace.clone(),
-                window,
-                cx,
-            );
-            show_error_of(opened, workspace, window, cx);
+            let merge = MergeConflictedFile {
+                repository_id: file.repository_id.to_proto(),
+                path: file.repo_path.as_unix_str().to_string(),
+            };
+            // The workspace handles it, and it can be in the middle of an update right now.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_action(Box::new(merge), cx);
+            });
             return;
         }
         let project_path = file
@@ -247,6 +248,17 @@ impl CommitPanel {
             Ok(())
         });
         self.run("Adding…", task, cx);
+    }
+
+    /// Tells Git that the conflicts in these files are resolved.
+    pub(super) fn mark_resolved(&mut self, files: Vec<ChangedFile>, cx: &mut Context<Self>) {
+        let tasks = by_repository(files, |file| file.status.is_conflicted())
+            .into_iter()
+            .map(|(repository, paths)| {
+                repository.update(cx, |repository, cx| repository.stage_entries(paths, cx))
+            })
+            .collect();
+        self.run_all("Marking as resolved…", tasks, cx);
     }
 
     pub(super) fn ask_to_ignore(
@@ -407,20 +419,22 @@ fn by_repository(
     repositories
 }
 
-/// The submenu "Copy Path/Reference…" of a file.
-pub(super) fn add_copy_path(menu: ContextMenu, file: &ChangedFile) -> ContextMenu {
-    let absolute = Path::new(&file.path).to_string_lossy().into_owned();
-    let absolute = if cfg!(windows) {
-        absolute.replace('/', "\\")
-    } else {
-        absolute
-    };
-    let from_root = file.repo_path.as_unix_str().to_string();
-    let name = from_root
-        .rsplit('/')
-        .next()
-        .unwrap_or(&from_root)
-        .to_string();
+/// The submenu "Copy Path/Reference…". Several files give one line each.
+pub(super) fn add_copy_path(menu: ContextMenu, files: &[ChangedFile]) -> ContextMenu {
+    let lines_of =
+        |part: fn(&ChangedFile) -> String| files.iter().map(part).collect::<Vec<_>>().join("\n");
+    let absolute = lines_of(|file| {
+        if cfg!(windows) {
+            file.path.replace('/', "\\")
+        } else {
+            file.path.clone()
+        }
+    });
+    let from_root = lines_of(|file| file.repo_path.as_unix_str().to_string());
+    let name = lines_of(|file| {
+        let path = file.repo_path.as_unix_str();
+        path.rsplit('/').next().unwrap_or(path).to_string()
+    });
     menu.submenu("Copy Path/Reference…", move |menu, _, _| {
         [
             ("Absolute Path", absolute.clone()),

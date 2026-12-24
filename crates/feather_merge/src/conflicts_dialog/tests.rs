@@ -276,3 +276,131 @@ async fn several_files_are_selected_and_grouped(cx: &mut TestAppContext) {
     assert_eq!(read(root, "b.txt"), "main\n");
     assert_eq!(read(root, "c.txt"), "main\n");
 }
+
+/// The first two can be resolved without a decision.
+const SIMPLE_FILES: &[(&str, [Option<&str>; 3])] = &[
+    (
+        "a.txt",
+        [
+            Some("one two three\nend\n"),
+            Some("ONE two three\nend\n"),
+            Some("one two THREE\nend\n"),
+        ],
+    ),
+    (
+        "b.txt",
+        [
+            Some("size = 1 + height\n"),
+            Some("width = 1 + height\n"),
+            Some("size = 1 + depth\n"),
+        ],
+    ),
+    (
+        "c.txt",
+        [
+            Some("one two three\nkept\nlast\n"),
+            Some("ONE two three\nkept\nmain\n"),
+            Some("one two THREE\nkept\ntopic\n"),
+        ],
+    ),
+];
+
+fn unmerged(root: &std::path::Path) -> String {
+    run_git(root, &["ls-files", "--unmerged"])
+}
+
+#[track_caller]
+fn propose_simple(
+    dialog: &Entity<ConflictsDialog>,
+    cx: &mut VisualTestContext,
+) -> (Vec<String>, Vec<String>) {
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.find_simple_conflicts(&ResolveAllSimpleConflicts, window, cx);
+    });
+    wait_for(cx, "the files that can be resolved", |cx| {
+        dialog.read_with(cx, |dialog, _| {
+            let proposal = dialog.proposal.as_ref()?;
+            let name = |file: &ConflictedFile| file.path.as_unix_str().to_string();
+            Some((
+                proposal
+                    .solved
+                    .iter()
+                    .map(|solved| name(&solved.file))
+                    .collect(),
+                proposal
+                    .others
+                    .iter()
+                    .map(|(_, file, _)| name(file))
+                    .collect(),
+            ))
+        })
+    })
+}
+
+#[gpui::test]
+async fn simple_conflicts_are_shown_resolved_and_brought_back(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = diverged(SIMPLE_FILES);
+    let root = directory.path();
+    run_into_conflict(root, &["merge", "topic"]);
+    let before = unmerged(root);
+    let markers = read(root, "a.txt");
+    let undecided = read(root, "c.txt");
+    let (workspace, cx) = open_workspace(root, cx).await;
+    let conflicts = show_dialog(&workspace, cx);
+
+    let (solved, others) = propose_simple(&conflicts, cx);
+    assert_eq!(solved, ["a.txt", "b.txt"]);
+    assert_eq!(others, ["c.txt"]);
+    // Escape goes back to the list, and nothing has happened.
+    conflicts.update_in(cx, |dialog, window, cx| dialog.cancel(&Cancel, window, cx));
+    cx.run_until_parked();
+    assert!(dialog(&workspace, cx).is_some());
+    assert_eq!(unmerged(root), before);
+    assert_eq!(read(root, "a.txt"), markers);
+
+    propose_simple(&conflicts, cx);
+    conflicts.update_in(cx, |dialog, window, cx| dialog.resolve_proposed(window, cx));
+    wait_until_idle(&conflicts, 1, cx);
+    assert_eq!(read(root, "a.txt"), "ONE two THREE\nend\n");
+    assert_eq!(read(root, "b.txt"), "width = 1 + depth\n");
+    assert_eq!(read(root, "c.txt"), undecided);
+    assert_eq!(
+        run_git(root, &["diff", "--name-only", "--diff-filter=U"]),
+        "c.txt"
+    );
+
+    cx.dispatch_action(zed_actions::toast::RunAction);
+    wait_for(cx, "the conflicts", |_| {
+        (unmerged(root) == before && read(root, "a.txt") == markers).then_some(())
+    });
+    assert_eq!(read(root, "c.txt"), undecided);
+}
+
+#[gpui::test]
+async fn a_conflict_does_not_come_back_over_later_work(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = diverged(SIMPLE_FILES);
+    let root = directory.path();
+    run_into_conflict(root, &["merge", "topic"]);
+    let (workspace, cx) = open_workspace(root, cx).await;
+    let conflicts = show_dialog(&workspace, cx);
+    propose_simple(&conflicts, cx);
+
+    // Somebody edits a file while the list is on the screen.
+    write(root, "b.txt", "my own text\n");
+    conflicts.update_in(cx, |dialog, window, cx| dialog.resolve_proposed(window, cx));
+    wait_until_idle(&conflicts, 2, cx);
+    assert_eq!(read(root, "b.txt"), "my own text\n");
+    assert_eq!(read(root, "a.txt"), "ONE two THREE\nend\n");
+
+    write(root, "a.txt", "ONE two THREE\nand more\n");
+    let staged = run_git(root, &["ls-files", "--stage", "a.txt"]);
+    cx.dispatch_action(zed_actions::toast::RunAction);
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(read(root, "a.txt"), "ONE two THREE\nand more\n");
+    assert_eq!(run_git(root, &["ls-files", "--stage", "a.txt"]), staged);
+}

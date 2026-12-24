@@ -4,6 +4,7 @@
 mod conflicts_dialog;
 mod merge_window;
 mod scroll_map;
+mod simple_conflicts;
 #[cfg(test)]
 mod test_support;
 mod three_way;
@@ -15,7 +16,7 @@ pub use merge_window::{MergeWindow, may_quit};
 use gpui::{App, actions};
 use project::git_store::GitStoreEvent;
 use workspace::Workspace;
-use zed_actions::feather_merge::ShowConflicts;
+use zed_actions::feather_merge::{MergeConflictedFile, ShowConflicts};
 
 actions!(
     feather_merge,
@@ -54,6 +55,9 @@ actions!(
         ExtendSelectionDown,
         /// Selects every file in the Conflicts dialog.
         SelectAllFiles,
+        /// Lists the files whose conflicts can be resolved without a decision, and resolves them after
+        /// a confirmation.
+        ResolveAllSimpleConflicts,
     ]
 );
 
@@ -62,9 +66,16 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &ShowConflicts, window, cx| {
             ConflictsDialog::show(workspace, window, cx);
         });
+        workspace.register_action(|workspace, action: &MergeConflictedFile, window, cx| {
+            ConflictsDialog::show_file(workspace, action, window, cx);
+        });
         let Some(window) = window else {
             return;
         };
+        // The dialog opens by itself in the main window.
+        if workspace.is_side_window() {
+            return;
+        }
         let git_store = workspace.project().read(cx).git_store().clone();
         cx.subscribe_in(
             &git_store,

@@ -244,7 +244,10 @@ pub fn init(cx: &mut App) {
     console::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         let store = DatabaseStore::of_project(workspace.project(), cx);
-        store.update(cx, |store, _| store.set_workspace(workspace.weak_handle()));
+        // The tool windows are in the main window.
+        if !workspace.is_side_window() {
+            store.update(cx, |store, _| store.set_workspace(workspace.weak_handle()));
+        }
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if !workspace.toggle_panel_focus::<DatabasePanel>(window, cx) {
                 workspace.close_panel::<DatabasePanel>(window, cx);

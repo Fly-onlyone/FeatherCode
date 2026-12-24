@@ -26,7 +26,9 @@ picker.workspace = true
 picker_preview.workspace = true
 project.workspace = true
 settings.workspace = true
+theme.workspace = true
 ui.workspace = true
+ui_input.workspace = true
 util.workspace = true
 workspace.workspace = true
 
@@ -35,6 +37,7 @@ editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 grammars.workspace = true
+paths.workspace = true
 language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true

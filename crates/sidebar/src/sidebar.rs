@@ -73,7 +73,8 @@ use workspace::{
     CloseWindow, FocusWorkspaceSidebar, MoveProjectDown, MoveProjectUp, MultiWorkspace,
     MultiWorkspaceEvent, NextProject, NextThread, Open, OpenMode, PreviousProject, PreviousThread,
     ProjectGroupKey, RemovalIntent, SaveIntent, Sidebar as WorkspaceSidebar, SidebarSide, Toast,
-    ToggleWorkspaceSidebar, Workspace, notifications::NotificationId, sidebar_side_context_menu,
+    ToggleWorkspaceSidebar, Workspace, feather_side_windows::main_windows,
+    notifications::NotificationId, sidebar_side_context_menu,
 };
 
 use git_ui_core::worktree_labels::workspace_menu_worktree_labels;
@@ -4433,18 +4434,13 @@ impl Sidebar {
             return;
         }
 
-        let Some(target_window) = cx
-            .windows()
-            .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
-            .find(|window| {
-                window.read(cx).is_ok_and(|multi_workspace| {
-                    multi_workspace
-                        .workspaces()
-                        .any(|candidate| candidate == workspace)
-                })
+        let Some(target_window) = main_windows(cx).into_iter().find(|window| {
+            window.read(cx).is_ok_and(|multi_workspace| {
+                multi_workspace
+                    .workspaces()
+                    .any(|candidate| candidate == workspace)
             })
-        else {
+        }) else {
             return;
         };
 
@@ -4517,14 +4513,11 @@ impl Sidebar {
         thread: &ThreadMetadata,
         cx: &App,
     ) -> Option<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
-        cx.windows()
-            .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
-            .find_map(|window| {
-                let workspace = find_workspace_for_thread(window.read(cx).ok()?, thread, cx)?;
+        main_windows(cx).into_iter().find_map(|window| {
+            let workspace = find_workspace_for_thread(window.read(cx).ok()?, thread, cx)?;
 
-                Some((window, workspace))
-            })
+            Some((window, workspace))
+        })
     }
 
     fn open_thread_from_archive(

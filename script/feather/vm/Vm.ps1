@@ -1728,7 +1728,7 @@ $script:KeyCodes = @{
     "backspace" = 0x08; "tab" = 0x09; "enter" = 0x0D; "shift" = 0x10; "ctrl" = 0x11; "alt" = 0x12
     "esc" = 0x1B; "space" = 0x20; "pgup" = 0x21; "pgdn" = 0x22; "end" = 0x23; "home" = 0x24
     "left" = 0x25; "up" = 0x26; "right" = 0x27; "down" = 0x28; "insert" = 0x2D; "delete" = 0x2E
-    "win" = 0x5B; "f1" = 0x70; "f2" = 0x71; "f3" = 0x72; "f4" = 0x73; "f5" = 0x74; "f6" = 0x75
+    "win" = 0x5B; "quote" = 0xDE; "equal" = 0xBB; "f1" = 0x70; "f2" = 0x71; "f3" = 0x72; "f4" = 0x73; "f5" = 0x74; "f6" = 0x75
     "f7" = 0x76; "f8" = 0x77; "f9" = 0x78; "f10" = 0x79; "f11" = 0x7A; "f12" = 0x7B
     "equals" = 0xBB; "minus" = 0xBD; "backtick" = 0xC0; "menu" = 0x5D; "period" = 0xBE
 }
@@ -1790,6 +1790,28 @@ function Send-Click {
     if ($Double) {
         Start-Sleep -Milliseconds 80
         Invoke-Device Mouse ClickButton @{ ButtonIndex = [uint32]$index }
+    }
+    Start-Sleep -Milliseconds 300
+}
+
+# Press the left button at one point of the guest's screen, move and release it at another.
+# A point outside the screen is taken as its edge.
+function Send-Drag {
+    param([Parameter(Mandatory)][int]$FromX, [Parameter(Mandatory)][int]$FromY, [Parameter(Mandatory)][int]$ToX, [Parameter(Mandatory)][int]$ToY)
+    $size = Get-GuestScreenSize
+    $ToX = [math]::Max(0, [math]::Min($ToX, $size.Width - 1))
+    $ToY = [math]::Max(0, [math]::Min($ToY, $size.Height - 1))
+    Move-Pointer -X $FromX -Y $FromY
+    Start-Sleep -Milliseconds 200
+    Invoke-Device Mouse SetButtonState @{ ButtonIndex = [uint32]1; IsDown = $true }
+    try {
+        # A program takes a drag from the moves between the two points.
+        foreach ($step in 1..8) {
+            Move-Pointer -X ([int]($FromX + ($ToX - $FromX) * $step / 8)) -Y ([int]($FromY + ($ToY - $FromY) * $step / 8))
+            Start-Sleep -Milliseconds 60
+        }
+    } finally {
+        Invoke-Device Mouse SetButtonState @{ ButtonIndex = [uint32]1; IsDown = $false }
     }
     Start-Sleep -Milliseconds 300
 }

@@ -8,6 +8,7 @@ mod diff;
 pub mod elicitation;
 mod feather_idle;
 mod feather_running_commands;
+mod feather_stopped;
 mod mention;
 pub mod notices;
 pub mod prompt_capabilities;
@@ -3901,6 +3902,8 @@ pub struct AcpThread {
     /// reports one state for all its work, so this is what shows the outcome of an earlier
     /// message to it after it has received later ones.
     subagent_outcomes: Vec<(usize, acp_v2::StateUpdate)>,
+    // Feather: where the user stopped the work.
+    stops: feather_stopped::Stops,
     reported_usage: Option<ReportedTokenUsage>,
     token_usage: Option<TokenUsage>,
     usage_meta: Option<acp_v2::Meta>,
@@ -4266,6 +4269,7 @@ impl AcpThread {
             activity: SessionActivity::default(),
             received_session_state: false,
             subagent_outcomes: Vec::new(),
+            stops: Default::default(),
             reported_usage: None,
             connection,
             token_usage: None,
@@ -5244,7 +5248,8 @@ impl AcpThread {
                         }
                         already_in_user_message
                     });
-                if !already_in_user_message {
+                // Feather: a stop comes back as a message of the user, see `feather_stopped`.
+                if !already_in_user_message && !self.take_interruption(&content, cx) {
                     self.push_user_content_block_from_agent(message_id, content, cx);
                 }
             }
@@ -5277,8 +5282,14 @@ impl AcpThread {
             acp_v1::SessionUpdate::ToolCall(tool_call) => {
                 self.upsert_tool_call(tool_call, cx)?;
             }
-            acp_v1::SessionUpdate::ToolCallUpdate(tool_call_update) => {
+            acp_v1::SessionUpdate::ToolCallUpdate(mut tool_call_update) => {
+                // Feather: see `feather_stopped`.
+                let stopped = feather_stopped::take_refusal(&mut tool_call_update)
+                    .then(|| acp_v2::ToolCallId::new(tool_call_update.tool_call_id.0.clone()));
                 self.update_tool_call(tool_call_update, cx)?;
+                if let Some(id) = stopped {
+                    self.mark_tool_call_stopped(&id, cx);
+                }
             }
             acp_v1::SessionUpdate::CompactionUpdate(compaction_update) => {
                 let mut update =
@@ -5886,8 +5897,11 @@ impl AcpThread {
         let path_style = self.project.read(cx).path_style(cx);
         let entries_len = self.entries.len();
         self.flush_streaming_text(cx);
+        // Feather: what comes after a stop is a new message.
+        let stopped = self.ends_with_stop();
 
         if let Some(last_entry) = self.entries.last_mut()
+            && !stopped
             && let AgentThreadEntry::UserMessage(UserMessage {
                 identity: MessageIdentity::Legacy(existing_protocol_id),
                 client_id: existing_client_id,
@@ -6227,6 +6241,7 @@ impl AcpThread {
             })
             .collect::<Vec<_>>();
         self.entries.truncate(index);
+        self.stops.truncate(index);
         self.claimed_entry_count = self.claimed_entry_count.min(index);
         let images = self
             .entries
@@ -7273,7 +7288,12 @@ impl AcpThread {
                 }
             }
         };
+        // Feather: the command starts now.
+        let terminals = call.terminals().cloned().collect::<Vec<_>>();
         call.set_local_status(new_status);
+        for terminal in terminals {
+            terminal.update(cx, |terminal, _| terminal.restart_clock());
+        }
         self.resolve_permission_request(id, RequestPermissionOutcome::Selected(outcome), cx);
     }
 
@@ -8110,6 +8130,10 @@ impl AcpThread {
             return Ok(Task::ready(Ok(())));
         };
         self.shrink_message_source_capacity(turn.first_entry_index);
+        // Feather: the history of an agent shows a stop too, see `feather_stopped`.
+        if matches!(permission_outcome, RequestPermissionOutcome::Cancelled) {
+            self.mark_stopped_at_end(cx);
+        }
         self.mark_pending_entries_as_canceled(permission_outcome, cx);
         self.set_foreground_state(
             acp_v2::StateUpdate::Idle(acp_v2::IdleStateUpdate::new()),
@@ -8839,6 +8863,10 @@ impl AcpThread {
         event: TerminalProviderEvent,
         cx: &mut Context<Self>,
     ) {
+        // Feather: see `feather_stopped`.
+        let Some(event) = self.hold_refusal(event, cx) else {
+            return;
+        };
         match event {
             TerminalProviderEvent::Created {
                 terminal_id,

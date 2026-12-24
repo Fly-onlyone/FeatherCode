@@ -4,6 +4,7 @@
     "context": "ConflictsDialog",
     "bindings": {
       "escape": "menu::Cancel",
+      "shift-alt-enter": "toast::RunAction",
     },
   },
   {

@@ -56,6 +56,63 @@ pub(super) fn close_all_entries(
     )
 }
 
+pub(super) fn open_in_new_window_entry(
+    menu: ContextMenu,
+    pane: &Entity<Pane>,
+    item_id: EntityId,
+    window: &mut Window,
+    cx: &App,
+) -> ContextMenu {
+    let reason = {
+        let pane = pane.read(cx);
+        pane.items()
+            .find(|item| item.item_id() == item_id)
+            .and_then(|item| feather_side_windows::reason_to_stay(pane, item.as_ref(), window, cx))
+    };
+    menu.item(ContextMenuItem::Entry(
+        ContextMenuEntry::new("Open in New Window")
+            .action(feather_side_windows::OpenInNewWindow.boxed_clone())
+            .disabled(reason.is_some())
+            .when_some(reason, |entry, reason| {
+                entry.documentation_aside(DocumentationSide::Right, move |_| {
+                    Label::new(reason).into_any_element()
+                })
+            })
+            .handler(window.handler_for(pane, move |pane, window, cx| {
+                let source = cx.entity();
+                let workspace = pane.workspace.clone();
+                // Moving reads this pane, which is being updated now.
+                window.defer(cx, move |window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.move_to_new_window(source, item_id, None, window, cx);
+                        })
+                        .log_err();
+                });
+            })),
+    ))
+}
+
+impl Pane {
+    pub(crate) fn is_item_pinned(&self, item_id: EntityId) -> bool {
+        self.index_for_item_id(item_id)
+            .is_some_and(|index| self.is_tab_pinned(index))
+    }
+
+    pub(crate) fn pin_item(
+        &mut self,
+        item_id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.index_for_item_id(item_id)
+            && !self.is_tab_pinned(index)
+        {
+            self.pin_tab_at(index, window, cx);
+        }
+    }
+}
+
 pub(super) fn move_to_opposite_group_entry(
     menu: ContextMenu,
     pane: &Entity<Pane>,

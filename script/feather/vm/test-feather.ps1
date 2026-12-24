@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T30 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T35 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -36,6 +36,15 @@
 #   T29  about 3 min: breakpoints and their dialog.
 #   T30  about 4.5 min: agent sessions as tabs and their list, with the made-up
 #        agent.
+# T31 to T35, the second wave; their estimates are not measured either:
+#   T31  limit 11: command line, Pause Output, stack trace, split, Modify options,
+#        test export, history and import, with a made-up cargo.
+#   T32  limit 10: tree view options, table updates, console parameters, Copy
+#        Table, diagrams. Needs the host's Python.
+#   T33  limit 10: completion in Windows PowerShell, the icons of an OpenAPI file.
+#   T34  limit 10: Undock, Float, their sizes and places, Maximize Tool Window.
+#   T35  limit 14: several rows and the shelf, Commit and Rebase, simple conflicts,
+#        Update Project, worktree, remotes, patch, the log's view options.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -63,7 +72,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14 to T30, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T35, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #

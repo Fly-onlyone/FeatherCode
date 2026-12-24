@@ -8,6 +8,8 @@ pub(crate) struct BookmarksPanelSettings {
     pub dock: DockPosition,
     pub default_width: Pixels,
     pub default_height: Pixels,
+    /// Whether the line bookmarks of a file are shown together below it.
+    pub group_line_bookmarks: bool,
 }
 
 impl Settings for BookmarksPanelSettings {
@@ -22,6 +24,7 @@ impl Settings for BookmarksPanelSettings {
             },
             default_width: panel.default_width.map_or(px(300.), IntoGpui::into_gpui),
             default_height: panel.default_height.map_or(px(300.), IntoGpui::into_gpui),
+            group_line_bookmarks: panel.group_line_bookmarks.unwrap_or(true),
         }
     }
 }

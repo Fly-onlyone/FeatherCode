@@ -1,9 +1,11 @@
 //! The parts Feather adds to the window around the workspace's panes and docks.
 
+mod customize_toolbar;
 mod feather_read_only_indicator;
 mod indent_indicator;
 mod main_toolbar;
 mod navigation_bar;
+mod side_title_bar;
 mod stop;
 mod tool_window_stripe;
 mod tool_window_tree;
@@ -13,10 +15,12 @@ use gpui::{App, AppContext as _, actions};
 use title_bar::TitleBar;
 use workspace::Workspace;
 
+pub use customize_toolbar::ToolbarPart;
 pub use feather_read_only_indicator::ReadOnlyIndicator;
 pub use indent_indicator::IndentIndicator;
 pub use main_toolbar::{MainToolbar, NewSessionSlot};
 pub use navigation_bar::NavigationBar;
+use side_title_bar::SideTitleBar;
 pub use stop::Stop;
 pub use tool_window_stripe::{StripeSide, ToolWindowStripe};
 pub use tool_window_tree::{
@@ -27,13 +31,17 @@ pub use tool_window_tree::{
 actions!(
     feather_shell,
     [
-        /// Open the popup of the navigation bar for the folder of the current file.
-        FocusNavigationBar
+        /// Move the focus to the navigation bar, at the folder of the current file.
+        FocusNavigationBar,
+        /// Choose what the main toolbar holds.
+        CustomizeToolbar
     ]
 );
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _window, cx| {
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        stop::register(workspace);
+        customize_toolbar::register(workspace);
         workspace.register_action(|workspace, _: &FocusNavigationBar, window, cx| {
             if let Some(navigation_bar) = workspace
                 .status_bar()
@@ -41,16 +49,24 @@ pub fn init(cx: &mut App) {
                 .item_of_type::<NavigationBar>()
             {
                 navigation_bar.update(cx, |navigation_bar, cx| {
-                    navigation_bar.open_folder_popup(window, cx)
+                    navigation_bar.focus_folder(window, cx)
                 });
             }
         });
+        // The tool windows are in the main window, and so are the questions about the project.
+        if workspace.is_side_window() {
+            if let Some(window) = window {
+                let this = cx.entity();
+                let title_bar = cx.new(|cx| SideTitleBar::new(this, cx));
+                workspace.set_titlebar_item(title_bar.into(), window, cx);
+            }
+            return;
+        }
         let left_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Left, workspace, cx));
         let right_stripe = cx.new(|cx| ToolWindowStripe::new(StripeSide::Right, workspace, cx));
         workspace.set_left_stripe(left_stripe.into(), cx);
         workspace.set_right_stripe(right_stripe.into(), cx);
         zed_import::init(workspace, cx);
-        stop::register(workspace);
     })
     .detach();
 
@@ -59,8 +75,12 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|title_bar: &mut TitleBar, _window, cx| {
         let workspace = title_bar.workspace();
         let project = title_bar.project().clone();
-        let main_toolbar = cx.new(|cx| MainToolbar::new(workspace, project, cx));
-        title_bar.set_main_toolbar(main_toolbar.into(), cx);
+        let [left, center, right] = ToolbarPart::ALL.map(|part| {
+            let (workspace, project) = (workspace.clone(), project.clone());
+            cx.new(|cx| MainToolbar::new(workspace, project, cx).in_part(part))
+        });
+        title_bar.set_main_toolbar_parts(left.into(), center.into(), cx);
+        title_bar.set_main_toolbar(right.into(), cx);
     })
     .detach();
 }

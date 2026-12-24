@@ -14,10 +14,8 @@ use workspace::{ModalView, Workspace};
 /// What was chosen in the dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnshelveRequest {
-    /// The file that describes the list.
-    pub list: PathBuf,
-    /// `None` for the whole list.
-    pub files: Option<Vec<ShelvedFile>>,
+    /// The file that describes each list, and `None` for the whole list.
+    pub parts: Vec<(PathBuf, Option<Vec<ShelvedFile>>)>,
     pub target: UnshelveTarget,
     pub is_removed: bool,
 }
@@ -33,8 +31,10 @@ pub(crate) enum UnshelveTarget {
 type OnConfirm = Box<dyn FnOnce(UnshelveRequest, &mut Window, &mut App)>;
 
 pub(crate) struct UnshelveModal {
-    list: ShelvedList,
-    files: Option<Vec<ShelvedFile>>,
+    /// Lists with their files when only a part of them is chosen.
+    parts: Vec<(ShelvedList, Option<Vec<ShelvedFile>>)>,
+    /// What the shelved lists are called, when all of them have the same name.
+    description: Option<String>,
     /// Identifiers and names, the active one first.
     changelists: Vec<(String, String)>,
     target: UnshelveTarget,
@@ -46,8 +46,7 @@ pub(crate) struct UnshelveModal {
 impl UnshelveModal {
     pub fn open(
         workspace: &mut Workspace,
-        list: ShelvedList,
-        files: Option<Vec<ShelvedFile>>,
+        parts: Vec<(ShelvedList, Option<Vec<ShelvedFile>>)>,
         changelists: Vec<(String, String)>,
         on_confirm: impl FnOnce(UnshelveRequest, &mut Window, &mut App) + 'static,
         window: &mut Window,
@@ -55,18 +54,22 @@ impl UnshelveModal {
     ) {
         workspace.toggle_modal(window, cx, |_, cx| {
             // Changes go back to the list that they came from when it is still there.
+            let description = parts
+                .first()
+                .map(|(list, _)| list.description.clone())
+                .filter(|name| parts.iter().all(|(list, _)| list.description == *name));
             let target = changelists
                 .iter()
-                .find(|(_, name)| *name == list.description)
+                .find(|(_, name)| Some(name) == description.as_ref())
                 .or(changelists.first())
                 .map_or_else(
-                    || UnshelveTarget::New(list.description.clone()),
+                    || UnshelveTarget::New(description.clone().unwrap_or_default()),
                     |(id, _)| UnshelveTarget::Existing(id.clone()),
                 );
             Self {
-                is_removed: files.is_none(),
-                list,
-                files,
+                is_removed: true,
+                parts,
+                description,
                 changelists,
                 target,
                 focus_handle: cx.focus_handle(),
@@ -83,8 +86,11 @@ impl UnshelveModal {
         cx.emit(DismissEvent);
         if let Some(on_confirm) = self.on_confirm.take() {
             let request = UnshelveRequest {
-                list: self.list.file.clone(),
-                files: self.files.clone(),
+                parts: self
+                    .parts
+                    .iter()
+                    .map(|(list, files)| (list.file.clone(), files.clone()))
+                    .collect(),
                 target: self.target.clone(),
                 is_removed: self.is_removed,
             };
@@ -106,7 +112,7 @@ impl UnshelveModal {
 
     fn target_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ContextMenu> {
         let this = cx.weak_entity();
-        let new = self.list.description.clone();
+        let new = self.description.clone().unwrap_or_default();
         let has_name = self.changelists.iter().any(|(_, name)| *name == new);
         let targets: Vec<(SharedString, UnshelveTarget)> = self
             .changelists
@@ -152,14 +158,18 @@ impl Render for UnshelveModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
         let menu = self.target_menu(window, cx);
-        let is_whole = self.files.is_none();
-        let count = self
-            .files
-            .as_ref()
-            .map_or(self.list.files.len(), |files| files.len());
-        let what = match count {
-            1 => format!("1 file of \"{}\"", self.list.description),
-            count => format!("{count} files of \"{}\"", self.list.description),
+        let count: usize = self
+            .parts
+            .iter()
+            .map(|(list, files)| files.as_ref().unwrap_or(&list.files).len())
+            .sum();
+        let files = match count {
+            1 => "1 file".to_string(),
+            count => format!("{count} files"),
+        };
+        let what = match self.parts.as_slice() {
+            [(list, _)] => format!("{files} of \"{}\"", list.description),
+            parts => format!("{files} of {} shelved lists", parts.len()),
         };
         v_flex()
             .key_context("FeatherUnshelveModal")
@@ -187,20 +197,14 @@ impl Render for UnshelveModal {
                             .tab_index(0isize),
                     ),
             )
-            .child(if is_whole {
+            .child(
                 Checkbox::new("unshelve-remove", self.is_removed.into())
                     .label("Remove successfully applied files from the shelf")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.is_removed = !this.is_removed;
                         cx.notify();
-                    }))
-                    .into_any_element()
-            } else {
-                Label::new("The list stays on the shelf, because only a part of it is unshelved.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .into_any_element()
-            })
+                    })),
+            )
             .child(
                 h_flex()
                     .justify_end()

@@ -13,7 +13,7 @@ use collections::HashMap;
 use editor::{Editor, EditorEvent};
 use git::repository::{
     ListedCommit, ListedFile, PushOutcome, PushPlan, PushRequest, PushTags, PushTarget,
-    UpdateMethod, UpdateOutcome, is_protected_branch,
+    UpdateMethod, is_protected_branch,
 };
 use gpui::{
     App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -1021,15 +1021,13 @@ async fn update_and_push(
     if current.as_deref() != Some(request.source.as_str()) {
         bail!("Check out the branch and update it first. Only the current branch can be updated.");
     }
-    let outcome = update_repository(actions, repository, method, cx).await?;
-    let is_clean = matches!(
-        &outcome,
-        UpdateOutcome::Updated { changes, .. }
-            if crate::feather_update::describe_restore(changes).is_none()
-    ) || matches!(outcome, UpdateOutcome::UpToDate { .. });
-    if !is_clean {
+    let place = actions.read_with(cx, |this, cx| {
+        crate::feather_update::remembered_place(&this.project, cx)
+    })?;
+    let update = update_repository(actions, repository, method, place, cx).await?;
+    if !update.is_clean() {
         actions.update_in(cx, |this, window, cx| {
-            this.report_update(method, vec![(repository.clone(), Ok(outcome))], window, cx)
+            this.report_update(method, vec![(repository.clone(), Ok(update))], window, cx)
         })??;
         return Ok(None);
     }

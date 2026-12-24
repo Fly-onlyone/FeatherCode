@@ -72,6 +72,8 @@ use workspace::{
 
 // Feather: the menu of a changed file.
 mod feather_file_menu;
+// Feather: collapsed linear branches.
+mod feather_linear;
 mod feather_selection;
 
 #[cfg(test)]
@@ -1906,6 +1908,10 @@ impl GitGraph {
             {
                 match event {
                     GitGraphEvent::FullyLoaded => {
+                        // Feather: the rows of a collapsed log are not the commits of Git.
+                        if self.update_collapsed_rows(&repository, None, cx) {
+                            return;
+                        }
                         if let Some(oid) = self.pending_select_sha {
                             let pending_sha_index = repository
                                 .read(cx)
@@ -1931,6 +1937,10 @@ impl GitGraph {
                         cx.notify();
                     }
                     GitGraphEvent::CountUpdated(commit_count) => {
+                        // Feather: see above.
+                        if self.update_collapsed_rows(&repository, Some(*commit_count), cx) {
+                            return;
+                        }
                         let old_count = self.graph_data.commits.len();
 
                         if let Some(pending_selection_index) =
@@ -1995,7 +2005,7 @@ impl GitGraph {
                 let commits = repository
                     .graph_data(self.log_source.clone(), self.log_order, 0..usize::MAX, cx)
                     .commits;
-                self.graph_data.add_commits(commits);
+                self.add_loaded_commits(commits);
             });
         }
     }
@@ -2394,8 +2404,13 @@ impl GitGraph {
                                 .gap_2()
                                 .overflow_hidden()
                                 .child(div().flex_1().min_w_0().child(subject_label))
+                                .children(self.render_hidden_commits(idx, cx))
                                 .child(refs),
-                            None => h_flex().gap_2().overflow_hidden().child(subject_label),
+                            None => h_flex()
+                                .gap_2()
+                                .overflow_hidden()
+                                .child(subject_label)
+                                .children(self.render_hidden_commits(idx, cx)),
                         })
                         .into_any_element(),
                     column_label(formatted_time.into()),
@@ -2804,6 +2819,10 @@ impl GitGraph {
 
     pub fn select_commit_by_sha(&mut self, sha: impl TryInto<Oid>, cx: &mut Context<Self>) {
         fn inner(this: &mut GitGraph, oid: Oid, cx: &mut Context<GitGraph>) {
+            // Feather: a collapsed log has other rows.
+            if this.select_in_collapsed_rows(oid, cx) {
+                return;
+            }
             let Some(selected_repository) = this.get_repository(cx) else {
                 return;
             };
@@ -4522,8 +4541,9 @@ impl GitGraph {
                             0..usize::MAX,
                             cx,
                         );
-                        self.graph_data.add_commits(commits);
-                        (commits.len(), is_loading)
+                        // Feather: this can leave some of them out.
+                        self.add_loaded_commits(commits);
+                        (self.graph_data.commits.len(), is_loading)
                     })
                 } else {
                     (0, false)

@@ -26,7 +26,10 @@ use gpui::{
     WeakEntity, Window,
 };
 use language::{Buffer, BufferSnapshot, CharScopeContext, CodeLabel, ToOffset as _, ToPoint as _};
-use project::{Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource};
+use project::{
+    Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource, Project,
+};
+use project_panel::{ConsoleFolder, ConsoleFolderProvider};
 use std::{
     cell::RefCell,
     ops::Range,
@@ -133,6 +136,33 @@ impl Addon for ConsoleAddon {
 pub fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, _, cx| attach(editor, cx))
         .detach();
+    // The Project window lists the consoles under "Scratches and Consoles".
+    cx.set_global(ConsoleFolderProvider(console_folders));
+}
+
+/// Where the consoles of the data sources of a project lie: the folder of the project that
+/// holds consoles, and the one of each data source on this computer.
+fn console_folders(project: &Entity<Project>, cx: &mut App) -> Vec<ConsoleFolder> {
+    let Some(store) = DatabaseStore::existing(project, cx) else {
+        return Vec::new();
+    };
+    let store = store.read(cx);
+    let mut folders = Vec::new();
+    for source in store.sources() {
+        if let Some(root) = store.folder_path(source.id.worktree_id) {
+            folders.push(ConsoleFolder {
+                data_source: None,
+                path: root.join(PROJECT_CONSOLES),
+            });
+        }
+        folders.push(ConsoleFolder {
+            data_source: Some(source.name()),
+            path: paths::data_dir()
+                .join(CONSOLES_FOLDER)
+                .join(file_name(&source.id.id)),
+        });
+    }
+    folders
 }
 
 /// Makes an editor of a `.sql` file one of a console.
@@ -415,10 +445,13 @@ impl Console {
         cx.spawn_in(window, async move |_, cx| {
             if let Err(error) = task.await {
                 update_in(&workspace, cx, |workspace, window, cx| {
-                    workspace.open_panel::<ResultsPanel>(window, cx);
-                    if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
-                        panel.update(cx, |panel, cx| panel.show_error(name, &error, window, cx));
-                    }
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        workspace.open_panel::<ResultsPanel>(window, cx);
+                        if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                            panel
+                                .update(cx, |panel, cx| panel.show_error(name, &error, window, cx));
+                        }
+                    });
                 });
             }
         })
@@ -701,7 +734,26 @@ fn parameters_of(
     (found, names)
 }
 
-fn start(workspace: &mut Workspace, run: Run, window: &mut Window, cx: &mut Context<Workspace>) {
+fn start(
+    workspace: &mut Workspace,
+    mut run: Run,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    // The results window is in the main window, and it cannot show results below a console of
+    // another window.
+    run.is_in_editor &= !workspace.is_side_window();
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        start_in_main_window(workspace, run, window, cx);
+    });
+}
+
+fn start_in_main_window(
+    workspace: &mut Workspace,
+    run: Run,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let Run {
         purpose,
         engine,

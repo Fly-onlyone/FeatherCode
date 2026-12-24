@@ -1,15 +1,19 @@
 //! What the log and the stashes need from the Commit window: the tab "Stash", the message of a
 //! fixup, and the changes of a commit that was undone.
 
-use super::{CommitPanel, Notice, PanelTab};
-use crate::{ToggleAmend, changes::key_of};
-use anyhow::Result;
+use super::{CommitPanel, FixupTarget, Notice, PanelTab};
+use crate::{
+    ToggleAmend,
+    changes::{ChosenChanges, key_of},
+};
+use anyhow::{Result, anyhow, bail};
 use collections::BTreeMap;
 use git_ui::{
     feather_stash::{StashChanges, open_stash_dialog},
     git_panel::feather_commit_window::uses_commit_window,
 };
-use gpui::{App, Context, Div, FocusHandle, Focusable as _, Stateful, Window};
+use gpui::{App, Context, Div, FocusHandle, Focusable as _, Stateful, Task, Window};
+use project::git_store::RepositoryId;
 use std::time::Duration;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -45,7 +49,7 @@ pub(super) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, action: &WriteCommitMessage, window, cx| {
         if let Some(panel) = workspace.focus_panel::<CommitPanel>(window, cx) {
             panel.update(cx, |panel, cx| {
-                panel.write_message(&action.message, window, cx);
+                panel.write_message(action, window, cx);
             });
         }
     });
@@ -89,7 +93,13 @@ impl CommitPanel {
             .child(div().flex_1().min_h_0().w_full().child(self.stash.clone()))
     }
 
-    fn write_message(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn write_message(
+        &mut self,
+        action: &WriteCommitMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = action.message.as_str();
         self.set_tab(PanelTab::Commit, cx);
         if self.is_amending() {
             self.toggle_amend(&ToggleAmend, window, cx);
@@ -110,8 +120,51 @@ impl CommitPanel {
             });
         }
         self.set_message(message, window, cx);
+        self.fixup_target = Some(FixupTarget {
+            repository: RepositoryId::from_proto(action.repository_id),
+            sha: action.target.clone(),
+            subject: message.to_string(),
+        });
         self.editor.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// The commit that the message is about, as long as its first line still says so.
+    pub(super) fn fixup_target(&self, cx: &App) -> Option<&FixupTarget> {
+        let target = self.fixup_target.as_ref()?;
+        let is_meant = self.message(cx).trim().lines().next() == Some(target.subject.as_str());
+        (is_meant && !self.is_amending()).then_some(target)
+    }
+
+    /// Asks again before anything is committed: the target can be pushed or rewritten by now.
+    pub(super) fn check_fixup_target(
+        &self,
+        target: &FixupTarget,
+        chosen: &[ChosenChanges],
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let [chosen] = chosen else {
+            return Task::ready(Err(anyhow!(
+                "Tick only changes of the repository whose commit they go into."
+            )));
+        };
+        if chosen.repository_id != target.repository {
+            return Task::ready(Err(anyhow!(
+                "Tick changes of the repository whose commit they go into."
+            )));
+        }
+        let sha = target.sha.clone();
+        chosen.repository.update(cx, |repository, cx| {
+            repository.feather_question(
+                move |git, environment| async move {
+                    match git.editable_history(&environment).await?.refusal(&sha) {
+                        Some(refusal) => bail!(refusal),
+                        None => Ok(()),
+                    }
+                },
+                cx,
+            )
+        })
     }
 
     fn keep_undone_commit(

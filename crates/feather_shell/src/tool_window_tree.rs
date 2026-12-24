@@ -248,11 +248,18 @@ pub fn file_row(
         .toggle_state(selected)
         .toggle(Some(expanded))
         .start_slot(icon)
+        .tooltip(ui::Tooltip::text(name.clone()))
         .child(
             h_flex()
                 .min_w_0()
                 .gap_2()
-                .child(Label::new(name).single_line())
+                // A name that is too long loses its middle, so that its end stays.
+                .child(
+                    div()
+                        .debug_selector(|| "file-row-name".into())
+                        .min_w_0()
+                        .child(Label::new(name).truncate_middle()),
+                )
                 .child(
                     Label::new(directory)
                         .size(LabelSize::Small)
@@ -360,6 +367,36 @@ mod tests {
         assert_eq!(tree.selected(), Some(1));
         tree.select_next();
         assert_eq!(tree.selected(), Some(0));
+    }
+
+    struct Narrow;
+
+    impl Render for Narrow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(200.)).child(file_row(
+                0,
+                "a_very_long_file_name_that_does_not_fit_into_a_narrow_window_test.rs".into(),
+                "src".into(),
+                1,
+                true,
+                false,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_name_is_cut_to_the_width_of_its_row(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| Narrow);
+        cx.run_until_parked();
+
+        let name = cx.debug_bounds("file-row-name").expect("the name is drawn");
+        assert!(name.right() <= px(200.), "{name:?}");
     }
 
     struct Measured {

@@ -12,11 +12,14 @@ mod feather_transfer;
 mod feather_views;
 
 pub use feather_menu::{MenuSlot, MenuTarget, SlotEntry, add_menu_provider};
+pub use feather_nodes::{ConsoleFolder, ConsoleFolderProvider};
 
 use feather_code::{
     CompareWith, CopyFileName, CopyPathFromRepositoryRoot, OpenInBrowser, OptimizeImports,
-    ReformatFiles, ReloadFromDisk, ReplaceInDirectory, ToggleFileBookmark,
+    ReformatFiles, ReloadFromDisk, ReplaceInDirectory,
 };
+// Feather: `feather_bookmarks` handles it, which has the bookmarks of files.
+pub use feather_code::ToggleFileBookmark;
 use feather_transfer::{CopyFiles, FindUsagesOfFile, MoveFiles, SafeDelete, TransferKind};
 use feather_views::{FeatherState, ProjectView};
 pub mod project_panel_settings;
@@ -98,6 +101,7 @@ use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace, WorkspaceSettings, copy_file_permalink,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::{leave_side_window, pass_on},
     focus_follows_mouse::FocusFollowsMouse as _,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
     open_file_permalink,
@@ -549,6 +553,13 @@ impl FoldedAncestors {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window has no Project window.
+    pass_on::<CollapseAllEntries>(cx);
+    pass_on::<ExpandAllEntries>(cx);
+    pass_on::<Rename>(cx);
+    pass_on::<Duplicate>(cx);
+    pass_on::<Delete>(cx);
+
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
@@ -829,10 +840,13 @@ impl ProjectPanel {
                             .reveal_entry(project.clone(), *entry_id, false, window, cx)
                             .log_err()
                         {
+                            // Feather: the file can be in a side window.
+                            leave_side_window(window, cx);
                             cx.emit(PanelEvent::Activate);
                         }
                     }
                     project::Event::ActivateProjectPanel => {
+                        leave_side_window(window, cx);
                         cx.emit(PanelEvent::Activate);
                     }
                     project::Event::DiskBasedDiagnosticsFinished { .. }
@@ -861,6 +875,8 @@ impl ProjectPanel {
                     | project::Event::WorktreeAdded(_)
                     | project::Event::WorktreeOrderChanged => {
                         this.update_visible_entries(None, false, false, window, cx);
+                        // Feather: the folders say which view this project was left in.
+                        this.restore_view(window, cx);
                         cx.notify();
                     }
                     project::Event::ExpandedAllForEntry(worktree_id, entry_id) => {
@@ -1011,6 +1027,8 @@ impl ProjectPanel {
                 ),
             };
             this.update_visible_entries(None, false, false, window, cx);
+            // Feather: the view that the project was left in.
+            this.restore_view(window, cx);
 
             this
         });
@@ -2343,7 +2361,15 @@ impl ProjectPanel {
             return;
         }
         // Feather: Escape ends the search of the tree, and the one for usages, first.
-        if self.end_speed_search(cx) || self.cancel_usage_search() {
+        if self.end_speed_search(cx) {
+            return;
+        }
+        if self.cancel_usage_search() {
+            self.feather_toast(
+                "The search for usages was stopped.",
+                IconName::MagnifyingGlass,
+                cx,
+            );
             return;
         }
         self.marked_entries.clear();
@@ -7843,7 +7869,6 @@ impl ProjectPanel {
                 .on_action(cx.listener(Self::open_in_browser))
                 .on_action(cx.listener(Self::compare_with))
                 .on_action(cx.listener(Self::find_usages_of_file))
-                .on_action(cx.listener(Self::toggle_file_bookmark))
                 .on_key_down(cx.listener(Self::speed_search_key_down))
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))

@@ -3,9 +3,10 @@
 use std::borrow::Borrow;
 
 use db::kvp::KeyValueStore;
-use gpui::{App, Global};
+use gpui::{AnyView, App, Global, WeakEntity};
 use language::OutlineItem;
 use util::ResultExt as _;
+use workspace::Workspace;
 
 const KEY: &str = "feather_structure_options";
 
@@ -14,9 +15,18 @@ pub struct StructureOptions {
     pub sort_by_name: bool,
     pub sort_by_visibility: bool,
     pub hide_fields: bool,
+    /// Lists the members that the classes of the file inherit.
+    pub show_inherited: bool,
 }
 
 impl Global for StructureOptions {}
+
+/// Builds the view of the inherited members, which the Structure tool window has below the
+/// symbols of the file. `feather_hierarchy` sets it, which can ask the language servers.
+#[derive(Clone, Copy)]
+pub struct InheritedMembersView(pub fn(WeakEntity<Workspace>, &mut App) -> AnyView);
+
+impl Global for InheritedMembersView {}
 
 impl StructureOptions {
     pub fn get(cx: &App) -> Self {
@@ -33,6 +43,7 @@ impl StructureOptions {
             sort_by_name: has("name"),
             sort_by_visibility: has("visibility"),
             hide_fields: has("hide_fields"),
+            show_inherited: has("inherited"),
         }
     }
 
@@ -42,6 +53,7 @@ impl StructureOptions {
             (self.sort_by_name, "name"),
             (self.sort_by_visibility, "visibility"),
             (self.hide_fields, "hide_fields"),
+            (self.show_inherited, "inherited"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -54,16 +66,28 @@ impl StructureOptions {
     }
 }
 
-/// Public first. The servers do not tell the visibility, so it is read off the declaration.
-fn visibility_rank(text: &str) -> u8 {
-    match text.split_whitespace().next().unwrap_or_default() {
-        "pub" | "public" | "export" => 0,
-        word if word.starts_with("pub(") => 1,
-        "internal" => 1,
-        "protected" => 2,
-        "private" => 4,
-        _ => 3,
-    }
+/// Public first. The protocol of the language servers has no field for the visibility, so it is
+/// read off the declaration: what a server says a symbol covers, up to its name, has the
+/// modifiers, also those on lines of their own.
+fn visibility_rank(declaration: &str) -> u8 {
+    declaration
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            !["//", "/*", "*", "#"]
+                .iter()
+                .any(|comment| line.starts_with(comment))
+        })
+        .flat_map(str::split_whitespace)
+        .find_map(|word| match word {
+            "pub" | "public" | "export" => Some(0),
+            word if word.starts_with("pub(") => Some(1),
+            "internal" => Some(1),
+            "protected" => Some(2),
+            "private" => Some(4),
+            _ => None,
+        })
+        .unwrap_or(3)
 }
 
 /// Whether a symbol that holds nothing reads as a field: no parameters and no word that declares
@@ -105,15 +129,25 @@ fn name_of<U>(item: &OutlineItem<U>) -> String {
 
 /// Orders the symbols among their siblings and drops the fields that are not wanted. Every symbol
 /// stays right behind the one it belongs to, which the depths rely on.
-pub fn arrange<T, U>(items: Vec<T>, options: StructureOptions) -> Vec<T>
+///
+/// `declaration` is the text of a symbol from its start to its name, where the caller has it.
+pub fn arrange<T, U>(
+    items: Vec<T>,
+    options: StructureOptions,
+    declaration: impl Fn(&OutlineItem<U>) -> Option<String>,
+) -> Vec<T>
 where
     T: Borrow<OutlineItem<U>>,
 {
-    if options == StructureOptions::default() {
+    let unchanged = StructureOptions {
+        show_inherited: options.show_inherited,
+        ..Default::default()
+    };
+    if options == unchanged {
         return items;
     }
     let mut order = Vec::with_capacity(items.len());
-    arrange_level(&items, 0, items.len(), options, &mut order);
+    arrange_level(&items, 0, items.len(), options, &declaration, &mut order);
     let mut items = items.into_iter().map(Some).collect::<Vec<_>>();
     order
         .into_iter()
@@ -126,6 +160,7 @@ fn arrange_level<T, U>(
     start: usize,
     end: usize,
     options: StructureOptions,
+    declaration: &dyn Fn(&OutlineItem<U>) -> Option<String>,
     order: &mut Vec<usize>,
 ) where
     T: Borrow<OutlineItem<U>>,
@@ -144,7 +179,10 @@ fn arrange_level<T, U>(
         let hidden = options.hide_fields && behind == first + 1 && is_field(&item.text);
         if !hidden {
             let visibility = if options.sort_by_visibility {
-                visibility_rank(&item.text)
+                match declaration(item).filter(|text| !text.trim().is_empty()) {
+                    Some(text) => visibility_rank(&text),
+                    None => visibility_rank(&item.text),
+                }
             } else {
                 0
             };
@@ -161,7 +199,7 @@ fn arrange_level<T, U>(
     blocks.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
     for (_, _, first, behind) in blocks {
         order.push(first);
-        arrange_level(items, first + 1, behind, options, order);
+        arrange_level(items, first + 1, behind, options, declaration, order);
     }
 }
 
@@ -213,7 +251,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            texts(arrange(file(), by_name)),
+            texts(arrange(file(), by_name, |_| None)),
             [
                 "impl B",
                 "pub fn first()",
@@ -232,8 +270,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            texts(arrange(file(), options)),
+            texts(arrange(file(), options, |_| None)),
             ["struct B", "impl B", "pub fn first()", "fn second()"]
+        );
+    }
+
+    #[test]
+    fn test_visibility_is_read_from_the_declaration() {
+        let options = StructureOptions {
+            sort_by_visibility: true,
+            ..Default::default()
+        };
+        let items = vec![item(0, "void hidden()"), item(0, "void shown()")];
+        // The modifiers are on lines of their own, behind annotations and comments.
+        let declaration = |item: &OutlineItem<usize>| {
+            Some(if item.text.contains("shown") {
+                "// private once\n@Override\npublic\n".to_string()
+            } else {
+                "private\n".to_string()
+            })
+        };
+        assert_eq!(
+            texts(arrange(items, options, declaration)),
+            ["void shown()", "void hidden()"]
         );
     }
 }

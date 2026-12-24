@@ -32,14 +32,20 @@ use project::{
     DocumentHighlight, Project, ProjectPath,
     search::{SearchQuery, SearchResult},
 };
-use search::text_finder::{
-    FindRequest, FindWindow, PreparedSearch, TextKind, open_buffers, parsed_snapshot, text_kind,
+use schemars::JsonSchema;
+use search::{
+    SearchOptions,
+    text_finder::{
+        FindRequest, FindWindow, PreparedSearch, Scope, TextContext, TextKind, open_buffers,
+        parsed_snapshot, text_kind,
+    },
 };
+use serde::Deserialize;
 use ui::{
     ContextMenu, Divider, HighlightedLabel, ListItem, ListItemSpacing, PopoverMenu,
     PopoverMenuHandle, ToolWindowHeader, ToolWindowTab, Tooltip, WithScrollbar, prelude::*,
 };
-use util::ResultExt as _;
+use util::{ResultExt as _, paths::PathMatcher};
 use workspace::{
     Toast, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -105,6 +111,14 @@ actions!(
 
 const PANEL_KEY: &str = "FindPanel";
 const TAB_LIMIT: usize = 10;
+/// Searches the project for a text and shows the results in the Find tool window. Without a text
+/// it opens Find in Files.
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
+#[action(namespace = feather_find)]
+pub struct FindText {
+    pub query: String,
+}
+
 /// How long results that arrive are gathered before the rows are built from them.
 const ROWS_DELAY: Duration = Duration::from_millis(100);
 /// Beyond this number of files the kind of a usage is not looked up.
@@ -126,8 +140,38 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &PreviousOccurrence, window, cx| {
             step_occurrence(workspace, false, window, cx);
         });
+        workspace.register_action(|workspace, action: &FindText, window, cx| {
+            find_text(&action.query, workspace, window, cx);
+        });
     })
     .detach();
+}
+
+/// A search with the options of the Text tab of Search Everywhere: the letters as they are, in
+/// either case, anywhere in the project.
+fn find_text(
+    query: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if query.is_empty() {
+        if let Some(action) = cx.build_action("text_finder::Toggle", None).log_err() {
+            window.dispatch_action(action, cx);
+        }
+        return;
+    }
+    let request = FindRequest {
+        text: query.to_string(),
+        options: SearchOptions::default(),
+        file_mask: String::new(),
+        exclude: PathMatcher::default(),
+        scope: Scope::Project,
+        context: TextContext::Anywhere,
+        replacement: None,
+        replace_all: false,
+    };
+    show_search(request, workspace, window, cx);
 }
 
 fn step_occurrence(
@@ -137,8 +181,17 @@ fn step_occurrence(
     cx: &mut Context<Workspace>,
 ) {
     let stepped = workspace
-        .panel::<FindPanel>(cx)
-        .is_some_and(|panel| panel.update(cx, |panel, cx| panel.step(forward, window, cx)));
+        .panel_of_project::<FindPanel>(cx)
+        .is_some_and(|panel| {
+            workspace
+                .ask_main_window(
+                    window,
+                    cx,
+                    |stepped| *stepped,
+                    |_, window, cx| panel.update(cx, |panel, cx| panel.step(forward, window, cx)),
+                )
+                .unwrap_or(false)
+        });
     // Without results the keys keep what they meant before.
     if !stepped {
         cx.propagate();
@@ -172,13 +225,15 @@ fn show_usages(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<FindPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<FindPanel>(cx) else {
         let title = title_of(usages.kind, &usages.target);
         Editor::open_usages_in_editor(workspace, usages.locations, title, window, cx);
         return;
     };
-    panel.update(cx, |panel, cx| panel.add_usages(usages, window, cx));
-    workspace.focus_panel::<FindPanel>(window, cx);
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        panel.update(cx, |panel, cx| panel.add_usages(usages, window, cx));
+        workspace.focus_panel::<FindPanel>(window, cx);
+    });
 }
 
 fn show_search(
@@ -187,14 +242,16 @@ fn show_search(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<FindPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<FindPanel>(cx) else {
         return;
     };
     let open_buffers = open_buffers(workspace, cx);
-    panel.update(cx, |panel, cx| {
-        panel.add_search(request, open_buffers, window, cx)
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.add_search(request, open_buffers, window, cx)
+        });
+        workspace.focus_panel::<FindPanel>(window, cx);
     });
-    workspace.focus_panel::<FindPanel>(window, cx);
 }
 
 fn open_in_editor(

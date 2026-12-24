@@ -274,13 +274,14 @@ fn view_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<ContextMenu>> {
-    let (options, filter, columns) = {
+    let (options, filter, columns, is_collapsed) = {
         let log = git_window.read(cx).log.as_ref()?;
         let graph = log.graph.read(cx);
         (
             graph.view_options(),
             log.filters.read(cx).filter().clone(),
             graph.columns_to_choose(),
+            graph.has_collapsed_linear_branches(),
         )
     };
     Some(ContextMenu::build(window, cx, move |menu, _, _| {
@@ -340,6 +341,26 @@ fn view_menu(
                 view.hides_long_edges = !view.hides_long_edges;
             }),
         );
+        let label = if is_collapsed {
+            "Expand Linear Branches"
+        } else {
+            "Collapse Linear Branches"
+        };
+        let menu = menu.entry(label, None, {
+            let git_window = git_window.clone();
+            move |_, cx| {
+                let graph = git_window
+                    .read(cx)
+                    .log
+                    .as_ref()
+                    .map(|log| log.graph.clone());
+                if let Some(graph) = graph {
+                    graph.update(cx, |graph, cx| {
+                        graph.set_linear_branches_collapsed(!is_collapsed, cx);
+                    });
+                }
+            }
+        });
         let columns_window = git_window.clone();
         let menu = menu.submenu("Columns", move |mut menu, _, _| {
             for column in columns.iter().copied() {

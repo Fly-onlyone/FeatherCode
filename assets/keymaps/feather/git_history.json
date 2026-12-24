@@ -19,6 +19,22 @@
     },
   },
   {
+    "context": "GitRemotesDialog",
+    "bindings": {
+      "escape": "menu::Cancel",
+      "alt-insert": "git_remotes::AddRemote",
+    },
+  },
+  {
+    "context": "GitRemotesDialog > GitRemotesList",
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "enter": "menu::Confirm",
+      "delete": "git_remotes::RemoveRemote",
+    },
+  },
+  {
     // A message has several lines, so Enter starts a new one.
     "context": "GitMessageDialog > Editor",
     "use_key_equivalents": true,
