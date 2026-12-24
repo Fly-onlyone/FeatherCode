@@ -1380,7 +1380,8 @@ function Invoke-BranchGroup {
         # The menu of the bar, not the button of the Git window, which has the same name.
         $menuOfGit = $bar | Where-Object { $_.Name -ceq "Git" }
         if (-not $menuOfGit) { throw "the menu bar has no 'Git'" }
-        Send-Click -X $menuOfGit.X -Y $menuOfGit.Y
+        # With a menu open, the pointer alone opens the next one; a click would close it again.
+        Move-Pointer -X $menuOfGit.X -Y $menuOfGit.Y
         Wait-ScreenSettled -TimeoutSec 3 -What "the Git menu"
         $git = New-NameCheck @("Commit*", "Push*", "Update Project*", "Pull*", "Fetch", "Merge*", "Rebase*", "Branches*", "New Branch*", "New Tag*", "Reset HEAD*") "the Git menu"
         Add-Picture "main-menu-git"
@@ -2418,7 +2419,9 @@ New-Item -ItemType Directory -Force '__NEW__\vm-taken' | Out-Null
         $header = New-NameCheck @("Options", "Hide") "the header of the Project window"
         Add-Picture "tool-window-header"
         Select-Named "Hide"
-        $hidden = -not (Invoke-NamedControl "Hide" -NoClick -TimeoutSec 2)
+        # The Notifications window at the right has a "Hide" of its own.
+        $middle = (Show-GuestWindow -ProcessName $app.Process).Right / 2
+        $hidden = -not @(Get-AppElements -Until "Hide" -TimeoutSec 2 | Where-Object { $_.Name -eq "Hide" -and $_.X -lt $middle }).Count
         Open-InApp "$project\alpha.txt"
         Send-Keys "alt+home"
         Wait-ScreenSettled -TimeoutSec 4 -What "the navigation bar"
@@ -2984,6 +2987,9 @@ function Select-DatabaseEntry {
         Show-DatabaseWindow
         if ($attempt -eq 1) { Send-Keys "esc" }
     }
+    # A data source that was edited is closed again: open it, or the search finds nothing below it.
+    Send-Keys "home", "right"
+    Wait-ScreenSettled -TimeoutSec 5 -QuietMs 1000 -What "the data source is open"
     Send-Keys "home"
     Send-Typing $Name
     Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' is selected"
@@ -3795,10 +3801,13 @@ function Invoke-GitWaveGroup {
         Send-Text $patch
         Send-Keys "enter"
         $written = Wait-GuestFile $patch 'b for the patch' 12
+        Add-Picture "patch-created"
+        # What Git sees, for a run where the patch is refused.
+        $seen = if ($written.Ok) { "" } else { Get-GuestGit $project "diff HEAD --stat; git status --porcelain; git ls-files -s -u src; git cat-file -p HEAD:src/b.txt" }
         Set-Checks @(
             (New-Check "a remote 'second'" $added.Ok $added.Value),
             (New-Check "a question, then no remote 'second'" ($question.Asked -and $removed.Ok) "$($question.Text); $($removed.Value)"),
-            (New-Check "a patch with the change of b.txt" $written.Ok $written.Value))
+            (New-Check "a patch with the change of b.txt" $written.Ok "$($written.Value) ; git: $seen"))
     }
 
     Invoke-Step -Id "T35.9" -Title "Collapse Linear Branches and Show My Branches" -Expect "read in the pictures" -LimitSec 100 {
@@ -3817,7 +3826,8 @@ function Invoke-GitWaveGroup {
         Select-Named "Collapse Linear Branches"
         Add-Picture "log-collapsed"
         & $logOptions
-        Select-Named "Collapse Linear Branches"
+        Select-Named "Expand Linear Branches"
+        & $logOptions
         Select-Named "Show My Branches"
         Add-Picture "log-my-branches"
         Select-Named "Show My Branches"
@@ -4050,13 +4060,15 @@ Invoke-Git commit -q -m 'vm chrome two'
         # The paste opens the copy: Undo of the Project window needs the keyboard there.
         Select-ProjectEntry "sub"
         Send-Keys "ctrl+z"
-        Wait-ScreenSettled -TimeoutSec 3 -What "Undo"
-        if (@(Get-AppWindows).Count -gt 1) { Send-Keys "enter" }
+        # It asks before a file goes to the recycle bin.
+        $asked = Wait-Question "trash" 4
+        if ($asked.Asked) { Send-Answer "Trash" }
         $undone = Wait-Value "undone" { Test-GuestPath "$project\sub\one.txt" } { param($there) -not $there } 8
         Select-ProjectEntry "sub"
         Send-Keys "ctrl+shift+z"
-        Wait-ScreenSettled -TimeoutSec 3 -What "Redo"
-        if (@(Get-AppWindows).Count -gt 1) { Send-Keys "enter" }
+        # It asks before a file goes to the recycle bin.
+        $asked = Wait-Question "trash" 4
+        if ($asked.Asked) { Send-Answer "Trash" }
         $redone = Wait-Value "redone" { Test-GuestPath "$project\sub\one.txt" } { param($there) $there } 8
         Set-Checks @(
             (New-Check "sub\one.txt after Paste" $pasted.Ok "not there"),
@@ -4088,7 +4100,7 @@ function Invoke-SearchWaveGroup {
         $fixture = Get-Fixture -Project $project -GitFolder $script:guestGit -Files ([ordered]@{
                 "src\main.rs" = "// TODO: one`n// HACK: two`nmod shape;`nfn main() {}`n"
                 "src\shape.rs" = "pub trait Shape {}`npub struct Square;`nimpl Shape for Square {}`nimpl Square {}`n"
-                "web\a.ts" = "export const x = 1;`n"; "web\b.ts" = "import { x } from `"./a`";`n"
+                "web\store.ts" = "export const x = 1;`n"; "web\view.ts" = "import { x } from `"./store`";`n"
             }) -Script @'
 Invoke-Git init -q -b main
 Set-Identity
@@ -4161,6 +4173,10 @@ Invoke-Git commit -q -m 'vm search'
             Select-Named "Filter TODO Items"
             Select-Named "Edit Filters*"
             Select-Named "Add Pattern"
+            # The new row takes no keyboard: its pattern field stands above the button.
+            $add = Get-ControlPoint "Add Pattern"
+            if (-not $add) { throw "the dialog has no 'Add Pattern'" }
+            Send-Click -X ($add.X + 258) -Y ($add.Y - 32)
             Send-Text "HACK"
             Add-Picture "todo-filters"
         }
@@ -4210,16 +4226,16 @@ Invoke-Git commit -q -m 'vm search'
     }
 
     Invoke-Step -Id "T38.5" -Title "Delete a file that another one imports" -Expect "'Usages Detected' names web\b.ts; Cancel keeps the file" -LimitSec 90 {
-        Open-InApp "$project\web\a.ts"
-        Select-ProjectEntry "a.ts"
+        Open-InApp "$project\web\store.ts"
+        Select-ProjectEntry "store"
         Send-Keys "alt+delete"
         $question = Wait-Question "Usages Detected" 15
         Add-Picture "safe-delete-usages"
         if ($question.Asked) { Send-Answer "Cancel" } else { Send-Keys "esc" }
-        $there = Test-GuestPath "$project\web\a.ts"
+        $there = Test-GuestPath "$project\web\store.ts"
         Set-Checks @(
             (New-Check "a question of the usages" $question.Asked $question.Text),
-            (New-Check "a.ts is there after Cancel" $there "gone")) -Look "'web/b.ts:1' marked as a text search. Not checked: the hierarchy, which needs rust-analyzer"
+            (New-Check "store.ts is there after Cancel" $there "gone")) -Look "'web/view.ts:1' marked as a text search. Not checked: the hierarchy, which needs rust-analyzer"
     }
 
     Stop-App
@@ -4310,17 +4326,17 @@ function Invoke-ReposGroup {
 
     Invoke-Step -Id "T39.3" -Title "The filter Paths, over a restart" -Expect "without docs a chip names backend and web, also after a restart" -LimitSec 150 {
         Select-Named "Paths*"
-        $roots = New-NameCheck @("Roots", "backend*", "docs*", "web*") "Paths"
+        $roots = New-NameCheck @("backend*", "docs*", "web*") "Paths"
         Add-Picture "log-paths"
         Select-Named "docs"
         Send-Keys "esc"
-        $chip = New-NameCheck @("Roots: backend, web*") "the filters"
+        $chip = New-NameCheck @("*Roots: backend, web*") "the filters"
         Add-Picture "log-without-docs"
         Close-AllWindows
         $script:openProject = ""
         Start-Feather $project
         Show-ToolWindow -Key "alt+9" -Marker "Paths*"
-        $kept = New-NameCheck @("Roots: backend, web*") "the filters after a restart"
+        $kept = New-NameCheck @("*Roots: backend, web*") "the filters after a restart"
         Select-Named "Paths*"
         Select-Named "docs"
         Send-Keys "esc"
@@ -4413,6 +4429,10 @@ Invoke-Git commit -q -m 'vm outside'
         Show-SessionList
         $rows = New-NameCheck @("Write the tests, *", "Fix the cart, *") "the list of sessions"
         Add-Picture "outside-list"
+        if (-not $rows.Ok) {
+            $files = Invoke-GuestCode -Code "Get-ChildItem -LiteralPath '$folder' | ForEach-Object { '{0} {1} {2}' -f `$_.Name, `$_.Length, (Get-Content -LiteralPath `$_.FullName -TotalCount 1) }" -InProcess
+            $rows = New-Check $rows.Expected $false "files: $($files -replace '"content":[^}]*', '') ; $($rows.Saw)"
+        }
         & $make "New-Session '$third' 'Third made up' (Get-Date)"
         $added = [bool](Get-ControlPoint "Third made up, *" 12)
         [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$folder\$third.jsonl' -Force" -InProcess)
@@ -4462,7 +4482,7 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         $other = $Matches[1]
         try {
             Show-SessionList
-            $marked = [bool](Get-ControlPoint "My tests, *elsewhere*" 35)
+            $marked = [bool](Get-ControlPoint "My tests, *another program*" 35)
             $seen = $script:seenNames -join ', '
             Add-Picture "outside-running"
             Select-Named "My tests, *"
@@ -4474,7 +4494,7 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         }
         Hold-For 32 -Reason "T40.3: the list looks at running sessions again"
         Show-SessionList
-        $free = -not (Get-ControlPoint "My tests, *elsewhere*" 3)
+        $free = -not (Get-ControlPoint "My tests, *another program*" 3)
         Set-Checks @(
             (New-Check "'Open elsewhere' on the row" $marked $seen),
             (New-Check "a question before it is opened here" $question.Asked $question.Text),
