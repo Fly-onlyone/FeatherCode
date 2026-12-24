@@ -1267,6 +1267,7 @@ impl BookmarksPanel {
             Node::List(name) => {
                 let is_default = self.list(name, cx).is_some_and(|list| list.is_default);
                 tree_row(ListItem::new(("tool-window-row", index)), 0, cx)
+                    .aria_label(name.clone())
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(selected)
                     .toggle(Some(self.tree.is_expanded(&row.node)))
@@ -1355,7 +1356,13 @@ impl BookmarksPanel {
                 } else {
                     format!("{}:{}", self.label(path, cx).0, line_row + 1)
                 };
+                let shown = if bookmark.description.is_empty() {
+                    &bookmark.line
+                } else {
+                    &bookmark.description
+                };
                 tree_row(ListItem::new(("tool-window-row", index)), row.depth, cx)
+                    .aria_label(format!("{place} {shown}"))
                     .toggle_state(selected)
                     .child(
                         h_flex()

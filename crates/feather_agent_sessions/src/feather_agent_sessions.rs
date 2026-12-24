@@ -2,12 +2,16 @@
 
 mod commands;
 mod model;
+mod outside_commands;
+mod outside_sessions;
+#[cfg(test)]
+mod outside_tests;
 mod session_list;
 mod session_panel;
 #[cfg(test)]
 mod tests;
 
-use agent_ui::AgentPanel;
+use agent_ui::{AgentPanel, RunsElsewhere};
 use anyhow::Result;
 use gpui::{
     App, AsyncWindowContext, Context, Entity, FocusHandle, Focusable as _, Global, WeakEntity,
@@ -37,6 +41,7 @@ pub fn init(cx: &mut App) {
         focus_list,
         step,
     });
+    cx.set_global(RunsElsewhere(outside_sessions::runs_elsewhere));
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             toggle_focus(workspace, window, cx);

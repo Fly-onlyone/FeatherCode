@@ -367,6 +367,13 @@ async fn test_views_of_a_few_files(cx: &mut TestAppContext) {
     // The folder that was closed in the Project view is closed again.
     assert_eq!(test.rows(), all);
 
+    // Without a repository no file is changed, and the view says so.
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        panel.set_view(ProjectView::ChangedFiles, window, cx)
+    });
+    test.cx.run_until_parked();
+    assert!(test.cx.debug_bounds("project-panel-empty-view").is_some());
+
     test.panel.update_in(test.cx, |panel, window, cx| {
         panel.set_view(ProjectView::ProjectFiles, window, cx)
     });

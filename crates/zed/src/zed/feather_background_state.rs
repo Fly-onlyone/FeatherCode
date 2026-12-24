@@ -16,6 +16,16 @@ pub struct SessionReport {
     pub work: ThreadWork,
     /// The commands that the agent left running. Only an idle session reports them.
     pub commands: Vec<String>,
+    /// The jobs that an idle agent waits for. They run only while its process runs.
+    pub jobs: Vec<WaitingJob>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingJob {
+    /// The same for every run of a job, unlike its time.
+    pub name: String,
+    /// The name with the time, for the user.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +36,8 @@ pub enum Step {
     GiveUp(u64),
     /// Name the commands that are the only thing left.
     ShowCommands(Vec<String>),
+    /// Name the jobs that an agent waits for.
+    ShowJobs(Vec<String>),
     /// Everything is done: remove the window.
     Close,
 }
@@ -37,6 +49,7 @@ pub struct WindowWatch {
     commands_since: Option<Instant>,
     waiting_since: HashMap<u64, Instant>,
     shown_commands: HashSet<String>,
+    shown_jobs: HashSet<String>,
     ended_sessions: HashSet<u64>,
     /// A session was ended on purpose, and nothing has worked since.
     skips_idle_time: bool,
@@ -91,15 +104,29 @@ impl WindowWatch {
         }
 
         let commands = commands_of(&sessions);
-        if !commands.is_empty() {
+        let jobs = sessions
+            .iter()
+            .flat_map(|session| &session.jobs)
+            .collect::<Vec<_>>();
+        if !commands.is_empty() || !jobs.is_empty() {
             self.idle_since = None;
             let since = *self.commands_since.get_or_insert(now);
+            if now.duration_since(since) < COMMANDS_SETTLE_TIME {
+                return steps;
+            }
             let has_new_commands = commands
                 .iter()
                 .any(|command| !self.shown_commands.contains(command));
-            if has_new_commands && now.duration_since(since) >= COMMANDS_SETTLE_TIME {
+            if has_new_commands {
                 self.shown_commands.extend(commands.iter().cloned());
                 steps.push(Step::ShowCommands(commands));
+            }
+            if jobs.iter().any(|job| !self.shown_jobs.contains(&job.name)) {
+                self.shown_jobs
+                    .extend(jobs.iter().map(|job| job.name.clone()));
+                steps.push(Step::ShowJobs(
+                    jobs.iter().map(|job| job.text.clone()).collect(),
+                ));
             }
             return steps;
         }
@@ -153,11 +180,15 @@ pub fn keeps_window_alive(sessions: &[SessionReport]) -> bool {
     working_sessions(sessions) > 0
 }
 
-/// How many of the sessions work, wait for the user, or left commands running.
+/// How many of the sessions work, wait for the user or for a job, or left commands running.
 pub fn working_sessions(sessions: &[SessionReport]) -> usize {
     sessions
         .iter()
-        .filter(|session| session.work != ThreadWork::Idle || !session.commands.is_empty())
+        .filter(|session| {
+            session.work != ThreadWork::Idle
+                || !session.commands.is_empty()
+                || !session.jobs.is_empty()
+        })
         .count()
 }
 
@@ -174,6 +205,17 @@ mod tests {
             id,
             work,
             commands: Vec::new(),
+            jobs: Vec::new(),
+        }
+    }
+
+    fn with_job(id: u64, name: &str, time: &str) -> SessionReport {
+        SessionReport {
+            jobs: vec![WaitingJob {
+                name: name.into(),
+                text: format!("{name}, {time}"),
+            }],
+            ..session(id, ThreadWork::Idle)
         }
     }
 
@@ -263,6 +305,50 @@ mod tests {
             watch.check(&done, LIMIT, after(start, 1_000_065)),
             [Step::Close]
         );
+    }
+
+    #[test]
+    fn test_a_job_that_waits_keeps_the_window_without_a_limit() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let waits = [with_job(1, "Check the build", "today at 15:10")];
+        assert!(keeps_window_alive(&waits));
+        assert_eq!(watch.check(&waits, LIMIT, start), NOTHING);
+        assert_eq!(
+            watch.check(&waits, LIMIT, after(start, 10)),
+            [Step::ShowJobs(vec![
+                "Check the build, today at 15:10".into()
+            ])]
+        );
+        assert_eq!(watch.check(&waits, LIMIT, after(start, 1_000_000)), NOTHING);
+
+        // A loop that plans its next run is no news.
+        let working = [session(1, ThreadWork::Working)];
+        watch.check(&working, LIMIT, after(start, 1_000_005));
+        let waits_again = [with_job(1, "Check the build", "today at 15:30")];
+        for seconds in [1_000_010, 1_000_020, 1_000_100] {
+            assert_eq!(
+                watch.check(&waits_again, LIMIT, after(start, seconds)),
+                NOTHING
+            );
+        }
+
+        let done = [session(1, ThreadWork::Idle)];
+        assert_eq!(watch.check(&done, LIMIT, after(start, 1_000_200)), NOTHING);
+        assert_eq!(
+            watch.check(&done, LIMIT, after(start, 1_000_260)),
+            [Step::Close]
+        );
+    }
+
+    #[test]
+    fn test_stopping_an_agent_that_waits_for_a_job_closes_the_window() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let waits = [with_job(1, "Check the build", "every hour at :23")];
+        watch.check(&waits, LIMIT, start);
+        watch.end_session(1);
+        assert_eq!(watch.check(&waits, LIMIT, after(start, 5)), [Step::Close]);
     }
 
     #[test]

@@ -104,6 +104,8 @@ pub struct RedistributableColumnsState {
     pub(crate) preview_widths: TableRow<DefiniteLength>,
     pub(crate) resize_behavior: TableRow<TableResizeBehavior>,
     pub(crate) cached_container_width: Pixels,
+    /// Feather: set once the user has sized a column, from when [`Self::fit`] leaves them alone.
+    is_sized_by_user: bool,
 }
 
 impl RedistributableColumnsState {
@@ -123,6 +125,7 @@ impl RedistributableColumnsState {
             preview_widths: widths,
             resize_behavior: resize_behavior.into_table_row(cols),
             cached_container_width: Default::default(),
+            is_sized_by_user: false,
         }
     }
 
@@ -166,6 +169,19 @@ impl RedistributableColumnsState {
         self.cached_container_width = width;
     }
 
+    /// Feather: gives the columns these shares of the width, unless the user has sized them.
+    pub fn fit(&mut self, fractions: &[f32]) {
+        if self.is_sized_by_user || fractions.len() != self.cols() {
+            return;
+        }
+        self.committed_widths = fractions
+            .iter()
+            .map(|fraction| DefiniteLength::Fraction(*fraction))
+            .collect::<Vec<_>>()
+            .into_table_row(fractions.len());
+        self.preview_widths = self.committed_widths.clone();
+    }
+
     pub fn commit_preview(&mut self) {
         self.committed_widths = self.preview_widths.clone();
     }
@@ -188,6 +204,7 @@ impl RedistributableColumnsState {
             Self::reset_to_initial_size(column_index, widths, initial_sizes, &self.resize_behavior);
         self.committed_widths = updated_widths.map(DefiniteLength::Fraction);
         self.preview_widths = self.committed_widths.clone();
+        self.is_sized_by_user = true;
     }
 
     fn get_fraction(length: &DefiniteLength, bounds_width: Pixels, rem_size: Pixels) -> f32 {
@@ -289,6 +306,7 @@ impl RedistributableColumnsState {
         );
 
         self.preview_widths = widths.map(DefiniteLength::Fraction);
+        self.is_sized_by_user = true;
     }
 
     /// Computes the preview column fractions produced by dragging the divider after `col_idx`

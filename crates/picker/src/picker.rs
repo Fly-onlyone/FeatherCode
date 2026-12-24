@@ -150,6 +150,8 @@ pub struct Picker<D: PickerDelegate> {
     /// picker open while that menu has focus.
     actions_menu_handle: PopoverMenuHandle<ContextMenu>,
     reopenable: bool,
+    /// Feather: see [`Picker::keeps_height`].
+    keeps_height: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -650,6 +652,7 @@ impl<D: PickerDelegate> Picker<D> {
             size_bounds,
             actions_menu_handle: PopoverMenuHandle::default(),
             reopenable: true,
+            keeps_height: false,
         };
         // give delegate the initial preview layout
         this.delegate
@@ -722,12 +725,21 @@ impl<D: PickerDelegate> Picker<D> {
             && self.preview_layout().unwrap_or(preview::Layout::Hidden) == preview::Layout::Hidden
     }
 
+    /// Feather: the picker is as high without results as with many, so that a popup does not
+    /// change its size while its query is typed.
+    pub fn keeps_height(mut self) -> Self {
+        self.keeps_height = true;
+        self
+    }
+
     /// Whether the picker fills its full height (preview visible) or shrinks to
     /// fit its content, treating the height as a maximum (no preview visible).
     fn fill_height(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|preview| preview.layout != preview::Layout::Hidden)
+        self.keeps_height
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.layout != preview::Layout::Hidden)
     }
 
     pub fn show_scrollbar(mut self, show_scrollbar: bool) -> Self {

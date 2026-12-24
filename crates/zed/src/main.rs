@@ -764,6 +764,9 @@ fn main() {
         workspace::init(app_state.clone(), cx);
         zed::feather_efficiency_signals::init(cx);
         zed::feather_background_windows::init(received_background_requests, cx);
+        // Feather: tabs that are dragged out of their window.
+        #[cfg(target_os = "windows")]
+        zed::feather_side_windows::init(cx);
         // Feather: the Feather crates' own startup. Material is first for the other two to draw with.
         feather_material::init(cx);
         feather_shell::init(cx);
@@ -970,9 +973,10 @@ fn main() {
         #[cfg(target_os = "windows")]
         let wsl = args.wsl;
         #[cfg(not(target_os = "windows"))]
-        let wsl = None;
+        let wsl: Option<String> = None;
 
-        if !urls.is_empty() || !diff_paths.is_empty() {
+        // Feather: `--wsl` without a path is answered too.
+        if !urls.is_empty() || !diff_paths.is_empty() || wsl.is_some() {
             open_listener.open(RawOpenRequest {
                 urls,
                 diff_paths,
@@ -1035,14 +1039,17 @@ fn main() {
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
             let restore_finished = restore_finished.clone();
-            async move |_cx| {
+            async move |cx| {
                 restore_finished.await;
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
                     &current_session_id,
                     last_session_id.as_deref(),
                 )
-                .await
+                .await?;
+                // Feather: the windows with tabs of a project that is gone.
+                cx.update(workspace::feather_side_windows::collect_garbage)
+                    .await
             }
         })
         .detach_and_log_err(cx);
@@ -1470,9 +1477,8 @@ async fn restore_local_windows(
 }
 
 fn window_of_project(project: EntityId, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
-    cx.windows()
+    workspace::feather_side_windows::main_windows(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
         .find(|window| {
             window.read(cx).is_ok_and(|multi_workspace| {
                 multi_workspace
@@ -1814,6 +1820,12 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
     }
 
     if let Some(connection_options) = request.remote_connection {
+        // Feather: a plain sentence instead of an attempt to reach another computer.
+        if workspace::feather_remote::is_unavailable(&connection_options) {
+            cx.spawn(async move |cx| zed::refuse_remote_project(app_state, cx).await)
+                .detach_and_log_err(cx);
+            return;
+        }
         let open_behavior = request.open_behavior;
         let location = workspace::SerializedWorkspaceLocation::Remote(connection_options.clone());
         let base_open_options = zed::open_options_for_request(open_behavior, &location, cx);

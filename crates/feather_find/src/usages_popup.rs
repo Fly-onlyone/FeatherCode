@@ -281,6 +281,12 @@ impl PickerDelegate for UsagesDelegate {
         let usage = self.items.get(*self.matches.get(index)?)?;
         Some(
             ListItem::new(index)
+                .aria_label(format!(
+                    "{}:{} {}",
+                    usage.file_name,
+                    usage.row + 1,
+                    usage.text
+                ))
                 .spacing(ListItemSpacing::Sparse)
                 .inset(true)
                 .toggle_state(selected)

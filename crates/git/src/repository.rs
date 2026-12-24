@@ -58,7 +58,8 @@ pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 /// %P - Parent hashes
 /// %D - Ref names
 /// %x00 - Null byte separator, used to split up commit data
-static GRAPH_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D";
+/// Feather: %ct - Commit date, which orders the commits of several repositories
+static GRAPH_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D%x00%ct";
 
 /// Used to get commits that match with a search
 /// %H - Full commit hash
@@ -122,6 +123,8 @@ pub struct InitialGraphCommitData {
     pub sha: Oid,
     pub parents: SmallVec<[Oid; 1]>,
     pub ref_names: Vec<SharedString>,
+    /// Feather: when it was committed, in seconds since 1970.
+    pub commit_time: i64,
 }
 
 impl InitialGraphCommitData {
@@ -3746,7 +3749,7 @@ pub(crate) fn parse_initial_graph_output<'a>(
     lines
         .filter(|line| !line.is_empty())
         .filter_map(|line| {
-            // Format: "SHA\x00PARENT1 PARENT2...\x00REF1, REF2, ..."
+            // Format: "SHA\x00PARENT1 PARENT2...\x00REF1, REF2, ...\x00COMMIT DATE"
             let mut parts = line.split('\x00');
 
             let sha = Oid::from_str(parts.next()?).ok()?;
@@ -3767,10 +3770,13 @@ pub(crate) fn parse_initial_graph_output<'a>(
                     .collect()
             };
 
+            let commit_time = parts.next().and_then(|time| time.parse().ok());
+
             Some(Arc::new(InitialGraphCommitData {
                 sha,
                 parents,
                 ref_names,
+                commit_time: commit_time.unwrap_or_default(),
             }))
         })
         .collect()
@@ -5523,6 +5529,7 @@ mod tests {
                 SharedString::from("tag: "),
                 SharedString::from("refs/heads/feature"),
             ],
+            commit_time: 0,
         };
 
         assert_eq!(commit.tag_names(), ["v1.0.0", "v1.1.0"]);

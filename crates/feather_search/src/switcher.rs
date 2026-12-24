@@ -14,7 +14,8 @@ use crate::{
     PickToolWindow, RemoveRecentEntry, SelectLeftColumn, SelectRightColumn, ToggleSwitcher,
     ToggleSwitcherReverse,
     recent_files::{
-        Column, Entry, POPUP_WIDTH_REMS, Target, TwoColumns, open_target, tool_window_entries,
+        Column, Entry, POPUP_WIDTH_REMS, Target, TwoColumns, in_window_with_tabs, open_target,
+        tool_window_entries,
     },
 };
 
@@ -38,11 +39,11 @@ impl Focusable for Switcher {
 
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace
-        .register_action(|_, _: &ToggleSwitcher, window, cx| {
-            Switcher::toggle_deferred(true, window, cx);
+        .register_action(|workspace, _: &ToggleSwitcher, window, cx| {
+            Switcher::toggle_deferred(workspace, true, window, cx);
         })
-        .register_action(|_, _: &ToggleSwitcherReverse, window, cx| {
-            Switcher::toggle_deferred(false, window, cx);
+        .register_action(|workspace, _: &ToggleSwitcherReverse, window, cx| {
+            Switcher::toggle_deferred(workspace, false, window, cx);
         });
 }
 
@@ -127,9 +128,13 @@ fn close_tabs_of(
 
 impl Switcher {
     /// Deferred because of `tool_window_entries`.
-    fn toggle_deferred(forward: bool, window: &mut Window, cx: &mut Context<Workspace>) {
-        let workspace = cx.entity();
-        window.defer(cx, move |window, cx| {
+    fn toggle_deferred(
+        workspace: &mut Workspace,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        in_window_with_tabs(workspace, window, cx, move |workspace, window, cx| {
             Self::toggle(&workspace, forward, window, cx)
         });
     }
@@ -226,15 +231,27 @@ impl Switcher {
                 });
             }
             Some(Target::ToolWindow { dock, panel_id }) => {
+                let workspace = self.workspace.clone();
                 window.defer(cx, move |window, cx| {
-                    dock.update(cx, |dock, cx| {
-                        let shown = dock
-                            .active_panel()
-                            .is_some_and(|panel| panel.panel_id() == panel_id);
-                        if shown && dock.is_open() {
-                            dock.set_open(false, window, cx);
-                        }
+                    // The dock of a side window is in the main window.
+                    let is_closed = workspace.update(cx, |workspace, cx| {
+                        workspace.ask_main_window(
+                            window,
+                            cx,
+                            |_| false,
+                            |_, window, cx| {
+                                dock.update(cx, |dock, cx| {
+                                    let shown = dock
+                                        .active_panel()
+                                        .is_some_and(|panel| panel.panel_id() == panel_id);
+                                    if shown && dock.is_open() {
+                                        dock.set_open(false, window, cx);
+                                    }
+                                });
+                            },
+                        )
                     });
+                    is_closed.log_err();
                 });
             }
             _ => {}

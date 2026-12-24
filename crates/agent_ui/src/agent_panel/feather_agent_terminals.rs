@@ -2,16 +2,21 @@
 //! `feather_terminal_agents` knows the agents. This module finds and starts them, follows what they
 //! report, and continues their conversations.
 
-use super::{feather_background::PanelSessionSource, *};
+use super::{
+    feather_background::PanelSessionSource,
+    feather_jobs::{remember_jobs, remembered_jobs},
+    *,
+};
 use crate::{
     ThreadWork,
     feather_session_store::{CostSource, SessionStore, StoredCost},
     terminal_thread_metadata_store::AgentInTerminal,
 };
+use ::feather_schedules::{ScheduledJob, keep_planning_times, now, waiting_jobs};
 use agent_servers::TerminalCommands;
 use feather_terminal_agents::{
-    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, candidates, command_line,
-    is_below, is_conversation_id, program_extensions,
+    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, after_clearing_the_screen,
+    candidates, command_line, is_below, is_conversation_id, program_extensions,
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
@@ -78,6 +83,8 @@ struct AgentSession {
     conversation: Option<String>,
     /// `None` while the agent has reported nothing, and after it ended.
     state: Option<TerminalAgentState>,
+    /// The state that the time of the last activity was last looked at for.
+    noted_state: Option<TerminalAgentState>,
     /// The name of the files of this start.
     file_id: Uuid,
     report_time: u64,
@@ -90,6 +97,11 @@ struct AgentSession {
     /// The agent asks the user about the reports first, and has never reported before.
     may_ask_about_reports: bool,
     commands: TerminalCommands,
+    /// What the agent will do by itself later, as of the end of its last turn.
+    jobs: Vec<ScheduledJob>,
+    /// The conversation went on without Feather before, so what its agent has planned is known only
+    /// at the end of the next turn.
+    may_have_jobs: bool,
 }
 
 struct FoundAgent {
@@ -116,6 +128,7 @@ impl AgentSession {
             agent,
             conversation,
             state: None,
+            noted_state: None,
             file_id: Uuid::new_v4(),
             report_time: 0,
             input: UserInput::default(),
@@ -124,7 +137,19 @@ impl AgentSession {
             has_waiting_toast: false,
             may_ask_about_reports: false,
             commands: TerminalCommands::default(),
+            jobs: Vec::new(),
+            may_have_jobs: false,
         }
+    }
+
+    /// For a conversation that goes on: the agent brings its jobs back.
+    fn recall_jobs(&mut self, cx: &App) {
+        let Some(conversation) = &self.conversation else {
+            return;
+        };
+        let remembered = remembered_jobs(conversation, cx);
+        self.may_have_jobs = remembered.is_none() && self.agent.plans_jobs();
+        self.jobs = remembered.unwrap_or_default();
     }
 
     fn is_busy(&self) -> bool {
@@ -249,8 +274,9 @@ async fn prepare_launch(
     }
     let mut arguments = agent.option_arguments(options)?;
     arguments.extend(agent.arguments(conversation, &settings_path)?);
+    let line = command_line(shell, program, &arguments)?;
     Ok(Launch {
-        command: Some(command_line(shell, program, &arguments)?),
+        command: Some(after_clearing_the_screen(shell, &line)),
         variables: agent
             .environment(&report_path(file_id), &reporter)?
             .into_iter()
@@ -374,7 +400,7 @@ impl AgentPanel {
             options: TerminalAgentOptions::default(),
             working_directory: self.terminal_working_directory(workspace, cx),
             custom_title: None,
-            initial_title: Some(agent.name_in_terminal().into()),
+            initial_title: Some(agent.name.into()),
             created_at: None,
             focus: true,
             source,
@@ -429,10 +455,14 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         let agent = request.agent;
+        let goes_on = request.conversation.is_some();
         if request.conversation.is_none() && agent.takes_new_conversation_id() {
             request.conversation = Some(Uuid::new_v4().to_string());
         }
-        let session = AgentSession::new(agent, request.conversation.clone());
+        let mut session = AgentSession::new(agent, request.conversation.clone());
+        if goes_on {
+            session.recall_jobs(cx);
+        }
         let file_id = session.file_id;
         self.terminal_agents
             .sessions
@@ -559,6 +589,11 @@ impl AgentPanel {
             .get(&terminal_id)
             .map(|launch| launch.variables.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn terminal_agent(&self, terminal_id: TerminalId) -> Option<&'static TerminalAgent> {
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        Some(session.agent)
     }
 
     /// What is saved with a terminal.
@@ -721,6 +756,21 @@ impl AgentPanel {
         let is_new_conversation = conversation.is_some() && conversation != session.conversation;
         if is_new_conversation {
             session.conversation = conversation;
+            if report.jobs.is_none() {
+                session.recall_jobs(cx);
+            }
+        }
+        if let Some(mut jobs) = report.jobs {
+            keep_planning_times(&mut jobs, &session.jobs);
+            let was_unknown = std::mem::take(&mut session.may_have_jobs);
+            // The jobs of an agent that ended come back with its conversation.
+            if state.is_some()
+                && (was_unknown || is_new_conversation || jobs != session.jobs)
+                && let Some(conversation) = &session.conversation
+            {
+                remember_jobs(conversation, &jobs, cx);
+            }
+            session.jobs = jobs;
         }
         if state == Some(TerminalAgentState::Working) && previous != state {
             session
@@ -775,12 +825,26 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.terminal_agents.sessions.get(&terminal_id) else {
+        let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id) else {
             return;
         };
         let state = session.state;
+        let previous = std::mem::replace(&mut session.noted_state, state);
+        // An agent that only says it is there, as after a restart, has done nothing.
+        let is_busy = |state: Option<TerminalAgentState>| {
+            state.is_some_and(|state| state.work() != ThreadWork::Idle)
+        };
+        let is_activity = previous != state
+            && (is_busy(previous) || is_busy(state) || state == Some(TerminalAgentState::Done));
         let is_toast_outdated = state == Some(TerminalAgentState::Working)
             || (session.has_waiting_toast && state != Some(TerminalAgentState::Waiting));
+        if is_activity && let Some(store) = SessionStore::try_global(cx) {
+            let now = Utc::now();
+            store.update(cx, |store, cx| {
+                let session = SessionConversation::Terminal(terminal_id);
+                store.update_extras(session, |extras| extras.active_at = Some(now), cx);
+            });
+        }
         if let Some(message) = message {
             self.notify_about_agent(terminal_id, message, window, cx);
         } else if is_toast_outdated {
@@ -1026,6 +1090,8 @@ impl AgentPanel {
                     agent: session.agent.name.into(),
                     title: terminal.title(cx),
                     work: state.work(),
+                    jobs: waiting_jobs(&session.jobs, now()),
+                    may_have_jobs: session.may_have_jobs,
                     source: PanelSessionSource::Terminal {
                         commands: session.commands.clone(),
                         shell_process_id: terminal
@@ -1187,6 +1253,20 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let session = self.terminal_agents.sessions.get(&terminal_id);
+        let jobs = session.map(|session| session.jobs.clone());
+        self.report_test_jobs(terminal_id, state, jobs, window, cx);
+    }
+
+    /// Without jobs, the agent has not said yet which it has.
+    pub fn report_test_jobs(
+        &mut self,
+        terminal_id: TerminalId,
+        state: ReportedState,
+        jobs: Option<Vec<ScheduledJob>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let time = self
             .terminal_agents
             .sessions
@@ -1198,6 +1278,7 @@ impl AgentPanel {
             conversation: Some("conversation-1".to_string()),
             time,
             total_cost_usd: None,
+            jobs,
         };
         self.apply_report(terminal_id, report, window, cx);
     }

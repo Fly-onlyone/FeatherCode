@@ -70,13 +70,13 @@ mod tests {
     use settings::{
         AutosaveSetting, DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore,
     };
-    use terminal_view::terminal_panel::TerminalPanel;
+    use terminal_view::terminal_panel::{TerminalPanel, Toggle};
     use util::{path, rel_path::rel_path};
     use workspace::{AppState, ModalView, MultiWorkspace, Workspace};
 
     use super::*;
     use crate::{
-        recent_files::RecentFiles,
+        recent_files::{Entry, RecentFiles, Target, assign_mnemonics},
         recent_locations::RecentLocations,
         search_everywhere::{Row, SearchEverywhere, SearchEverywhereDelegate, Section, Tab},
         switcher::Switcher,
@@ -198,6 +198,20 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_search_everywhere_keeps_its_size(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "other.txt": "" }), cx).await;
+        let picker = open_search_everywhere(&workspace, cx);
+        set_query("other", &picker, cx);
+        let with_results = cx.debug_bounds("search-everywhere").expect("the popup");
+
+        set_query("zzzzzzzz", &picker, cx);
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.rows.is_empty()));
+
+        let without_results = cx.debug_bounds("search-everywhere").expect("the popup");
+        assert_eq!(without_results.size, with_results.size);
+    }
+
+    #[gpui::test]
     async fn test_newer_query_replaces_older_results(cx: &mut TestAppContext) {
         let (workspace, cx) = open_project(
             json!({ "alpha.txt": "", "beta.txt": "", "other.md": "" }),
@@ -305,6 +319,52 @@ mod tests {
         });
     }
 
+    #[test]
+    fn test_only_an_alt_shortcut_gives_a_tool_window_a_number() {
+        let entry = |name: &'static str, mnemonic| Entry {
+            name: name.into(),
+            detail: Default::default(),
+            icon: None,
+            mnemonic,
+            target: Target::RecentLocations,
+        };
+        let mut entries = [
+            entry("Database", None),
+            entry("Debug", Some('5')),
+            entry("Dependencies", None),
+        ];
+
+        assign_mnemonics(&mut entries);
+
+        let mnemonics = entries.map(|entry| entry.mnemonic);
+        assert_eq!(mnemonics, [Some('D'), Some('5'), Some('A')]);
+    }
+
+    #[gpui::test]
+    async fn test_a_tool_window_keeps_its_number_wherever_the_focus_is(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.update(|_, cx| {
+            terminal_view::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "alt-7",
+                Toggle,
+                Some("SomewhereElse"),
+            )]);
+        });
+        open_file("one.txt", &workspace, cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(terminal_panel, window, cx);
+        });
+
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+
+        active_modal::<Switcher>(&workspace, cx).read_with(cx, |switcher, _| {
+            assert!(switcher.columns.tool_windows.by_mnemonic('7').is_some());
+        });
+    }
+
     #[gpui::test]
     async fn test_popups_list_a_panel_that_reads_the_workspace(cx: &mut TestAppContext) {
         let (workspace, cx) = open_project(json!({ "one.txt": "", "two.txt": "" }), cx).await;
@@ -332,6 +392,59 @@ mod tests {
             let tool_windows = &switcher.columns.tool_windows;
             assert_eq!(tool_windows.visible_names(), ["Terminal"]);
         });
+    }
+
+    #[gpui::test]
+    async fn test_popups_of_a_side_window_list_the_tool_windows_of_the_project(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.update(|_, cx| terminal_view::init(cx));
+        let is_shown = std::rc::Rc::new(std::cell::Cell::new(false));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(terminal_panel, window, cx);
+            let is_shown = is_shown.clone();
+            workspace.register_action(move |_, _: &Toggle, _, _| is_shown.set(true));
+        });
+        let main_window = cx
+            .update(|window, _| window.window_handle())
+            .downcast::<MultiWorkspace>()
+            .expect("the root is a MultiWorkspace");
+        let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+        let mut side_cx = VisualTestContext::from_window(side_window.into(), cx);
+        side_cx.dispatch_action(ToggleSwitcher);
+        side_cx.run_until_parked();
+        active_modal::<Switcher>(&side, &mut side_cx).read_with(&side_cx, |switcher, _| {
+            let tool_windows = &switcher.columns.tool_windows;
+            assert_eq!(tool_windows.visible_names(), ["Terminal"]);
+        });
+        side_cx.dispatch_action(ToggleRecentFiles);
+        side_cx.run_until_parked();
+        let recent_files = active_modal::<RecentFiles>(&side, &mut side_cx);
+        recent_files.read_with(&side_cx, |recent_files, _| {
+            let tool_windows = &recent_files.columns.tool_windows;
+            assert_eq!(
+                tool_windows.visible_names(),
+                ["Terminal", "Recent Locations"]
+            );
+        });
+        side_cx.dispatch_action(SelectLeftColumn);
+        recent_files.read_with(&side_cx, |recent_files, _| {
+            assert!(matches!(
+                recent_files.columns.selected_target(),
+                Some(recent_files::Target::ToolWindow { .. })
+            ));
+        });
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        side_cx.dispatch_action(menu::Confirm);
+        side_cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(cx.active_window(), Some(main_window.into())));
+        assert!(is_shown.get(), "the main window did not get the action");
     }
 
     #[gpui::test]

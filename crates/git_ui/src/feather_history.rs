@@ -4,8 +4,8 @@
 use crate::{
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_actions::{
-        Finished, GitActions, ask, count_commits, current_branch_name, save_unsaved_files,
-        stopped_operation,
+        Finished, GitActions, UpdateGitActions as _, ask, count_commits, current_branch_name,
+        save_unsaved_files, stopped_operation,
     },
     feather_git_window::git_actions,
     feather_history_rebase::RebaseDialog,
@@ -273,7 +273,7 @@ impl GitActions {
                     Some(refusal) => Err(anyhow!(refusal)),
                     None => Ok(history),
                 });
-            this.update_in(cx, |this, window, cx| match history {
+            this.update_where_begun(cx, |this, window, cx| match history {
                 Ok(history) => open(this, Arc::new(history), repository, window, cx),
                 Err(error) => this.explain(
                     PromptLevel::Warning,
@@ -432,8 +432,9 @@ impl GitActions {
                 }
                 let count = count_commits(shas.len());
                 let title = format!(
-                    "Drop {count} from {}?",
-                    current_branch_name(&repository, cx)
+                    "Drop {count} from {}{}?",
+                    current_branch_name(&repository, cx),
+                    this.place_of(&repository, cx)
                 );
                 let project = this.project.clone();
                 let actions = cx.weak_entity();
@@ -529,7 +530,7 @@ impl GitActions {
                     Ok(finished) => return Ok(finished),
                     Err(error) => error,
                 };
-                actions.update_in(cx, |this, window, cx| {
+                actions.update_where_begun(cx, |this, window, cx| {
                     this.explain(
                         PromptLevel::Warning,
                         "The commit is made, but not rebased",
@@ -568,7 +569,7 @@ impl GitActions {
                 let title = format!("Undo Commit \"{}\"", details.subject());
                 let actions = cx.weak_entity();
                 open_after_menu(
-                    this.workspace.clone(),
+                    this.workspace_for(window, cx),
                     move |workspace, window, cx| {
                         workspace.toggle_modal(window, cx, |window, cx| {
                             FieldsModal::new(
@@ -632,7 +633,7 @@ impl GitActions {
                         )
                     })
                     .await??;
-                actions.update_in(cx, |this, window, cx| {
+                actions.update_where_begun(cx, |this, window, cx| {
                     let paths = repository.update(cx, |repository, cx| {
                         repository.rescan(cx);
                         paths
@@ -691,7 +692,7 @@ impl GitActions {
                             )
                         })
                         .await;
-                    this.update_in(cx, |this, window, cx| {
+                    this.update_where_begun(cx, |this, window, cx| {
                         let files: Vec<(RepoPath, bool)> = match files {
                             Ok(files) => files
                                 .into_iter()
@@ -804,7 +805,7 @@ impl GitActions {
             move |this, history, repository, window, cx| {
                 let actions = cx.weak_entity();
                 open_after_menu(
-                    this.workspace.clone(),
+                    this.workspace_for(window, cx),
                     move |workspace, window, cx| {
                         let sha = commit.to_string();
                         workspace.toggle_modal(window, cx, |window, cx| {
@@ -841,7 +842,7 @@ impl GitActions {
                         (None, None) => Err(anyhow!("There is no commit yet.")),
                     }
                 });
-            this.update_in(cx, |this, window, cx| match oldest {
+            this.update_where_begun(cx, |this, window, cx| match oldest {
                 Ok(oldest) => this.rebase_from(oldest, repository, window, cx),
                 Err(error) => this.report_error("rebase", error, window, cx),
             })
@@ -860,7 +861,7 @@ impl GitActions {
     ) {
         let actions = cx.weak_entity();
         open_after_menu(
-            self.workspace.clone(),
+            self.workspace_for(window, cx),
             move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
                     CommitMessageModal::new(
@@ -903,7 +904,8 @@ impl GitActions {
             )
             .into(),
         };
-        self.workspace
+        self.last_workspace()
+            .clone()
             .update(cx, |workspace, cx| {
                 let toast = StatusToast::new(text, cx, |this, _| {
                     this.icon(
@@ -981,7 +983,7 @@ fn explain_warning(
     warning: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    actions.update_in(cx, |this, window, cx| {
+    actions.update_where_begun(cx, |this, window, cx| {
         this.explain(
             PromptLevel::Warning,
             "Your uncommitted changes need attention",
@@ -1043,6 +1045,24 @@ async fn run_edit(
     }
 }
 
+/// Makes an entry gray and lets it say why.
+fn refuse(entry: ContextMenuEntry, refusal: SharedString) -> ContextMenuEntry {
+    entry
+        .disabled(true)
+        .documentation_aside(DocumentationSide::Left, move |_| {
+            Label::new(refusal.clone()).into_any_element()
+        })
+}
+
+/// An entry that does nothing for what is selected now.
+pub(crate) fn refused_entry(
+    label: impl Into<SharedString>,
+    action: Box<dyn Action>,
+    refusal: SharedString,
+) -> ContextMenuEntry {
+    refuse(ContextMenuEntry::new(label).action(action), refusal)
+}
+
 /// The entries of the log's menu that edit commits. Those that cannot be used say why.
 pub(crate) struct HistoryEntries {
     actions: Entity<GitActions>,
@@ -1064,7 +1084,7 @@ impl HistoryEntries {
         let state = actions.read(cx);
         let history = state.history.read(cx);
         let repository_id = repository.read(cx).id;
-        let refusal = match state.waiting_operation_name() {
+        let refusal = match state.waiting_operation_name(repository) {
             Some(name) => Some(SharedString::from(format!("Finish the {name} first."))),
             None => history.refusal(repository_id, &commits),
         };
@@ -1103,13 +1123,7 @@ impl HistoryEntries {
         ContextMenuEntry::new(label)
             .action(action)
             .handler(handler(&self.actions, &self.repository, run))
-            .when_some(refusal.clone(), |entry, refusal| {
-                entry
-                    .disabled(true)
-                    .documentation_aside(DocumentationSide::Left, move |_| {
-                        Label::new(refusal.clone()).into_any_element()
-                    })
-            })
+            .when_some(refusal.clone(), refuse)
     }
 
     pub(crate) fn add_undo(&self, menu: ContextMenu) -> ContextMenu {

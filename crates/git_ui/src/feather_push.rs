@@ -3,7 +3,9 @@
 
 use crate::{
     feather_fields_modal::open_after_menu,
-    feather_git_actions::{Finished, GitActions, NOT_TRUSTED, is_restricted},
+    feather_git_actions::{
+        Finished, GitActions, NOT_TRUSTED, UpdateGitActions as _, is_restricted,
+    },
     feather_git_window::git_actions,
     feather_update::{project_repositories, update_repository},
     git_panel::GitPanel,
@@ -73,11 +75,13 @@ pub(crate) fn push_with_the_panel(
         workspace.show_error(NOT_TRUSTED, cx);
         return;
     }
-    if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-        panel.update(cx, |panel, cx| {
-            panel.push(is_forced, asks_for_remote, window, cx)
-        });
-    }
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+            panel.update(cx, |panel, cx| {
+                panel.push(is_forced, asks_for_remote, window, cx)
+            });
+        }
+    });
 }
 
 pub(crate) fn open_push_dialog(
@@ -684,6 +688,7 @@ impl PushDialog {
                         ListItem::new(SharedString::from(format!(
                             "push-commit-{index}-{commit_index}"
                         )))
+                        .aria_label(commit.subject.clone())
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(self.selected == position)
                         .indent_level(1)
@@ -723,6 +728,7 @@ impl PushDialog {
                     .as_ref()
                     .is_some_and(|path| path.as_str() == file.path);
                 ListItem::new(("push-file", index))
+                    .aria_label(file.path.clone())
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(is_selected)
                     .child(
@@ -976,7 +982,7 @@ async fn push_once(
     cx: &mut AsyncWindowContext,
 ) -> Result<PushOutcome> {
     let status = SharedString::from(format!("git push {}", request.remote));
-    let askpass = actions.update_in(cx, |this, window, cx| {
+    let askpass = actions.update_where_begun(cx, |this, window, cx| {
         this.askpass_delegate(status.clone(), window, cx)
     })?;
     let push =
@@ -1026,7 +1032,7 @@ async fn update_and_push(
     })?;
     let update = update_repository(actions, repository, method, place, cx).await?;
     if !update.is_clean() {
-        actions.update_in(cx, |this, window, cx| {
+        actions.update_where_begun(cx, |this, window, cx| {
             this.report_update(method, vec![(repository.clone(), Ok(update))], window, cx)
         })??;
         return Ok(None);

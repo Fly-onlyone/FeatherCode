@@ -49,6 +49,7 @@ use util::ResultExt as _;
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::with_editors,
 };
 
 const PANEL_KEY: &str = "DatabasePanel";
@@ -170,15 +171,28 @@ impl DatabasePanel {
         workspace: WeakEntity<Workspace>,
         mut cx: AsyncWindowContext,
     ) -> Result<Entity<Self>> {
-        workspace.update_in(&mut cx, |workspace, _, cx| Self::new(workspace, cx))
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            Self::new(workspace, window, cx)
+        })
     }
 
-    pub fn new(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Entity<Self> {
+    pub fn new(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
         let project = workspace.project().clone();
         let store = DatabaseStore::of_project(&project, cx);
         let workspace = workspace.weak_handle();
         cx.new(|cx| {
+            let focus_handle = cx.focus_handle();
             let subscriptions = vec![
+                // What is typed later, somewhere else, is no part of the search.
+                cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, cx| {
+                    if this.search.take().is_some() {
+                        cx.notify();
+                    }
+                }),
                 cx.observe(&store, |this: &mut Self, _, cx| this.rebuild(cx)),
                 cx.subscribe(&store, |this, _, event, cx| {
                     if let StoreEvent::Opened(source) = event {
@@ -188,7 +202,7 @@ impl DatabasePanel {
                 cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
             ];
             let mut this = Self {
-                focus_handle: cx.focus_handle(),
+                focus_handle,
                 project,
                 workspace,
                 store,
@@ -696,6 +710,11 @@ impl DatabasePanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn speed_search(&self) -> Option<&str> {
+        self.search.as_deref()
+    }
+
     pub(crate) fn search_for(&mut self, text: &str, cx: &mut Context<Self>) {
         self.search.get_or_insert_default().push_str(text);
         self.select_match(true, true, cx);
@@ -840,6 +859,9 @@ impl DatabasePanel {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_some() {
+            cx.notify();
+        }
         let Some(key) = self.selected.clone() else {
             return;
         };
@@ -897,19 +919,21 @@ impl DatabasePanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    data_editor::open_table(
-                        workspace,
-                        &store,
-                        TableRequest {
-                            source,
-                            schema,
-                            name: table,
-                            has_row_ids,
-                            filter: None,
-                        },
-                        window,
-                        cx,
-                    );
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        data_editor::open_table(
+                            workspace,
+                            &store,
+                            TableRequest {
+                                source,
+                                schema,
+                                name: table,
+                                has_row_ids,
+                                filter: None,
+                            },
+                            window,
+                            cx,
+                        );
+                    });
                 })
                 .log_err();
         });
@@ -926,9 +950,11 @@ impl DatabasePanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    if let Some(panel) = workspace.focus_panel::<ResultsPanel>(window, cx) {
-                        panel.update(cx, |panel, cx| action(panel, window, cx));
-                    }
+                    workspace.show_in_main_window(window, cx, |workspace, window, cx| {
+                        if let Some(panel) = workspace.focus_panel::<ResultsPanel>(window, cx) {
+                            panel.update(cx, |panel, cx| action(panel, window, cx));
+                        }
+                    });
                 })
                 .log_err();
         });
@@ -953,7 +979,10 @@ impl DatabasePanel {
         }
         let schema = self.selected_schema();
         let store = self.store.clone();
-        let open = open_console(&store, source, schema, is_new, window, cx);
+        let open = with_editors(self.workspace.clone(), true, window, cx, |_, window, cx| {
+            open_console(&store, source, schema, is_new, window, cx)
+        })
+        .unwrap_or_else(|error| Task::ready(Err(error)));
         cx.spawn(async move |this, cx| {
             if let Err(error) = open.await {
                 // The window was closed when this fails.
@@ -1556,7 +1585,9 @@ impl DatabasePanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    diagram_view::open(workspace, &store, source, schema, table, window, cx)
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        diagram_view::open(workspace, &store, source, schema, table, window, cx)
+                    });
                 })
                 .log_err();
         });
@@ -1668,7 +1699,9 @@ impl DatabasePanel {
         cx.spawn_in(window, async move |this, cx| match statement.await {
             Ok(text) => {
                 update_in(&workspace, cx, |workspace, window, cx| {
-                    schema_changes::open_text(workspace, title, text, is_read_only, window, cx)
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        schema_changes::open_text(workspace, title, text, is_read_only, window, cx)
+                    });
                 });
             }
             Err(error) => {
@@ -1988,6 +2021,7 @@ impl DatabasePanel {
         let toggled = row.key.clone();
         Some(
             tree_row(ListItem::new(("database-node", index)), row.depth, cx)
+                .aria_label(row.label.clone())
                 .spacing(ListItemSpacing::Dense)
                 .toggle_state(is_selected)
                 .toggle(row.is_open)

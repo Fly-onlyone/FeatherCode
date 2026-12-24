@@ -12,10 +12,12 @@ pub use feather_project_widget::{project_icon, project_name};
 use feather_project_widget::ProjectWidgetAction;
 
 use std::{
+    any::TypeId,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+use command_palette_hooks::CommandPaletteFilter;
 use fs::Fs;
 
 #[cfg(target_os = "windows")]
@@ -42,7 +44,7 @@ use project::{Worktree, git_store::Repository};
 pub use remote_connections::RemoteSettings;
 pub use remote_servers::RemoteServerProjects;
 use settings::{DefaultOpenBehavior, Settings, WorktreeId};
-use workspace::{OpenPathPromptMode, ProjectGroupKey};
+use workspace::{OpenPathPromptMode, ProjectGroupKey, feather_side_windows::pass_on};
 
 use dev_container::{DevContainerContext, find_devcontainer_configs};
 use ui::{
@@ -214,13 +216,47 @@ pub(crate) fn default_open_in_new_window(cx: &App) -> bool {
     )
 }
 
+/// Feather: takes the actions that lead to another computer out of the command list, Search
+/// Everywhere and the actions that a toolbar button can run.
+fn hide_remote_actions(cx: &mut App) {
+    if util::REMOTE_PROJECTS_ENABLED {
+        return;
+    }
+    let mut actions = vec![
+        TypeId::of::<OpenRemote>(),
+        TypeId::of::<OpenDevContainer>(),
+        TypeId::of::<dev_container::InitializeDevContainer>(),
+    ];
+    #[cfg(target_os = "windows")]
+    actions.extend([
+        TypeId::of::<zed_actions::wsl_actions::OpenFolderInWsl>(),
+        TypeId::of::<zed_actions::wsl_actions::OpenWsl>(),
+    ]);
+    CommandPaletteFilter::update_global(cx, |filter, _| filter.hide_action_types(&actions));
+}
+
 pub fn init(cx: &mut App) {
+    hide_remote_actions(cx);
+    // Feather: a side window leaves these to its main window.
+    pass_on::<OpenRecent>(cx);
+    pass_on::<OpenRemote>(cx);
+    pass_on::<OpenDevContainer>(cx);
+    #[cfg(target_os = "windows")]
+    {
+        pass_on::<zed_actions::wsl_actions::OpenFolderInWsl>(cx);
+        pass_on::<zed_actions::wsl_actions::OpenWsl>(cx);
+        pass_on::<remote::OpenWslPath>(cx);
+    }
     #[cfg(target_os = "windows")]
     cx.on_action(|open_wsl: &zed_actions::wsl_actions::OpenFolderInWsl, cx| {
         let create_new_window = open_wsl
             .create_new_window
             .unwrap_or_else(|| default_open_in_new_window(cx));
         with_active_or_new_workspace(cx, move |workspace, window, cx| {
+            // Feather
+            if workspace::feather_remote::refuse(workspace, cx) {
+                return;
+            }
             use gpui::PathPromptOptions;
             use project::DirectoryLister;
 
@@ -310,6 +346,10 @@ pub fn init(cx: &mut App) {
             .create_new_window
             .unwrap_or_else(|| default_open_in_new_window(cx));
         with_active_or_new_workspace(cx, move |workspace, window, cx| {
+            // Feather
+            if workspace::feather_remote::refuse(workspace, cx) {
+                return;
+            }
             let handle = cx.entity().downgrade();
             let fs = workspace.project().read(cx).fs().clone();
             workspace.toggle_modal(window, cx, |window, cx| {
@@ -322,6 +362,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|open_wsl: &remote::OpenWslPath, cx| {
         let open_wsl = open_wsl.clone();
         with_active_or_new_workspace(cx, move |workspace, window, cx| {
+            // Feather
+            if workspace::feather_remote::refuse(workspace, cx) {
+                return;
+            }
             let fs = workspace.project().read(cx).fs().clone();
             add_wsl_distro(fs, &open_wsl.distro, cx);
             let requesting_window =
@@ -427,6 +471,10 @@ pub fn init(cx: &mut App) {
                 cx.propagate();
                 return;
             }
+            // Feather
+            if workspace::feather_remote::refuse(workspace, cx) {
+                return;
+            }
             let handle = cx.entity().downgrade();
             let fs = workspace.project().read(cx).fs().clone();
             workspace.toggle_modal(window, cx, |window, cx| {
@@ -439,6 +487,10 @@ pub fn init(cx: &mut App) {
 
     cx.on_action(|_: &OpenDevContainer, cx| {
         with_active_or_new_workspace(cx, move |workspace, window, cx| {
+            // Feather
+            if workspace::feather_remote::refuse(workspace, cx) {
+                return;
+            }
             if !workspace.project().read(cx).is_local() {
                 cx.spawn_in(window, async move |_, cx| {
                     cx.prompt(
@@ -479,6 +531,10 @@ pub fn init(cx: &mut App) {
             let Some(window) = window else {
                 return;
             };
+            // Feather: the question about the project is in its main window.
+            if workspace.is_side_window() {
+                return;
+            }
             // A workspace opened with `--dev-container` has its worktrees scanning
             // before this observer runs, so their update events can't be relied on
             // to trigger the auto-open.
@@ -825,7 +881,11 @@ impl RecentProjectsDelegate {
         }
     }
 
-    pub fn set_workspaces(&mut self, workspaces: Vec<RecentWorkspace>) {
+    pub fn set_workspaces(&mut self, mut workspaces: Vec<RecentWorkspace>) {
+        // Feather: no saved project that cannot open.
+        workspaces.retain(|workspace| {
+            !workspace::feather_remote::is_unavailable_location(&workspace.location)
+        });
         self.workspaces = workspaces;
     }
 
@@ -1681,6 +1741,10 @@ impl PickerDelegate for RecentProjectsDelegate {
 
         // Feather: "Open…" is at the top of the widget.
         if popover_style {
+            // Feather: its only button leads to another computer.
+            if !util::REMOTE_PROJECTS_ENABLED {
+                return None;
+            }
             return Some(
                 v_flex()
                     .flex_1()
@@ -1937,14 +2001,17 @@ impl PickerDelegate for RecentProjectsDelegate {
                                                     }
                                                 },
                                             )
-                                            .action(
-                                                "Open Remote Folder",
-                                                OpenRemote {
-                                                    from_existing_connection: false,
-                                                    create_new_window: Some(create_new_window),
-                                                }
-                                                .boxed_clone(),
-                                            )
+                                            // Feather: remote projects are off.
+                                            .when(util::REMOTE_PROJECTS_ENABLED, |menu| {
+                                                menu.action(
+                                                    "Open Remote Folder",
+                                                    OpenRemote {
+                                                        from_existing_connection: false,
+                                                        create_new_window: Some(create_new_window),
+                                                    }
+                                                    .boxed_clone(),
+                                                )
+                                            })
                                     }
                                 }))
                             }
@@ -2800,6 +2867,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "Feather: remote projects are off"]
     async fn test_open_dev_container_action_with_single_config(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
 
@@ -2865,6 +2933,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "Feather: remote projects are off"]
     async fn test_open_dev_container_action_with_multiple_configs(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
 
@@ -3078,6 +3147,114 @@ mod tests {
             initial_window_count + 1,
             "open_local_project with create_new_window=true should open a new window"
         );
+    }
+
+    fn ssh_connection() -> RemoteConnectionOptions {
+        RemoteConnectionOptions::Ssh(remote::SshConnectionOptions {
+            host: "example.com".to_string().into(),
+            ..Default::default()
+        })
+    }
+
+    #[gpui::test]
+    async fn feather_nothing_leads_to_a_project_on_another_computer(cx: &mut TestAppContext) {
+        cx.update(command_palette_hooks::init);
+        let app_state = init_test(cx);
+
+        cx.update(|cx| {
+            let filter = CommandPaletteFilter::try_global(cx);
+            let is_hidden =
+                |action: &dyn Action| filter.is_some_and(|filter| filter.is_hidden(action));
+            assert!(is_hidden(&OpenRemote::default()));
+            assert!(is_hidden(&OpenDevContainer));
+            assert!(is_hidden(&dev_container::InitializeDevContainer));
+            #[cfg(target_os = "windows")]
+            {
+                assert!(is_hidden(
+                    &zed_actions::wsl_actions::OpenFolderInWsl::default()
+                ));
+                assert!(is_hidden(&zed_actions::wsl_actions::OpenWsl::default()));
+            }
+            assert!(!is_hidden(&OpenRecent::default()));
+        });
+
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/project"),
+                json!({ ".devcontainer": { "devcontainer.json": "{}" } }),
+            )
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/project"))],
+                app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let multi_workspace = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                // No question about the dev container of the folder.
+                let notifications = multi_workspace.workspace().read(cx).notification_ids();
+                assert!(notifications.is_empty(), "{notifications:?}");
+            })
+            .unwrap();
+
+        // A key of the user's own can still run the actions.
+        cx.dispatch_action(*multi_workspace, OpenRemote::default());
+        cx.dispatch_action(*multi_workspace, OpenDevContainer);
+        cx.run_until_parked();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert!(workspace.active_modal::<RemoteServerProjects>(cx).is_none());
+                assert_eq!(
+                    workspace.notification_ids(),
+                    [workspace::feather_remote::unavailable_notification()]
+                );
+            })
+            .unwrap();
+
+        let result = open_remote_project(
+            ssh_connection(),
+            vec![PathBuf::from(path!("/project"))],
+            app_state,
+            workspace::OpenOptions::default(),
+            &mut cx.to_async(),
+        )
+        .await;
+        assert_eq!(
+            result.err().map(|error| error.to_string()),
+            Some(util::REMOTE_PROJECTS_UNAVAILABLE.to_string())
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn feather_a_saved_project_on_another_computer_is_not_listed(cx: &mut TestAppContext) {
+        init_test(cx);
+        let mut delegate = RecentProjectsDelegate::new(
+            WeakEntity::new_invalid(),
+            false,
+            cx.update(|cx| cx.focus_handle()),
+            Vec::new(),
+            Vec::new(),
+            ProjectPickerStyle::Modal,
+        );
+        let saved = RecentWorkspace {
+            location: SerializedWorkspaceLocation::Remote(ssh_connection()),
+            ..recent_workspace(1)
+        };
+
+        delegate.set_workspaces(vec![recent_workspace(0), saved]);
+
+        assert_eq!(delegate.workspaces.len(), 1);
     }
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {

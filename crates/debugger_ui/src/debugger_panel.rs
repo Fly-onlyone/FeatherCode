@@ -48,6 +48,7 @@ use workspace::item::SaveOptions;
 use workspace::{
     Item, Pane, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::{is_side_window, update_in_main_window},
 };
 use zed_actions::debug_panel::ToggleFocus;
 
@@ -188,7 +189,7 @@ impl DebugPanel {
                     );
                     // Feather
                     let store = workspace.project().read(cx).breakpoint_store();
-                    let key = feather_debug::function_breakpoints::key(workspace);
+                    let key = feather_debug::function_breakpoints::key(workspace, cx);
                     feather_debug::function_breakpoints::set(&store, key, Vec::new(), cx);
                 });
 
@@ -210,6 +211,20 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: a dialog of a side window can start one.
+        if is_side_window(window.window_handle().window_id(), cx) {
+            update_in_main_window(&cx.entity(), window, cx, move |this, window, cx| {
+                this.start_session(
+                    scenario,
+                    task_context,
+                    active_buffer,
+                    worktree_id,
+                    window,
+                    cx,
+                );
+            });
+            return;
+        }
         let dap_store = self.project.read(cx).dap_store();
         let Some(adapter) = DapRegistry::global(cx).adapter(&scenario.adapter) else {
             return;
@@ -654,6 +669,8 @@ impl DebugPanel {
         let new_session_button = || {
             IconButton::new("debug-new-session", IconName::Plus)
                 .icon_size(IconSize::Small)
+                // Feather: the buttons of this row have names for screen readers.
+                .aria_label("Start Debug Session")
                 .on_click({
                     move |_, window, cx| window.dispatch_action(crate::Start.boxed_clone(), cx)
                 })
@@ -675,6 +692,7 @@ impl DebugPanel {
         let edit_debug_json_button = || {
             IconButton::new("debug-edit-debug-json", IconName::Code)
                 .icon_size(IconSize::Small)
+                .aria_label(format!("Edit {debug_file}"))
                 .on_click(|_, window, cx| {
                     window.dispatch_action(zed_actions::OpenProjectDebugTasks.boxed_clone(), cx);
                 })
@@ -684,6 +702,7 @@ impl DebugPanel {
         let documentation_button = || {
             IconButton::new("debug-open-documentation", IconName::CircleHelp)
                 .icon_size(IconSize::Small)
+                .aria_label("Open Documentation")
                 .on_click(move |_, _, cx| cx.open_url(DOCUMENTATION_URL))
                 .tooltip(Tooltip::text("Open Documentation"))
         };
@@ -691,6 +710,7 @@ impl DebugPanel {
         let logs_button = || {
             IconButton::new("debug-open-logs", IconName::Notepad)
                 .icon_size(IconSize::Small)
+                .aria_label("Open Debug Adapter Logs")
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(debugger_tools::OpenDebugAdapterLogs.boxed_clone(), cx)
                 })
@@ -701,6 +721,7 @@ impl DebugPanel {
             h_flex().pl_0p5().gap_1().child(Divider::vertical()).child(
                 IconButton::new("debug-close-panel", IconName::Close)
                     .icon_size(IconSize::Small)
+                    .aria_label("Close Panel")
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(workspace::ToggleBottomDock.boxed_clone(), cx)
                     })
@@ -1648,11 +1669,29 @@ impl Panel for DebugPanel {
     }
 }
 
+/// Feather: what the header of the window offers while there is no session.
+fn empty_window_buttons() -> [IconButton; 2] {
+    let start = "Start Debug Session";
+    let logs = "Open Debug Adapter Logs";
+    [
+        ToolWindowHeader::button("debug-header-new-session", IconName::Plus)
+            .tab_index(0isize)
+            .aria_label(start)
+            .tooltip(Tooltip::for_action_title(start, &crate::Start))
+            .on_click(|_, window, cx| window.dispatch_action(crate::Start.boxed_clone(), cx)),
+        ToolWindowHeader::button("debug-header-logs", IconName::Notepad)
+            .tab_index(0isize)
+            .aria_label(logs)
+            .tooltip(Tooltip::text(logs))
+            .on_click(|_, window, cx| {
+                window.dispatch_action(debugger_tools::OpenDebugAdapterLogs.boxed_clone(), cx)
+            }),
+    ]
+}
+
 impl Render for DebugPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        // Feather: names the file that is opened.
-        let debug_file = ProjectFolder::get(cx).debug_file_name();
 
         if self
             .active_session
@@ -1675,17 +1714,21 @@ impl Render for DebugPanel {
                     this.child(
                         ToolWindowHeader::new("debug-header")
                             .title("Debug")
+                            // Feather: without a session this header is the only row.
+                            .when(self.active_session.is_none(), |header| {
+                                header.actions(empty_window_buttons())
+                            })
                             .action(workspace::tool_window_actions(cx.entity_id(), cx)),
                     )
                 },
             )
-            .child(h_flex().children(
-                if feather_view::uses_tabs(cx) && self.active_session.is_some() {
-                    self.render_feather_header(window, cx)
-                } else {
-                    self.top_controls_strip(window, cx)
-                },
-            ))
+            .child(h_flex().children(if self.active_session.is_none() {
+                None
+            } else if feather_view::uses_tabs(cx) {
+                self.render_feather_header(window, cx)
+            } else {
+                self.top_controls_strip(window, cx)
+            }))
             .track_focus(&self.focus_handle(cx))
             .on_action({
                 let this = this.clone();
@@ -1874,16 +1917,17 @@ impl Render for DebugPanel {
                                     window.dispatch_action(crate::Start.boxed_clone(), cx);
                                 }),
                         )
+                        // Feather: the dialog of the run configurations, not their file.
                         .child(
-                            Button::new("edit-debug-settings", format!("Edit {debug_file}"))
+                            Button::new("edit-debug-settings", "Edit Configurations…")
                                 .start_icon(
-                                    Icon::new(IconName::Code)
+                                    Icon::new(IconName::Settings)
                                         .size(IconSize::Small)
                                         .color(Color::Muted),
                                 )
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(
-                                        zed_actions::OpenProjectDebugTasks.boxed_clone(),
+                                        feather_run::EditConfigurations.boxed_clone(),
                                         cx,
                                     );
                                 }),

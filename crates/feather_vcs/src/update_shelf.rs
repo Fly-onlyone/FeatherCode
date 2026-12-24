@@ -23,7 +23,7 @@ fn shelve_for_update(
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
 ) -> Task<Result<Option<ShelvedChanges>>> {
-    let Some(panel) = workspace.panel::<CommitPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<CommitPanel>(cx) else {
         return Task::ready(Err(anyhow::anyhow!("The Commit window is not there.")));
     };
     let changes = panel.read(cx).changes.clone();

@@ -31,6 +31,7 @@
       "space": "feather_vcs::ToggleTicked",
       "enter": "menu::Confirm",
       "ctrl-d": "menu::Confirm",
+      "escape": "menu::Cancel",
       "f4": "feather_vcs::OpenSelectedFile",
       "f2": "feather_vcs::RenameSelected",
       "shift-f6": "feather_vcs::RenameSelected",

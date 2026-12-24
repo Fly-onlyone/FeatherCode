@@ -121,7 +121,7 @@ fn undocked_bounds(
 impl Dock {
     fn feather_overlay_entry(&self) -> Option<&PanelEntry> {
         self.feather_shown_entries()
-            .rfind(|entry| !entry.mode.is_docked())
+            .rfind(|entry| entry.mode.is_over_editor())
     }
 
     /// The handle that contains the focus while it is in a window over the editor.
@@ -149,7 +149,7 @@ impl Dock {
     fn feather_modes_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut moved = Vec::new();
         for entry in &mut self.panel_entries {
-            let mode = ToolWindowLayout::preferences(entry.panel.panel_key(), cx).mode;
+            let mode = ToolWindowMode::of(entry.panel.panel_key(), cx);
             if entry.mode == mode {
                 continue;
             }
@@ -166,7 +166,7 @@ impl Dock {
         if !moved.is_empty() {
             self.feather_settle(window, cx);
         }
-        if self.is_open && self.feather_overlay_entry().is_some() {
+        if self.is_open && (self.feather_overlay_entry().is_some() || !moved.is_empty()) {
             cx.notify();
         }
     }
@@ -264,7 +264,7 @@ impl Dock {
                 });
                 true
             }
-            ToolWindowMode::Float => true,
+            ToolWindowMode::Float | ToolWindowMode::Window => true,
         }
     }
 
@@ -590,13 +590,9 @@ impl Dock {
                         ),
                 )
             })
-            .child(
-                div().size_full().flex().flex_col().overflow_hidden().child(
-                    panel
-                        .to_any()
-                        .cached(StyleRefinement::default().v_flex().size_full()),
-                ),
-            )
+            .child(div().size_full().flex().flex_col().overflow_hidden().child(
+                crate::pane_group::feather_cached_unless_read(panel.to_any(), window),
+            ))
             .children(edges)
             .into_any_element()
     }
@@ -616,7 +612,7 @@ impl Dock {
         }
         let mut entries: Vec<_> = self
             .feather_shown_entries()
-            .filter(|entry| !entry.mode.is_docked() && Some(entry.panel.panel_id()) != zoomed)
+            .filter(|entry| entry.mode.is_over_editor() && Some(entry.panel.panel_id()) != zoomed)
             .collect();
         if entries.is_empty() {
             return None;

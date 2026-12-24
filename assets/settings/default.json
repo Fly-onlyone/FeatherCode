@@ -304,8 +304,8 @@
   //
   // Default: "client"
   "window_decorations": "client",
-  // Whether to optimize Feather's interface for assistive technology such as screen
-  // readers.
+  // Whether to keep the main menu open beside the main toolbar, so that every control
+  // stays in view. It does not turn on screen reader support.
   "accessible_mode": false,
   // Whether to use the system provided dialogs for Open and Save As.
   // When set to false, Feather will use the built-in keyboard-first pickers.
@@ -1383,8 +1383,9 @@
     "max_idle_retained_threads": 5,
     // Feather: after how many minutes without work the process of an external agent ends, to
     // free its memory. The thread stays open, and the next message starts the agent again with
-    // the same conversation. An agent stays while a command it started still runs, and when it
-    // cannot resume or load sessions. Set to 0 to keep the process.
+    // the same conversation. An agent stays while a command it started still runs, while a job it
+    // has scheduled waits, and when it cannot resume or load sessions. Set to 0 to keep the
+    // process.
     "idle_process_minutes": 10,
     // Feather: how many minutes an agent in a closed window waits for a permission or an answer.
     // After that its session is saved and the agent ends. Set to 0 to let it wait without a limit.
@@ -1393,6 +1394,11 @@
     // A pattern without a slash is compared with the name of a file in any folder, a pattern
     // with a slash with its path. Folders are not copied, and links are not followed.
     "session_copy_files": [".env*"],
+    // Feather: whether the list of agent sessions also shows the sessions that were not started in
+    // Feather: those of Claude Code on this computer, and those that a connected agent lists. For
+    // Claude Code, Feather reads the beginning and the end of its session files, while the list is
+    // shown. It never changes or deletes them.
+    "show_outside_sessions": true,
     // Feather: ready-made choices for new agent sessions, which the New Session menus list by name.
     // Only `name` and `agent` are needed. An agent that runs in a terminal has `in_terminal` set,
     // and the names of `model`, `effort` and `mode` are those of the agent. For example:

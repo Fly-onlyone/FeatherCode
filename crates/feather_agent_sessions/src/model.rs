@@ -1,10 +1,14 @@
 //! What the list shows and in which order, without a window.
 
+use std::rc::Rc;
+
 use agent_ui::{
     CostSource, SessionConversation, SessionExtras, SessionGroupId, StoredCost, ThreadWork,
+    feather_outside_sessions::OutsideSession,
 };
 use chrono::{DateTime, Utc};
 use collections::{HashMap, HashSet};
+use feather_terminal_agents::claude_sessions::RunningState;
 use gpui::SharedString;
 use remote::RemoteConnectionOptions;
 use serde::{Deserialize, Serialize};
@@ -64,18 +68,36 @@ pub struct Session {
     pub archived: bool,
     pub work: ThreadWork,
     pub extras: SessionExtras,
+    pub elsewhere: Elsewhere,
+}
+
+/// What is known about a session from its agent, and not from Feather.
+#[derive(Clone, Debug, Default)]
+pub struct Elsewhere {
+    /// Set for a session that was not started in Feather.
+    pub session: Option<Rc<OutsideSession>>,
+    /// Feather has never opened it and has no entry for it.
+    pub is_unopened: bool,
+    /// Another program has it open right now.
+    pub running: Option<RunningState>,
+    pub branch: Option<SharedString>,
 }
 
 impl Session {
     pub fn status(&self) -> Status {
-        match self.work {
-            ThreadWork::WaitingForAnswer => Status::NeedsInput,
-            ThreadWork::Working => Status::Working,
-            ThreadWork::Idle if self.extras.unread => Status::Done,
-            ThreadWork::Idle => Status::Idle,
+        match (self.work, self.elsewhere.running) {
+            (ThreadWork::WaitingForAnswer, _) | (ThreadWork::Idle, Some(RunningState::Waiting)) => {
+                Status::NeedsInput
+            }
+            (ThreadWork::Working, _) | (ThreadWork::Idle, Some(RunningState::Working)) => {
+                Status::Working
+            }
+            (ThreadWork::Idle, _) if self.extras.unread => Status::Done,
+            (ThreadWork::Idle, _) => Status::Idle,
         }
     }
 
+    /// Whether an agent of Feather works or waits.
     pub fn is_busy(&self) -> bool {
         self.work != ThreadWork::Idle
     }

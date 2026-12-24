@@ -7,8 +7,13 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 /// Where the function breakpoints of a workspace are kept. `None` for one that is not saved.
-pub fn key(workspace: &Workspace) -> Option<String> {
-    let database_id: i64 = workspace.database_id()?.into();
+pub fn key(workspace: &Workspace, cx: &App) -> Option<String> {
+    // A side window has a place of its own in the database, and the breakpoints are the project's.
+    let database_id = match workspace.main_workspace() {
+        Some(main) => main.read(cx).database_id(),
+        None => workspace.database_id(),
+    };
+    let database_id: i64 = database_id?.into();
     Some(format!("feather_function_breakpoints-{database_id}"))
 }
 
@@ -18,7 +23,7 @@ pub fn load(workspace: &Workspace, cx: &mut App) {
     if !store.read(cx).function_breakpoints().is_empty() {
         return;
     }
-    let Some(key) = key(workspace) else {
+    let Some(key) = key(workspace, cx) else {
         return;
     };
     let Some(text) = KeyValueStore::global(cx).read_kvp(&key).log_err().flatten() else {

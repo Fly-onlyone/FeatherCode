@@ -98,6 +98,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // Feather: a window with some tabs of a project has neither the menu nor the toolbar.
+        if workspace.is_side_window() {
+            return;
+        }
         let window_tabs = cx.new(|_| SystemWindowTabs::new());
         workspace.set_window_tabs_item(AnyView::from(window_tabs), cx);
         apply_title_bar_visibility(workspace, window, cx);
@@ -256,6 +260,15 @@ impl Render for TitleBar {
         let is_git_enabled = ProjectSettings::get_global(cx).git.enabled.status;
 
         let show_menus = show_menus(cx);
+        // Feather: an open menu bar takes the room of the main toolbar, as in JetBrains IDEs, so
+        // that all of its menus can be reached in a narrow window. With accessibility it is always
+        // open, and the toolbar stays reachable.
+        let is_menu_bar_open = !show_menus
+            && !cx.accessible_mode()
+            && self
+                .application_menu
+                .as_ref()
+                .is_some_and(|menu| menu.update(cx, |menu, cx| menu.all_menus_shown(cx)));
 
         let mut children = <ArrayVec<_, 5>>::new();
 
@@ -377,7 +390,7 @@ impl Render for TitleBar {
                         })
                 })
                 // Feather: the left part of the main toolbar.
-                .children(self.main_toolbar_left.clone())
+                .children(self.main_toolbar_left.clone().filter(|_| !is_menu_bar_open))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .into_any_element(),
         );
@@ -394,7 +407,11 @@ impl Render for TitleBar {
                         .min_w_0()
                         .child(self.render_collaborator_list(window, cx)),
                 )
-                .children(self.main_toolbar_center.clone())
+                .children(
+                    self.main_toolbar_center
+                        .clone()
+                        .filter(|_| !is_menu_bar_open),
+                )
                 .into_any_element(),
         );
 
@@ -426,7 +443,7 @@ impl Render for TitleBar {
                 .gap(Metrics::get(cx).toolbar_gap.rems())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 // Feather: the main toolbar comes before Zed's own items of this group.
-                .children(self.main_toolbar.clone())
+                .children(self.main_toolbar.clone().filter(|_| !is_menu_bar_open))
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
@@ -1640,6 +1657,45 @@ mod tests {
 
         set_visibility(None, cx);
         assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
+    }
+
+    struct Toolbar;
+
+    impl Render for Toolbar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "toolbar-of-the-test".into())
+                .size_4()
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    async fn test_the_main_toolbar_makes_room_for_the_menu_bar(cx: &mut TestAppContext) {
+        // The title bar reads the menus when it is made.
+        cx.update(|cx| {
+            cx.set_menus([gpui::Menu {
+                name: "File".into(),
+                items: Vec::new(),
+                disabled: false,
+            }]);
+        });
+        let (workspace, cx) = init_test(TitleBarVisibility::Always, cx).await;
+        let title_bar = workspace
+            .read_with(cx, |workspace, _| workspace.titlebar_item())
+            .and_then(|item| item.downcast::<TitleBar>().ok())
+            .expect("the workspace has its title bar");
+        title_bar.update(cx, |title_bar, cx| {
+            let toolbar = cx.new(|_| Toolbar);
+            title_bar.set_main_toolbar(toolbar.into(), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("toolbar-of-the-test").is_some());
+
+        let menu_button = cx.debug_bounds("ICON-Menu").expect("the menu button");
+        cx.simulate_click(menu_button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("toolbar-of-the-test").is_none());
     }
 
     #[gpui::test]

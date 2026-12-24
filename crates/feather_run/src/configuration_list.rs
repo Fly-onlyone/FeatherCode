@@ -438,6 +438,7 @@ impl PickerDelegate for ListDelegate {
                     .filter(|_| can_run)
                     .map(|row| self.row_buttons(index, row, cx));
                 item.disabled(!can_run)
+                    .aria_label(label.clone())
                     .start_slot(kind_icon(entry))
                     .child(
                         h_flex()

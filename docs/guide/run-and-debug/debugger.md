@@ -45,7 +45,7 @@ The small editor of a mark has **Enabled**, **Condition**, **Log message** and *
 
 The **Breakpoints** dialog lists line and function breakpoints. While a program is debugged, it also lists exception and data breakpoints of the adapter. Each has its properties at the right: condition, hit count, log message, **Log and continue** and **Remove once hit**. A change counts at once. To add a function breakpoint, type the name of the function and press `Enter`. To add a data breakpoint, right-click a variable.
 
-Muted breakpoints are grey in the gutter.
+A breakpoint that goes once hit has a `1` in its mark. Muted breakpoints are grey in the gutter.
 
 Feather keeps your line and function breakpoints after a restart. **Run > Clear All Breakpoints** removes them all.
 

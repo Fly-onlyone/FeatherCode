@@ -1,9 +1,10 @@
 //! An agent runs a hook at certain moments: Feather's own program, with the event as JSON on its
 //! input. It writes what the event means into a small file that Feather watches. Of the event, only
-//! the state and the id of the conversation are kept.
+//! the state, the id of the conversation and the beginnings of its scheduled prompts are kept.
 
 use crate::is_conversation_id;
 use anyhow::{Context as _, Result, ensure};
+use feather_schedules::{MOST_JOBS, ScheduledJob, keep_planning_times};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -48,6 +49,10 @@ pub struct AgentReport {
     /// https://code.claude.com/docs/en/statusline
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
+    /// The jobs that waited when the last turn ended. `None` while they are not known: the agent
+    /// names them only at the end of a turn, and has brought back those of its conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<ScheduledJob>>,
 }
 
 /// Claude Code and Codex use the same names.
@@ -60,12 +65,43 @@ struct HookEvent {
     notification_type: Option<String>,
     tool_name: Option<String>,
     background_tasks: Option<Vec<BackgroundTask>>,
+    /// Read one by one, so that a strange entry does not hide the end of the turn.
+    session_crons: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct BackgroundTask {
     #[serde(rename = "type")]
     kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionCron {
+    id: String,
+    schedule: String,
+    recurring: bool,
+    #[serde(default)]
+    prompt: String,
+}
+
+fn jobs_of(crons: &serde_json::Value) -> Vec<ScheduledJob> {
+    let listed_at = feather_schedules::now();
+    crons
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|cron| {
+            let cron = SessionCron::deserialize(cron).ok()?;
+            ScheduledJob::new(
+                &cron.id,
+                &cron.schedule,
+                cron.recurring,
+                &cron.prompt,
+                listed_at,
+            )
+        })
+        .take(MOST_JOBS)
+        .collect()
 }
 
 impl AgentReport {
@@ -79,6 +115,21 @@ impl AgentReport {
             serde_json::from_slice(event).context("the event of the agent is not readable")?;
         let is_waiting = previous.is_some_and(|report| report.state == ReportedState::Waiting);
         let mut has_conversation = true;
+        let mut jobs = previous.and_then(|report| report.jobs.clone());
+        match event.hook_event_name.as_str() {
+            "Stop" => {
+                let mut listed = event.session_crons.as_ref().map_or_else(Vec::new, jobs_of);
+                keep_planning_times(&mut listed, jobs.as_deref().unwrap_or_default());
+                jobs = Some(listed);
+            }
+            "SessionEnd" => jobs = Some(Vec::new()),
+            "SessionStart" => match event.source.as_deref() {
+                Some("startup" | "clear") => jobs = Some(Vec::new()),
+                Some("resume" | "fork") => jobs = None,
+                _ => {}
+            },
+            _ => {}
+        }
         let state =
             match event.hook_event_name.as_str() {
                 "SessionStart" => {
@@ -119,7 +170,13 @@ impl AgentReport {
                 "Interrupt" => ReportedState::Ready,
                 // The program goes on with another conversation.
                 "SessionEnd" if matches!(event.reason.as_deref(), Some("clear" | "resume")) => {
-                    return Ok(None);
+                    let had_jobs = previous
+                        .and_then(|report| report.jobs.as_ref())
+                        .is_some_and(|jobs| !jobs.is_empty());
+                    if !had_jobs {
+                        return Ok(None);
+                    }
+                    ReportedState::Ready
                 }
                 "SessionEnd" => ReportedState::Ended,
                 _ => return Ok(None),
@@ -133,6 +190,7 @@ impl AgentReport {
             conversation,
             time,
             total_cost_usd: previous.and_then(|report| report.total_cost_usd),
+            jobs,
         }))
     }
 
@@ -215,6 +273,7 @@ mod tests {
             conversation: None,
             time: 1,
             total_cost_usd: None,
+            jobs: None,
         });
         next(event, previous.as_ref()).map(|report| report.state)
     }
@@ -365,9 +424,137 @@ mod tests {
                 conversation: Some("one".into()),
                 time: 2,
                 total_cost_usd: None,
+                jobs: None,
             }
         );
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    fn cron(id: &str, schedule: &str, recurring: bool) -> Value {
+        json!({ "id": id, "schedule": schedule, "recurring": recurring, "prompt": "Check the build" })
+    }
+
+    fn stop(crons: Value, previous: Option<&AgentReport>) -> AgentReport {
+        next(
+            json!({ "hook_event_name": "Stop", "session_crons": crons }),
+            previous,
+        )
+        .unwrap()
+    }
+
+    fn ids(report: &AgentReport) -> Vec<&str> {
+        report
+            .jobs
+            .iter()
+            .flatten()
+            .map(|job| job.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn test_the_jobs_are_those_of_the_last_end_of_a_turn() {
+        let first = stop(
+            json!([
+                cron("one", "23 * * * *", true),
+                cron("two", "0 9 * * 1-5", true)
+            ]),
+            None,
+        );
+        assert_eq!(first.state, ReportedState::Done);
+        assert_eq!(ids(&first), ["one", "two"]);
+        let working = next(
+            json!({ "hook_event_name": "UserPromptSubmit" }),
+            Some(&first),
+        )
+        .unwrap();
+        assert_eq!(ids(&working), ["one", "two"]);
+        let second = stop(json!([cron("two", "0 9 * * 1-5", true)]), Some(&working));
+        assert_eq!(ids(&second), ["two"]);
+        assert_eq!(ids(&stop(json!([]), Some(&second))), Vec::<&str>::new());
+        // Codex and an older Claude Code do not send the list.
+        let without = next(json!({ "hook_event_name": "Stop" }), Some(&second)).unwrap();
+        assert_eq!(without.jobs, Some(Vec::new()));
+    }
+
+    #[test]
+    fn test_the_jobs_end_with_the_conversation() {
+        let with_job = stop(json!([cron("one", "23 * * * *", true)]), None);
+        for reason in ["clear", "resume", "other"] {
+            let ended = next(
+                json!({ "hook_event_name": "SessionEnd", "reason": reason }),
+                Some(&with_job),
+            )
+            .unwrap();
+            assert_eq!(ended.jobs, Some(Vec::new()), "{reason}");
+        }
+        let cleared = next(
+            json!({ "hook_event_name": "SessionStart", "source": "clear" }),
+            Some(&with_job),
+        )
+        .unwrap();
+        assert_eq!(cleared.jobs, Some(Vec::new()));
+    }
+
+    #[test]
+    fn test_the_jobs_of_a_conversation_that_goes_on_are_not_known() {
+        let start = |source: &str, previous: Option<&AgentReport>| {
+            let event = json!({
+                "hook_event_name": "SessionStart",
+                "source": source,
+                "session_id": "two",
+            });
+            next(event, previous).unwrap().jobs
+        };
+        let with_job = stop(json!([cron("one", "23 * * * *", true)]), None);
+        assert_eq!(start("startup", None), Some(Vec::new()));
+        assert_eq!(start("resume", None), None);
+        assert_eq!(start("resume", Some(&with_job)), None);
+    }
+
+    #[test]
+    fn test_a_job_keeps_its_age() {
+        let mut first = stop(json!([cron("one", "23 * * * *", true)]), None);
+        let planned_at = feather_schedules::now() - chrono::TimeDelta::days(20);
+        for job in first.jobs.iter_mut().flatten() {
+            job.planned_at = Some(planned_at);
+        }
+        let second = stop(json!([cron("one", "23 * * * *", true)]), Some(&first));
+        assert_eq!(second.jobs.unwrap()[0].planned_at, Some(planned_at));
+    }
+
+    #[test]
+    fn test_damaged_jobs_do_not_hide_the_others() {
+        let mut crons = vec![
+            json!(null),
+            json!("text"),
+            json!({ "id": 7, "schedule": "* * * * *", "recurring": true }),
+            json!({ "id": "no-schedule", "recurring": true }),
+            cron("never", "0 0 31 2 *", false),
+            cron("good", "23 * * * *", true),
+        ];
+        assert_eq!(ids(&stop(json!(crons), None)), ["good"]);
+        assert!(ids(&stop(json!({ "id": "one" }), None)).is_empty());
+        crons.extend((0..200).map(|index| cron(&format!("job-{index}"), "23 * * * *", true)));
+        assert_eq!(ids(&stop(json!(crons), None)).len(), MOST_JOBS);
+    }
+
+    #[test]
+    fn test_an_older_report_and_a_past_job_can_be_read() {
+        let old = AgentReport::from_file(r#"{"state":"done","conversation":"one","time":5}"#);
+        assert_eq!(old.unwrap().jobs, None);
+
+        let report = stop(json!([cron("once", "53 15 * * *", false)]), None);
+        let written = serde_json::to_string(&report).unwrap();
+        let read = AgentReport::from_file(&written).unwrap();
+        assert_eq!(read, report);
+        assert!(!read.jobs.unwrap()[0].is_over(feather_schedules::now()));
+
+        let past = AgentReport::from_file(
+            r#"{"state":"done","conversation":null,"time":5,"jobs":[{
+                "id":"once","schedule":"53 15 * * *","recurring":false,"prompt":"Check",
+                "runs_at":"2020-12-24T15:53:00"}]}"#,
+        );
+        assert!(past.unwrap().jobs.unwrap()[0].is_over(feather_schedules::now()));
     }
 
     #[test]

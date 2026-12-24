@@ -15,7 +15,7 @@ use db::kvp::KeyValueStore;
 use fs::Fs;
 use gpui::{
     Anchor, AnyView, ClickEvent, ClipboardItem, Entity, ExternalPaths, FocusHandle, Focusable,
-    Global, KeyDownEvent, PromptLevel, ScrollHandle, Subscription, Task, WeakEntity, actions,
+    Global, KeyDownEvent, PromptLevel, Role, ScrollHandle, Subscription, Task, WeakEntity, actions,
 };
 use recent_projects::{RemoteSettings, open_remote_project};
 use remote::RemoteConnectionOptions;
@@ -68,6 +68,8 @@ impl Global for Installed {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(Installed);
+    // Feather: a side window leaves these to its main window.
+    workspace::feather_side_windows::pass_on::<NewProject>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &NewProject, window, cx| {
             NewProjectDialog::open(workspace, window, cx);
@@ -75,6 +77,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // A window for some tabs closes with the last one.
+        if workspace.is_side_window() {
+            return;
+        }
         let weak_workspace = workspace.weak_handle();
         let app_state = workspace.app_state().clone();
         let project = workspace.project().clone();
@@ -221,6 +227,10 @@ async fn read_branch(folder: &Path, fs: &dyn Fs) -> Option<SharedString> {
 async fn read_recent_projects(db: WorkspaceDb, fs: Arc<dyn Fs>) -> Result<Vec<RecentProject>> {
     let mut projects = Vec::new();
     for workspace in db.recent_project_workspaces(fs.as_ref()).await? {
+        // No saved project that cannot open.
+        if workspace::feather_remote::is_unavailable_location(&workspace.location) {
+            continue;
+        }
         let folders: Vec<PathBuf> = workspace.paths.ordered_paths().cloned().collect();
         let Some(first) = folders.first() else {
             continue;
@@ -934,6 +944,8 @@ impl WelcomeScreen {
         // the button does not open the project as well.
         let opener = h_flex()
             .id(("recent-project", index))
+            .role(Role::ListItem)
+            .aria_label(name.clone())
             .debug_selector(|| format!("RECENT-{name}"))
             .flex_1()
             .min_w_0()

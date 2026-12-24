@@ -364,7 +364,12 @@ impl RenderOnce for ListItem {
                     // The accessible role/label live here, alongside the click
                     // handler, so assistive technology reports one actionable
                     // node (e.g. a menu item) rather than an inert container.
-                    .when_some(self.aria_role, |this, role| this.role(role))
+                    // Feather: a node without a role is not reported, so a named row gets one.
+                    .when_some(
+                        self.aria_role
+                            .or(self.aria_label.as_ref().map(|_| Role::ListItem)),
+                        |this, role| this.role(role),
+                    )
                     .when(
                         self.aria_role.is_some() && self.aria_active_descendant,
                         |this| this.aria_active_descendant(),
@@ -389,6 +394,9 @@ impl RenderOnce for ListItem {
                     .w_full()
                     // Feather: the whole height of the row takes the click and the fill.
                     .self_stretch()
+                    // Feather: a long name must not keep an indented row from getting narrower, or
+                    // the row and what is at its right end by the indent beyond the list.
+                    .when(!self.overflow_x, |this| this.min_w_0())
                     .relative()
                     .gap(metrics.row_icon_gap.rems())
                     .px(if self.inset {

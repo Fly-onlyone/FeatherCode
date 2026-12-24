@@ -14,6 +14,7 @@ use gpui::{App, ClipboardItem, Context, Entity, Focusable as _, PromptLevel, Tas
 use project::git_store::Repository;
 use ui::ContextMenu;
 use util::ResultExt as _;
+use workspace::feather_side_windows::with_editors;
 use zed_actions::feather_merge::MergeConflictedFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,16 +129,17 @@ impl CommitPanel {
         // Only one at a time, because each takes the place of the tab before it.
         self.opening_differences = cx.spawn_in(window, async move |this, cx| {
             let opened = cx.update(|window, cx| {
-                open_diff(
-                    project_path,
-                    source,
-                    is_focused,
+                with_editors(
                     workspace.clone(),
+                    is_focused,
                     window,
                     cx,
+                    |workspace, window, cx| {
+                        open_diff(project_path, source, is_focused, workspace, window, cx)
+                    },
                 )
             });
-            let result = match opened {
+            let result = match opened.flatten() {
                 Ok(opened) => opened.await,
                 Err(error) => Err(error),
             };
@@ -156,7 +158,14 @@ impl CommitPanel {
         else {
             return;
         };
-        let is_visible = self.workspace.upgrade().is_some_and(|workspace| {
+        let editors = self.workspace.upgrade().map(|workspace| {
+            let main = workspace
+                .read(cx)
+                .own_tool_window()
+                .and_then(|_| workspace.read(cx).main_workspace());
+            main.unwrap_or(workspace)
+        });
+        let is_visible = editors.is_some_and(|workspace| {
             let workspace = workspace.read(cx);
             commit_diff_tab(workspace, cx).is_some_and(|tab| {
                 workspace.pane_for(&tab).is_some_and(|pane| {

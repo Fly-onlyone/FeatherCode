@@ -1,11 +1,11 @@
 //! Linear branches of the log: rows of commits with one parent and one child each. Collapsed, only
 //! their first and their last commit are shown, and the first one says how many are hidden.
 
-use super::{AllCommitCount, GitGraph};
+use super::{AllCommitCount, GitGraph, LogCommit};
 use collections::{HashMap, HashSet};
 use git::{Oid, repository::InitialGraphCommitData};
-use gpui::{AnyElement, Context, Entity, ScrollStrategy, actions};
-use project::git_store::{GraphDataResponse, Repository};
+use gpui::{AnyElement, Context, ScrollStrategy, actions};
+use project::git_store::{GraphDataResponse, RepositoryId};
 use smallvec::smallvec;
 use std::{collections::BTreeSet, sync::Arc};
 use ui::{Tooltip, prelude::*};
@@ -20,9 +20,9 @@ actions!(
     ]
 );
 
+/// The rows of one repository while the linear branches are collapsed.
 #[derive(Default)]
-pub(super) struct LinearBranches {
-    is_collapsed: bool,
+pub(super) struct LinearRows {
     /// The first commits of the branches that the user has opened again.
     opened: HashSet<Oid>,
     /// How many commits are hidden below a commit.
@@ -34,9 +34,9 @@ pub(super) struct LinearBranches {
     commit_count: usize,
 }
 
-impl LinearBranches {
-    pub(super) fn hides(&self, commit: Oid) -> bool {
-        self.hidden_in.contains_key(&commit)
+impl LinearRows {
+    pub(super) fn commit_count(&self) -> usize {
+        self.commit_count
     }
 
     /// The log is read again. The opened branches stay open.
@@ -116,40 +116,48 @@ fn collapse(commits: &[Arc<InitialGraphCommitData>], opened: &HashSet<Oid>) -> C
             sha: commit.sha,
             parents: smallvec![last],
             ref_names: commit.ref_names.clone(),
+            commit_time: commit.commit_time,
         }));
     }
     collapsed
 }
 
 impl GitGraph {
-    /// Takes the commits of the log over, all of them so far. The rows have to be empty.
-    pub(super) fn add_loaded_commits(&mut self, commits: &[Arc<InitialGraphCommitData>]) {
-        if !self.feather.linear.is_collapsed {
-            self.graph_data.add_commits(commits);
+    /// Adds the commits of a repository. The rows of a collapsed log are made of all commits so far, so
+    /// there have to be none yet.
+    pub(super) fn add_loaded_commits(
+        &mut self,
+        id: RepositoryId,
+        commits: &[Arc<InitialGraphCommitData>],
+    ) {
+        if !self.feather.is_collapsed {
+            self.logs.add_commits(id, commits);
             return;
         }
-        let collapsed = collapse(commits, &self.feather.linear.opened);
-        self.graph_data.add_commits(&collapsed.commits);
-        let linear = &mut self.feather.linear;
-        linear.rows = collapsed
+        let Some(log) = self.logs.get_mut(id) else {
+            return;
+        };
+        let collapsed = collapse(commits, &log.linear.opened);
+        log.linear.rows = collapsed
             .commits
             .iter()
             .enumerate()
             .map(|(row, commit)| (commit.sha, row))
             .collect();
-        linear.hidden_below = collapsed.hidden_below;
-        linear.hidden_in = collapsed.hidden_in;
-        linear.commit_count = commits.len();
+        log.linear.hidden_below = collapsed.hidden_below;
+        log.linear.hidden_in = collapsed.hidden_in;
+        log.linear.commit_count = commits.len();
+        self.logs.add_commits(id, &collapsed.commits);
     }
 
     #[cfg(test)]
     pub(crate) fn selected_commit_for_test(&self) -> Option<Oid> {
-        self.selected_commit_sha
+        Some(self.selected_commit?.sha)
     }
 
     #[cfg(test)]
     pub(crate) fn commits_to_act_on_for_test(&self) -> Vec<Oid> {
-        self.commits_of(&self.rows_to_act_on())
+        self.selected_commits_for_test()
     }
 
     /// Shows a log whose first commits are loaded, and selects some of its rows.
@@ -160,7 +168,8 @@ impl GitGraph {
         rows: impl IntoIterator<Item = usize>,
         cx: &mut Context<Self>,
     ) {
-        let repository = self.get_repository(cx).unwrap();
+        let repository = self.only_repository(cx).unwrap();
+        let id = repository.read(cx).id;
         let (log_source, log_order) = (self.log_source.clone(), self.log_order);
         let commits = repository.update(cx, |repository, cx| {
             repository
@@ -169,9 +178,8 @@ impl GitGraph {
                 .to_vec()
         });
         self.clear_selection();
-        self.graph_data.clear();
-        self.feather.forget_rows();
-        self.add_loaded_commits(&commits);
+        self.logs.clear(id);
+        self.add_loaded_commits(id, &commits);
         let rows: BTreeSet<usize> = rows.into_iter().collect();
         if let Some(first) = rows.first() {
             self.select_entry(*first, ScrollStrategy::Nearest, cx);
@@ -181,12 +189,12 @@ impl GitGraph {
 
     #[cfg(test)]
     pub(crate) fn finish_loading_for_test(&mut self, cx: &mut Context<Self>) {
-        let repository = self.get_repository(cx).unwrap();
-        self.update_collapsed_rows(&repository, None, cx);
+        let id = self.only_repository(cx).unwrap().read(cx).id;
+        self.update_collapsed_rows(id, None, cx);
     }
 
     pub(crate) fn has_collapsed_linear_branches(&self) -> bool {
-        self.feather.linear.is_collapsed
+        self.feather.is_collapsed
     }
 
     pub(crate) fn set_linear_branches_collapsed(
@@ -194,62 +202,78 @@ impl GitGraph {
         is_collapsed: bool,
         cx: &mut Context<Self>,
     ) {
-        let linear = &mut self.feather.linear;
-        if linear.is_collapsed == is_collapsed && linear.opened.is_empty() {
+        let has_opened = self.logs.iter().any(|log| !log.linear.opened.is_empty());
+        if self.feather.is_collapsed == is_collapsed && !has_opened {
             return;
         }
-        linear.is_collapsed = is_collapsed;
-        linear.opened.clear();
-        if let Some(repository) = self.get_repository(cx) {
-            self.rebuild_rows(&repository, false, cx);
+        self.feather.is_collapsed = is_collapsed;
+        for id in self.logs.repositories() {
+            if let Some(log) = self.logs.get_mut(id) {
+                log.linear.opened.clear();
+            }
+            self.rebuild_rows(id, false, cx);
         }
     }
 
-    /// Makes the rows anew from the commits that are loaded, and keeps the selected commit. Of a
-    /// commit that is hidden now, the first one of its branch is selected, unless `keeps_selection`.
-    /// That is for rows that change without the user: what they do next is about the commits that they
-    /// have selected or opened the menu of, so all of these stay in the list.
-    fn rebuild_rows(
-        &mut self,
-        repository: &Entity<Repository>,
-        keeps_selection: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let selected = self.selected_commit_sha;
-        let wanted = self.pending_select_sha;
+    /// Whether the commit is in a branch that is collapsed.
+    pub(super) fn is_hidden(&self, commit: LogCommit) -> bool {
+        self.first_of_hidden(commit).is_some()
+    }
+
+    /// The commit that stands for this one while its branch is collapsed.
+    pub(super) fn first_of_hidden(&self, commit: LogCommit) -> Option<LogCommit> {
+        let log = self.logs.get(commit.repository)?;
+        Some(LogCommit {
+            sha: *log.linear.hidden_in.get(&commit.sha)?,
+            ..commit
+        })
+    }
+
+    /// Makes the rows of a repository anew from the commits that are loaded, and keeps the selected
+    /// commit. Of a commit that is hidden now, the first one of its branch is selected, unless
+    /// `keeps_selection`. That is for rows that change without the user: what they do next is about
+    /// the commits that they have selected or opened the menu of, so all of these stay in the list.
+    fn rebuild_rows(&mut self, id: RepositoryId, keeps_selection: bool, cx: &mut Context<Self>) {
+        let selected = self.selected_commit;
+        let wanted = self.pending_select;
         let selected_commits = self.commits_of(&self.rows_to_act_on());
         let commit_of_menu = self
             .context_menu
             .as_ref()
-            .and_then(|menu| self.graph_data.commits.get(menu.target_entry_index?))
-            .map(|commit| commit.data.sha);
-        self.load_rows(repository, cx);
+            .and_then(|menu| self.logs.commit_at(menu.target_entry_index?));
+        // Rows of other repositories are between these, and the user can be anywhere in them.
+        let top = if self.logs.has_several() {
+            self.top_commits(cx)
+        } else {
+            Vec::new()
+        };
+        self.load_rows(id, cx);
         if keeps_selection {
-            let linear = &mut self.feather.linear;
             let hiding: Vec<Oid> = selected_commits
                 .iter()
                 .copied()
                 .chain(selected)
                 .chain(commit_of_menu)
-                .filter_map(|commit| linear.hidden_in.get(&commit).copied())
+                .filter(|commit| commit.repository == id)
+                .filter_map(|commit| Some(self.first_of_hidden(commit)?.sha))
                 .collect();
-            if !hiding.is_empty() {
-                linear.opened.extend(hiding);
-                self.load_rows(repository, cx);
+            if !hiding.is_empty()
+                && let Some(log) = self.logs.get_mut(id)
+            {
+                log.linear.opened.extend(hiding);
+                self.load_rows(id, cx);
             }
         }
-        let commit = wanted.or(selected).map(|commit| {
-            let linear = &self.feather.linear;
-            if wanted.is_some() {
-                commit
-            } else {
-                linear.hidden_in.get(&commit).copied().unwrap_or(commit)
+        let commit = wanted
+            .or_else(|| selected.map(|commit| self.first_of_hidden(commit).unwrap_or(commit)));
+        match commit.and_then(|commit| self.row_of(commit)) {
+            // Rows that change without the user leave the list where it is.
+            Some(row) if !top.is_empty() && keeps_selection && commit == selected => {
+                self.pending_select = None;
+                self.selected_entry_idx = Some(row);
             }
-        });
-        if let Some(row) = commit.and_then(|commit| self.row_of(commit)) {
-            self.select_entry(row, ScrollStrategy::Nearest, cx);
-        } else {
-            self.pending_select_sha = wanted.or(selected);
+            Some(row) => self.select_entry(row, ScrollStrategy::Nearest, cx),
+            None => self.pending_select = wanted.or(selected),
         }
         if keeps_selection && wanted.is_none() && selected_commits.len() > 1 {
             let rows: Option<BTreeSet<usize>> = selected_commits
@@ -264,67 +288,75 @@ impl GitGraph {
         if let Some(menu) = &mut self.context_menu {
             menu.target_entry_index = row_of_menu;
         }
+        self.restore_top(top, cx);
         cx.notify();
     }
 
-    fn load_rows(&mut self, repository: &Entity<Repository>, cx: &mut Context<Self>) {
-        self.graph_data.clear();
-        self.feather.forget_rows();
+    fn load_rows(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
+        self.logs.clear(id);
+        self.feather.clear_selection();
         self.selected_entry_idx = None;
         self.hovered_entry_idx = None;
-        let (log_source, log_order) = (self.log_source.clone(), self.log_order);
-        repository.update(cx, |repository, cx| {
+        let (Some(repository), Some(log)) = (self.repository(id, cx), self.logs.get(id)) else {
+            return;
+        };
+        let (log_source, log_order) = (log.source.clone(), self.log_order);
+        let is_loading = repository.update(cx, |repository, cx| {
             let GraphDataResponse {
                 commits,
                 is_loading,
                 error: _,
             } = repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
-            self.add_loaded_commits(commits);
-            if !is_loading {
-                self.graph_data.max_commit_count =
-                    AllCommitCount::FullyLoaded(self.graph_data.commits.len());
-            }
+            self.add_loaded_commits(id, commits);
+            is_loading
         });
+        if !is_loading && let Some(log) = self.logs.get_mut(id) {
+            log.graph_data.max_commit_count = AllCommitCount::FullyLoaded;
+        }
     }
 
-    pub(super) fn row_of(&self, commit: Oid) -> Option<usize> {
-        let linear = &self.feather.linear;
-        if linear.is_collapsed {
-            return linear.rows.get(&commit).copied();
+    pub(super) fn row_of(&self, commit: LogCommit) -> Option<usize> {
+        if !self.feather.is_collapsed {
+            return self.logs.row_of(commit);
         }
-        self.graph_data
-            .commits
-            .iter()
-            .position(|listed| listed.data.sha == commit)
+        let log = self.logs.get(commit.repository)?;
+        let row = log.linear.rows.get(&commit.sha)?;
+        self.logs.row_in_view(commit.repository, *row)
     }
 
     /// Whether the log is collapsed, so that its rows are not the commits that Git lists. They are
     /// made anew then, but not for every few commits that a long log gets while it loads.
     pub(super) fn update_collapsed_rows(
         &mut self,
-        repository: &Entity<Repository>,
+        id: RepositoryId,
         loaded_count: Option<usize>,
         cx: &mut Context<Self>,
     ) -> bool {
         const MINIMUM_GROWTH: usize = 1000;
 
-        if !self.feather.linear.is_collapsed {
+        if !self.feather.is_collapsed {
             return false;
         }
-        let known = self.feather.linear.commit_count;
+        let known = self.logs.get(id).map_or(0, |log| log.linear.commit_count);
         let is_worth_it = match loaded_count {
+            Some(count) if self.is_outdated(id) => self
+                .logs
+                .get(id)
+                .is_some_and(|log| log.can_be_replaced(count)),
             Some(count) => count > known + (known / 2).max(MINIMUM_GROWTH) || known == 0,
             // The log is complete.
             None => true,
         };
         if is_worth_it {
-            self.rebuild_rows(repository, true, cx);
-            if loaded_count.is_none() && self.pending_select_sha.is_some() {
-                match self.pending_select_sha {
-                    Some(commit) if self.feather.linear.hides(commit) => {
-                        self.select_in_collapsed_rows(commit, cx);
-                    }
-                    _ => self.pending_selection_not_found(),
+            self.rebuild_rows(id, true, cx);
+            if loaded_count.is_none()
+                && let Some(commit) = self.pending_select
+                && commit.repository == id
+            {
+                if self.is_hidden(commit) {
+                    self.select_in_collapsed_rows(commit, cx);
+                } else {
+                    self.pending_selection_not_found();
                 }
             }
         }
@@ -333,28 +365,31 @@ impl GitGraph {
 
     /// Selects a commit of a collapsed log, and opens the branch that hides it. `false` for a log that
     /// is not collapsed.
-    pub(super) fn select_in_collapsed_rows(&mut self, commit: Oid, cx: &mut Context<Self>) -> bool {
-        if !self.feather.linear.is_collapsed {
+    pub(super) fn select_in_collapsed_rows(
+        &mut self,
+        commit: LogCommit,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.feather.is_collapsed {
             return false;
         }
-        let first = self.feather.linear.hidden_in.get(&commit).copied();
-        if let Some(first) = first {
+        if let Some(first) = self.first_of_hidden(commit) {
             self.open_linear_branch(first, cx);
         }
         match self.row_of(commit) {
             Some(row) => {
-                self.pending_select_sha = None;
+                self.pending_select = None;
                 self.select_entry(row, ScrollStrategy::Center, cx);
             }
-            None => self.pending_select_sha = Some(commit),
+            None => self.pending_select = Some(commit),
         }
         true
     }
 
-    fn open_linear_branch(&mut self, first: Oid, cx: &mut Context<Self>) {
-        self.feather.linear.opened.insert(first);
-        if let Some(repository) = self.get_repository(cx) {
-            self.rebuild_rows(&repository, true, cx);
+    fn open_linear_branch(&mut self, first: LogCommit, cx: &mut Context<Self>) {
+        if let Some(log) = self.logs.get_mut(first.repository) {
+            log.linear.opened.insert(first.sha);
+            self.rebuild_rows(first.repository, true, cx);
         }
     }
 
@@ -364,8 +399,9 @@ impl GitGraph {
         row: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let commit = self.graph_data.commits.get(row)?.data.sha;
-        let count = *self.feather.linear.hidden_below.get(&commit)?;
+        let commit = self.logs.commit_at(row)?;
+        let log = self.logs.get(commit.repository)?;
+        let count = *log.linear.hidden_below.get(&commit.sha)?;
         let label = match count {
             1 => "+1 commit".to_string(),
             count => format!("+{count} commits"),
@@ -405,6 +441,7 @@ mod tests {
                 .map(|name| name.to_string().into())
                 .into_iter()
                 .collect(),
+            commit_time: 0,
         })
     }
 

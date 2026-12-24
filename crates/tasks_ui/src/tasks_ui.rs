@@ -205,7 +205,8 @@ fn spawn_task_or_modal(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if let Some(provider) = workspace.debugger_provider() {
+    // Feather: a side window leaves this to its main window.
+    if let Some(provider) = workspace.debugger_provider_of_project(cx) {
         provider.spawn_task_or_modal(workspace, action, window, cx);
         return;
     }

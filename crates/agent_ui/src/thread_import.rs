@@ -29,6 +29,7 @@ use workspace::{ModalView, MultiWorkspace, Workspace};
 use crate::{
     Agent, AgentPanel,
     agent_connection_store::AgentConnectionStore,
+    feather_outside_sessions::{outside_thread_id, show_outside_sessions_again},
     thread_metadata_store::{ThreadId, ThreadMetadata, ThreadMetadataStore, WorktreePaths},
 };
 
@@ -380,6 +381,8 @@ impl ThreadImportModal {
         let threads = collect_importable_threads(selected_sessions_by_agent, existing_sessions);
         let imported_count = threads.len();
 
+        // Feather: the user asks for them, also for those that they took off the list before.
+        show_outside_sessions_again(&threads, cx);
         ThreadMetadataStore::global(cx).update(cx, |store, cx| store.save_all(threads, cx));
 
         self.is_importing = false;
@@ -872,7 +875,9 @@ fn collect_importable_threads(
                 continue;
             };
             to_insert.push(ThreadMetadata {
-                thread_id: ThreadId::new(),
+                // Feather: the id says that the session was not started here, and the list of
+                // sessions knows the session under it already.
+                thread_id: outside_thread_id(agent_id.as_ref(), &session.session_id.0),
                 session_id: Some(session.session_id),
                 agent_id: agent_id.clone(),
                 title: session.title,

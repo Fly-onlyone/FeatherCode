@@ -6,9 +6,9 @@ use crate::{
 };
 use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, AnyView, App, Bounds, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, HoverListenerMode, KeyContext, MouseButton,
+    EventEmitter, FocusHandle, Focusable, Global, HoverListenerMode, KeyContext, MouseButton,
     MouseDownEvent, MouseUpEvent, Pixels, Point, Role, Size, Subscription, TaskExt, WeakEntity,
-    anchored, canvas, deferred, point, prelude::*, px, relative,
+    WeakFocusHandle, anchored, canvas, deferred, point, prelude::*, px, relative,
 };
 use gpui_util::ResultExt as _;
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
@@ -347,6 +347,29 @@ impl EventEmitter<DismissEvent> for ContextMenu {}
 
 impl FluentBuilder for ContextMenu {}
 
+/// Feather: the focus handles of the context menus, so that a tooltip knows of an open menu.
+#[derive(Default)]
+struct MenuFocusHandles(Vec<WeakFocusHandle>);
+
+impl Global for MenuFocusHandles {}
+
+fn remember_menu_focus(focus_handle: &FocusHandle, cx: &mut App) {
+    let handles = cx.default_global::<MenuFocusHandles>();
+    handles.0.retain(|handle| handle.upgrade().is_some());
+    handles.0.push(focus_handle.downgrade());
+}
+
+/// Feather: whether a context menu of this window is open and has the focus.
+pub(crate) fn a_menu_has_focus(window: &Window, cx: &App) -> bool {
+    cx.try_global::<MenuFocusHandles>().is_some_and(|handles| {
+        handles
+            .0
+            .iter()
+            .filter_map(|handle| handle.upgrade())
+            .any(|handle| handle.is_focused(window))
+    })
+}
+
 impl ContextMenu {
     #[inline(always)]
     pub fn new(
@@ -379,6 +402,7 @@ impl ContextMenu {
             let builder = Rc::new(builder);
 
             let focus_handle = cx.retained_focus_handle();
+            remember_menu_focus(&focus_handle, cx);
             let _on_blur_subscription = cx.on_blur(
                 &focus_handle,
                 window,
@@ -409,7 +433,11 @@ impl ContextMenu {
                 // See the note in `ContextMenu::new_inner`: select an item when the menu
                 // opens so screen readers announce it instead of just "menu".
                 cx.on_focus_in(&focus_handle, window, |this, window, cx| {
-                    if this.selected_index.is_none() && !this.suppress_focus_selection {
+                    // Feather: as in `new_inner`.
+                    if this.selected_index.is_none()
+                        && !this.suppress_focus_selection
+                        && window.last_input_was_keyboard()
+                    {
                         this.select_toggled_or_first(window, cx);
                     }
                     this.suppress_focus_selection = false;
@@ -2259,6 +2287,7 @@ impl ContextMenu {
     #[inline(never)]
     fn new_inner(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.retained_focus_handle();
+        remember_menu_focus(&focus_handle, cx);
         let _on_blur_subscription = cx.on_blur(
             &focus_handle,
             window,
@@ -2293,7 +2322,12 @@ impl ContextMenu {
             // menus we prefer the currently-checked item. We only do this when
             // nothing is selected yet so we don't override an existing selection.
             cx.on_focus_in(&focus_handle, window, |context_menu, window, cx| {
-                if context_menu.selected_index.is_none() && !context_menu.suppress_focus_selection {
+                // Feather: only what the keyboard opened starts with a selection, as in JetBrains
+                // IDEs. What the pointer opened has none until the pointer or a key moves.
+                if context_menu.selected_index.is_none()
+                    && !context_menu.suppress_focus_selection
+                    && window.last_input_was_keyboard()
+                {
                     context_menu.select_toggled_or_first(window, cx);
                 }
                 context_menu.suppress_focus_selection = false;
@@ -3650,6 +3684,8 @@ mod tests {
             window.activate_window();
         });
         cx.run_until_parked();
+        // Feather: the menus of this test are opened by the keyboard.
+        cx.simulate_keystrokes("shift-f10");
 
         menu.read_with(&cx, |menu, _| {
             assert_eq!(menu.selected_index, None);
@@ -3697,6 +3733,33 @@ mod tests {
             menu.read_with(&cx, |menu, _| menu.selected_index),
             a11y_enabled.then_some(3),
         );
+    }
+
+    /// Feather
+    #[gpui::test]
+    fn a_menu_opened_by_the_pointer_selects_nothing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            ContextMenu::new(window, cx, |menu, _, _| {
+                menu.entry("First", None, |_, _| {})
+            })
+        });
+        cx.update(|window, _| window.activate_window());
+
+        focus_menu(&menu, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), None);
+        // No tooltip is shown while the menu is open.
+        assert!(cx.update(|window, cx| a_menu_has_focus(window, cx)));
+        cx.update(|window, cx| window.blur(cx));
+        assert!(!cx.update(|window, cx| a_menu_has_focus(window, cx)));
+        focus_menu(&menu, cx);
+
+        cx.dispatch_action(SelectNext);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(0));
     }
 
     #[gpui::test]

@@ -62,6 +62,8 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    // The merge window opens a tab.
+    workspace::feather_side_windows::pass_on::<MergeConflictedFile>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &ShowConflicts, window, cx| {
             ConflictsDialog::show(workspace, window, cx);
@@ -72,6 +74,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // The dialog opens by itself in the main window.
+        if workspace.is_side_window() {
+            return;
+        }
         let git_store = workspace.project().read(cx).git_store().clone();
         cx.subscribe_in(
             &git_store,

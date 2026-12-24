@@ -1052,8 +1052,18 @@ fn state_in_words(state: &BackgroundAgentState) -> String {
     match state {
         BackgroundAgentState::Working => "Working".to_string(),
         BackgroundAgentState::WaitingForAnswer => "Waiting for your answer".to_string(),
-        BackgroundAgentState::CommandsLeft { commands } => {
-            format!("Still running: {}", commands.join(", "))
+        BackgroundAgentState::CommandsLeft { commands, jobs } => {
+            let mut parts = Vec::new();
+            if !commands.is_empty() {
+                parts.push(format!("Still running: {}", commands.join(", ")));
+            }
+            if !jobs.is_empty() {
+                parts.push(format!(
+                    "Waits for its next scheduled run: {}",
+                    jobs.join("; ")
+                ));
+            }
+            parts.join(". ")
         }
     }
 }

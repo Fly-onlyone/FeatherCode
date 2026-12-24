@@ -101,6 +101,7 @@ use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace, WorkspaceSettings, copy_file_permalink,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::{leave_side_window, pass_on_to},
     focus_follows_mouse::FocusFollowsMouse as _,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
     open_file_permalink,
@@ -239,6 +240,8 @@ enum ContextMenuPlacement {
 }
 
 const CONTEXT_MENU_KEYBOARD_OFFSET: Point<Pixels> = point(px(2.), px(2.));
+/// Feather: how far a context menu that is moved into the window stays from its edges.
+const CONTEXT_MENU_WINDOW_MARGIN: Pixels = px(4.);
 
 struct DeployedContextMenu {
     menu: Entity<ContextMenu>,
@@ -552,6 +555,13 @@ impl FoldedAncestors {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window has no Project window.
+    pass_on_to::<ProjectPanel, CollapseAllEntries>(cx);
+    pass_on_to::<ProjectPanel, ExpandAllEntries>(cx);
+    pass_on_to::<ProjectPanel, Rename>(cx);
+    pass_on_to::<ProjectPanel, Duplicate>(cx);
+    pass_on_to::<ProjectPanel, Delete>(cx);
+
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
@@ -763,7 +773,7 @@ impl ProjectPanel {
         let git_store = project.read(cx).git_store().clone();
         let path_style = project.read(cx).path_style(cx);
         // Feather: the view of the open files follows the tabs.
-        let workspace_entity = cx.entity();
+        let editors = workspace.editor_workspace(cx);
         let project_panel = cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             cx.on_focus(&focus_handle, window, Self::focus_in).detach();
@@ -772,10 +782,9 @@ impl ProjectPanel {
                 this.end_speed_search(cx);
             })
             .detach();
-            let tabs_subscription = cx.subscribe_in(
-                &workspace_entity,
-                window,
-                |this: &mut Self, _, event, window, cx| {
+            // Feather: in a window of its own this follows the tabs of the main window.
+            let tabs_subscription =
+                cx.subscribe_in(&editors, window, |this: &mut Self, _, event, window, cx| {
                     let tabs_changed = matches!(
                         event,
                         workspace::Event::ItemAdded { .. }
@@ -785,8 +794,7 @@ impl ProjectPanel {
                     if tabs_changed && this.feather.view == ProjectView::OpenFiles {
                         this.refresh_open_files(window, cx);
                     }
-                },
-            );
+                });
 
             cx.subscribe_in(
                 &git_store,
@@ -832,10 +840,13 @@ impl ProjectPanel {
                             .reveal_entry(project.clone(), *entry_id, false, window, cx)
                             .log_err()
                         {
+                            // Feather: the file can be in a side window.
+                            leave_side_window(window, cx);
                             cx.emit(PanelEvent::Activate);
                         }
                     }
                     project::Event::ActivateProjectPanel => {
+                        leave_side_window(window, cx);
                         cx.emit(PanelEvent::Activate);
                     }
                     project::Event::DiskBasedDiagnosticsFinished { .. }
@@ -7673,6 +7684,7 @@ impl Render for ProjectPanel {
                     .w_full()
                     .relative()
                     .child(self.render_tree(window, cx))
+                    .children(self.render_empty_view())
                     .children(self.render_speed_search(cx)),
             )
     }
@@ -8320,13 +8332,21 @@ impl ProjectPanel {
                     cx,
                 )
                 .children(self.context_menu.as_ref().map(|context_menu| {
+                    // Feather: a menu near an edge keeps off it, and off the status bar.
+                    let is_below = context_menu.anchor.is_none_or(|anchor| !anchor.is_bottom());
+                    let status_bar = Metrics::get(cx).status_bar_height.rems();
                     deferred(
                         anchored()
                             .position(context_menu.position)
                             .when_some(context_menu.anchor, |anchored, anchor| {
                                 anchored.anchor(anchor)
                             })
-                            .child(context_menu.menu.clone()),
+                            .snap_to_window_with_margin(CONTEXT_MENU_WINDOW_MARGIN)
+                            .child(
+                                div()
+                                    .when(is_below, |this| this.pb(status_bar))
+                                    .child(context_menu.menu.clone()),
+                            ),
                     )
                     .with_priority(3)
                 }))

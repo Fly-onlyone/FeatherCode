@@ -340,6 +340,9 @@ impl ResponseView {
             buffer.update(cx, |buffer, cx| {
                 let end = buffer.len();
                 buffer.edit([(end..end, text)], None, cx);
+                // The next text that the editor sets must not join this edit, which the editor
+                // did not make.
+                buffer.finalize_last_transaction();
             });
         }
     }

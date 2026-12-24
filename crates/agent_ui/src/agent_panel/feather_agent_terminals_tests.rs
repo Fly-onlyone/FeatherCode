@@ -150,6 +150,11 @@ async fn test_an_agent_starts_reports_through_its_file_and_continues_after_a_res
         .read_with(cx, |panel, _| panel.active_terminal_id())
         .unwrap();
     let command = typed(&panel, terminal_id, cx);
+    let shell = panel.read_with(cx, |panel, cx| panel.shell_for_agents(&None, cx).unwrap());
+    assert!(
+        command.starts_with(&after_clearing_the_screen(shell, "")),
+        "{command}"
+    );
     assert!(command.contains(&program("claude")), "{command}");
     assert!(command.contains("--settings"), "{command}");
     assert!(!command.contains("--resume"), "{command}");
@@ -186,6 +191,215 @@ async fn test_an_agent_starts_reports_through_its_file_and_continues_after_a_res
     let command = typed(&panel, terminal_id, cx);
     assert!(command.contains("--resume conversation-1"), "{command}");
     assert_eq!(state(&panel, terminal_id, cx), None);
+}
+
+fn report_jobs(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    state: ReportedState,
+    jobs: Vec<ScheduledJob>,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, window, cx| {
+        panel.report_test_jobs(terminal_id, state, Some(jobs), window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn prompts(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+    panel.read_with(cx, |panel, cx| {
+        panel
+            .agent_sessions(cx)
+            .into_iter()
+            .flat_map(|session| session.jobs)
+            .map(|job| job.prompt)
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_the_jobs_of_an_agent_are_known_until_it_ends_and_come_back_with_it(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let hourly = ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+        planned_at: None,
+    };
+    let past = ScheduledJob {
+        recurring: false,
+        prompt: "Too late".into(),
+        runs_at: Some(now() - chrono::TimeDelta::hours(1)),
+        ..hourly.clone()
+    };
+    let jobs = vec![hourly, past];
+    report_jobs(&panel, terminal_id, ReportedState::Done, jobs.clone(), cx);
+    assert_eq!(prompts(&panel, cx), ["Check the build"]);
+    // An event without the list changes nothing.
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    assert_eq!(prompts(&panel, cx), ["Check the build"]);
+    report_jobs(&panel, terminal_id, ReportedState::Done, Vec::new(), cx);
+    assert!(prompts(&panel, cx).is_empty());
+
+    report_jobs(&panel, terminal_id, ReportedState::Done, jobs, cx);
+    report_jobs(&panel, terminal_id, ReportedState::Ended, Vec::new(), cx);
+    assert!(prompts(&panel, cx).is_empty());
+
+    // The conversation brings its jobs back, and says so only at the end of its next turn.
+    panel.update_in(cx, |panel, window, cx| {
+        let conversation = SessionConversation::Terminal(terminal_id);
+        panel.stop_session(conversation, window, cx);
+        assert!(panel.show_session(conversation, window, cx));
+    });
+    cx.run_until_parked();
+    assert!(typed(&panel, terminal_id, cx).contains("--resume conversation-1"));
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(prompts(&panel, cx), ["Check the build"]);
+}
+
+#[gpui::test]
+async fn test_the_jobs_of_a_conversation_from_elsewhere_are_not_known(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let report = |agent: &str, jobs: Option<Vec<ScheduledJob>>, cx: &mut VisualTestContext| {
+        let terminal_id = insert(&panel, agent, "Fix it", cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, jobs, window, cx);
+        });
+        cx.run_until_parked();
+        let may_have_jobs = panel.read_with(cx, |panel, cx| {
+            let sessions = panel.agent_sessions(cx);
+            let conversation = SessionConversation::Terminal(terminal_id);
+            let session = sessions
+                .iter()
+                .find(|session| session.conversation == conversation);
+            session.unwrap().may_have_jobs
+        });
+        may_have_jobs
+    };
+    assert!(!report("codex", None, cx));
+    assert!(report("claude", None, cx));
+    // The end of a turn says it, and the next start remembers it.
+    assert!(!report("claude", Some(Vec::new()), cx));
+    assert!(!report("claude", None, cx));
+}
+
+#[gpui::test]
+async fn test_a_remembered_job_ends_with_its_age(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let job = |days: i64| ScheduledJob {
+        id: format!("planned-{days}"),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: format!("Planned {days} days ago"),
+        runs_at: None,
+        planned_at: Some(now() - chrono::TimeDelta::days(days)),
+    };
+    cx.update(|_, cx| remember_jobs("conversation-1", &[job(40), job(20)], cx));
+    cx.run_until_parked();
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(prompts(&panel, cx), ["Planned 20 days ago"]);
+}
+
+#[gpui::test]
+async fn test_the_jobs_of_a_chat_are_remembered(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let connection = acp_thread::StubAgentConnection::new();
+    let planned = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "create",
+        "title": "CronCreate",
+        "status": "completed",
+        "rawInput": { "cron": "23 * * * *", "prompt": "Check the build" },
+        "_meta": { "claudeCode": {
+            "toolName": "CronCreate",
+            "toolResponse": { "id": "1a2b3c4d", "recurring": true },
+        } },
+    });
+    connection.set_next_prompt_updates(vec![serde_json::from_value(planned).unwrap()]);
+    crate::test_support::open_thread_with_connection(&panel, connection, cx);
+    crate::test_support::send_message(&panel, cx);
+    let session_id = crate::test_support::active_session_id(&panel, cx);
+    let jobs = cx
+        .update(|_, cx| remembered_jobs(&session_id.0, cx))
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].prompt, "Check the build");
+    assert!(jobs[0].planned_at.is_some());
+}
+
+#[gpui::test]
+async fn test_a_session_has_the_name_of_its_agent_until_the_agent_sets_a_title(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let agent = TerminalAgent::by_id("claude").unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+    });
+    cx.run_until_parked();
+    let terminal_id = panel
+        .read_with(cx, |panel, _| panel.active_terminal_id())
+        .unwrap();
+    let terminal = terminal(&panel, terminal_id, cx);
+    // In the tab and in the notifications, and in the list and its search.
+    let titles = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let store = TerminalThreadMetadataStore::global(cx).read(cx);
+            let listed = store.entry(terminal_id).unwrap().editable_title();
+            let shown = panel.terminals[&terminal_id].title(cx);
+            (shown.to_string(), listed.to_string())
+        })
+    };
+    let set_title = |title: &str, cx: &mut VisualTestContext| {
+        terminal.update(cx, |terminal, cx| {
+            terminal.breadcrumb_text = title.to_string();
+            cx.emit(TerminalEvent::BreadcrumbsChanged);
+        });
+        cx.run_until_parked();
+    };
+    let named = |title: &str| (title.to_string(), title.to_string());
+
+    assert_eq!(titles(cx), named("Claude Code"));
+    set_title(r"C:\WINDOWS\system32\cmd.exe - claude.cmd", cx);
+    assert_eq!(titles(cx), named("Claude Code"));
+    // The spinner of the agent is no part of the name, in the tab, the list or anywhere else.
+    set_title("✳ Fix the login", cx);
+    assert_eq!(titles(cx), named("Fix the login"));
+    set_title("powershell.exe", cx);
+    assert_eq!(titles(cx).1, "Fix the login");
+
+    let view = panel.read_with(cx, |panel, _| panel.terminals[&terminal_id].view.clone());
+    view.update(cx, |view, cx| {
+        view.set_custom_title(Some("Login".to_string()), cx);
+    });
+    cx.run_until_parked();
+    set_title("⠋ Another task", cx);
+    assert_eq!(titles(cx), named("Login"));
+
+    // What an earlier run saved from the shell.
+    let mut saved = panel
+        .read_with(cx, |panel, cx| panel.terminal_metadata(terminal_id, cx))
+        .unwrap();
+    saved.title = "shop — powershell.exe".into();
+    saved.custom_title = None;
+    assert_eq!(saved.display_title().as_ref(), "Claude Code");
+    assert_eq!(saved.editable_title().as_ref(), "Claude Code");
 }
 
 #[gpui::test]
@@ -253,6 +467,31 @@ async fn test_the_state_is_shown_with_one_toast_for_each_event(cx: &mut TestAppC
     assert!(toasts(cx).is_empty());
     report(&panel, hidden, ReportedState::Done, cx);
     assert!(toasts(cx).pop().unwrap().contains("Finished"));
+}
+
+#[gpui::test]
+async fn test_the_time_of_the_last_activity_is_kept(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| SessionStore::init_global(cx));
+    cx.run_until_parked();
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let active_at = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let store = SessionStore::global(cx).read(cx);
+            store
+                .extras(SessionConversation::Terminal(terminal_id))
+                .active_at
+        })
+    };
+
+    // That an agent is there says nothing about what it did.
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(active_at(cx), None);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    let began = active_at(cx).unwrap();
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    assert!(active_at(cx).unwrap() >= began);
 }
 
 #[gpui::test]

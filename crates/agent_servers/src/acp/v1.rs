@@ -3,8 +3,12 @@ use super::auth_status::{
 };
 // Feather: ends the process of an idle agent.
 mod feather_idle;
+// Feather: turns that the agent begins itself.
+mod feather_own_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use feather_idle::test_support::FakeIdleAgent;
+
+use feather_own_work::handle_claude_message;
 
 use super::{
     AcpDebugLog, AcpDebugMessage, AcpSession, ClientContext, ConfigOptions, FlattenAcpResult as _,
@@ -524,6 +528,11 @@ fn client_builder(
         )
         .on_receive_notification(
             on_notification!(handle_complete_elicitation),
+            agent_client_protocol::on_receive_notification!(),
+        )
+        // Feather: the agent says when it runs without a prompt.
+        .on_receive_notification(
+            on_notification!(handle_claude_message),
             agent_client_protocol::on_receive_notification!(),
         )
 }
@@ -1212,6 +1221,10 @@ impl AcpConnection {
                         }
                         if let Some(replay) = replay {
                             replay.borrow_mut().finished = true;
+                            // Feather: see `AcpThread::history_was_loaded`.
+                            thread
+                                .update(cx, |thread, cx| thread.history_was_loaded(cx))
+                                .log_err();
                         }
                         connection_state.remove_pending_session(&session_id, thread.entity_id());
                         return Ok(());
@@ -1479,13 +1492,14 @@ impl AgentConnection for AcpConnection {
             Err(error) => return Task::ready(Err(error)),
         };
         let name = self.id.0.clone();
+        let meta = self.own_work_meta();
         let mcp_servers = self.mcp_servers_for_project(&project, cx);
         let sends_initial_config_options = self.agent_supports_initial_config_options(cx);
 
         cx.spawn(async move |cx| {
             let (response_sender, response_received) = futures::channel::oneshot::channel();
             let (registered, registration_finished) = futures::channel::oneshot::channel();
-            let mut request = directories.into_new_session_request(mcp_servers);
+            let mut request = directories.into_new_session_request(mcp_servers).meta(meta);
             if sends_initial_config_options {
                 // The default-application pass below still runs, so defaults the agent ignored
                 // here (for example, ones that depend on another option) get another chance.
@@ -1672,6 +1686,7 @@ impl AgentConnection for AcpConnection {
             ))));
         }
 
+        let meta = self.own_work_meta();
         let mcp_servers = self.mcp_servers_for_project(&project, cx);
         self.open_or_create_session(
             session_id,
@@ -1683,7 +1698,9 @@ impl AgentConnection for AcpConnection {
                 Box::pin(async move {
                     let response = ordered_response(
                         &connection,
-                        directories.into_load_session_request(session_id.clone(), mcp_servers),
+                        directories
+                            .into_load_session_request(session_id.clone(), mcp_servers)
+                            .meta(meta),
                         applied,
                     )
                     .await?;
@@ -1716,6 +1733,7 @@ impl AgentConnection for AcpConnection {
             ))));
         }
 
+        let meta = self.own_work_meta();
         let mcp_servers = self.mcp_servers_for_project(&project, cx);
         self.open_or_create_session(
             session_id,
@@ -1727,7 +1745,9 @@ impl AgentConnection for AcpConnection {
                 Box::pin(async move {
                     let response = ordered_response(
                         &connection,
-                        directories.into_resume_session_request(session_id.clone(), mcp_servers),
+                        directories
+                            .into_resume_session_request(session_id.clone(), mcp_servers)
+                            .meta(meta),
                         applied,
                     )
                     .await?;

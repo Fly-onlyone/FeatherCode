@@ -14,6 +14,7 @@ use util::ResultExt as _;
 
 use crate::{
     ModalView, MultiWorkspace, OpenMode, OpenOptions, RemovalIntent, Workspace, WorkspaceMatching,
+    feather_side_windows::main_windows, multi_workspace::in_main_window,
     notifications::DetachAndPromptErr as _, open_paths,
 };
 
@@ -89,6 +90,15 @@ fn holds_paths(workspace: &Entity<Workspace>, paths: &[PathBuf], cx: &App) -> bo
         .is_some()
 }
 
+/// The button of the folder window that opens into this window. Where the project goes may be asked
+/// afterwards, and then the button must not say it.
+pub(crate) fn open_here_button(cx: &App) -> &'static str {
+    match OpenProjectSettings::get_global(cx).open_project_in {
+        OpenProjectIn::Ask => "Open",
+        _ => "Open in This Window",
+    }
+}
+
 impl MultiWorkspace {
     /// Opens a project that the user chose in this window, and asks first where it goes when the
     /// window has one already.
@@ -98,6 +108,11 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.open_project_from_ui(paths, window, cx)
+            });
+        }
         let choice = OpenProjectSettings::get_global(cx).open_project_in;
         let is_open_here = std::iter::once(self.workspace())
             .chain(self.workspaces())
@@ -106,10 +121,8 @@ impl MultiWorkspace {
             return self.open_project_as(OpenProjectIn::Attach, paths, window, cx);
         }
         // A project that another window shows is brought to the front, without a question.
-        let is_open_elsewhere = cx
-            .windows()
+        let is_open_elsewhere = main_windows(cx)
             .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
             .filter_map(|window| window.read(cx).ok())
             .any(|other| {
                 other
@@ -379,13 +392,14 @@ mod tests {
     use std::{path::Path, sync::Arc, time::Duration};
 
     use fs::FakeFs;
-    use gpui::{TestAppContext, VisualTestContext};
-    use project::{DisableAiSettings, Project};
+    use gpui::{PathPromptOptions, TestAppContext, VisualTestContext};
+    use project::{DirectoryLister, DisableAiSettings, Project};
     use serde_json::json;
     use settings::SettingsStore;
     use util::path;
 
     use super::*;
+    use crate::OpenPathPromptMode;
 
     async fn open_first_project(
         cx: &mut TestAppContext,
@@ -413,6 +427,44 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         cx.run_until_parked();
         (fs, multi_workspace, cx)
+    }
+
+    #[gpui::test]
+    async fn test_the_folder_window_does_not_name_a_window_that_is_asked_for(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, multi_workspace, cx) = open_first_project(cx).await;
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        for (open_project_in, button) in [
+            (OpenProjectIn::Ask, "Open"),
+            (OpenProjectIn::ThisWindow, "Open in This Window"),
+        ] {
+            cx.update(|_, cx| {
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.workspace.open_project_in = Some(open_project_in);
+                        settings.workspace.use_system_path_prompts = Some(true);
+                    });
+                });
+            });
+            let _paths = workspace.update_in(cx, |workspace, window, cx| {
+                let lister = DirectoryLister::Project(workspace.project().clone());
+                let options = PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                };
+                let mode = OpenPathPromptMode::CurrentWindow;
+                workspace.prompt_for_open_path(options, lister, mode, window, cx)
+            });
+            cx.simulate_path_prompt_response(|options| {
+                assert_eq!(options.prompt.as_deref(), Some(button));
+                None
+            });
+            cx.run_until_parked();
+        }
     }
 
     fn open_second_project(multi_workspace: &Entity<MultiWorkspace>, cx: &mut VisualTestContext) {

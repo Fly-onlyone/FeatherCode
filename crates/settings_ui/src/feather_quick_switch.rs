@@ -385,6 +385,7 @@ impl PickerDelegate for QuickSwitch {
         Some(
             ListItem::new(index)
                 .inset(true)
+                .aria_label(entry.label.clone())
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .child(

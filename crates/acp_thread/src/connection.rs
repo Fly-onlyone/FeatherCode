@@ -1078,6 +1078,7 @@ mod test_support {
         close_sessions_on_release: bool,
         supports_set_title: bool,
         supports_truncate: bool,
+        listed_sessions: Option<Vec<AgentSessionInfo>>,
         agent_id: AgentId,
         telemetry_id: SharedString,
         prompt_capabilities_rx: watch::Receiver<acp_v2::PromptCapabilities>,
@@ -1131,6 +1132,7 @@ mod test_support {
                 close_sessions_on_release: true,
                 supports_set_title: true,
                 supports_truncate: true,
+                listed_sessions: None,
                 agent_id: AgentId::new("stub"),
                 telemetry_id: "stub".into(),
                 prompt_capabilities_rx: watch::Receiver::constant(
@@ -1319,6 +1321,11 @@ mod test_support {
             self
         }
 
+        pub fn with_listed_sessions(mut self, sessions: Vec<AgentSessionInfo>) -> Self {
+            self.listed_sessions = Some(sessions);
+            self
+        }
+
         pub fn with_agent_id(mut self, agent_id: AgentId) -> Self {
             self.agent_id = agent_id;
             self
@@ -1396,7 +1403,39 @@ mod test_support {
         }
     }
 
+    struct StubSessionList {
+        sessions: Vec<AgentSessionInfo>,
+    }
+
+    /// Each session is a page of its own.
+    impl AgentSessionList for StubSessionList {
+        fn list_sessions(
+            &self,
+            request: AgentSessionListRequest,
+            _cx: &mut App,
+        ) -> Task<Result<AgentSessionListResponse>> {
+            let page = request
+                .cursor
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+                .unwrap_or(0);
+            Task::ready(Ok(AgentSessionListResponse {
+                sessions: self.sessions.get(page).cloned().into_iter().collect(),
+                next_cursor: (page + 1 < self.sessions.len()).then(|| (page + 1).to_string()),
+                meta: None,
+            }))
+        }
+
+        fn into_any(self: Rc<Self>) -> Rc<dyn Any> {
+            self
+        }
+    }
+
     impl AgentConnection for StubAgentConnection {
+        fn session_list(&self, _cx: &mut App) -> Option<Rc<dyn AgentSessionList>> {
+            let sessions = self.listed_sessions.clone()?;
+            Some(Rc::new(StubSessionList { sessions }))
+        }
+
         fn description_format(&self) -> AgentDescriptionFormat {
             self.description_format
         }

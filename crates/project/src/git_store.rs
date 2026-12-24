@@ -11737,6 +11737,7 @@ fn initial_graph_commit_to_proto(commit: &InitialGraphCommitData) -> proto::Init
             .iter()
             .map(|ref_name| ref_name.to_string())
             .collect(),
+        commit_time: commit.commit_time,
     }
 }
 
@@ -11756,6 +11757,7 @@ fn initial_graph_commit_from_proto(
             .into_iter()
             .map(SharedString::from)
             .collect(),
+        commit_time: commit.commit_time,
     }))
 }
 

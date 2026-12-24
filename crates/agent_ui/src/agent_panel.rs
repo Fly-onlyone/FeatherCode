@@ -37,6 +37,7 @@ use zed_actions::{
 
 mod feather_agent_terminals;
 mod feather_background;
+mod feather_jobs;
 #[path = "feather_session_tab.rs"]
 mod feather_session_tab;
 mod feather_sessions;
@@ -45,8 +46,9 @@ pub use feather_agent_terminals::TerminalAgentState;
 pub(crate) use feather_agent_terminals::remove_old_reports;
 use feather_agent_terminals::{TerminalAgentEntries, TerminalAgents};
 pub use feather_background::PanelSession;
+pub(crate) use feather_jobs::{last_use_of_thread, remember_changed_jobs, restore_jobs_of_history};
 pub use feather_session_tab::{
-    AgentSessionTab, SessionProject, SessionTabHeader, load_project, open_session,
+    AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
 };
 pub(crate) use feather_session_tab::{activate_for_session, mark_unread, report_thread_cost};
 pub use feather_sessions::{SessionConversation, TextDelivery};
@@ -118,6 +120,7 @@ use workspace::{
     CollaboratorId, DraggedSelection, DraggedTab, MultiWorkspace, PathList, SerializedPathList,
     ToggleWorkspaceSidebar, ToggleZoom, ToolbarItemView, Workspace, WorkspaceId,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::pass_on,
     item::{ItemEvent, ItemHandle},
     notifications::NotifyTaskExt as _,
 };
@@ -494,6 +497,26 @@ struct SerializedActiveThread {
 pub fn init(cx: &mut App) {
     // Feather: the sessions that were open as tabs come back.
     workspace::register_serializable_item::<AgentSessionTab>(cx);
+    // Feather: a side window has no Agent window.
+    pass_on::<NewThread>(cx);
+    pass_on::<NewTerminalThread>(cx);
+    pass_on::<NewNativeAgentThreadFromSummary>(cx);
+    pass_on::<ExpandMessageEditor>(cx);
+    pass_on::<OpenSettings>(cx);
+    pass_on::<NewExternalAgentThread>(cx);
+    pass_on::<SelectAgent>(cx);
+    pass_on::<ManageSkills>(cx);
+    pass_on::<OpenAgentDiff>(cx);
+    pass_on::<ToggleOptionsMenu>(cx);
+    pass_on::<ToggleNewThreadMenu>(cx);
+    pass_on::<ResetAgentZoom>(cx);
+    pass_on::<CopyThreadToClipboard>(cx);
+    pass_on::<LoadThreadFromClipboard>(cx);
+    pass_on::<ShowThreadMetadata>(cx);
+    pass_on::<ShowAllSidebarThreadMetadata>(cx);
+    pass_on::<ReviewBranchDiff>(cx);
+    pass_on::<ResolveConflictsWithAgent>(cx);
+    pass_on::<ResolveConflictedFilesWithAgent>(cx);
     cx.observe_new(
         |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
             workspace
@@ -779,7 +802,8 @@ pub fn init(cx: &mut App) {
                 )
                 .register_action(
                     |workspace: &mut Workspace, _: &AddSelectionToThread, window, cx| {
-                        let Some(agent_panel) = workspace.panel::<AgentPanel>(cx) else {
+                        // Feather: the selection can be in a side window.
+                        let Some(agent_panel) = workspace.panel_of_project::<AgentPanel>(cx) else {
                             return;
                         };
 
@@ -799,59 +823,63 @@ pub fn init(cx: &mut App) {
                             return;
                         };
 
-                        // Feather: the focus can be in a tab that shows a session of the panel.
-                        if !agent_panel.read(cx).contains_focus(window, cx) {
-                            workspace.toggle_panel_focus::<AgentPanel>(window, cx);
-                        }
-
-                        agent_panel.update(cx, |panel, cx| {
-                            panel.start_first_session(window, cx);
-                            panel.last_context_source = Some(source);
-                            if let Some(conversation_view) = panel.active_conversation_view() {
-                                conversation_view.update(cx, |conversation_view, cx| {
-                                    if conversation_view.active_thread().is_some() {
-                                        cx.defer_in(
-                                            window,
-                                            move |conversation_view, window, cx| {
-                                                conversation_view
-                                                    .insert_selection(selection, window, cx);
-                                            },
-                                        );
-                                    } else {
-                                        conversation_view.insert_selection(selection, window, cx);
-                                    }
-                                });
-                                return;
+                        workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                            // Feather: the focus can be in a tab that shows a session of the panel.
+                            if !agent_panel.read(cx).contains_focus(window, cx) {
+                                workspace.toggle_panel_focus::<AgentPanel>(window, cx);
                             }
 
-                            cx.defer_in(window, move |panel, window, cx| {
-                                if let Some(terminal_id) = panel.active_terminal_id()
-                                    && let Some(agent_terminal) = panel.terminals.get(&terminal_id)
-                                {
-                                    // Resolve mentions against the cwd: live cwd, else spawn dir.
-                                    let working_directory = agent_terminal
-                                        .view
-                                        .read(cx)
-                                        .terminal()
-                                        .read(cx)
-                                        .working_directory()
-                                        .or_else(|| agent_terminal.working_directory.clone());
-                                    let text = format_selection_for_terminal(
-                                        &selection,
-                                        &panel.project,
-                                        working_directory.as_deref(),
-                                        cx,
-                                    );
-                                    if !text.is_empty() {
-                                        let view = agent_terminal.view.clone();
-                                        view.update(cx, |view, cx| {
-                                            view.terminal().update(cx, |terminal, _| {
-                                                terminal.paste(&text);
-                                            });
-                                            window.focus(&view.focus_handle(cx), cx);
-                                        });
-                                    }
+                            agent_panel.update(cx, |panel, cx| {
+                                panel.start_first_session(window, cx);
+                                panel.last_context_source = Some(source);
+                                if let Some(conversation_view) = panel.active_conversation_view() {
+                                    conversation_view.update(cx, |conversation_view, cx| {
+                                        if conversation_view.active_thread().is_some() {
+                                            cx.defer_in(
+                                                window,
+                                                move |conversation_view, window, cx| {
+                                                    conversation_view
+                                                        .insert_selection(selection, window, cx);
+                                                },
+                                            );
+                                        } else {
+                                            conversation_view
+                                                .insert_selection(selection, window, cx);
+                                        }
+                                    });
+                                    return;
                                 }
+
+                                cx.defer_in(window, move |panel, window, cx| {
+                                    if let Some(terminal_id) = panel.active_terminal_id()
+                                        && let Some(agent_terminal) =
+                                            panel.terminals.get(&terminal_id)
+                                    {
+                                        // Resolve mentions against the cwd: live cwd, else spawn dir.
+                                        let working_directory = agent_terminal
+                                            .view
+                                            .read(cx)
+                                            .terminal()
+                                            .read(cx)
+                                            .working_directory()
+                                            .or_else(|| agent_terminal.working_directory.clone());
+                                        let text = format_selection_for_terminal(
+                                            &selection,
+                                            &panel.project,
+                                            working_directory.as_deref(),
+                                            cx,
+                                        );
+                                        if !text.is_empty() {
+                                            let view = agent_terminal.view.clone();
+                                            view.update(cx, |view, cx| {
+                                                view.terminal().update(cx, |terminal, _| {
+                                                    terminal.paste(&text);
+                                                });
+                                                window.focus(&view.focus_handle(cx), cx);
+                                            });
+                                        }
+                                    }
+                                });
                             });
                         });
                     },
@@ -1103,6 +1131,8 @@ pub(crate) struct AgentThread {
 
 struct AgentTerminal {
     view: Entity<TerminalView>,
+    // Feather: the agent that the terminal was opened for. Its titles follow other rules.
+    agent: Option<&'static feather_terminal_agents::TerminalAgent>,
     title_editor: Option<Entity<Editor>>,
     title_editor_initial_title: Option<String>,
     title_editor_subscription: Option<Subscription>,
@@ -1138,6 +1168,14 @@ impl AgentTerminal {
 
     fn current_terminal_title(&self, cx: &App) -> SharedString {
         let view = self.view.read(cx);
+        // Feather: the process of the shell says nothing about an agent, only what the agent
+        // itself writes does.
+        if let Some(agent) = self.agent {
+            let title = &view.terminal().read(cx).breadcrumb_text;
+            return agent
+                .title_from_agent(title)
+                .map_or_else(SharedString::default, |title| title.to_string().into());
+        }
         Self::terminal_title_for_view(view, cx)
     }
 
@@ -1774,7 +1812,7 @@ impl AgentPanel {
         cx: &mut Context<Workspace>,
     ) {
         if workspace
-            .panel::<Self>(cx)
+            .panel_of_project::<Self>(cx)
             .is_some_and(|panel| panel.read(cx).enabled(cx))
         {
             workspace.toggle_panel_focus::<Self>(window, cx);
@@ -1788,7 +1826,7 @@ impl AgentPanel {
         cx: &mut Context<Workspace>,
     ) {
         if workspace
-            .panel::<Self>(cx)
+            .panel_of_project::<Self>(cx)
             .is_some_and(|panel| panel.read(cx).enabled(cx))
         {
             workspace.focus_panel::<Self>(window, cx);
@@ -1802,7 +1840,7 @@ impl AgentPanel {
         cx: &mut Context<Workspace>,
     ) {
         if workspace
-            .panel::<Self>(cx)
+            .panel_of_project::<Self>(cx)
             .is_some_and(|panel| panel.read(cx).enabled(cx))
         {
             if !workspace.toggle_panel_focus::<Self>(window, cx) {
@@ -2462,8 +2500,18 @@ impl AgentPanel {
         let last_known_terminal_title = initial_title
             .map(|title| title.to_string())
             .unwrap_or_default();
+        // Feather: an agent has its name until it sets a title.
+        let agent = self.terminal_agent(terminal_id);
+        let last_known_terminal_title = match agent {
+            Some(agent) => agent
+                .title_from_agent(&last_known_terminal_title)
+                .unwrap_or(agent.name)
+                .to_string(),
+            None => last_known_terminal_title,
+        };
         let mut terminal = AgentTerminal {
             view: terminal_view,
+            agent,
             title_editor: None,
             title_editor_initial_title: None,
             title_editor_subscription: None,
@@ -3957,7 +4005,7 @@ impl AgentPanel {
 
     fn copy_thread_to_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.active_native_agent_thread(cx) else {
-            Self::show_deferred_toast(&self.workspace, "No active native thread to copy", cx);
+            Self::show_deferred_toast(&self.workspace, "No active native session to copy", cx);
             return;
         };
 
@@ -3978,7 +4026,7 @@ impl AgentPanel {
                         workspace.show_toast(
                             workspace::Toast::new(
                                 workspace::notifications::NotificationId::unique::<ThreadCopiedToast>(),
-                                "Thread copied to clipboard (base64 encoded)",
+                                "Session copied to clipboard (base64 encoded)",
                             )
                             .autohide(),
                             cx,
@@ -4017,7 +4065,7 @@ impl AgentPanel {
 
     fn load_thread_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_open_project(cx) {
-            Self::show_deferred_toast(&self.workspace, "Open a project to load a thread", cx);
+            Self::show_deferred_toast(&self.workspace, "Open a project to load a session", cx);
             return;
         }
 
@@ -4049,7 +4097,7 @@ impl AgentPanel {
             Err(_) => {
                 Self::show_deferred_toast(
                     &self.workspace,
-                    "Failed to parse thread data from clipboard",
+                    "Failed to parse session data from clipboard",
                     cx,
                 );
                 return;
@@ -4080,7 +4128,7 @@ impl AgentPanel {
                         workspace.show_toast(
                             workspace::Toast::new(
                                 workspace::notifications::NotificationId::unique::<ThreadLoadedToast>(),
-                                "Thread loaded from clipboard",
+                                "Session loaded from clipboard",
                             )
                             .autohide(),
                             cx,
@@ -4101,17 +4149,17 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(thread_id) = self.active_thread_id(cx) else {
-            Self::show_deferred_toast(&self.workspace, "No active thread", cx);
+            Self::show_deferred_toast(&self.workspace, "No active session", cx);
             return;
         };
 
         let Some(store) = ThreadMetadataStore::try_global(cx) else {
-            Self::show_deferred_toast(&self.workspace, "Thread metadata store not available", cx);
+            Self::show_deferred_toast(&self.workspace, "Session metadata store not available", cx);
             return;
         };
 
         let Some(metadata) = store.read(cx).entry(thread_id).cloned() else {
-            Self::show_deferred_toast(&self.workspace, "No metadata found for active thread", cx);
+            Self::show_deferred_toast(&self.workspace, "No metadata found for active session", cx);
             return;
         };
 
@@ -4129,7 +4177,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(store) = ThreadMetadataStore::try_global(cx) else {
-            Self::show_deferred_toast(&self.workspace, "Thread metadata store not available", cx);
+            Self::show_deferred_toast(&self.workspace, "Session metadata store not available", cx);
             return;
         };
 
@@ -4480,7 +4528,10 @@ impl AgentPanel {
                     return true;
                 };
                 let thread = thread_view.read(cx).thread.read(cx);
-                thread.connection().supports_load_session() && thread.is_idle_for_retention()
+                // Feather: without the thread, a job that its agent has planned would not run.
+                thread.connection().supports_load_session()
+                    && thread.is_idle_for_retention()
+                    && thread.scheduled_jobs().is_empty()
             })
             .collect::<Vec<_>>();
 
@@ -5808,7 +5859,7 @@ impl AgentPanel {
     fn show_no_thread_summary_model_toast(workspace: Entity<Workspace>, cx: &mut App) {
         workspace.update(cx, |workspace, cx| {
             let toast = StatusToast::new(
-                "No model is configured for summarizing thread titles.",
+                "No model is configured for summarizing session titles.",
                 cx,
                 |this, _cx| {
                     this.icon(
@@ -5931,11 +5982,11 @@ impl AgentPanel {
                         }
 
                         if has_thread_messages {
-                            menu = menu.header("Current Thread");
+                            menu = menu.header("Current Session");
 
                             if let Some(conversation_view) = conversation_view.as_ref() {
                                 if can_regenerate_thread_title {
-                                    menu = menu.entry("Regenerate Thread Title", None, {
+                                    menu = menu.entry("Regenerate Session Title", None, {
                                         let conversation_view = conversation_view.clone();
                                         let workspace = workspace.clone();
                                         move |_, cx| {
@@ -5952,7 +6003,7 @@ impl AgentPanel {
                                     conversation_view.read(cx).root_thread_view();
                                 if let Some(thread_view) = root_thread_view {
                                     let workspace = workspace.clone();
-                                    menu = menu.entry("Open Thread as Markdown", None, {
+                                    menu = menu.entry("Open Session as Markdown", None, {
                                         move |window, cx| {
                                             if let Some(workspace) = workspace.upgrade() {
                                                 thread_view.update(cx, |thread_view, cx| {
@@ -6059,7 +6110,7 @@ impl AgentPanel {
                         if !has_tabs {
                             menu = menu
                                 .separator()
-                                .action("Toggle Threads Sidebar", Box::new(ToggleWorkspaceSidebar));
+                                .action("Toggle Session List", Box::new(ToggleWorkspaceSidebar));
                         }
 
                         let auth_status = conversation_view
@@ -6436,7 +6487,7 @@ impl AgentPanel {
             .justify_between();
 
         let empty_thread_title = matches!(mode, ToolbarMode::EmptyThread).then(|| {
-            Label::new(format!("New {} Thread", selected_agent_label))
+            Label::new(format!("New {} Session", selected_agent_label))
                 .color(Color::Muted)
                 .truncate()
                 .into_any_element()
@@ -6450,7 +6501,7 @@ impl AgentPanel {
                     {
                         move |_window, cx| {
                             Tooltip::for_action_in(
-                                "New Thread\u{2026}",
+                                "New Session\u{2026}",
                                 &ToggleNewThreadMenu,
                                 &focus_handle,
                                 cx,

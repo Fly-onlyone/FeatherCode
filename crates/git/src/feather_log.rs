@@ -18,8 +18,8 @@ use util::{ResultExt as _, command::Stdio};
 
 /// The parents are left out on purpose: the commits between two matches are missing, so a line
 /// from a commit to its parent would point at nothing or at the wrong row.
-const SIMPLIFIED_COMMIT_FORMAT: &str = "--format=%H%x00%x00%D";
-const COMPLETE_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D";
+const SIMPLIFIED_COMMIT_FORMAT: &str = "--format=%H%x00%x00%D%x00%ct";
+const COMPLETE_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D%x00%ct";
 
 /// How long found commits wait for more of them. A rare match in a big repository is shown soon,
 /// and a filter that matches much is still sent in big pages.
@@ -30,6 +30,9 @@ const PAGE_INTERVAL: Duration = Duration::from_millis(100);
 pub struct LogFilter {
     /// Full names, such as `refs/heads/main`. Empty means all branches, tags and `HEAD`.
     pub references: Vec<String>,
+    /// For a log of several repositories, of which not all have each branch. Otherwise a missing one is
+    /// an error.
+    pub references_may_be_missing: bool,
     /// Matched against the message, and against the hash when it looks like one.
     pub text: String,
     pub text_is_regex: bool,
@@ -150,6 +153,9 @@ impl LogFilter {
                 .map(String::from),
             );
         } else {
+            if self.references_may_be_missing {
+                arguments.push("--ignore-missing".into());
+            }
             arguments.extend(self.references.iter().cloned());
         }
         if self.path.is_some() {
@@ -375,6 +381,7 @@ fn keep_first_parents(commits: &mut [Arc<InitialGraphCommitData>]) {
                 sha: commit.sha,
                 parents: commit.parents.iter().take(1).copied().collect(),
                 ref_names: commit.ref_names.clone(),
+                commit_time: commit.commit_time,
             });
         }
     }

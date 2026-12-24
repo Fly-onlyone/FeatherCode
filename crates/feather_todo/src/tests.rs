@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use editor::Editor;
-use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use language::{Language, Point, rust_lang};
 use project::Project;
 use serde_json::json;
@@ -534,6 +534,11 @@ async fn test_the_filters_are_written_only_by_ok(cx: &mut TestAppContext) {
     assert!(!written.unwrap_or_default().contains("NOTE"));
 
     let dialog = open(&mut test);
+    dialog.update_in(test.cx, |dialog, window, cx| {
+        dialog.add_pattern(window, cx);
+        let added = dialog.rows.last().expect("a new pattern").pattern.clone();
+        assert!(added.focus_handle(cx).is_focused(window));
+    });
     set_pattern(&mut test, &dialog, "(unclosed");
     dialog.update(test.cx, |dialog, cx| dialog.save(cx));
     test.settle();

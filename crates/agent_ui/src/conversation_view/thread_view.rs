@@ -1139,7 +1139,9 @@ impl ThreadView {
             editor
         });
 
-        let show_codex_windows_warning = cfg!(windows)
+        // Feather: it offers WSL, which is off with the other remote projects.
+        let show_codex_windows_warning = util::REMOTE_PROJECTS_ENABLED
+            && cfg!(windows)
             && project.upgrade().is_some_and(|p| p.read(cx).is_local())
             && agent_id.as_ref() == "Codex";
 
@@ -5999,11 +6001,11 @@ impl ThreadView {
         let thread = thread.downgrade();
         let trigger = ButtonLike::new("thread-only-indicator")
             .width(px(24.))
-            .aria_label("Thread-Only Mode")
+            .aria_label("Session-Only Mode")
             .child(Indicator::dot().color(Color::Accent));
         Some(
             PopoverMenu::new("thread-only-menu")
-                .trigger_with_tooltip(trigger, Tooltip::text("Thread-Only Mode"))
+                .trigger_with_tooltip(trigger, Tooltip::text("Session-Only Mode"))
                 .anchor(gpui::Anchor::BottomRight)
                 .offset(gpui::point(px(0.), px(-2.)))
                 .menu(move |window, cx| {
@@ -6012,7 +6014,7 @@ impl ThreadView {
                         menu.custom_row(|_window, _cx| {
                             div()
                                 .max_w_72()
-                                .child(Label::new("Thread-Only Mode"))
+                                .child(Label::new("Session-Only Mode"))
                                 .child(
                                     Label::new(
                                         "Changes to the model, profile and other options in \
@@ -6590,7 +6592,7 @@ impl ThreadView {
                 let thread = SandboxPolicyDisplay::from_policy(&thread_policy);
                 // Omit the per-thread section when it grants nothing extra.
                 let thread = (!sandbox_policy_grants_nothing(&thread))
-                    .then(|| sandbox_section("Allowed for this thread:", &thread, false));
+                    .then(|| sandbox_section("Allowed for this session:", &thread, false));
                 SandboxStatusTooltip::enabled(
                     sandbox_section("Defined in your settings:", &settings, true),
                     thread,
@@ -7265,7 +7267,7 @@ impl ThreadView {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Threads")
+                    ContextMenuEntry::new("Sessions")
                         .icon(IconName::Thread)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::XSmall)
@@ -7992,7 +7994,7 @@ impl ThreadView {
                                                         .icon_color(Color::Muted)
                                                         .icon_size(IconSize::XSmall)
                                                         .tooltip(Tooltip::text(
-                                                            "Editing will restart the thread from this point."
+                                                            "Editing will restart the session from this point."
                                                         ))
                                                         .on_click(cx.listener({
                                                             let editor = editor.clone();
@@ -8088,7 +8090,16 @@ impl ThreadView {
                     v_flex()
                         .px_5()
                         .py_1p5()
-                        .when(is_thread_bottom, |this| this.pb_4())
+                        // Feather: after a turn, the controls of the reply stand right below it,
+                        // and they keep the room at the end of the thread.
+                        .when(
+                            is_thread_bottom
+                                && matches!(
+                                    self.thread.read(cx).status(),
+                                    ThreadStatus::Generating
+                                ),
+                            |this| this.pb_4(),
+                        )
                         .w_full()
                         .text_ui(cx)
                         .child(message_body)
@@ -8613,7 +8624,7 @@ impl ThreadView {
                 (self.is_subagent() && self.is_thread_feedback_enabled(cx)).then(|| {
                     let feedback = self.thread_feedback.feedback;
                     let tooltip_meta =
-                        "Rating the thread sends all of your current conversation to the Zed team.";
+                        "Rating the session sends all of your current conversation to the Zed team.";
 
                     h_flex()
                         .child(
@@ -8676,6 +8687,7 @@ impl ThreadView {
         h_flex()
             .w_full()
             .py_1p5()
+            .when(is_thread_bottom, |this| this.pb_4())
             .px_4()
             .justify_end()
             .opacity(0.4)
@@ -9406,7 +9418,7 @@ impl ThreadView {
                         })
                     };
 
-                    let open_thread_as_markdown = ContextMenuEntry::new("Open Thread as Markdown")
+                    let open_thread_as_markdown = ContextMenuEntry::new("Open Session as Markdown")
                         .handler({
                             let entity = entity.clone();
                             let workspace = workspace.clone();
@@ -10048,12 +10060,12 @@ impl ThreadView {
                         .as_ref()
                         .map(|error| {
                             SharedString::from(format!(
-                                "Allowed for this thread after the sandbox failed: {}",
+                                "Allowed for this session after the sandbox failed: {}",
                                 error.user_facing_message()
                             ))
                         })
                         .unwrap_or_else(|| {
-                            "Unsandboxed execution is allowed for the rest of this thread.".into()
+                            "Unsandboxed execution is allowed for the rest of this session.".into()
                         });
                     let docs_section = thread_error.as_ref().map(|error| error.docs_section());
                     ("Ran without sandbox".into(), detail, docs_section)
@@ -13549,7 +13561,7 @@ impl ThreadView {
     }
 
     fn new_thread_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("new_thread", "New Thread")
+        Button::new("new_thread", "New Session")
             .label_size(LabelSize::Small)
             .style(ButtonStyle::Filled)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -14130,16 +14142,16 @@ impl ThreadView {
             acp_thread::TokenUsageRatio::Warning => (
                 Severity::Warning,
                 IconName::Warning,
-                "Thread reaching the token limit soon",
+                "Session reaching the token limit soon",
             ),
             acp_thread::TokenUsageRatio::Exceeded => (
                 Severity::Error,
                 IconName::XCircle,
-                "Thread reached the token limit",
+                "Session reached the token limit",
             ),
         };
 
-        let description = "To continue, run /compact or start a new thread and @-mention this one";
+        let description = "To continue, run /compact or start a new session and @-mention this one";
 
         Some(
             Callout::new()
@@ -14150,7 +14162,7 @@ impl ThreadView {
                 .description(description)
                 .actions_slot(
                     h_flex().gap_0p5().child(
-                        Button::new("start-new-thread", "Start New Thread")
+                        Button::new("start-new-thread", "Start New Session")
                             .label_size(LabelSize::Small)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let session_id = this.thread.read(cx).session_id().clone();

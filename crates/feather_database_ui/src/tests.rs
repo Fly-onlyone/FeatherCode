@@ -110,7 +110,7 @@ async fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let credentials = Arc::new(FakeCredentialsProvider::default());
     store.update(cx, |store, _| store.set_credentials(credentials.clone()));
     let (panel, results) = workspace.update_in(cx, |workspace, window, cx| {
-        let panel = DatabasePanel::new(workspace, cx);
+        let panel = DatabasePanel::new(workspace, window, cx);
         workspace.add_panel(panel.clone(), window, cx);
         let results = ResultsPanel::new(workspace, cx);
         workspace.add_panel(results.clone(), window, cx);
@@ -482,6 +482,77 @@ async fn test_the_tree_loads_and_refreshes(cx: &mut TestAppContext) {
             .iter()
             .any(|label| label.trim() == "orders")
     });
+}
+
+#[gpui::test]
+async fn test_the_speed_search_ends_with_the_focus_and_with_enter(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    // A window that is not active reports no change of the focus.
+    cx.update(|window, _| window.activate_window());
+    // The focus needs somewhere to go to.
+    let notes = fixture.directory.path().join("notes.txt");
+    fixture
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(notes, Default::default(), window, cx)
+        })
+        .await
+        .expect("the file opens");
+    let search = |cx: &mut VisualTestContext| {
+        fixture
+            .panel
+            .read_with(cx, |panel, _| panel.speed_search().map(str::to_string))
+    };
+    let type_in_panel = |cx: &mut VisualTestContext| {
+        // Only a shown panel is drawn, and only what is drawn is told that it lost the focus.
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<DatabasePanel>(window, cx);
+        });
+        cx.run_until_parked();
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.search_for("shop", cx));
+    };
+
+    type_in_panel(cx);
+    assert_eq!(search(cx).as_deref(), Some("shop"));
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_center_pane(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(search(cx), None);
+
+    type_in_panel(cx);
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(search(cx), None);
+}
+
+#[gpui::test]
+async fn test_escape_in_a_table_stays_in_the_table(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    fixture.open_shop(cx);
+    let notes = fixture.directory.path().join("notes.txt");
+    fixture
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(notes, Default::default(), window, cx)
+        })
+        .await
+        .expect("the file opens");
+    let view = fixture.open_table("customers", cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(editor::actions::ToggleFocus);
+    cx.run_until_parked();
+
+    let is_table = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<DataEditor>(cx).is_some()
+    });
+    assert!(is_table);
 }
 
 #[gpui::test]
@@ -1686,6 +1757,14 @@ async fn test_a_diagram_is_drawn_and_saved_as_svg(cx: &mut TestAppContext) {
     wait_until(cx, "the tables are drawn", |cx| {
         diagram.read_with(cx, |diagram, _| diagram.diagram().tables.len() == 2)
     });
+    cx.run_until_parked();
+    assert!(diagram.read_with(cx, |diagram, _| diagram.is_all_in_view()));
+    // A picture that is larger than the view is shrunk into it.
+    diagram.update(cx, |diagram, cx| {
+        diagram.move_table(0, 1500., 900., cx);
+        diagram.fit_for_test(cx);
+    });
+    assert!(diagram.read_with(cx, |diagram, _| diagram.is_all_in_view()));
     diagram.update(cx, |diagram, cx| diagram.move_table(0, 400., 300., cx));
     let path = fixture.directory.path().join("shop.svg");
     diagram.update(cx, |diagram, cx| diagram.write_svg(path.clone(), cx));

@@ -26,7 +26,7 @@ use crate::{
 
 pub(crate) const POPUP_WIDTH_REMS: f32 = 44.;
 const TOOL_WINDOW_COLUMN_WIDTH_REMS: f32 = 15.;
-const COLUMN_MAX_HEIGHT_REMS: f32 = 24.;
+const COLUMN_MAX_HEIGHT_REMS: f32 = 30.;
 /// "Show edited only" stays as it was, over a restart too.
 const EDITED_ONLY_KEY: &str = "feather_recent_files_edited_only";
 
@@ -266,6 +266,7 @@ impl TwoColumns {
                 let entry = entries.entries.get(*index)?;
                 Some(
                     ListItem::new((id, position))
+                        .aria_label(entry.name.clone())
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)
                         .toggle_state(self.focused == column && position == entries.selected)
@@ -315,6 +316,9 @@ impl TwoColumns {
 /// Must not run while the workspace is being updated, as in an action handler of the workspace:
 /// a panel may read the workspace to describe itself, as the terminal does, and that panics.
 pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Entry> {
+    // A side window has those of its main window.
+    let main = workspace.main_workspace();
+    let workspace = main.as_ref().map_or(workspace, |main| main.read(cx));
     let mut entries = Vec::new();
     for dock in workspace.all_docks() {
         for panel in dock.read(cx).panels() {
@@ -325,9 +329,13 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
             else {
                 continue;
             };
-            let digit = window
-                .bindings_for_action(&*panel.toggle_action(window, cx))
-                .iter()
+            let action = panel.toggle_action(window, cx);
+            // Alt+3 and others are bound in the editor only. The number is that of the shortcut
+            // wherever the focus is, so the whole keymap is asked. The last binding wins.
+            let keymap = cx.key_bindings();
+            let digit = keymap
+                .borrow()
+                .bindings_for_action(&*action)
                 .filter_map(|binding| match binding.keystrokes() {
                     [keystroke] if keystroke.modifiers().alt => {
                         let mut characters = keystroke.inner().key.chars();
@@ -337,7 +345,7 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
                     }
                     _ => None,
                 })
-                .next();
+                .next_back();
             entries.push(Entry {
                 name: name.into(),
                 detail: SharedString::default(),
@@ -355,8 +363,8 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
 }
 
 /// Gives each entry without a digit of its own the first free capital of its name, and else the
-/// first free digit or letter.
-fn assign_mnemonics(entries: &mut [Entry]) {
+/// first free letter. A digit is that of the Alt shortcut of a tool window only.
+pub(crate) fn assign_mnemonics(entries: &mut [Entry]) {
     let mut taken = entries
         .iter()
         .filter_map(|entry| entry.mnemonic)
@@ -366,7 +374,6 @@ fn assign_mnemonics(entries: &mut [Entry]) {
             .name
             .chars()
             .filter(char::is_ascii_uppercase)
-            .chain('0'..='9')
             .chain('A'..='Z')
             .find(|key| !taken.contains(key));
         entry.mnemonic = mnemonic;
@@ -439,9 +446,18 @@ pub(crate) fn open_target(
 ) {
     match target {
         Target::ToolWindow { dock, panel_id } => {
+            let workspace = workspace.clone();
             // Deferred so that the popup has given the focus back before the panel takes it.
             window.defer(cx, move |window, cx| {
-                show_tool_window(&dock, panel_id, window, cx)
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_in_main_window(window, cx, move |_, window, cx| {
+                            window.defer(cx, move |window, cx| {
+                                show_tool_window(&dock, panel_id, window, cx)
+                            });
+                        });
+                    })
+                    .log_err();
             });
         }
         Target::RecentLocations => {
@@ -499,6 +515,8 @@ fn show_tool_window(dock: &Entity<Dock>, panel_id: EntityId, window: &mut Window
         }
     };
     window.focus(&focus_handle, cx);
+    // One with a window of its own comes to the front there.
+    dock.update(cx, |_, cx| cx.notify());
     if let Some(action) = action {
         window.dispatch_action(action, cx);
     }
@@ -538,13 +556,30 @@ fn shown_files(files: &[Entry], edited_only: bool, cx: &App) -> Vec<Entry> {
 }
 
 pub(crate) fn register(workspace: &mut Workspace) {
-    workspace.register_action(|_, _: &ToggleRecentFiles, window, cx| {
-        let workspace = cx.entity();
-        // Deferred because of `tool_window_entries`.
-        window.defer(cx, move |window, cx| {
+    workspace.register_action(|workspace, _: &ToggleRecentFiles, window, cx| {
+        in_window_with_tabs(workspace, window, cx, |workspace, window, cx| {
             RecentFiles::toggle(&workspace, window, cx)
         });
     });
+}
+
+/// Opens a popup about the tabs, in the main window when this one has only a tool window. Deferred
+/// because of `tool_window_entries`.
+pub(crate) fn in_window_with_tabs(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    open: impl FnOnce(Entity<Workspace>, &mut Window, &mut App) + 'static,
+) {
+    let open = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        let workspace = cx.entity();
+        window.defer(cx, move |window, cx| open(workspace, window, cx));
+    };
+    if workspace.own_tool_window().is_some() {
+        workspace.show_in_main_window(window, cx, open);
+    } else {
+        open(workspace, window, cx);
+    }
 }
 
 impl RecentFiles {

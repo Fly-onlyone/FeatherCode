@@ -86,7 +86,7 @@ pub fn init(cx: &mut App) {
 
 /// Builds the hierarchy of what is at the cursor of the active editor.
 fn show(workspace: &mut Workspace, kind: Kind, window: &mut Window, cx: &mut Context<Workspace>) {
-    let Some(panel) = workspace.panel::<HierarchyPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<HierarchyPanel>(cx) else {
         return;
     };
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
@@ -101,8 +101,10 @@ fn show(workspace: &mut Workspace, kind: Kind, window: &mut Window, cx: &mut Con
     else {
         return;
     };
-    workspace.focus_panel::<HierarchyPanel>(window, cx);
-    panel.update(cx, |panel, cx| panel.open(kind, buffer, position, cx));
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        workspace.focus_panel::<HierarchyPanel>(window, cx);
+        panel.update(cx, |panel, cx| panel.open(kind, buffer, position, cx));
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -753,6 +755,7 @@ impl HierarchyPanel {
             .as_ref()
             .is_none_or(|children| !children.is_empty());
         let row = tree_row(ListItem::new(("hierarchy-row", index)), node.depth, cx)
+            .aria_label(node.name.clone())
             .spacing(ListItemSpacing::Dense)
             .toggle_state(tab.selected == Some(index))
             .toggle(has_toggle.then_some(node.expanded))

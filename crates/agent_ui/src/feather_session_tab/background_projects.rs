@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::{AsyncApp, WindowHandle};
-use workspace::OpenMode;
+use workspace::{OpenMode, feather_side_windows::main_windows};
 
 /// How long a project stays loaded after its last tab closed.
 pub(super) const UNLOAD_DELAY: Duration = Duration::from_secs(60);
@@ -44,10 +44,9 @@ pub(super) fn window_of_project(
     if is_here {
         return None;
     }
-    cx.windows()
+    main_windows(cx)
         .into_iter()
         .filter(|other| other.window_id() != window.window_handle().window_id())
-        .filter_map(|other| other.downcast::<MultiWorkspace>())
         // A window that is being updated cannot be read.
         .find(|other| other.read(cx).is_ok_and(has_project))
 }
@@ -360,14 +359,15 @@ fn unload(workspace: &WeakEntity<Workspace>, window: &Window, cx: &mut App) {
 }
 
 impl AgentPanel {
-    /// Whether a session works, waits, starts, or holds something that is saved nowhere.
+    /// Whether a session works, waits, starts, has planned a job, or holds something that is saved nowhere.
     fn would_lose_something(&self, cx: &App) -> bool {
         self.pending_terminal_spawn.is_some()
             || self.starts_agents()
-            || self
-                .loaded_sessions(cx)
-                .iter()
-                .any(|session| session.work != ThreadWork::Idle)
+            || self.loaded_sessions(cx).iter().any(|session| {
+                session.work != ThreadWork::Idle
+                    || !session.jobs.is_empty()
+                    || session.may_have_jobs
+            })
             || self.conversation_views().iter().any(|view| {
                 let view = view.read(cx);
                 if view.is_loading() || view.has_pending_selections() || view.has_saved_input() {

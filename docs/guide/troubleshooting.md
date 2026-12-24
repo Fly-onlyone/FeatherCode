@@ -24,9 +24,9 @@ Check these in order:
 * Another program can take the key before Feather does.
 * Not every JetBrains action exists. See [Keyboard shortcuts](the-window/shortcuts.md).
 
-## I cannot find a plugin
+## I cannot find a plugin or a function
 
-Feather has no plugin system.
+Feather has no plugin system. For other things that it does not do, see [Known limits](reference/known-limits.md).
 
 ## A run configuration cannot run
 

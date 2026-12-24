@@ -7,6 +7,7 @@ use agent_ui::{Agent, AgentSessionTab, SessionConversation, SessionGroupId};
 use chrono::Utc;
 use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent};
+use feather_schedules::ScheduledJob;
 use feather_shell::{FocusFilter, empty_state, filter_field, tree_row, tree_side_padding};
 use feather_terminal_agents::TerminalAgent;
 use gpui::{
@@ -752,6 +753,9 @@ impl AgentSessionsPanel {
             };
         }
         let agent_id = AgentId::new(session.agent.clone());
+        if let Some(agent) = self.terminal_agent_of(session, cx) {
+            return (Icon::new(agent.icon), agent.name.into());
+        }
         let agent = Agent::from(agent_id.clone());
         if agent.is_native() {
             return (Icon::new(IconName::ZedAgent), agent.label());
@@ -804,12 +808,32 @@ impl AgentSessionsPanel {
             spoken.push_str(", cost ");
             spoken.push_str(cost);
         }
+        let jobs = if session.is_busy() {
+            Vec::new()
+        } else {
+            list.waiting_jobs(conversation)
+        };
+        if !jobs.is_empty() {
+            spoken.push_str(", waits for its next scheduled run");
+        }
         let project = with_project.then(|| session.project.name());
         if let Some(project) = &project {
             spoken.push_str(", in ");
             spoken.push_str(project);
         }
-        let hint: SharedString = format!("{} ({agent_name}, {state})", session.title).into();
+        let running = session.elsewhere.running;
+        if running.is_some() {
+            spoken.push_str(", open in another program");
+        }
+        let hint = if running.is_some() {
+            format!(
+                "{} ({agent_name}, {state}, open in another program)",
+                session.title
+            )
+        } else {
+            format!("{} ({agent_name}, {state})", session.title)
+        };
+        let hint = SharedString::from(hint);
 
         let title = match &self.rename {
             Some(rename) if rename.target == RenameTarget::Session(conversation) => {
@@ -844,6 +868,27 @@ impl AgentSessionsPanel {
         let details = h_flex()
             .flex_none()
             .gap_2()
+            .when(!jobs.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id(("agent-session-jobs", index))
+                        .debug_selector(move || format!("agent-session-jobs-{index}"))
+                        .child(
+                            Icon::new(IconName::Clock)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .tooltip(Tooltip::text(jobs_text(&jobs))),
+                )
+            })
+            .when(running.is_some(), |this| {
+                this.child(
+                    Label::new("Open elsewhere")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .single_line(),
+                )
+            })
             .when_some(cost, |this, cost| {
                 let source = cost_source_text(&session.extras.costs, &agent_name);
                 this.child(
@@ -948,16 +993,23 @@ impl AgentSessionsPanel {
                         h_flex()
                             .min_w_0()
                             .gap_2()
-                            .child(label(match branch {
-                                Some(branch) => format!("{name} [{branch}]").into(),
-                                None => name.into(),
-                            }))
+                            // The note gives way first: the name is what the row is for.
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .child(label(match branch {
+                                        Some(branch) => format!("{name} [{branch}]").into(),
+                                        None => name.into(),
+                                    })),
+                            )
                             .when_some(note, |this, (note, color)| {
                                 this.child(
                                     Label::new(note)
                                         .size(LabelSize::Small)
                                         .color(color)
-                                        .single_line(),
+                                        .single_line()
+                                        .truncate(),
                                 )
                             }),
                     )
@@ -1020,6 +1072,15 @@ impl AgentSessionsPanel {
 fn shown_session(workspace: &Workspace, cx: &App) -> Option<SessionConversation> {
     let tab = workspace.active_item(cx)?.downcast::<AgentSessionTab>()?;
     Some(tab.read(cx).session())
+}
+
+/// What the agent will do by itself, and when.
+fn jobs_text(jobs: &[ScheduledJob]) -> String {
+    let now = feather_schedules::now();
+    std::iter::once("Waits for its next scheduled run:".to_owned())
+        .chain(jobs.iter().map(|job| job.details(now)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The icon of the agent, or what its session does.
@@ -1219,11 +1280,16 @@ impl Panel for AgentSessionsPanel {
         Box::new(ToggleFocus)
     }
 
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_active == active {
             return;
         }
         self.is_active = active;
+        let panel = cx.entity();
+        let window_id = window.window_handle().window_id();
+        self.list.update(cx, |list, cx| {
+            list.set_shown(&panel, window_id, active, cx);
+        });
         if !active {
             self.age_task = Task::ready(());
             return;

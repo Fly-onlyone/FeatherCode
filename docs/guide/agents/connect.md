@@ -15,7 +15,7 @@ You can use an installed agent in two ways. The menu of **New Session** lists bo
 
 **Claude Agent** is the name of Claude Code in the list of agents that you can install.
 
-An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the project is on another computer or its terminal runs WSL.
+An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the terminal of the project runs WSL.
 
 ## Feather Agent
 
@@ -57,6 +57,8 @@ Choose the entry that ends in **in Terminal**. These agents are known:
 | Gemini CLI | `gemini` | No | No, it starts anew |
 | OpenCode | `opencode` | No | No, it starts anew |
 
+A session in a terminal has the name of its agent. It takes the title that the agent gives the conversation. A name that you give with **Rename…** stays.
+
 An agent that shows its state is marked in the [list of sessions](sessions.md#the-list) while it works, needs your input or is done, and you get the same notifications as for a chat session. To know the state, Feather adds hooks to the agent for that one start. Your own settings and hooks of the agent stay in force and are not changed.
 
 {% hint style="info" %}
@@ -85,4 +87,4 @@ In a project that you have not trusted, the Feather Agent cannot use tools that 
 
 ## Memory
 
-An external agent in the chat view that has had no work for 10 minutes is ended to free memory. Your next message starts it again with the same conversation. It stays while a command that it started still runs, or when it cannot resume a conversation. To change the time, set `agent.idle_process_minutes`. `0` keeps the process.
+An external agent in the chat view that has had no work for 10 minutes is ended to free memory. Your next message starts it again with the same conversation. It stays while a command that it started still runs, while a [scheduled job](closing.md#scheduled-jobs) waits, or when it cannot resume a conversation. To change the time, set `agent.idle_process_minutes`. `0` keeps the process.

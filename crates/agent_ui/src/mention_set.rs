@@ -642,7 +642,7 @@ impl MentionSet {
     ) -> Task<Result<Mention>> {
         let Some(thread_store) = self.thread_store.clone() else {
             return Task::ready(Err(anyhow!(
-                "Thread mentions are only supported for the native agent"
+                "Session mentions are only supported for the native agent"
             )));
         };
         let Some(project) = self.project.upgrade() else {
@@ -841,7 +841,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("Thread mentions are only supported for the native agent"),
+                .contains("Session mentions are only supported for the native agent"),
             "Unexpected error: {error:#}"
         );
     }

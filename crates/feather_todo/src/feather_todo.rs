@@ -193,6 +193,8 @@ struct CurrentFile {
 pub struct TodoPanel {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
+    /// The workspace with the tabs.
+    editors: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     filter_editor: Entity<Editor>,
     tree: FileTree<Option<ProjectPath>>,
@@ -248,7 +250,13 @@ impl TodoPanel {
     ) -> Entity<Self> {
         let project = workspace.project().clone();
         let workspace_entity = cx.entity();
-        let initial_buffer = active_buffer(workspace, cx);
+        // In a window of its own this follows the tabs of the main window.
+        let editors = workspace.editor_workspace(cx);
+        let initial_buffer = if workspace.own_tool_window().is_some() {
+            active_buffer(editors.read(cx), cx)
+        } else {
+            active_buffer(workspace, cx)
+        };
 
         cx.new(|cx| {
             let filter_editor = cx.new(|cx| {
@@ -263,7 +271,7 @@ impl TodoPanel {
                         this.show(cx);
                     }
                 }),
-                cx.subscribe(&workspace_entity, |this, workspace, event, cx| {
+                cx.subscribe(&editors, |this, workspace, event, cx| {
                     if matches!(
                         event,
                         workspace::Event::ActiveItemChanged
@@ -304,6 +312,7 @@ impl TodoPanel {
             let mut this = Self {
                 project: project.clone(),
                 workspace: workspace_entity.downgrade(),
+                editors: editors.downgrade(),
                 focus_handle: cx.focus_handle(),
                 filter_editor,
                 tree: FileTree::default(),
@@ -977,7 +986,7 @@ impl TodoPanel {
         }
         self.scope = scope;
         if scope == Scope::ScopeBased
-            && let Some(workspace) = self.workspace.upgrade()
+            && let Some(workspace) = self.editors.upgrade()
         {
             self.read_open_files(workspace.read(cx), cx);
         }
@@ -1267,6 +1276,7 @@ impl TodoPanel {
                     .filter(|_| self.groups_by_directory())
                     .and_then(|file| file.path.file_name().map(str::to_string));
                 tree_row(ListItem::new(("tool-window-row", index)), 1, cx)
+                    .aria_label(format!("{}: {}", line.row + 1, line.text))
                     .toggle_state(selected)
                     .child(
                         h_flex()

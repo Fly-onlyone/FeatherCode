@@ -281,6 +281,7 @@ impl SearchEverywhere {
             let picker = cx.new(|cx| {
                 Picker::uniform_list(delegate, window, cx)
                     .embedded()
+                    .keeps_height()
                     .initial_width(rems(WIDTH_REMS))
                     .reopenable(false, cx)
                     .show_scrollbar(true)
@@ -387,6 +388,7 @@ impl SearchEverywhere {
         PopoverMenu::new("feather-search-filter")
             .trigger_with_tooltip(
                 IconButton::new("feather-search-filter-button", IconName::Filter)
+                    .aria_label("Filter by File Type")
                     .icon_size(IconSize::Small)
                     .toggle_state(filtered),
                 Tooltip::text("Filter by File Type"),
@@ -473,6 +475,7 @@ impl Render for SearchEverywhere {
                     .child(self.render_filter(cx))
                     .child(
                         IconButton::new("feather-search-preview", IconName::Eye)
+                            .aria_label("Preview")
                             .icon_size(IconSize::Small)
                             .toggle_state(preview.is_some())
                             .tooltip(Tooltip::text("Preview"))
@@ -483,6 +486,7 @@ impl Render for SearchEverywhere {
                     .when(matches!(selected_tab, Tab::All | Tab::Text), |this| {
                         this.child(
                             IconButton::new("feather-search-to-find", IconName::ArrowUpRight)
+                                .aria_label("Open in Find Window")
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text("Open in Find Window"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -504,6 +508,7 @@ impl Render for SearchEverywhere {
 
         v_flex()
             .key_context("FeatherSearchEverywhere")
+            .debug_selector(|| "search-everywhere".into())
             .w(rems(WIDTH_REMS))
             .elevation_3(cx)
             .on_action(cx.listener(Self::select_next_tab))
@@ -1351,6 +1356,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     IconName::Code
                 };
                 item.toggle_state(selected)
+                    .aria_label(symbol.label.filter_text().to_string())
                     .start_slot(Icon::new(icon).color(Color::Muted))
                     .child(
                         content
@@ -1367,6 +1373,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
             Row::Result(Section::Files, result) => {
                 let file = self.files.items.get(result)?;
                 item.toggle_state(selected)
+                    .aria_label(file.name.clone())
                     .start_slot(file.icon(cx).color(Color::Muted))
                     .child(
                         content
@@ -1379,6 +1386,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let command = self.commands.get(string_match.candidate_id)?;
                 let item = item
                     .toggle_state(selected)
+                    .aria_label(command.name.clone())
                     .child(content.justify_between().child(HighlightedLabel::new(
                         command.name.clone(),
                         string_match.positions.clone(),
@@ -1406,6 +1414,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let text_match = self.text.items.get(result)?;
                 let location = format!("{}:{}", text_match.file_name, text_match.line_number);
                 item.toggle_state(selected)
+                    .aria_label(text_match.line.clone())
                     .start_slot(Icon::new(IconName::FileCode).color(Color::Muted))
                     .child(
                         content
@@ -1424,6 +1433,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let item = item.toggle_state(selected);
                 match self.git.items.get(result)? {
                     GitHit::Branch { name, is_head } => item
+                        .aria_label(name.clone())
                         .start_slot(Icon::new(IconName::GitBranch).color(Color::Muted))
                         .child(
                             content
@@ -1431,6 +1441,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                                 .when(*is_head, |this| this.child(detail("current".into()))),
                         ),
                     GitHit::Commit { sha, subject } => item
+                        .aria_label(subject.clone())
                         .start_slot(Icon::new(IconName::GitCommit).color(Color::Muted))
                         .child(
                             content

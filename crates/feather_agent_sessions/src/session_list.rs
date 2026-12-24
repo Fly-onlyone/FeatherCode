@@ -14,18 +14,23 @@ use agent_ui::{
 };
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
+use feather_schedules::{ScheduledJob, waiting_jobs};
 use fs::Fs;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, SharedString,
     Subscription, Task, TaskExt as _, WeakEntity,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use settings::SettingsStore;
 use util::{ResultExt as _, path_list::PathList};
 use workspace::{
     RecentWorkspace, SerializedWorkspaceLocation, WorkspaceDb, history_manager::HistoryManager,
 };
 
-use crate::model::{Project, ProjectKey, Session, ViewOptions};
+use crate::{
+    model::{Elsewhere, Project, ProjectKey, Session, ViewOptions},
+    outside_sessions::OutsideSessions,
+};
 
 /// Agents report many times a second while they write.
 pub(crate) const REFRESH_DELAY: Duration = Duration::from_millis(100);
@@ -46,10 +51,10 @@ pub(crate) enum Changed {
     Everything,
 }
 
-struct ObservedPanel {
-    panel: WeakEntity<AgentPanel>,
+pub(crate) struct ObservedPanel {
+    pub panel: WeakEntity<AgentPanel>,
     window: Option<AnyWindowHandle>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 struct GlobalSessionList(Entity<SessionList>);
@@ -62,6 +67,8 @@ pub(crate) struct SessionList {
     positions: HashMap<SessionConversation, usize>,
     pub projects: Vec<Project>,
     pub groups: Vec<(SessionGroupId, SharedString)>,
+    /// The sessions that were not started in Feather.
+    pub outside: Entity<OutsideSessions>,
     /// That of the first window with the list. Nothing is read from the disk before.
     fs: Option<Arc<dyn Fs>>,
     options: ViewOptions,
@@ -74,9 +81,11 @@ pub(crate) struct SessionList {
     drafts_with_text: HashMap<ThreadId, bool>,
     facts: HashMap<ProjectKey, FolderFacts>,
     projects_with_facts: HashSet<ProjectKey>,
-    panels: HashMap<EntityId, ObservedPanel>,
+    pub(crate) panels: HashMap<EntityId, ObservedPanel>,
     /// What the agent of each loaded session does.
-    work: HashMap<SessionConversation, ThreadWork>,
+    pub(crate) work: HashMap<SessionConversation, ThreadWork>,
+    /// What the agent of a loaded session has planned to do by itself.
+    jobs: HashMap<SessionConversation, Vec<ScheduledJob>>,
     changed: Option<Changed>,
     refresh_task: Task<()>,
     recent_task: Task<()>,
@@ -111,11 +120,21 @@ impl SessionList {
                 this.schedule_refresh(Changed::Everything, cx)
             }));
         }
+        let outside = cx.new(OutsideSessions::new);
+        subscriptions.push(cx.observe(&outside, |this, _, cx| {
+            this.schedule_refresh(Changed::Everything, cx)
+        }));
+        subscriptions.push(cx.observe_global::<SettingsStore>(|this, cx| {
+            this.outside
+                .update(cx, |outside, cx| outside.settings_changed(cx));
+            this.ask_agents(cx);
+        }));
         let mut this = Self {
             sessions: Vec::new(),
             positions: HashMap::default(),
             projects: Vec::new(),
             groups: Vec::new(),
+            outside,
             fs: None,
             options: load(OPTIONS_KEY, cx),
             recent: Vec::new(),
@@ -126,6 +145,7 @@ impl SessionList {
             projects_with_facts: HashSet::default(),
             panels: HashMap::default(),
             work: HashMap::default(),
+            jobs: HashMap::default(),
             changed: None,
             refresh_task: Task::ready(()),
             recent_task: Task::ready(()),
@@ -138,6 +158,8 @@ impl SessionList {
 
     pub fn use_file_system(&mut self, fs: Arc<dyn Fs>, cx: &mut Context<Self>) {
         if self.fs.is_none() {
+            self.outside
+                .update(cx, |outside, cx| outside.use_file_system(fs.clone(), cx));
             self.fs = Some(fs);
             self.load_recent(cx);
             self.load_facts(cx);
@@ -151,9 +173,13 @@ impl SessionList {
         cx: &mut Context<Self>,
     ) {
         let panel_id = panel.entity_id();
-        let subscription = cx.observe(&panel, |this, _, cx| {
-            this.schedule_refresh(Changed::Work, cx)
-        });
+        let connections = panel.read(cx).connection_store().clone();
+        let subscriptions = [
+            cx.observe(&panel, |this, _, cx| {
+                this.schedule_refresh(Changed::Work, cx)
+            }),
+            cx.observe(&connections, |this, _, cx| this.ask_agents(cx)),
+        ];
         cx.observe_release(&panel, move |this, _, cx| {
             this.panels.remove(&panel_id);
             this.schedule_refresh(Changed::Work, cx);
@@ -164,9 +190,10 @@ impl SessionList {
             ObservedPanel {
                 panel: panel.downgrade(),
                 window,
-                _subscription: subscription,
+                _subscriptions: subscriptions,
             },
         );
+        self.ask_agents(cx);
         self.schedule_refresh(Changed::Work, cx);
     }
 
@@ -348,6 +375,11 @@ impl SessionList {
             return;
         };
         let work = self.loaded_work(cx);
+        let jobs = self.loaded_jobs(cx);
+        if jobs != self.jobs {
+            self.jobs = jobs;
+            cx.notify();
+        }
         let has_same_sessions = work.len() == self.work.len()
             && work
                 .keys()
@@ -385,6 +417,23 @@ impl SessionList {
             }
         }
         work
+    }
+
+    fn loaded_jobs(&self, cx: &App) -> HashMap<SessionConversation, Vec<ScheduledJob>> {
+        self.panels
+            .values()
+            .filter_map(|observed| observed.panel.upgrade())
+            .flat_map(|panel| panel.read(cx).loaded_sessions(cx))
+            .filter(|session| !session.jobs.is_empty())
+            .map(|session| (session.conversation, session.jobs))
+            .collect()
+    }
+
+    /// The jobs that a session still waits for. Time passes without a change of the list.
+    pub fn waiting_jobs(&self, conversation: SessionConversation) -> Vec<ScheduledJob> {
+        self.jobs.get(&conversation).map_or_else(Vec::new, |jobs| {
+            waiting_jobs(jobs, feather_schedules::now())
+        })
     }
 
     /// Called when the user changed something, which has to show at once.
@@ -453,6 +502,7 @@ impl SessionList {
                     archived: metadata.archived,
                     work: work(&conversation),
                     extras: extras(conversation),
+                    elsewhere: Elsewhere::default(),
                 });
             }
         }
@@ -489,15 +539,19 @@ impl SessionList {
                         .agent
                         .as_ref()
                         .and_then(|agent| agent.conversation.clone()),
-                    time: metadata.created_at,
+                    time: extras.active_at.map_or(metadata.created_at, |active| {
+                        active.max(metadata.created_at)
+                    }),
                     archived: extras.terminal_archived,
                     work: work(&conversation),
                     extras,
+                    elsewhere: Elsewhere::default(),
                 });
             }
         }
 
         self.drafts_with_text = drafts_with_text;
+        self.add_outside_sessions(&mut sessions, cx);
 
         let mut projects = Vec::new();
         let mut known = HashSet::default();
@@ -540,6 +594,9 @@ impl SessionList {
             .collect();
         self.sessions = sessions;
         self.projects = projects;
+        let projects = &self.projects;
+        self.outside
+            .update(cx, |outside, cx| outside.set_projects(projects, cx));
         if known != self.projects_with_facts {
             self.load_facts(cx);
         }

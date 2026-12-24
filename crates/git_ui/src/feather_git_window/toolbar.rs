@@ -3,7 +3,9 @@
 use super::{GitWindow, Log};
 use crate::{
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
-    git_graph::CherryPickCommits,
+    feather_log_repositories::LogRepository,
+    git_graph::{CherryPickCommits, DIFFERENT_REPOSITORIES, LogCommit},
+    picker_prompt,
 };
 use db::kvp::KeyValueStore;
 use git::{Oid, feather_log::LogFilter};
@@ -68,8 +70,25 @@ impl LogViewOptions {
 impl GitWindow {
     pub(super) fn refresh_log(&mut self, _: &RefreshLog, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(log) = &self.log {
-            log.repository
-                .update(cx, |repository, cx| repository.rescan(cx));
+            for repository in &log.repositories {
+                repository
+                    .entity
+                    .update(cx, |repository, cx| repository.rescan(cx));
+            }
+        }
+    }
+
+    fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        if log.repositories.len() > 1 {
+            let repositories = log.repositories.clone();
+            self.actions.update(cx, |actions, cx| {
+                actions.fetch_everywhere(repositories, window, cx);
+            });
+        } else {
+            window.dispatch_action(git::Fetch.boxed_clone(), cx);
         }
     }
 
@@ -136,40 +155,79 @@ impl GitWindow {
             return;
         };
         let graph = log.graph.clone();
-        let repository_id = log.repository.read(cx).id;
-        let commit = log.repository.update(cx, |repository, cx| {
-            repository.feather_question(
-                |git, environment| async move { git.commit_in_log(&name, &environment).await },
-                cx,
-            )
-        });
+        let has_several = log.repositories.len() > 1;
+        let questions = log
+            .repositories
+            .iter()
+            .map(|repository| {
+                let name = name.clone();
+                let commit = repository.entity.update(cx, |repository, cx| {
+                    repository.feather_question(
+                        |git, environment| async move {
+                            git.commit_in_log(&name, &environment).await
+                        },
+                        cx,
+                    )
+                });
+                (repository.clone(), commit)
+            })
+            .collect::<Vec<_>>();
+        let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let commit = commit.await;
-            this.update_in(cx, |this, window, cx| match commit {
-                Ok(commit) => {
-                    let listed = Oid::from_str(&commit)
-                        .log_err()
-                        .filter(|commit| graph.read(cx).lists(*commit));
-                    if let Some(listed) = listed {
-                        graph.update(cx, |graph, cx| graph.select_commit_by_sha(listed, cx));
+            let mut found: Vec<(LogRepository, Oid)> = Vec::new();
+            let mut refusal = None;
+            for (repository, commit) in questions {
+                match commit.await.and_then(|sha| Oid::from_str(&sha)) {
+                    Ok(sha) => found.push((repository, sha)),
+                    Err(error) => refusal = Some(error.to_string()),
+                }
+            }
+            if has_several && found.is_empty() {
+                refusal = Some(format!("{name} is in no repository of this project."));
+            }
+            // A branch can be in all of them, and a hash in two copies of one.
+            let choice = cx.update(|window, cx| {
+                let names = found
+                    .iter()
+                    .map(|(repository, _)| repository.name.clone())
+                    .collect();
+                picker_prompt::prompt("Choose the repository", names, workspace, window, cx)
+            })?;
+            let commit = choice.await.and_then(|index| {
+                let (repository, sha) = found.get(index)?;
+                Some(LogCommit {
+                    repository: repository.id,
+                    sha: *sha,
+                })
+            });
+            // The window can be closed while Git looks for the commit.
+            if this.upgrade().is_none() {
+                return Ok(());
+            }
+            this.update_in(cx, |this, window, cx| match (commit, refusal) {
+                (Some(commit), _) => {
+                    if graph.read(cx).lists(commit) {
+                        graph.update(cx, |graph, cx| graph.select_commit(commit, cx));
                         window.focus(&graph.focus_handle(cx), cx);
                     } else {
-                        this.show_commit(repository_id, Some(commit), window, cx);
+                        this.show_log_of(commit.repository, Some(commit), window, cx);
                     }
                 }
-                Err(error) => this.actions.update(cx, |actions, cx| {
-                    actions.explain(
-                        PromptLevel::Warning,
-                        "The commit was not found",
-                        &error.to_string(),
-                        window,
-                        cx,
-                    );
-                }),
+                (None, Some(refusal)) if found.is_empty() => {
+                    this.actions.update(cx, |actions, cx| {
+                        actions.explain(
+                            PromptLevel::Warning,
+                            "The commit was not found",
+                            &refusal,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                _ => {}
             })
-            .ok();
         })
-        .detach();
+        .detach_and_log_err(cx);
     }
 
     #[cfg(test)]
@@ -183,6 +241,7 @@ impl GitWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let has_selection = log.graph.read(cx).has_selection();
+        let is_refused = log.graph.read(cx).has_commits_of_several_repositories();
         let graph_focus_handle = log.graph.focus_handle(cx);
         let this = cx.weak_entity();
         h_flex()
@@ -201,16 +260,23 @@ impl GitWindow {
                     .tab_index(0isize)
                     .aria_label("Fetch")
                     .tooltip(Tooltip::for_action_title("Fetch", &git::Fetch))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(git::Fetch.boxed_clone(), cx);
-                    }),
+                    .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))),
             )
             .child(
                 ToolWindowHeader::button("log-cherry-pick", IconName::GitCommit)
                     .tab_index(0isize)
-                    .disabled(!has_selection)
+                    .disabled(!has_selection || is_refused)
                     .aria_label("Cherry-pick the selected commits")
-                    .tooltip(Tooltip::for_action_title("Cherry-Pick", &CherryPickCommits))
+                    .map(|button| {
+                        if is_refused {
+                            button.tooltip(Tooltip::text(DIFFERENT_REPOSITORIES))
+                        } else {
+                            button.tooltip(Tooltip::for_action_title(
+                                "Cherry-Pick",
+                                &CherryPickCommits,
+                            ))
+                        }
+                    })
                     .on_click(move |_, window, cx| {
                         // The graph handles it, for the commits that are selected there.
                         window.focus(&graph_focus_handle, cx);

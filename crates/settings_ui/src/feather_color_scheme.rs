@@ -719,12 +719,29 @@ fn own_file_row(
     )
 }
 
+/// The scheme that Feather's default settings name for an appearance.
+fn default_scheme(defaults: &settings::SettingsContent, appearance: theme::Appearance) -> &str {
+    match (&defaults.theme.theme, appearance) {
+        (Some(settings::ThemeSelection::Static(theme)), _) => &theme.0,
+        (Some(settings::ThemeSelection::Dynamic { light, .. }), theme::Appearance::Light) => {
+            &light.0
+        }
+        (Some(settings::ThemeSelection::Dynamic { dark, .. }), theme::Appearance::Dark) => &dark.0,
+        (None, _) => theme_settings::default_theme(appearance),
+    }
+}
+
 /// Takes a scheme's name out of the settings: for `to`, or for the default scheme when it was
 /// deleted.
-fn replace_scheme(content: &mut settings::SettingsContent, from: &str, to: Option<&str>) {
+fn replace_scheme(
+    content: &mut settings::SettingsContent,
+    from: &str,
+    to: Option<&str>,
+    defaults: &settings::SettingsContent,
+) {
     let replace = |theme: &mut settings::ThemeName, appearance: theme::Appearance| {
         if theme.0.as_ref() == from {
-            let name = to.unwrap_or_else(|| theme_settings::default_theme(appearance));
+            let name = to.unwrap_or_else(|| default_scheme(defaults, appearance));
             *theme = settings::ThemeName(name.into());
         }
     };
@@ -817,10 +834,13 @@ fn rename_scheme(
             match loaded {
                 Ok(()) => {
                     ThemeRegistry::global(cx).remove_user_themes(std::slice::from_ref(&from));
-                    SettingsStore::global(cx)
-                        .update_settings_file(<dyn Fs>::global(cx), move |content, _| {
-                            replace_scheme(content, &from, Some(&to))
-                        });
+                    SettingsStore::global(cx).update_settings_file(
+                        <dyn Fs>::global(cx),
+                        move |content, cx| {
+                            let defaults = SettingsStore::global(cx).raw_default_settings();
+                            replace_scheme(content, &from, Some(&to), defaults)
+                        },
+                    );
                     this.dialog.set_notice(None);
                 }
                 Err(error) => this.dialog.set_notice(Some(
@@ -873,7 +893,10 @@ fn delete_scheme(
                 Ok(()) => {
                     SettingsStore::global(cx).update_settings_file(<dyn Fs>::global(cx), {
                         let name = name.clone();
-                        move |content, _| replace_scheme(content, &name, None)
+                        move |content, cx| {
+                            let defaults = SettingsStore::global(cx).raw_default_settings();
+                            replace_scheme(content, &name, None, defaults)
+                        }
                     });
                     ThemeRegistry::global(cx).remove_user_themes(std::slice::from_ref(&name));
                 }
@@ -1108,21 +1131,25 @@ mod tests {
             &mut content,
         );
 
-        replace_scheme(&mut content, "Night copy", Some("Mine"));
+        let mut defaults = settings::SettingsContent::default();
+        defaults.theme.theme = Some(settings::ThemeSelection::Dynamic {
+            mode: Default::default(),
+            light: settings::ThemeName("Material Lighter Contrast".into()),
+            dark: settings::ThemeName("Material Oceanic Contrast".into()),
+        });
+
+        replace_scheme(&mut content, "Night copy", Some("Mine"), &defaults);
         assert!(content.theme.theme_overrides.contains_key("Mine"));
         assert!(!content.theme.theme_overrides.contains_key("Night copy"));
 
-        replace_scheme(&mut content, "Mine", None);
+        replace_scheme(&mut content, "Mine", None, &defaults);
         assert!(content.theme.theme_overrides.is_empty());
         let Some(settings::ThemeSelection::Dynamic { light, dark, .. }) = content.theme.theme
         else {
             panic!("a selection by appearance");
         };
         assert_eq!(light.0.as_ref(), "Day");
-        assert_eq!(
-            dark.0.as_ref(),
-            theme_settings::default_theme(theme::Appearance::Dark)
-        );
+        assert_eq!(dark.0.as_ref(), "Material Oceanic Contrast");
     }
 
     #[test]

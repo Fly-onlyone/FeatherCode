@@ -14,7 +14,7 @@ The arrow beside the button lists the agents and your presets. It also has **In 
 
 ## The list
 
-Choose **View > Agent Sessions**. The list shows the sessions of all projects, also of projects that are not open. It is grouped by project. A project shows five sessions, then **Show more…**.
+Click **Agent Sessions** at the edge of the window, or choose **View**, **Tool Windows**, **Agent Sessions** in the main menu. The list shows the sessions of all projects, also of projects that are not open. It is grouped by project. A project shows five sessions, then **Show more…**.
 
 The three counters at the top count the sessions that need your input, that work, and that are done and not read. Click a counter to see only those.
 
@@ -24,17 +24,37 @@ Right-click a session for more:
 
 | Entry | What it does |
 | --- | --- |
+| **Open as Chat**, **Open in Terminal** | For a session of Claude Code that was started elsewhere: chooses how it goes on. |
 | **Rename…** | Gives the session a name. |
 | **Pin** | Keeps it at the top of the list. |
 | **Move to Group** | Puts it in a group of your own. |
 | **Mark as Unread** | Counts it as not read again. |
 | **Archive** | Takes it out of the list. **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
-| **Delete…** | Deletes the session. Feather asks first. |
+| **Delete…** | Deletes the session. Feather asks first. A session that was started elsewhere is only hidden. |
 | **Copy Session Id** | Copies the id under which the agent knows the conversation. |
 
 **View Options** also hides the cost or the changed lines, groups by state, and sets the number of rows for each project.
 
 Right-click a project to start a session in it, open it, or open its folder.
+
+### Sessions that were started elsewhere
+
+The list also shows the past sessions of your projects that you did not start in Feather. They stand among the others, sorted by time. There is nothing to import.
+
+| Agent | What the list shows |
+| --- | --- |
+| Claude Code | All its sessions in the folders of the list and in their Git worktrees, from any terminal or program. If `CLAUDE_CONFIG_DIR` is set, Feather looks there. |
+| Another agent in the chat view | What the agent lists, if it can. Feather asks it only when it runs already. |
+
+Runs of `claude -p`, such as those of a script, are not in the list. Claude Code leaves them out of its own list too.
+
+Click such a session to go on with it. Claude Code opens in the chat view if it is [connected](connect.md) there, and otherwise in a terminal.
+
+**Open elsewhere** in a row means that another program has the session open right now. Feather then asks before it opens the session, because messages can get lost when two programs write to one session. A tab that comes back after a restart stays closed to such a session until you press **Continue Anyway**.
+
+**Delete…** only takes such a session off the list. No file of the agent is deleted, and Claude Code can still resume it. The list has no command that brings it back.
+
+To see only the sessions of Feather, turn off **View Options > Sessions of Other Programs**, or set `agent.show_outside_sessions` to `false`.
 
 ## The tab
 
@@ -48,7 +68,6 @@ It opens as a tab in this window. Its agent works in its own project, which Feat
 
 * Feather asks whether you trust a project that you have not trusted yet.
 * A project that is open in another window shows the session there.
-* A project on another computer must be open first.
 
 ## In a new worktree
 

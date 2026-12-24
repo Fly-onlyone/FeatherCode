@@ -14,6 +14,7 @@ pub mod draft_prompt_store;
 mod entry_view_state;
 mod external_source_prompt;
 mod feather_model_name;
+pub mod feather_outside_sessions;
 pub mod feather_session_store;
 mod inline_assistant;
 mod inline_prompt_editor;
@@ -76,8 +77,8 @@ use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, AgentSessionTab, PanelSession,
-    SessionConversation, SessionProject, SessionTabHeader, TerminalAgentState, TerminalId,
-    TextDelivery, ThreadTitleRegenerationResult, load_project, open_session,
+    RunsElsewhere, SessionConversation, SessionProject, SessionTabHeader, TerminalAgentState,
+    TerminalId, TextDelivery, ThreadTitleRegenerationResult, load_project, open_session,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::feather_session_store::{
@@ -86,6 +87,7 @@ pub use crate::feather_session_store::{
 pub use crate::inline_assistant::InlineAssistant;
 pub use crate::message_editor::MessageEditorEvent;
 pub use crate::thread_metadata_store::ThreadId;
+pub use ::feather_schedules::{ScheduledJob, now as time_of_jobs};
 pub use agent_diff::{AgentDiffPane, AgentDiffToolbar};
 pub use conversation_view::open_markdown_in_workspace;
 pub use conversation_view::{ConversationView, StateChange, ThreadWork};
@@ -267,7 +269,8 @@ pub(crate) fn open_abs_path_at_point(
         .detach_and_log_err(cx);
 }
 
-pub const DEFAULT_THREAD_TITLE: &str = "New Agent Thread";
+// Feather: as the list of sessions calls a session without a title.
+pub const DEFAULT_THREAD_TITLE: &str = "New Session";
 const PARALLEL_AGENT_LAYOUT_BACKFILL_KEY: &str = "parallel_agent_layout_backfilled";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

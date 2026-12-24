@@ -4,7 +4,9 @@ use crate::{
     feather_branches::{
         BranchCommand, add_tracked_branch, branch_commands, run_branch_command, tracking_arrows,
     },
+    feather_branches_everywhere::{commands_everywhere, run_everywhere},
     feather_git_actions::{GitActions, current_branch_name},
+    feather_log_repositories::{LogRepository, repository_color},
     git_graph::handler,
 };
 use collections::HashSet;
@@ -14,17 +16,58 @@ use git::{
     repository::Branch,
 };
 use gpui::{
-    Action as _, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, actions, anchored, deferred, point, px, uniform_list,
+    Action as _, Anchor, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, MouseDownEvent, Pixels, Point, ScrollStrategy, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, actions, anchored, deferred, point, px,
+    uniform_list,
 };
 use menu::{Confirm, SecondaryConfirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
-use project::git_store::{Repository, RepositoryEvent};
-use std::{collections::BTreeMap, ops::Range};
+use project::git_store::{Repository, RepositoryEvent, RepositoryId};
+use std::{collections::BTreeMap, ops::Range, rc::Rc};
 use ui::{
-    ContextMenu, ListItem, ListItemSpacing, Metrics, Tooltip, WithScrollbar as _, prelude::*,
+    ContextMenu, ListItem, ListItemSpacing, Metrics, PopoverMenu, Tooltip, WithScrollbar as _,
+    prelude::*,
 };
 use util::ResultExt as _;
+
+/// "More" of the toolbar: how the tree lists the branches.
+fn more_menu(tree: Entity<BranchTree>, window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
+    let (is_flat, hides_tags) = tree.read(cx).view_options();
+    ContextMenu::build(window, cx, move |menu, _, _| {
+        let folders = |is_open: bool| {
+            let tree = tree.clone();
+            move |_: &mut Window, cx: &mut App| {
+                tree.update(cx, |tree, cx| tree.set_all_folders_open(is_open, cx));
+            }
+        };
+        let show = |is_flat: bool, hides_tags: bool| {
+            let tree = tree.clone();
+            move |_: &mut Window, cx: &mut App| {
+                tree.update(cx, |tree, cx| {
+                    tree.set_view_options(is_flat, hides_tags, cx);
+                    cx.emit(BranchTreeEvent::StateChanged);
+                });
+            }
+        };
+        menu.entry("Expand All", None, folders(true))
+            .entry("Collapse All", None, folders(false))
+            .separator()
+            .toggleable_entry(
+                "Group by Directory",
+                !is_flat,
+                IconPosition::Start,
+                None,
+                show(!is_flat, hides_tags),
+            )
+            .toggleable_entry(
+                "Show Tags",
+                !hides_tags,
+                IconPosition::Start,
+                None,
+                show(is_flat, !hides_tags),
+            )
+    })
+}
 
 actions!(
     git_branch_tree,
@@ -99,6 +142,52 @@ pub(crate) enum Row {
     },
 }
 
+/// The repositories that a row of the tree stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowScope {
+    /// All of the project. A branch that each of them has stands in the tree once.
+    Every,
+    Only(RepositoryId),
+}
+
+/// A row of the tree. What is done with it is done in its repositories, and nowhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TreeRow {
+    row: Row,
+    scope: RowScope,
+    /// The number of the repository, for the row that opens its branches.
+    repository_number: Option<usize>,
+}
+
+impl TreeRow {
+    /// Whether two rows stand for the same thing, also when one was opened or closed since.
+    fn is_same(&self, other: &TreeRow) -> bool {
+        self.scope == other.scope
+            && match (&self.row, &other.row) {
+                (Row::AllBranches, Row::AllBranches) => true,
+                (Row::Folder { key, .. }, Row::Folder { key: other, .. }) => key == other,
+                (
+                    Row::Reference { reference, .. },
+                    Row::Reference {
+                        reference: other, ..
+                    },
+                ) => reference == other,
+                _ => false,
+            }
+    }
+}
+
+/// What the tree lists of one of several repositories.
+struct RepositoryReferences {
+    id: RepositoryId,
+    name: SharedString,
+    number: usize,
+    /// In the order of the tree.
+    references: Vec<SharedString>,
+    favorites: HashSet<String>,
+    head: Option<SharedString>,
+}
+
 #[derive(Default)]
 struct Folder {
     folders: BTreeMap<String, Folder>,
@@ -152,6 +241,31 @@ impl TreeBuilder<'_> {
         }
     }
 
+    /// Each group starts with its favourites under their whole names. The others are in folders, one
+    /// for each part of the name before a slash.
+    fn push_references<'a>(
+        &mut self,
+        key: &str,
+        depth: usize,
+        references: impl IntoIterator<Item = &'a SharedString>,
+        group_by_directory: bool,
+    ) {
+        let mut folder = Folder::default();
+        for reference in references {
+            let name = short_reference(reference);
+            if self.favorites.contains(reference.as_str()) {
+                self.push_reference(reference.clone(), name.to_string(), depth);
+            } else if !group_by_directory {
+                folder
+                    .references
+                    .push((name.to_string(), reference.clone()));
+            } else {
+                folder.insert(name, reference);
+            }
+        }
+        self.push_content(key, depth, folder);
+    }
+
     fn push_reference(&mut self, reference: SharedString, name: String, depth: usize) {
         self.rows.push(Row::Reference {
             is_favorite: self.favorites.contains(reference.as_str()),
@@ -163,8 +277,13 @@ impl TreeBuilder<'_> {
     }
 }
 
-/// Each group starts with its favourites under their whole names. The others are in folders, one
-/// for each part of the name before a slash.
+/// Whether the search field lets a reference of this group through.
+fn is_listed(reference: &str, group: Group, search: &str) -> bool {
+    Group::of(reference) == Some(group)
+        && (search.is_empty() || short_reference(reference).to_lowercase().contains(search))
+}
+
+/// The branches and tags of one repository, in their groups.
 pub(crate) fn build_rows(
     references: &[SharedString],
     favorites: &HashSet<String>,
@@ -184,10 +303,7 @@ pub(crate) fn build_rows(
     for group in [Group::Local, Group::Remote, Group::Tags] {
         let references = references
             .iter()
-            .filter(|reference| Group::of(reference) == Some(group))
-            .filter(|reference| {
-                search.is_empty() || short_reference(reference).to_lowercase().contains(&search)
-            })
+            .filter(|reference| is_listed(reference, group, &search))
             .collect::<Vec<_>>();
         if references.is_empty() {
             continue;
@@ -204,22 +320,143 @@ pub(crate) fn build_rows(
         if !is_open {
             continue;
         }
-        let mut folder = Folder::default();
-        for reference in references {
-            let name = short_reference(reference);
-            if favorites.contains(reference.as_str()) {
-                builder.push_reference(reference.clone(), name.to_string(), 1);
-            } else if !group_by_directory {
-                folder
-                    .references
-                    .push((name.to_string(), reference.clone()));
-            } else {
-                folder.insert(name, reference);
-            }
-        }
-        builder.push_content(&key, 1, folder);
+        builder.push_references(&key, 1, references, group_by_directory);
     }
     builder.rows
+}
+
+/// The branches and tags of several repositories. What all of them have stands once at the top of its
+/// group. Below it, each repository has a row that opens the rest.
+fn build_rows_of_several(
+    repositories: &[RepositoryReferences],
+    closed: &HashSet<SharedString>,
+    search: &str,
+    group_by_directory: bool,
+) -> Vec<TreeRow> {
+    let search = search.trim().to_lowercase();
+    let is_searching = !search.is_empty();
+    let mut rows = vec![TreeRow {
+        row: Row::AllBranches,
+        scope: RowScope::Every,
+        repository_number: None,
+    }];
+    let Some((first, others)) = repositories.split_first() else {
+        return rows;
+    };
+    let in_others = others
+        .iter()
+        .map(|repository| repository.references.iter().collect::<HashSet<_>>())
+        .collect::<Vec<_>>();
+    let is_common = |reference: &SharedString| {
+        in_others
+            .iter()
+            .all(|references| references.contains(reference))
+    };
+    let common = first
+        .references
+        .iter()
+        .filter(|reference| is_common(reference))
+        .collect::<HashSet<_>>();
+    // A mark is only right for the one row when it is right in every repository.
+    let common_favorites = first
+        .favorites
+        .iter()
+        .filter(|favorite| {
+            others
+                .iter()
+                .all(|repository| repository.favorites.contains(favorite.as_str()))
+        })
+        .cloned()
+        .collect::<HashSet<_>>();
+    let common_head = first.head.as_deref().filter(|head| {
+        others
+            .iter()
+            .all(|other| other.head.as_deref() == Some(*head))
+    });
+
+    for group in [Group::Local, Group::Remote, Group::Tags] {
+        let common_references = first
+            .references
+            .iter()
+            .filter(|reference| common.contains(reference) && is_listed(reference, group, &search))
+            .collect::<Vec<_>>();
+        let own_references = repositories
+            .iter()
+            .map(|repository| {
+                let references = repository
+                    .references
+                    .iter()
+                    .filter(|reference| {
+                        !common.contains(reference) && is_listed(reference, group, &search)
+                    })
+                    .collect::<Vec<_>>();
+                (repository, references)
+            })
+            .filter(|(_, references)| !references.is_empty())
+            .collect::<Vec<_>>();
+        if common_references.is_empty() && own_references.is_empty() {
+            continue;
+        }
+
+        let key = SharedString::from(group.title());
+        let is_open = is_searching || !closed.contains(&key);
+        let folder_row = |key: &SharedString, name: &SharedString, depth, is_open| Row::Folder {
+            key: key.clone(),
+            name: name.clone(),
+            depth,
+            is_open,
+        };
+        rows.push(TreeRow {
+            row: folder_row(&key, &key, 0, is_open),
+            scope: RowScope::Every,
+            repository_number: None,
+        });
+        if !is_open {
+            continue;
+        }
+
+        let mut builder = TreeBuilder {
+            favorites: &common_favorites,
+            closed,
+            head: common_head,
+            is_searching,
+            rows: Vec::new(),
+        };
+        builder.push_references(&key, 1, common_references, group_by_directory);
+        rows.extend(builder.rows.into_iter().map(|row| TreeRow {
+            row,
+            scope: RowScope::Every,
+            repository_number: None,
+        }));
+
+        for (repository, references) in own_references {
+            // Two slashes keep it apart from a folder of branches with the same name.
+            let key = SharedString::from(format!("{key}//{}", repository.name));
+            let is_open = is_searching || !closed.contains(&key);
+            rows.push(TreeRow {
+                row: folder_row(&key, &repository.name, 1, is_open),
+                scope: RowScope::Only(repository.id),
+                repository_number: Some(repository.number),
+            });
+            if !is_open {
+                continue;
+            }
+            let mut builder = TreeBuilder {
+                favorites: &repository.favorites,
+                closed,
+                head: repository.head.as_deref(),
+                is_searching,
+                rows: Vec::new(),
+            };
+            builder.push_references(&key, 2, references, group_by_directory);
+            rows.extend(builder.rows.into_iter().map(|row| TreeRow {
+                row,
+                scope: RowScope::Only(repository.id),
+                repository_number: None,
+            }));
+        }
+    }
+    rows
 }
 
 /// The main branches are favorites until the user chooses others.
@@ -230,39 +467,72 @@ pub(crate) fn default_favorites() -> collections::HashSet<String> {
         .collect()
 }
 
-pub(crate) struct BranchTree {
-    focus_handle: FocusHandle,
-    repository: Entity<Repository>,
-    actions: Entity<GitActions>,
-    search_editor: Entity<Editor>,
+/// What the tree knows of one repository.
+struct TreeRepository {
+    repository: LogRepository,
     tags: Vec<SharedString>,
     /// `None` until the user marks a branch, so that the main branches are at the top at first.
     favorites: Option<HashSet<String>>,
+    /// `None` until they are known.
+    my_branches: Option<collections::HashSet<String>>,
+    load_tags: Task<()>,
+    load_my_branches: Task<()>,
+    _subscription: Subscription,
+}
+
+impl TreeRepository {
+    fn effective_favorites(&self) -> HashSet<String> {
+        self.favorites.clone().unwrap_or_else(default_favorites)
+    }
+
+    fn branch(&self, reference: &str, cx: &App) -> Option<Branch> {
+        self.repository
+            .entity
+            .read(cx)
+            .branch_list
+            .iter()
+            .find(|branch| branch.ref_name.as_str() == reference)
+            .cloned()
+    }
+
+    fn head(&self, cx: &App) -> Option<SharedString> {
+        let repository = self.repository.entity.read(cx);
+        Some(repository.branch.as_ref()?.ref_name.clone())
+    }
+}
+
+/// A branch or a tag, and the repositories in which something is done with it.
+#[derive(Clone)]
+struct Target {
+    reference: SharedString,
+    repositories: Vec<LogRepository>,
+}
+
+pub(crate) struct BranchTree {
+    focus_handle: FocusHandle,
+    repositories: Vec<TreeRepository>,
+    actions: Entity<GitActions>,
+    search_editor: Entity<Editor>,
     closed: HashSet<SharedString>,
     is_flat: bool,
     hides_tags: bool,
     /// Only branches whose own commits are all of the user, and the tags.
     shows_only_mine: bool,
-    /// `None` until they are known.
-    my_branches: Option<collections::HashSet<String>>,
-    load_my_branches: Task<()>,
-    rows: Vec<Row>,
+    rows: Vec<TreeRow>,
     selected: Option<usize>,
     /// The branches the log shows, which are not always the row with the focus. Empty means all.
     shown_references: Vec<String>,
     scroll_handle: UniformListScrollHandle,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
-    load_tags: Task<()>,
-    _subscriptions: Vec<Subscription>,
+    _subscription: Subscription,
 }
 
 impl EventEmitter<BranchTreeEvent> for BranchTree {}
 
 impl BranchTree {
     pub(crate) fn new(
-        repository: Entity<Repository>,
+        repositories: Vec<(LogRepository, Option<Vec<String>>)>,
         actions: Entity<GitActions>,
-        favorites: Option<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -271,51 +541,96 @@ impl BranchTree {
             editor.set_placeholder_text("Find a branch or tag", window, cx);
             editor
         });
-        let subscriptions = vec![
-            cx.subscribe(&repository, |this, _, event, cx| match event {
-                RepositoryEvent::BranchListChanged | RepositoryEvent::HeadChanged => {
-                    this.reload_tags(cx);
-                    this.reload_my_branches(cx);
-                    this.rebuild(cx);
-                }
-                RepositoryEvent::TagsChanged => this.reload_tags(cx),
-                _ => {}
-            }),
-            cx.subscribe(&search_editor, |this, _, event, cx| {
-                if matches!(event, EditorEvent::BufferEdited) {
-                    this.rebuild(cx);
-                }
-            }),
-        ];
+        let subscription = cx.subscribe(&search_editor, |this, _, event, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                this.rebuild(cx);
+            }
+        });
         let mut this = Self {
             focus_handle: cx.focus_handle(),
-            repository,
+            repositories: Vec::new(),
             actions,
             search_editor,
-            tags: Vec::new(),
-            favorites: favorites.map(|favorites| favorites.into_iter().collect()),
             // A repository can have thousands of tags.
             closed: HashSet::from_iter([SharedString::from(Group::Tags.title())]),
             is_flat: false,
             hides_tags: false,
             shows_only_mine: false,
-            my_branches: None,
-            load_my_branches: Task::ready(()),
             rows: Vec::new(),
             selected: None,
             shown_references: Vec::new(),
             scroll_handle: UniformListScrollHandle::new(),
             context_menu: None,
-            load_tags: Task::ready(()),
-            _subscriptions: subscriptions,
+            _subscription: subscription,
         };
-        this.reload_tags(cx);
-        this.rebuild(cx);
+        this.set_repositories(repositories, cx);
         this
     }
 
-    pub(crate) fn favorites(&self) -> Option<Vec<String>> {
-        let mut favorites = self.favorites.as_ref()?.iter().cloned().collect::<Vec<_>>();
+    /// Lists other repositories, each with its saved favorites. What is known of those that stay is
+    /// kept.
+    pub(crate) fn set_repositories(
+        &mut self,
+        repositories: Vec<(LogRepository, Option<Vec<String>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut old = std::mem::take(&mut self.repositories);
+        let mut new = Vec::new();
+        for (repository, favorites) in repositories {
+            let id = repository.id;
+            match old.iter().position(|known| known.repository.id == id) {
+                Some(index) => {
+                    let mut known = old.swap_remove(index);
+                    known.repository = repository;
+                    self.repositories.push(known);
+                }
+                None => {
+                    let subscription =
+                        cx.subscribe(&repository.entity, move |this, _, event, cx| match event {
+                            RepositoryEvent::BranchListChanged | RepositoryEvent::HeadChanged => {
+                                this.reload_tags(id, cx);
+                                this.reload_my_branches(id, cx);
+                                this.rebuild(cx);
+                            }
+                            RepositoryEvent::TagsChanged => this.reload_tags(id, cx),
+                            _ => {}
+                        });
+                    self.repositories.push(TreeRepository {
+                        repository,
+                        tags: Vec::new(),
+                        favorites: favorites.map(|favorites| favorites.into_iter().collect()),
+                        my_branches: None,
+                        load_tags: Task::ready(()),
+                        load_my_branches: Task::ready(()),
+                        _subscription: subscription,
+                    });
+                    new.push(id);
+                }
+            }
+        }
+        for id in new {
+            self.reload_tags(id, cx);
+            self.reload_my_branches(id, cx);
+        }
+        self.rebuild(cx);
+    }
+
+    fn tree_repository(&self, id: RepositoryId) -> Option<&TreeRepository> {
+        self.repositories
+            .iter()
+            .find(|repository| repository.repository.id == id)
+    }
+
+    fn tree_repository_mut(&mut self, id: RepositoryId) -> Option<&mut TreeRepository> {
+        self.repositories
+            .iter_mut()
+            .find(|repository| repository.repository.id == id)
+    }
+
+    /// `None` until the user has marked a branch of this repository.
+    pub(crate) fn favorites(&self, id: RepositoryId) -> Option<Vec<String>> {
+        let favorites = self.tree_repository(id)?.favorites.as_ref()?;
+        let mut favorites = favorites.iter().cloned().collect::<Vec<_>>();
         favorites.sort();
         Some(favorites)
     }
@@ -328,48 +643,64 @@ impl BranchTree {
         }
     }
 
-    fn reload_tags(&mut self, cx: &mut Context<Self>) {
+    fn reload_tags(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
         if !self.actions.read(cx).are_available(cx) {
             return;
         }
-        let request = self.repository.update(cx, |repository, cx| {
+        let Some(repository) = self.tree_repository(id) else {
+            return;
+        };
+        let request = repository.repository.entity.update(cx, |repository, cx| {
             repository.ask_git(GitRequest::Tags, cx)
         });
-        self.load_tags = cx.spawn(async move |this, cx| {
+        let load = cx.spawn(async move |this, cx| {
             // Without tags the branches are still useful.
             let Some(GitResponse::Tags(tags)) = request.await.log_err() else {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.tags = tags
-                    .into_iter()
-                    .map(|tag| format!("refs/tags/{tag}").into())
-                    .collect();
+                if let Some(repository) = this.tree_repository_mut(id) {
+                    repository.tags = tags
+                        .into_iter()
+                        .map(|tag| format!("refs/tags/{tag}").into())
+                        .collect();
+                }
                 this.rebuild(cx);
             })
             .ok();
         });
+        if let Some(repository) = self.tree_repository_mut(id) {
+            repository.load_tags = load;
+        }
     }
 
-    fn reload_my_branches(&mut self, cx: &mut Context<Self>) {
+    fn reload_my_branches(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
         if !self.shows_only_mine || !self.actions.read(cx).project.read(cx).is_local() {
             return;
         }
-        let question = self.repository.update(cx, |repository, cx| {
+        let Some(repository) = self.tree_repository(id) else {
+            return;
+        };
+        let question = repository.repository.entity.update(cx, |repository, cx| {
             repository.feather_question(
                 |git, environment| async move { git.my_branches(&environment).await },
                 cx,
             )
         });
-        self.load_my_branches = cx.spawn(async move |this, cx| {
+        let load = cx.spawn(async move |this, cx| {
             // Without an answer all branches stay in the tree.
             let my_branches = question.await.log_err();
             this.update(cx, |this, cx| {
-                this.my_branches = my_branches;
+                if let Some(repository) = this.tree_repository_mut(id) {
+                    repository.my_branches = my_branches;
+                }
                 this.rebuild(cx);
             })
             .ok();
         });
+        if let Some(repository) = self.tree_repository_mut(id) {
+            repository.load_my_branches = load;
+        }
     }
 
     pub(crate) fn shows_only_mine(&self) -> bool {
@@ -379,13 +710,18 @@ impl BranchTree {
     pub(crate) fn set_shows_only_mine(&mut self, is_on: bool, cx: &mut Context<Self>) {
         if self.shows_only_mine != is_on {
             self.shows_only_mine = is_on;
-            self.reload_my_branches(cx);
+            for repository in self.repository_ids() {
+                self.reload_my_branches(repository, cx);
+            }
             self.rebuild(cx);
         }
     }
 
-    fn effective_favorites(&self) -> HashSet<String> {
-        self.favorites.clone().unwrap_or_else(default_favorites)
+    fn repository_ids(&self) -> Vec<RepositoryId> {
+        self.repositories
+            .iter()
+            .map(|repository| repository.repository.id)
+            .collect()
     }
 
     /// Whether the folders are left out, and whether the tags are.
@@ -411,55 +747,63 @@ impl BranchTree {
             .selected
             .and_then(|index| self.rows.get(index))
             .cloned();
-        let (references, head) = {
-            let repository = self.repository.read(cx);
-            let mut references = repository
-                .branch_list
-                .iter()
-                .map(|branch| branch.ref_name.clone())
-                // "origin/HEAD" only repeats another remote branch.
-                .filter(|reference| {
-                    !(reference.starts_with("refs/remotes/") && reference.ends_with("/HEAD"))
-                })
-                .collect::<Vec<_>>();
-            if self.shows_only_mine
-                && let Some(my_branches) = &self.my_branches
-            {
-                references.retain(|reference| my_branches.contains(reference.as_str()));
-            }
-            references.sort_by_key(|reference| reference.to_lowercase());
-            if !self.hides_tags {
-                references.extend(self.tags.iter().cloned());
-            }
-            let head = repository
-                .branch
-                .as_ref()
-                .map(|branch| branch.ref_name.clone());
-            (references, head)
-        };
-        self.rows = build_rows(
-            &references,
-            &self.effective_favorites(),
-            &self.closed,
-            head.as_deref(),
-            &self.search_editor.read(cx).text(cx),
-            !self.is_flat,
-        );
-        self.selected = selected_row.and_then(|selected| {
-            self.rows.iter().position(|row| match (row, &selected) {
-                (Row::AllBranches, Row::AllBranches) => true,
-                (Row::Folder { key, .. }, Row::Folder { key: selected, .. }) => key == selected,
-                (
-                    Row::Reference { reference, .. },
-                    Row::Reference {
-                        reference: selected,
-                        ..
-                    },
-                ) => reference == selected,
-                _ => false,
+        let references = self
+            .repositories
+            .iter()
+            .map(|repository| self.references_of(repository, cx))
+            .collect::<Vec<_>>();
+        let search = self.search_editor.read(cx).text(cx);
+        self.rows = match references.as_slice() {
+            [only] => build_rows(
+                &only.references,
+                &only.favorites,
+                &self.closed,
+                only.head.as_deref(),
+                &search,
+                !self.is_flat,
+            )
+            .into_iter()
+            .map(|row| TreeRow {
+                row,
+                scope: RowScope::Only(only.id),
+                repository_number: None,
             })
-        });
+            .collect(),
+            several => build_rows_of_several(several, &self.closed, &search, !self.is_flat),
+        };
+        self.selected = selected_row
+            .and_then(|selected| self.rows.iter().position(|row| row.is_same(&selected)));
         cx.notify();
+    }
+
+    fn references_of(&self, known: &TreeRepository, cx: &App) -> RepositoryReferences {
+        let repository = known.repository.entity.read(cx);
+        let mut references = repository
+            .branch_list
+            .iter()
+            .map(|branch| branch.ref_name.clone())
+            // "origin/HEAD" only repeats another remote branch.
+            .filter(|reference| {
+                !(reference.starts_with("refs/remotes/") && reference.ends_with("/HEAD"))
+            })
+            .collect::<Vec<_>>();
+        if self.shows_only_mine
+            && let Some(my_branches) = &known.my_branches
+        {
+            references.retain(|reference| my_branches.contains(reference.as_str()));
+        }
+        references.sort_by_key(|reference| reference.to_lowercase());
+        if !self.hides_tags {
+            references.extend(known.tags.iter().cloned());
+        }
+        RepositoryReferences {
+            id: known.repository.id,
+            name: known.repository.name.clone(),
+            number: known.repository.number,
+            references,
+            favorites: known.effective_favorites(),
+            head: known.head(cx),
+        }
     }
 
     fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -489,7 +833,7 @@ impl BranchTree {
 
     /// Shows the branch in the log, or opens and closes the folder.
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        let reference = match self.rows.get(index) {
+        let reference = match self.rows.get(index).map(|row| &row.row) {
             None => return,
             Some(Row::Folder { key, is_open, .. }) => {
                 let (key, is_open) = (key.clone(), *is_open);
@@ -515,7 +859,7 @@ impl BranchTree {
         let Some(index) = self.selected else {
             return;
         };
-        let depth = match self.rows.get(index) {
+        let depth = match self.rows.get(index).map(|row| &row.row) {
             Some(Row::Folder {
                 key, is_open: true, ..
             }) => {
@@ -527,7 +871,7 @@ impl BranchTree {
             Some(Row::AllBranches) | None => return,
         };
         let parent = self.rows[..index].iter().rposition(
-            |row| matches!(row, Row::Folder { depth: parent_depth, .. } if *parent_depth < depth),
+            |row| matches!(row.row, Row::Folder { depth: parent_depth, .. } if parent_depth < depth),
         );
         if let Some(parent) = parent {
             self.select_row(parent, cx);
@@ -535,7 +879,9 @@ impl BranchTree {
     }
 
     fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.selected.and_then(|index| self.rows.get(index));
+        let folder = self
+            .selected
+            .and_then(|index| Some(&self.rows.get(index)?.row));
         if let Some(Row::Folder {
             key,
             is_open: false,
@@ -547,74 +893,148 @@ impl BranchTree {
         }
     }
 
-    fn selected_reference(&self) -> Option<SharedString> {
-        match self.rows.get(self.selected?)? {
-            Row::Reference { reference, .. } => Some(reference.clone()),
-            _ => None,
-        }
+    /// The branch or tag of a row, with the repositories that the row stands for.
+    fn target_at(&self, index: usize) -> Option<Target> {
+        let row = self.rows.get(index)?;
+        let Row::Reference { reference, .. } = &row.row else {
+            return None;
+        };
+        Some(Target {
+            reference: reference.clone(),
+            repositories: self.repositories_of(row.scope),
+        })
     }
 
-    fn branch(&self, reference: &str, cx: &App) -> Option<Branch> {
-        self.repository
-            .read(cx)
-            .branch_list
+    fn selected_target(&self) -> Option<Target> {
+        self.target_at(self.selected?)
+    }
+
+    fn repositories_of(&self, scope: RowScope) -> Vec<LogRepository> {
+        self.repositories
             .iter()
-            .find(|branch| branch.ref_name.as_str() == reference)
+            .map(|repository| &repository.repository)
+            .filter(|repository| match scope {
+                RowScope::Every => true,
+                RowScope::Only(id) => repository.id == id,
+            })
             .cloned()
+            .collect()
     }
 
-    pub(crate) fn toggle_favorite(&mut self, reference: &str, cx: &mut Context<Self>) {
-        let mut favorites = self.effective_favorites();
-        if !favorites.remove(reference) {
-            favorites.insert(reference.to_string());
+    /// The branch in each repository of the target.
+    fn branches_of(&self, target: &Target, cx: &App) -> Vec<Branch> {
+        target
+            .repositories
+            .iter()
+            .filter_map(|repository| {
+                self.tree_repository(repository.id)?
+                    .branch(&target.reference, cx)
+            })
+            .collect()
+    }
+
+    /// The popup of the branch widget marks a branch of one repository.
+    pub(crate) fn toggle_favorite(
+        &mut self,
+        reference: &str,
+        id: RepositoryId,
+        cx: &mut Context<Self>,
+    ) {
+        let is_favorite = self
+            .tree_repository(id)
+            .is_some_and(|repository| repository.effective_favorites().contains(reference));
+        self.set_favorite(reference, &[id], !is_favorite, cx);
+    }
+
+    fn set_favorite(
+        &mut self,
+        reference: &str,
+        repositories: &[RepositoryId],
+        is_favorite: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for id in repositories {
+            let Some(repository) = self.tree_repository_mut(*id) else {
+                continue;
+            };
+            let mut favorites = repository.effective_favorites();
+            if is_favorite {
+                favorites.insert(reference.to_string());
+            } else {
+                favorites.remove(reference);
+            }
+            repository.favorites = Some(favorites);
         }
-        self.favorites = Some(favorites);
         cx.emit(BranchTreeEvent::StateChanged);
         self.rebuild(cx);
     }
 
-    fn check_out(&self, reference: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        let repository = self.repository.clone();
-        self.actions.update(cx, |actions, cx| {
-            check_out(actions, reference, repository, window, cx);
-        });
+    fn is_favorite(&self, target: &Target) -> bool {
+        target.repositories.iter().all(|repository| {
+            self.tree_repository(repository.id)
+                .is_some_and(|repository| {
+                    repository
+                        .effective_favorites()
+                        .contains(target.reference.as_str())
+                })
+        })
+    }
+
+    fn toggle_favorite_of(&mut self, target: &Target, cx: &mut Context<Self>) {
+        let is_favorite = self.is_favorite(target);
+        let ids = target
+            .repositories
+            .iter()
+            .map(|repository| repository.id)
+            .collect::<Vec<_>>();
+        self.set_favorite(&target.reference, &ids, !is_favorite, cx);
+    }
+
+    /// Runs an action in the repositories of the target: in the one that it has, or in all.
+    fn run_command(
+        &mut self,
+        command: BranchCommand,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Target {
+            reference,
+            repositories,
+        } = target;
+        self.actions
+            .update(cx, |actions, cx| match repositories.as_slice() {
+                [] => {}
+                [repository] => run_branch_command(
+                    actions,
+                    command,
+                    reference,
+                    repository.entity.clone(),
+                    window,
+                    cx,
+                ),
+                _ => run_everywhere(actions, command, reference, repositories, window, cx),
+            });
     }
 
     fn rename_selected(&mut self, _: &RenameSelected, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reference) = self.selected_reference() else {
-            return;
-        };
-        if Group::of(&reference) == Some(Group::Local) {
-            let repository = self.repository.clone();
-            self.actions.update(cx, |actions, cx| {
-                actions.rename_branch(
-                    short_reference(&reference).to_string(),
-                    repository,
-                    window,
-                    cx,
-                );
-            });
+        if let Some(target) = self.selected_target()
+            && Group::of(&target.reference) == Some(Group::Local)
+        {
+            self.run_command(BranchCommand::Rename, target, window, cx);
         }
     }
 
     fn delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(branch) = self
-            .selected_reference()
-            .and_then(|reference| self.branch(&reference, cx))
-        else {
+        let Some(target) = self.selected_target() else {
             return;
         };
-        if branch.is_head {
+        let branches = self.branches_of(&target, cx);
+        // A tag is deleted from its menu.
+        if branches.is_empty() || branches.iter().any(|branch| branch.is_head) {
             return;
         }
-        let repository = self.repository.clone();
-        self.actions.update(cx, |actions, cx| {
-            if branch.is_remote() {
-                actions.delete_remote_branch(branch.ref_name.clone(), repository, window, cx);
-            } else {
-                actions.delete_branch(branch.name().to_string(), repository, window, cx);
-            }
-        });
+        self.run_command(BranchCommand::Delete, target, window, cx);
     }
 
     fn open_context_menu(
@@ -634,10 +1054,10 @@ impl BranchTree {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(reference) = self.selected_reference() else {
+        let Some(target) = self.selected_target() else {
             return;
         };
-        let menu = self.build_context_menu(reference, window, cx);
+        let menu = self.build_context_menu(target, window, cx);
         window.focus(&menu.focus_handle(cx), cx);
         let subscription =
             cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
@@ -654,71 +1074,67 @@ impl BranchTree {
 
     fn build_context_menu(
         &self,
-        reference: SharedString,
+        target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
         let actions = self.actions.clone();
         let are_actions_available = actions.read(cx).are_available(cx);
-        let repository = self.repository.clone();
-        let branch = self.branch(&reference, cx);
-        let is_head = branch.as_ref().is_some_and(|branch| branch.is_head);
-        let upstream = branch.and_then(|branch| branch.upstream);
-        let has_upstream = upstream.is_some();
-        let is_favorite = self.effective_favorites().contains(reference.as_str());
-        let current_branch = repository
-            .read(cx)
-            .branch
-            .as_ref()
-            .map(|_| current_branch_name(&repository, cx));
-        let name = SharedString::from(short_reference(&reference).to_string());
+        let is_favorite = self.is_favorite(&target);
+        let name = SharedString::from(short_reference(&target.reference).to_string());
         let focus_handle = self.focus_handle.clone();
         let tree = cx.entity();
-        let commands =
-            branch_commands(&reference, is_head, has_upstream, current_branch.as_deref());
+        let entries = target
+            .repositories
+            .iter()
+            .filter_map(|repository| {
+                let known = self.tree_repository(repository.id)?;
+                Some(BranchEntries::new(&target.reference, known, &actions, cx))
+            })
+            .collect::<Vec<_>>();
+        let everywhere = if entries.len() > 1 {
+            commands_everywhere(&target.reference, &target.repositories, cx)
+        } else {
+            Vec::new()
+        };
 
         ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.context(focus_handle).header(name.clone());
             if are_actions_available {
-                for group in &commands {
-                    for (command, label) in group {
-                        let command = *command;
-                        let shortcut = match command {
-                            BranchCommand::Checkout => Some(SecondaryConfirm.boxed_clone()),
-                            BranchCommand::Rename => Some(RenameSelected.boxed_clone()),
-                            BranchCommand::Delete => Some(DeleteSelected.boxed_clone()),
-                            _ => None,
-                        };
-                        let reference = reference.clone();
-                        menu = menu.entry(
-                            label.clone(),
-                            shortcut,
-                            handler(
-                                &actions,
-                                &repository,
-                                move |actions, repository, window, cx| {
-                                    run_branch_command(
+                if let [only] = entries.as_slice() {
+                    menu = only.add_to(menu, true);
+                } else {
+                    let (actions, target) = (actions.clone(), Rc::new(target.clone()));
+                    menu = menu.submenu("In All Repositories", move |mut menu, _, _| {
+                        for (command, label) in &everywhere {
+                            let command = *command;
+                            let (actions, target) = (actions.clone(), target.clone());
+                            menu = menu.entry(label.clone(), None, move |window, cx| {
+                                let Target {
+                                    reference,
+                                    repositories,
+                                } = target.as_ref().clone();
+                                actions.update(cx, |actions, cx| {
+                                    run_everywhere(
                                         actions,
                                         command,
-                                        reference.clone(),
-                                        repository,
+                                        reference,
+                                        repositories,
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
-                        );
+                                });
+                            });
+                        }
+                        menu
+                    });
+                    for entries in entries {
+                        menu = menu.submenu(format!("In {}", entries.place), move |menu, _, _| {
+                            entries.add_to(menu, false)
+                        });
                     }
                     menu = menu.separator();
                 }
-                menu = add_tracked_branch(
-                    menu,
-                    upstream.as_ref().map(|upstream| upstream.ref_name.clone()),
-                    current_branch.as_deref(),
-                    &actions,
-                    &repository,
-                    |_, _| {},
-                );
             }
             menu.entry("Copy Name", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(name.to_string()));
@@ -731,30 +1147,36 @@ impl BranchTree {
                 },
                 Some(ToggleFavorite.boxed_clone()),
                 move |_, cx| {
-                    tree.update(cx, |tree, cx| tree.toggle_favorite(&reference, cx));
+                    tree.update(cx, |tree, cx| tree.toggle_favorite_of(&target, cx));
                 },
             )
         })
     }
 
+    /// Without a selected branch, from what is checked out in the repositories of the selected row.
     fn new_branch_from_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = self
-            .selected_reference()
-            .unwrap_or_else(|| SharedString::from("HEAD"));
-        self.run_command(BranchCommand::NewBranch, start, window, cx);
+        let target = self.selected_target().unwrap_or_else(|| {
+            let scope = self
+                .selected
+                .and_then(|index| self.rows.get(index))
+                .map_or(RowScope::Every, |row| row.scope);
+            Target {
+                reference: SharedString::from("HEAD"),
+                repositories: self.repositories_of(scope),
+            }
+        });
+        self.run_command(BranchCommand::NewBranch, target, window, cx);
     }
 
-    fn run_command(
+    fn run_on_selected(
         &mut self,
         command: BranchCommand,
-        reference: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let repository = self.repository.clone();
-        self.actions.update(cx, |actions, cx| {
-            run_branch_command(actions, command, reference, repository, window, cx);
-        });
+        if let Some(target) = self.selected_target() {
+            self.run_command(command, target, window, cx);
+        }
     }
 
     fn set_all_folders_open(&mut self, is_open: bool, cx: &mut Context<Self>) {
@@ -765,7 +1187,7 @@ impl BranchTree {
             let folders = self
                 .rows
                 .iter()
-                .filter_map(|row| match row {
+                .filter_map(|row| match &row.row {
                     Row::Folder { key, .. } => Some(key.clone()),
                     _ => None,
                 })
@@ -776,21 +1198,35 @@ impl BranchTree {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let selected = self.selected_reference();
-        let branch = selected
+        let selected = self.selected_target();
+        let branches = selected
             .as_ref()
-            .and_then(|reference| self.branch(reference, cx));
-        let can_update = branch
+            .map(|target| self.branches_of(target, cx))
+            .unwrap_or_default();
+        // Elsewhere a commit can be updated or deleted that nobody meant, so all have to agree.
+        let is_in_one = selected
             .as_ref()
-            .is_some_and(|branch| !branch.is_remote() && branch.upstream.is_some());
-        let can_delete = selected.is_some() && !branch.is_some_and(|branch| branch.is_head);
-        let current = self
-            .repository
-            .read(cx)
-            .branch
-            .as_ref()
-            .map(|branch| branch.ref_name.clone());
-        let can_compare = current.is_some() && selected.is_some() && selected != current;
+            .is_some_and(|target| target.repositories.len() == 1);
+        let can_update = !branches.is_empty()
+            && branches.iter().all(|branch| {
+                !branch.is_remote() && branch.upstream.is_some() && (is_in_one || branch.is_head)
+            });
+        let can_delete = match &selected {
+            Some(_) if is_in_one => !branches.iter().any(|branch| branch.is_head),
+            Some(target) => {
+                Group::of(&target.reference) == Some(Group::Local)
+                    && !branches.iter().any(|branch| branch.is_head)
+            }
+            None => false,
+        };
+        let can_compare = match &selected {
+            Some(target) if is_in_one => target
+                .repositories
+                .first()
+                .and_then(|repository| self.tree_repository(repository.id)?.head(cx))
+                .is_some_and(|head| head != target.reference),
+            _ => false,
+        };
         let is_available = self.actions.read(cx).are_available(cx);
         let is_local = self.actions.read(cx).project.read(cx).is_local();
         let button = |id: &'static str, icon: IconName, label: &'static str| {
@@ -801,8 +1237,11 @@ impl BranchTree {
                 .tooltip(Tooltip::text(label))
         };
 
+        let tree = cx.weak_entity();
+
         h_flex()
-            .flex_wrap()
+            .id("branches-toolbar")
+            .overflow_x_scroll()
             .px(Metrics::get(cx).panel_toolbar_inset_x.rems())
             .gap_0p5()
             .child(
@@ -816,27 +1255,26 @@ impl BranchTree {
                 button("branches-update", IconName::Download, "Update Selected")
                     .disabled(!is_available || !can_update)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(reference) = this.selected_reference() {
-                            this.run_command(BranchCommand::Update, reference, window, cx);
-                        }
+                        this.run_on_selected(BranchCommand::Update, window, cx);
                     })),
             )
             .child(
                 button("branches-delete", IconName::Trash, "Delete Branch")
                     .disabled(!is_available || !can_delete)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(reference) = this.selected_reference() {
-                            this.run_command(BranchCommand::Delete, reference, window, cx);
-                        }
+                        this.run_on_selected(BranchCommand::Delete, window, cx);
                     })),
             )
             .child(
                 button("branches-compare", IconName::Diff, "Compare with Current")
+                    .when(selected.is_some() && !is_in_one, |button| {
+                        button.tooltip(Tooltip::text(
+                            "Compare with Current: all repositories have this branch. Choose the repository in its menu.",
+                        ))
+                    })
                     .disabled(!is_available || !can_compare)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(reference) = this.selected_reference() {
-                            this.run_command(BranchCommand::Compare, reference, window, cx);
-                        }
+                        this.run_on_selected(BranchCommand::Compare, window, cx);
                     })),
             )
             .child(
@@ -855,48 +1293,40 @@ impl BranchTree {
                 button("branches-fetch", IconName::RotateCw, "Fetch All Remotes")
                     .disabled(!is_available)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let repository = this.repository.clone();
-                        this.actions.update(cx, |actions, cx| {
-                            actions.fetch_all(repository, window, cx);
-                        });
+                        let mut repositories = this.repositories_of(RowScope::Every);
+                        this.actions
+                            .update(cx, |actions, cx| match repositories.len() {
+                                1 => {
+                                    if let Some(repository) = repositories.pop() {
+                                        actions.fetch_all(repository.entity, window, cx);
+                                    }
+                                }
+                                _ => actions.fetch_everywhere(repositories, window, cx),
+                            });
                     })),
             )
             .child(
                 button("branches-favorite", IconName::Star, "Mark as Favorite")
                     .disabled(selected.is_none())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(reference) = this.selected_reference() {
-                            this.toggle_favorite(&reference, cx);
+                        if let Some(target) = this.selected_target() {
+                            this.toggle_favorite_of(&target, cx);
                         }
                     })),
             )
+            // Feather: what a narrow pane has no room for, as a second row of buttons would take
+            // the place of branches.
             .child(
-                button("branches-expand", IconName::ExpandVertical, "Expand All")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_all_folders_open(true, cx))),
-            )
-            .child(
-                button("branches-collapse", IconName::FoldVertical, "Collapse All")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_all_folders_open(false, cx))),
-            )
-            .child(
-                button(
-                    "branches-directories",
-                    IconName::ListTree,
-                    "Group by Directory",
-                )
-                .toggle_state(!self.is_flat)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_view_options(!this.is_flat, this.hides_tags, cx);
-                    cx.emit(BranchTreeEvent::StateChanged);
-                })),
-            )
-            .child(
-                button("branches-tags", IconName::Hash, "Show Tags")
-                    .toggle_state(!self.hides_tags)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_view_options(this.is_flat, !this.hides_tags, cx);
-                        cx.emit(BranchTreeEvent::StateChanged);
-                    })),
+                PopoverMenu::new("branches-more-menu")
+                    .trigger_with_tooltip(
+                        IconButton::new("branches-more", IconName::Ellipsis)
+                            .icon_size(IconSize::Small)
+                            .tab_index(0isize)
+                            .aria_label("More"),
+                        Tooltip::text("More"),
+                    )
+                    .anchor(Anchor::TopRight)
+                    .menu(move |window, cx| Some(more_menu(tree.upgrade()?, window, cx))),
             )
     }
 
@@ -922,9 +1352,9 @@ impl BranchTree {
                             window.focus(&this.focus_handle, cx);
                             this.select_row(index, cx);
                             if event.click_count() == 2
-                                && let Some(reference) = this.selected_reference()
+                                && let Some(target) = this.selected_target()
                             {
-                                this.check_out(reference, window, cx);
+                                this.run_command(BranchCommand::Checkout, target, window, cx);
                             } else if event.click_count() < 2 {
                                 this.activate(index, cx);
                             }
@@ -937,8 +1367,9 @@ impl BranchTree {
                             this.deploy_context_menu(event.position, window, cx);
                         },
                     ));
-                match row {
+                match &row.row {
                     Row::AllBranches => item
+                        .aria_label("All Branches")
                         .indent_level(1)
                         .toggle_state(is_selected || self.shown_references.is_empty())
                         .start_slot(tree_icon(IconName::GitGraph, Color::Muted))
@@ -952,12 +1383,19 @@ impl BranchTree {
                     } => {
                         let (key, is_open) = (key.clone(), *is_open);
                         item.toggle_state(is_selected)
+                            .aria_label(name.clone())
                             .indent_level(*depth + 1)
                             .toggle(is_open)
                             .always_show_disclosure_icon(true)
                             .on_toggle(cx.listener(move |this, _, _, cx| {
                                 this.set_folder_open(key.clone(), !is_open, cx);
                             }))
+                            .when_some(row.repository_number, |item, number| {
+                                item.start_slot(tree_icon(
+                                    IconName::Folder,
+                                    Color::Custom(repository_color(number, cx)),
+                                ))
+                            })
                             .child(
                                 Label::new(name.clone())
                                     .size(LabelSize::Small)
@@ -986,9 +1424,10 @@ impl BranchTree {
                         };
                         let full_name = SharedString::from(short_reference(reference).to_string());
                         let arrows = self
-                            .branch(reference, cx)
-                            .and_then(|branch| tracking_arrows(&branch));
+                            .target_at(index)
+                            .and_then(|target| tracking_arrows(&self.branches_of(&target, cx)));
                         item.toggle_state(is_selected || is_shown)
+                            .aria_label(name.clone())
                             .indent_level(*depth + 1)
                             .start_slot(icon)
                             .end_slot::<AnyElement>(arrows)
@@ -1007,11 +1446,42 @@ impl BranchTree {
     }
 
     #[cfg(test)]
+    pub(crate) fn names_for_test(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter_map(|row| match &row.row {
+                Row::AllBranches => None,
+                Row::Folder { name, .. } | Row::Reference { name, .. } => Some(name.to_string()),
+            })
+            .collect()
+    }
+
+    /// Does what the menu of the first row with this branch does.
+    #[cfg(test)]
+    pub(crate) fn run_for_test(
+        &mut self,
+        reference: &str,
+        command: BranchCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self
+            .rows
+            .iter()
+            .position(
+                |row| matches!(&row.row, Row::Reference { reference: row, .. } if row == reference),
+            )
+            .expect("the branch is not in the tree");
+        self.select_row(index, cx);
+        self.run_on_selected(command, window, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn activate_for_test(&mut self, reference: Option<&str>, cx: &mut Context<Self>) {
         let index = self
             .rows
             .iter()
-            .position(|row| match (row, reference) {
+            .position(|row| match (&row.row, reference) {
                 (Row::AllBranches, None) => true,
                 (Row::Reference { reference: row, .. }, Some(reference)) => row == reference,
                 _ => false,
@@ -1026,21 +1496,92 @@ fn tree_icon(name: IconName, color: Color) -> Icon {
     Icon::new(name).size(IconSize::Small).color(color)
 }
 
-fn check_out(
-    actions: &mut GitActions,
+/// The entries of the menu of a branch or a tag, for one repository.
+struct BranchEntries {
     reference: SharedString,
+    place: SharedString,
+    commands: Vec<Vec<(BranchCommand, String)>>,
+    upstream: Option<SharedString>,
+    current_branch: Option<SharedString>,
+    actions: Entity<GitActions>,
     repository: Entity<Repository>,
-    window: &mut Window,
-    cx: &mut Context<GitActions>,
-) {
-    run_branch_command(
-        actions,
-        BranchCommand::Checkout,
-        reference,
-        repository,
-        window,
-        cx,
-    );
+}
+
+impl BranchEntries {
+    fn new(
+        reference: &SharedString,
+        known: &TreeRepository,
+        actions: &Entity<GitActions>,
+        cx: &App,
+    ) -> Self {
+        let repository = known.repository.entity.clone();
+        let branch = known.branch(reference, cx);
+        let is_head = branch.as_ref().is_some_and(|branch| branch.is_head);
+        let upstream = branch.and_then(|branch| branch.upstream);
+        let current_branch = repository
+            .read(cx)
+            .branch
+            .as_ref()
+            .map(|_| current_branch_name(&repository, cx));
+        Self {
+            reference: reference.clone(),
+            place: known.repository.name.clone(),
+            commands: branch_commands(
+                reference,
+                is_head,
+                upstream.is_some(),
+                current_branch.as_deref(),
+            ),
+            upstream: upstream.map(|upstream| upstream.ref_name),
+            current_branch,
+            actions: actions.clone(),
+            repository,
+        }
+    }
+
+    /// The keys belong to the selected row, so only a menu that is about just that names them.
+    fn add_to(&self, mut menu: ContextMenu, names_keys: bool) -> ContextMenu {
+        for group in &self.commands {
+            for (command, label) in group {
+                let command = *command;
+                let shortcut = match command {
+                    BranchCommand::Checkout => Some(SecondaryConfirm.boxed_clone()),
+                    BranchCommand::Rename => Some(RenameSelected.boxed_clone()),
+                    BranchCommand::Delete => Some(DeleteSelected.boxed_clone()),
+                    _ => None,
+                }
+                .filter(|_| names_keys);
+                let reference = self.reference.clone();
+                menu = menu.entry(
+                    label.clone(),
+                    shortcut,
+                    handler(
+                        &self.actions,
+                        &self.repository,
+                        move |actions, repository, window, cx| {
+                            run_branch_command(
+                                actions,
+                                command,
+                                reference.clone(),
+                                repository,
+                                window,
+                                cx,
+                            );
+                        },
+                    ),
+                );
+            }
+            menu = menu.separator();
+        }
+        add_tracked_branch(
+            menu,
+            self.upstream.clone(),
+            self.current_branch.as_deref(),
+            &self.actions,
+            &self.repository,
+            |_, _| {},
+        )
+    }
 }
 
 impl Focusable for BranchTree {
@@ -1088,9 +1629,7 @@ impl Render for BranchTree {
                     }))
                     .on_action(cx.listener(Self::confirm))
                     .on_action(cx.listener(|this, _: &SecondaryConfirm, window, cx| {
-                        if let Some(reference) = this.selected_reference() {
-                            this.check_out(reference, window, cx);
-                        }
+                        this.run_on_selected(BranchCommand::Checkout, window, cx);
                     }))
                     .on_action(cx.listener(Self::collapse_selected))
                     .on_action(cx.listener(Self::expand_selected))
@@ -1098,8 +1637,8 @@ impl Render for BranchTree {
                     .on_action(cx.listener(Self::rename_selected))
                     .on_action(cx.listener(Self::delete_selected))
                     .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| {
-                        if let Some(reference) = this.selected_reference() {
-                            this.toggle_favorite(&reference, cx);
+                        if let Some(target) = this.selected_target() {
+                            this.toggle_favorite_of(&target, cx);
                         }
                     }))
                     .child(
@@ -1249,6 +1788,121 @@ mod tests {
                 "  origin/feature/two",
                 "  origin/main",
                 "+ Tags",
+            ]
+        );
+    }
+    fn repository(
+        number: usize,
+        name: &str,
+        references: &[&str],
+        head: Option<&str>,
+    ) -> RepositoryReferences {
+        RepositoryReferences {
+            id: RepositoryId(number as u64),
+            name: name.to_string().into(),
+            number,
+            references: references
+                .iter()
+                .map(|reference| SharedString::from(reference.to_string()))
+                .collect(),
+            favorites: default_favorites(),
+            head: head.map(|head| head.to_string().into()),
+        }
+    }
+
+    #[test]
+    fn test_what_all_repositories_have_stands_once() {
+        let repositories = [
+            repository(
+                0,
+                "backend",
+                &[
+                    "refs/heads/fix/api",
+                    "refs/heads/main",
+                    "refs/remotes/origin/main",
+                ],
+                Some("refs/heads/main"),
+            ),
+            repository(
+                1,
+                "web",
+                &[
+                    "refs/heads/fix/css",
+                    "refs/heads/main",
+                    "refs/remotes/origin/main",
+                ],
+                Some("refs/heads/fix/css"),
+            ),
+        ];
+        let rows = build_rows_of_several(&repositories, &HashSet::default(), "", true);
+        let scopes = rows.iter().map(|row| row.scope).collect::<Vec<_>>();
+        let plain_rows = rows.iter().map(|row| row.row.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&plain_rows),
+            [
+                "*",
+                "- Local",
+                "  main *",
+                "  - backend",
+                "    - fix",
+                "      api",
+                "  - web",
+                "    - fix",
+                "      css",
+                "- Remote",
+                "  - origin",
+                "    main",
+            ]
+        );
+        let (backend, web) = (
+            RowScope::Only(RepositoryId(0)),
+            RowScope::Only(RepositoryId(1)),
+        );
+        assert_eq!(
+            scopes[2..9],
+            [RowScope::Every, backend, backend, backend, web, web, web]
+        );
+        // It is checked out in one of them only.
+        assert!(matches!(
+            plain_rows[2],
+            Row::Reference { is_head: false, .. }
+        ));
+
+        // The folders of the two repositories open and close on their own.
+        let closed = HashSet::from_iter([SharedString::from("Local//web/fix")]);
+        let rows = build_rows_of_several(&repositories, &closed, "", true);
+        let plain_rows = rows.into_iter().map(|row| row.row).collect::<Vec<_>>();
+        assert_eq!(
+            names(&plain_rows)[3..8],
+            [
+                "  - backend",
+                "    - fix",
+                "      api",
+                "  - web",
+                "    + fix"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_a_branch_that_one_repository_lacks_is_listed_in_the_others() {
+        let main = &["refs/heads/main"][..];
+        let repositories = [
+            repository(0, "backend", &["refs/heads/main", "refs/heads/next"], None),
+            repository(1, "docs", main, None),
+            repository(2, "web", &["refs/heads/main", "refs/heads/next"], None),
+        ];
+        let rows = build_rows_of_several(&repositories, &HashSet::default(), "next", true);
+        let next = rows
+            .iter()
+            .filter(|row| matches!(row.row, Row::Reference { .. }))
+            .map(|row| row.scope)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            next,
+            [
+                RowScope::Only(RepositoryId(0)),
+                RowScope::Only(RepositoryId(2))
             ]
         );
     }

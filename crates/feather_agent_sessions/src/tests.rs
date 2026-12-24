@@ -2,14 +2,19 @@ use std::path::Path;
 
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    CostSource, SessionConversation, SessionExtras, SessionGroupId, SessionStore, StoredCost,
-    ThreadId, ThreadWork,
+    AgentPanel, CostSource, SessionConversation, SessionExtras, SessionGroupId, SessionStore,
+    StoredCost, TerminalId, ThreadId, ThreadWork,
+    terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use collections::{HashMap, HashSet};
+use feather_schedules::ScheduledJob;
+use feather_terminal_agents::ReportedState;
 use fs::{FakeFs, Fs};
-use gpui::{Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext,
+};
 use project::{AgentId, Project as FolderProject, WorktreePaths};
 use serde_json::json;
 use settings::KeymapFile;
@@ -19,9 +24,10 @@ use zed_actions::feather_agent_sessions::{ToggleArchived, TogglePinned};
 
 use crate::{
     AgentSessionsPanel,
+    commands::delete_detail,
     model::{
-        Grouping, MORE_ROWS, Project, ProjectKey, Row, RowId, Scope, Section, Session, Status,
-        View, ViewOptions, age, build_rows, cost_text, counters,
+        Elsewhere, Grouping, MORE_ROWS, Project, ProjectKey, Row, RowId, Scope, Section, Session,
+        Status, View, ViewOptions, age, build_rows, cost_text, counters,
     },
     session_list::REFRESH_DELAY,
 };
@@ -47,6 +53,7 @@ fn session(folder: &str, title: &str, minutes: i64) -> Session {
         archived: false,
         work: ThreadWork::Idle,
         extras: SessionExtras::default(),
+        elsewhere: Elsewhere::default(),
     }
 }
 
@@ -431,6 +438,51 @@ fn save_thread(
     thread_id
 }
 
+#[gpui::test]
+async fn a_terminal_session_has_the_age_of_its_last_activity(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    let terminal_id = TerminalId::test_new();
+    let conversation = SessionConversation::Terminal(terminal_id);
+    let created_at = Utc::now() - TimeDelta::minutes(60);
+    let folders = PathList::new(&[Path::new(path!("/alpha"))]);
+    cx.update(|_, cx| {
+        TerminalThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            let metadata = TerminalThreadMetadata {
+                terminal_id,
+                title: "Fix it".into(),
+                custom_title: None,
+                created_at,
+                worktree_paths: WorktreePaths::from_folder_paths(&folders),
+                remote_connection: None,
+                working_directory: None,
+                agent: None,
+            };
+            store.save(metadata, cx);
+        });
+    });
+    settle(cx);
+    let time = |cx: &mut VisualTestContext| {
+        window.panel.read_with(cx, |panel, cx| {
+            let list = panel.list.read(cx);
+            list.session(conversation).map(|session| session.time)
+        })
+    };
+    assert_eq!(time(cx), Some(created_at));
+
+    let active_at = created_at + TimeDelta::minutes(59);
+    cx.update(|_, cx| {
+        SessionStore::global(cx).update(cx, |store, cx| {
+            store.update_extras(
+                conversation,
+                |extras| extras.active_at = Some(active_at),
+                cx,
+            );
+        });
+    });
+    settle(cx);
+    assert_eq!(time(cx), Some(active_at));
+}
+
 fn row_count(window: &Opened, cx: &mut VisualTestContext) -> usize {
     window.panel.read_with(cx, |panel, _| panel.rows.len())
 }
@@ -511,6 +563,115 @@ async fn the_list_is_used_with_the_keyboard(cx: &mut TestAppContext) {
             .collect::<Vec<_>>();
         assert!(titles.contains(&"Renamed".to_string()), "{titles:?}");
     });
+}
+
+#[gpui::test]
+async fn an_idle_session_with_a_job_has_a_clock(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    cx.update(|_, cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+    });
+    let agents = window.workspace.update_in(cx, |workspace, window, cx| {
+        let agents = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+        workspace.add_panel(agents.clone(), window, cx);
+        agents
+    });
+    let terminal_id = agents
+        .update_in(cx, |agents, window, cx| {
+            agents.insert_test_agent_terminal("claude", "Fix it", window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    let job = ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+        planned_at: None,
+    };
+    let past = ScheduledJob {
+        recurring: false,
+        runs_at: Some(feather_schedules::now() - TimeDelta::hours(1)),
+        ..job.clone()
+    };
+    for (jobs, count) in [(vec![job, past], 1), (Vec::new(), 0)] {
+        agents.update_in(cx, |agents, window, cx| {
+            agents.report_test_jobs(terminal_id, ReportedState::Done, Some(jobs), window, cx);
+        });
+        settle(cx);
+        let waiting = window.panel.read_with(cx, |panel, cx| {
+            let conversation = SessionConversation::Terminal(terminal_id);
+            panel.list.read(cx).waiting_jobs(conversation)
+        });
+        assert_eq!(waiting.len(), count);
+    }
+}
+
+#[gpui::test]
+async fn archiving_a_session_with_a_job_asks_first(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    cx.update(|_, cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+    });
+    let agents = window.workspace.update_in(cx, |workspace, window, cx| {
+        let agents = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+        workspace.add_panel(agents.clone(), window, cx);
+        agents
+    });
+    let terminal_id = agents
+        .update_in(cx, |agents, window, cx| {
+            agents.insert_test_agent_terminal("claude", "Fix it", window, cx)
+        })
+        .unwrap();
+    let job = ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+        planned_at: None,
+    };
+    agents.update_in(cx, |agents, window, cx| {
+        let jobs = Some(vec![job.clone()]);
+        agents.report_test_jobs(terminal_id, ReportedState::Done, jobs, window, cx);
+    });
+    settle(cx);
+
+    let archive = |cx: &mut VisualTestContext| {
+        window.panel.update_in(cx, |panel, window, cx| {
+            let targets = vec![SessionConversation::Terminal(terminal_id)];
+            panel.toggle_archived(targets, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let is_running = |cx: &mut VisualTestContext| {
+        agents.read_with(cx, |agents, _| agents.has_terminal(terminal_id))
+    };
+    archive(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.contains("next scheduled run"), "{question}");
+    assert_eq!(
+        detail,
+        "Scheduled jobs end: Check the build, every hour at :23."
+    );
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert!(is_running(cx));
+    archive(cx);
+    cx.simulate_prompt_answer("Archive");
+    settle(cx);
+    assert!(!is_running(cx));
+
+    let session = session("/alpha", "Fix it", 1);
+    let detail = delete_detail(&[&session], &[job], false);
+    assert!(
+        detail.contains("Check the build, every hour at :23"),
+        "{detail}"
+    );
+    assert!(!delete_detail(&[&session], &[], false).contains("Scheduled"));
 }
 
 #[gpui::test]

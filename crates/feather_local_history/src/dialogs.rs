@@ -487,6 +487,7 @@ impl Render for RecentlyDeletedDialog {
                 .unwrap_or_else(|| Icon::new(IconName::File));
             rows.push(
                 ListItem::new(("local-history-deleted-file", position))
+                    .aria_label(self.shown_path(file))
                     .inset(true)
                     .spacing(ListItemSpacing::Sparse)
                     .toggle_state(position == self.selected)

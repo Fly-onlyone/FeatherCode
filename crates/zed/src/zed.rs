@@ -6,6 +6,11 @@ pub(crate) mod feather_background_windows;
 // Feather: tasks in `.idea/feather.xml`.
 mod feather_component;
 pub(crate) mod feather_efficiency_signals;
+// Feather: tabs that are dragged out of their window.
+#[cfg(target_os = "windows")]
+pub(crate) mod feather_side_windows;
+#[cfg(test)]
+mod feather_side_windows_tests;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
@@ -110,6 +115,7 @@ use workspace::notifications::{NotificationId, dismiss_app_notification, show_ap
 use workspace::{
     AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, OpenPathPromptMode, Panel, Toast,
     Workspace, WorkspaceSettings, create_and_open_local_file,
+    feather_side_windows::offer_own_window,
     notifications::simple_message_notification::MessageNotification, open_new,
 };
 use workspace::{CloseProject, CloseWindow, RestoreBanner, with_active_or_new_workspace};
@@ -444,8 +450,10 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     init_app_appearance(cx);
     init_reduce_motion(cx);
     init_global_config_error_notifications(cx);
+    // Feather
+    offer_own_windows(cx);
 
-    cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
+    cx.observe_new(|multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
             return;
         };
@@ -453,8 +461,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         #[cfg(feature = "track-project-leak")]
         {
             let multi_workspace_handle = cx.weak_entity();
-            let workspace_handle = _multi_workspace.workspace().downgrade();
-            let project_handle = _multi_workspace.workspace().read(cx).project().downgrade();
+            let workspace_handle = multi_workspace.workspace().downgrade();
+            let project_handle = multi_workspace.workspace().read(cx).project().downgrade();
             let window_id_2 = window.window_handle().window_id();
             cx.on_window_closed(move |cx, window_id| {
                 let multi_workspace_handle = multi_workspace_handle.clone();
@@ -504,6 +512,11 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
                 })
                 .unwrap_or(true)
         });
+
+        // Feather: the agents and their list are in the main window.
+        if multi_workspace.is_side_window(cx) {
+            return;
+        }
 
         let window_handle = window.window_handle();
         let multi_workspace_handle = cx.entity();
@@ -577,10 +590,16 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         })
         .detach();
 
-        #[cfg(not(any(test, target_os = "macos")))]
-        initialize_file_watcher(workspace.app_state().fs.as_ref(), window, cx);
+        // Feather: what warns about this computer or shows the state of the whole project is in the
+        // main window.
+        let is_side_window = workspace.is_side_window();
 
-        if let Some(specs) = window.gpu_specs() {
+        #[cfg(not(any(test, target_os = "macos")))]
+        if !is_side_window {
+            initialize_file_watcher(workspace.app_state().fs.as_ref(), window, cx);
+        }
+
+        if let Some(specs) = window.gpu_specs().filter(|_| !is_side_window) {
             log::info!("Using GPU: {:?}", specs);
             show_software_emulation_warning_if_needed(specs.clone(), window, cx);
             if let Some(crash_client) = cx.try_global::<CrashHandler>() {
@@ -604,11 +623,13 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             }
         });
 
-        let search_button = cx.new(|_| search::search_status_button::SearchButton::new());
-        let diagnostic_summary =
-            cx.new(|cx| diagnostics::items::DiagnosticIndicator::new(workspace, cx));
+        let search_button = (!is_side_window)
+            .then(|| cx.new(|_| search::search_status_button::SearchButton::new()));
+        let diagnostic_summary = (!is_side_window)
+            .then(|| cx.new(|cx| diagnostics::items::DiagnosticIndicator::new(workspace, cx)));
         let active_file_name = cx.new(|_| workspace::active_file_name::ActiveFileName::new());
-        let activity_indicator = activity_indicator::ActivityIndicator::new(workspace, window, cx);
+        let activity_indicator = (!is_side_window)
+            .then(|| activity_indicator::ActivityIndicator::new(workspace, window, cx));
         let active_buffer_encoding =
             cx.new(|_| encoding_selector::ActiveBufferEncoding::new(workspace));
         let active_buffer_language =
@@ -621,8 +642,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let image_info = cx.new(|_cx| ImageInfo::new(workspace));
 
         let lsp_button_menu_handle = PopoverMenuHandle::default();
-        let lsp_button =
-            cx.new(|cx| LspButton::new(workspace, lsp_button_menu_handle.clone(), window, cx));
+        let lsp_button = (!is_side_window).then(|| {
+            cx.new(|cx| LspButton::new(workspace, lsp_button_menu_handle.clone(), window, cx))
+        });
         workspace.register_action({
             move |_, _: &lsp_button::ToggleMenu, window, cx| {
                 lsp_button_menu_handle.toggle(window, cx);
@@ -634,8 +656,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let line_ending_indicator =
             cx.new(|_| line_ending_selector::LineEndingIndicator::default());
         let git_blame_status = cx.new(|_| git_ui::GitBlameStatus::default());
-        let merge_conflict_indicator =
-            cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
+        let merge_conflict_indicator = (!is_side_window)
+            .then(|| cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx)));
         // Feather: the JetBrains layout, with a navigation bar on the left and an indent widget.
         let navigation_bar = cx.new(|cx| feather_shell::NavigationBar::new(workspace, cx));
         let indent_indicator = cx.new(feather_shell::IndentIndicator::new);
@@ -643,7 +665,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let read_only_indicator = cx.new(|_| feather_shell::ReadOnlyIndicator::default());
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(navigation_bar, window, cx);
-            status_bar.add_left_item(search_button, window, cx);
+            if let Some(search_button) = search_button {
+                status_bar.add_left_item(search_button, window, cx);
+            }
             status_bar.add_left_item(active_file_name, window, cx);
             // Feather: right items render in the reverse of this order, so the first is rightmost.
             status_bar.add_right_item(pending_keystrokes_indicator, window, cx);
@@ -657,15 +681,25 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_right_item(line_ending_indicator, window, cx);
             status_bar.add_right_item(cursor_position, window, cx);
             status_bar.add_right_item(image_info, window, cx);
-            status_bar.add_right_item(lsp_button, window, cx);
-            status_bar.add_right_item(diagnostic_summary, window, cx);
-            status_bar.add_right_item(activity_indicator, window, cx);
-            status_bar.add_right_item(merge_conflict_indicator, window, cx);
+            if let Some(lsp_button) = lsp_button {
+                status_bar.add_right_item(lsp_button, window, cx);
+            }
+            if let Some(diagnostic_summary) = diagnostic_summary {
+                status_bar.add_right_item(diagnostic_summary, window, cx);
+            }
+            if let Some(activity_indicator) = activity_indicator {
+                status_bar.add_right_item(activity_indicator, window, cx);
+            }
+            if let Some(merge_conflict_indicator) = merge_conflict_indicator {
+                status_bar.add_right_item(merge_conflict_indicator, window, cx);
+            }
             status_bar.add_right_item(git_blame_status, window, cx);
         });
 
-        let panels_task = initialize_panels(window, cx);
-        workspace.set_panels_task(panels_task);
+        if !is_side_window {
+            let panels_task = initialize_panels(window, cx);
+            workspace.set_panels_task(panels_task);
+        }
         register_actions(app_state.clone(), workspace, window, cx);
 
         if !workspace.has_active_modal(window, cx) {
@@ -777,6 +811,19 @@ fn show_software_emulation_warning_if_needed(
         })
         .detach()
     }
+}
+
+/// Feather: the tool windows with the view mode "Window". The others hold what no second panel can
+/// take over, such as results, output, and programs that run.
+fn offer_own_windows(cx: &mut App) {
+    offer_own_window(ProjectPanel::load, cx);
+    offer_own_window(feather_todo::TodoPanel::load, cx);
+    offer_own_window(feather_bookmarks::BookmarksPanel::load, cx);
+    offer_own_window(feather_problems::ProblemsPanel::load, cx);
+    offer_own_window(git_ui::feather_git_window::GitWindow::load, cx);
+    offer_own_window(feather_vcs::CommitPanel::load, cx);
+    offer_own_window(feather_database_ui::DatabasePanel::load, cx);
+    offer_own_window(feather_notifications::NotificationsPanel::load, cx);
 }
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
@@ -1896,6 +1943,8 @@ fn quit(_: &Quit, cx: &mut App) {
         }
 
         if !workspace::prepare_windows_to_quit(&workspace_windows, cx).await {
+            // Feather: the exit does not happen.
+            cx.update(feather_background_windows::forget_exit_answers);
             return Ok(());
         }
 
@@ -6583,6 +6632,7 @@ mod tests {
                 // Feather: Quick Switch Scheme.
                 "feather_settings",
                 "feather_shell",
+                "feather_side_window",
                 "feather_status_bar",
                 "feather_structure",
                 "feather_templates",

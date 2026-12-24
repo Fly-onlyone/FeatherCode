@@ -759,6 +759,8 @@ mod tests {
     use util::rel_path::RelPath;
     use worktree::{PathChange, ProjectEntryId, WorktreeId};
 
+    // Feather: no usage event is kept or sent, see `USAGE_EVENTS_ENABLED`.
+    #[ignore = "usage events are off"]
     #[gpui::test]
     async fn test_telemetry_flush_on_max_queue_size(
         executor: BackgroundExecutor,
@@ -836,6 +838,8 @@ mod tests {
         });
     }
 
+    // Feather: no usage event is kept or sent, see `USAGE_EVENTS_ENABLED`.
+    #[ignore = "usage events are off"]
     #[gpui::test]
     async fn test_telemetry_flush_on_flush_interval(
         executor: BackgroundExecutor,
@@ -888,6 +892,8 @@ mod tests {
         });
     }
 
+    // Feather: no usage event is kept or sent, see `USAGE_EVENTS_ENABLED`.
+    #[ignore = "usage events are off"]
     #[gpui::test]
     async fn test_report_remote_event_tags_origin(cx: &mut TestAppContext) {
         init_test(cx);

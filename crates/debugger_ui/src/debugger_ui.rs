@@ -12,7 +12,10 @@ use session::DebugSession;
 use tasks_ui::{Spawn, TaskOverrides};
 use ui::{FluentBuilder, InteractiveElement};
 use util::maybe;
-use workspace::{ShutdownDebugAdapters, Workspace};
+use workspace::{
+    ShutdownDebugAdapters, Workspace,
+    feather_side_windows::{pass_on, pass_on_behind},
+};
 use zed_actions::debug_panel::{Toggle, ToggleFocus};
 
 pub mod attach_modal;
@@ -112,6 +115,23 @@ actions!(
 
 pub fn init(cx: &mut App) {
     workspace::FollowableViewRegistry::register::<DebugSession>(cx);
+    // Feather: a side window has no Debug window.
+    pass_on::<Rerun>(cx);
+    pass_on::<feather_debug::ShowExecutionPoint>(cx);
+    pass_on_behind::<ClearAllBreakpoints>(cx);
+    pass_on_behind::<Pause>(cx);
+    pass_on_behind::<StepInto>(cx);
+    pass_on_behind::<StepOver>(cx);
+    pass_on_behind::<StepOut>(cx);
+    pass_on_behind::<StepBack>(cx);
+    pass_on_behind::<Continue>(cx);
+    pass_on_behind::<ContinueThread>(cx);
+    pass_on_behind::<Detach>(cx);
+    pass_on_behind::<Restart>(cx);
+    pass_on_behind::<RerunSession>(cx);
+    pass_on_behind::<Stop>(cx);
+    pass_on_behind::<ToggleIgnoreBreakpoints>(cx);
+    pass_on_behind::<ToggleUserFrames>(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         // Feather: the windows of the debugger.
@@ -283,6 +303,13 @@ pub fn init(cx: &mut App) {
                     let Some(workspace) = editor.workspace() else {
                         return;
                     };
+                    // Feather: the Debug window is not read while a side window draws.
+                    if workspace.read(cx).is_side_window() {
+                        debugger_panel::feather_toolbar::register_in_side_window(
+                            &workspace, window, cx,
+                        );
+                        return;
+                    }
                     let Some(debug_panel) = workspace.read(cx).panel::<DebugPanel>(cx) else {
                         return;
                     };

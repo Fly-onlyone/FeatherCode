@@ -8,6 +8,7 @@ use std::fs as std_fs;
 use workspace::{AppState, MultiWorkspace};
 
 mod history;
+mod own_window;
 mod selection;
 mod update_shelf;
 
@@ -378,6 +379,40 @@ async fn lines_of_one_file_go_to_two_changelists(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn moving_to_another_changelist_with_one_list_takes_the_files(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("first.txt", "a\n"), ("second.txt", "b\n")]);
+    let root = directory.path();
+    write(root, "first.txt", "changed\n");
+    write(root, "second.txt", "changed\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["first.txt", "second.txt"]
+    });
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selected = Some(index_of_file(panel, "second.txt"));
+        panel.move_to_changelist(&MoveToChangelist, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Later");
+    cx.dispatch_action(menu::Confirm);
+    wait_for(&panel, cx, "the move", |panel, cx| {
+        let lists = panel.changes.read(cx).lists();
+        let Some(later) = lists.lists().iter().find(|list| list.name == "Later") else {
+            return false;
+        };
+        let is_in_later = |name: &str| {
+            panel.rows.iter().any(|row| {
+                matches!(row, Row::File { list: Some(list), path }
+                    if *list == later.id && path.ends_with(name))
+            })
+        };
+        panel.busy.is_none() && is_in_later("second.txt") && !is_in_later("first.txt")
+    });
+}
+
+#[gpui::test]
 async fn shelved_changes_leave_and_come_back(cx: &mut TestAppContext) {
     init_test(cx);
     let directory = repository_with(&[
@@ -632,6 +667,70 @@ async fn the_list_is_driven_by_the_keyboard(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         assert!(panel.read(cx).editor.focus_handle(cx).is_focused(window));
     });
+}
+
+#[gpui::test]
+async fn test_escape_in_the_tree_goes_back_to_the_editor(cx: &mut TestAppContext) {
+    init_test(cx);
+    let repository = repository_with(&[("a.txt", "one\n")]);
+    let root = repository.path();
+    write(root, "a.txt", "two\n");
+    let (workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    let item = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(root.join("a.txt"), Default::default(), window, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.list_focus_handle.focus(window, cx)
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(item.item_focus_handle(cx).contains_focused(window, cx));
+    });
+}
+
+#[gpui::test]
+async fn test_a_short_window_keeps_the_files_and_the_buttons(cx: &mut TestAppContext) {
+    init_test(cx);
+    let repository = repository_with(&[("a.txt", "one\n")]);
+    let root = repository.path();
+    write(root, "a.txt", "two\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        let message = "A long message\n".repeat(20);
+        panel
+            .editor
+            .update(cx, |editor, cx| editor.set_text(message, window, cx));
+    });
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(340.)));
+    cx.run_until_parked();
+
+    let mut bounds = |selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+    };
+    let window_of_commits = bounds("commit-panel");
+    let buttons = bounds("commit-buttons");
+    assert!(
+        buttons.bottom() <= window_of_commits.bottom(),
+        "{buttons:?} in {window_of_commits:?}"
+    );
+    let list = bounds("commit-list");
+    assert!(list.size.height >= gpui::px(40.), "{list:?}");
+    let message = bounds("commit-message");
+    assert!(message.bottom() <= buttons.top(), "{message:?}");
 }
 
 fn panel_rows(panel: &CommitPanel) -> Vec<(usize, String)> {
@@ -969,4 +1068,89 @@ async fn unshelved_changes_go_to_the_chosen_changelist(cx: &mut TestAppContext) 
     panel.read_with(cx, |panel, cx| {
         assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
     });
+}
+
+#[gpui::test]
+async fn the_ticks_and_the_message_move_with_the_window(cx: &mut TestAppContext) {
+    use workspace::{
+        Panel as _, ToolWindowLayout, ToolWindowMode,
+        feather_side_windows::{offer_own_window, side_windows_of},
+    };
+
+    init_test(cx);
+    cx.update(|cx| offer_own_window(CommitPanel::load, cx));
+    let directory = repository_with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    write(directory.path(), "a.txt", "changed\n");
+    write(directory.path(), "b.txt", "changed\n");
+    let (workspace, panel, cx) = open_panel(directory.path(), cx).await;
+    wait_for(&panel, cx, "two files", |panel, _| {
+        file_names(panel).len() == 2
+    });
+    tick_file(&panel, "b.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_message("Say why", window, cx);
+    });
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+
+    let set_mode = |mode: ToolWindowMode, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            ToolWindowLayout::set(CommitPanel::panel_key(), cx, |preferences| {
+                preferences.mode = mode
+            })
+        });
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.panel_of_project::<CommitPanel>(cx).unwrap()
+        })
+    };
+    #[track_caller]
+    fn check(panel: &Entity<CommitPanel>, cx: &mut VisualTestContext) {
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.message(cx), "Say why");
+            assert_eq!(file_names(panel).len(), 2);
+            for (name, tick) in [
+                ("a.txt", ToggleState::Unselected),
+                ("b.txt", ToggleState::Selected),
+            ] {
+                let row = panel.rows[index_of_file(panel, name)].clone();
+                assert_eq!(panel.tick_of(&row, cx), Some(tick), "{name}");
+            }
+        });
+    }
+
+    set_mode(ToolWindowMode::Window, cx);
+    let own_windows = cx.update(|_, cx| side_windows_of(main_window, cx));
+    assert_eq!(own_windows.len(), 1);
+    let in_window = shown(cx);
+    assert_ne!(in_window, panel);
+    check(&in_window, cx);
+
+    // Hidden and shown again, it is a new panel each time.
+    drop(in_window);
+    for _ in 0..2 {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.hide_tool_window(panel.entity_id(), window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(side_windows_of(main_window, cx).is_empty()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<CommitPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(side_windows_of(main_window, cx).len(), 1));
+        check(&shown(cx), cx);
+    }
+
+    set_mode(ToolWindowMode::DockPinned, cx);
+    cx.update(|_, cx| assert!(side_windows_of(main_window, cx).is_empty()));
+    let in_dock = workspace.read_with(cx, |workspace, cx| {
+        workspace.panel::<CommitPanel>(cx).unwrap()
+    });
+    assert_ne!(in_dock, panel);
+    check(&in_dock, cx);
 }

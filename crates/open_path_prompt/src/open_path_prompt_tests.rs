@@ -742,6 +742,9 @@ async fn test_open_project_stays_in_window(cx: &mut TestAppContext) {
                 assert_eq!(multi_workspace.workspace(), &opened_workspace);
             });
         }
+        // Feather: a project that another window shows is brought to the front instead.
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }
 

@@ -18,7 +18,7 @@ Feather is not affiliated with or endorsed by JetBrains. See the [notices](https
 * **Your `.idea` folder.** Run configurations, changelists, data sources and file templates are read from it and written back.
 * **Run, debug and Git** built into the window. See [Run and debug](run-and-debug/README.md) and [Git](git/README.md).
 * **Databases and an HTTP client.** See [Databases](databases.md) and [HTTP client](http-client.md).
-* **AI agents** that work in parallel, each on its own branch. See [AI agents](agents/README.md).
+* **AI agents** that work in parallel, each on a branch of its own if you like. See [AI agents](agents/README.md).
 * **No account and no usage tracking.** See [Privacy](reference/privacy.md).
 
 ## What Feather does not have
@@ -26,6 +26,8 @@ Feather is not affiliated with or endorsed by JetBrains. See the [notices](https
 * No plugin system. You cannot install plugins or browse a marketplace.
 * No version for macOS, Linux or Windows 10. The release is for Windows 11 x64.
 * No code-signed installer yet. Windows warns you when you run it.
+
+The full list is in [Known limits](reference/known-limits.md).
 
 ## Start here
 

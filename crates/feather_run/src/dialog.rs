@@ -1438,6 +1438,7 @@ impl RunConfigurationsDialog {
             let can_run = entry.can_run();
             list = list.child(
                 ListItem::new(("run-configuration", index))
+                    .aria_label(label.clone())
                     .rounded()
                     .indent_level(depth)
                     .indent_step_size(metrics.tree_indent.pixels())
@@ -1489,6 +1490,7 @@ impl RunConfigurationsDialog {
     ) -> impl IntoElement + use<> {
         let label = key.1.clone().unwrap_or_else(|| key.0.clone());
         ListItem::new(("run-configuration-group", index))
+            .aria_label(label.clone())
             .rounded()
             .indent_level(depth)
             .indent_step_size(Metrics::get(cx).tree_indent.pixels())

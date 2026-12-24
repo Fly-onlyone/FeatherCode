@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    DebugPanel,
+    DebugPanel, Start, StepOver,
+    new_process_modal::NewProcessModal,
     persistence::DebuggerPaneItem,
     session::running::{RunningState, feather_view::DebugTab},
     tests::{active_debug_session_panel, init_test, init_test_workspace, start_debug_session},
@@ -13,7 +14,9 @@ use crate::{
 use dap::{
     Scope, StackFrame, Variable,
     client::DebugAdapterClient,
-    requests::{Evaluate, Initialize, Scopes, SetBreakpoints, StackTrace, Threads, Variables},
+    requests::{
+        Evaluate, Initialize, Next, Scopes, SetBreakpoints, StackTrace, Threads, Variables,
+    },
 };
 use gpui::{BackgroundExecutor, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use language::Point;
@@ -263,6 +266,35 @@ async fn a_stop_shows_frames_and_variables_and_marks_what_a_step_changed(
 }
 
 #[gpui::test]
+async fn threads_asked_for_while_the_adapter_boots_are_asked_for_again(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    // As the Debug window does when it draws a session that is still starting.
+    cx.update(|cx| {
+        cx.observe_new::<project::debugger::session::Session>(|session, _, cx| {
+            session.threads(cx);
+        })
+        .detach();
+    });
+
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::default());
+    })
+    .expect("the session starts");
+    cx.run_until_parked();
+    session.update(cx, |session, cx| {
+        session.threads(cx);
+    });
+    cx.run_until_parked();
+
+    let threads = session.update(cx, |session, cx| session.threads(cx));
+    assert_eq!(threads.len(), 1);
+}
+
+#[gpui::test]
 async fn a_temporary_breakpoint_goes_once_hit(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,
@@ -417,4 +449,105 @@ async fn function_breakpoints_reach_an_adapter_that_has_them(
         sent.lock().map(|sent| sent.clone()).unwrap_or_default(),
         ["main"]
     );
+}
+
+#[gpui::test]
+async fn a_step_in_a_side_window_reaches_the_session_of_the_main_window(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let main_window = init_test_workspace(&project, cx).await;
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    side_window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the side window is open");
+    let has_context = |name: &str, cx: &TestAppContext| {
+        side.read_with(cx, |side, cx| side.key_context(cx).contains(name))
+    };
+    assert!(!has_context("debugger_session", cx));
+
+    let session = start_debug_session(&main_window, cx, |client| {
+        answer_requests(client, Arc::default());
+    })
+    .expect("the session starts");
+    let client = session.update(cx, |session, _| session.adapter_client().expect("a client"));
+    let steps = Arc::new(Mutex::new(0));
+    client.on_request::<Next, _>({
+        let steps = steps.clone();
+        move |_, _| {
+            if let Ok(mut steps) = steps.lock() {
+                *steps += 1;
+            }
+            Ok(())
+        }
+    });
+    cx.run_until_parked();
+    client
+        .fake_event(stopped(dap::StoppedEventReason::Pause, None))
+        .await;
+    cx.run_until_parked();
+    assert!(has_context("debugger_stopped", cx));
+
+    side_window
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the side window is open");
+    for window in cx.windows() {
+        window
+            .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .expect("the window is open");
+    }
+    cx.dispatch_action(side_window.into(), StepOver);
+    cx.run_until_parked();
+    assert_eq!(steps.lock().map(|steps| *steps).ok(), Some(1));
+    cx.update(|cx| {
+        assert_eq!(cx.active_window(), Some(side_window.into()));
+    });
+}
+
+#[gpui::test]
+async fn start_in_a_side_window_is_about_its_file(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let main_window = init_test_workspace(&project, cx).await;
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    let opened = side_window
+        .update(cx, |_, window, cx| {
+            side.update(cx, |side, cx| {
+                side.open_abs_path(
+                    path!("/project/main.js").into(),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("the side window is open");
+    opened.await.expect("the file opens");
+    cx.run_until_parked();
+
+    cx.dispatch_action(side_window.into(), Start);
+    cx.run_until_parked();
+    let main = main_window
+        .read_with(cx, |main_window, _| main_window.workspace().clone())
+        .expect("the main window is open");
+    side.read_with(cx, |side, cx| {
+        assert!(side.active_modal::<NewProcessModal>(cx).is_some());
+    });
+    main.read_with(cx, |main, cx| {
+        assert!(main.active_modal::<NewProcessModal>(cx).is_none());
+    });
+    let contexts = gpui::AnyWindowHandle::from(side_window)
+        .update(cx, |_, window, cx| {
+            side.update(cx, |side, cx| tasks_ui::task_contexts(side, window, cx))
+        })
+        .expect("the side window is open")
+        .await;
+    let file = contexts
+        .active_context()
+        .and_then(|context| context.task_variables.get(&task::VariableName::Filename))
+        .map(str::to_string);
+    assert_eq!(file.as_deref(), Some("main.js"));
 }

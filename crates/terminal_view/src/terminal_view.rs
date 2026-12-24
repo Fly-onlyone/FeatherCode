@@ -644,7 +644,7 @@ impl TerminalView {
                                 menu.action("Inline Assist", Box::new(InlineAssist::default()))
                             })
                             .when(has_selection && self.shows_workspace_actions(), |menu| {
-                                menu.action("Add to Agent Thread", Box::new(AddSelectionToThread))
+                                menu.action("Add to Agent Session", Box::new(AddSelectionToThread))
                             })
                     },
                 )
@@ -1695,6 +1695,31 @@ impl Item for TerminalView {
     // Feather: closing the tab would kill the program that runs in the terminal.
     fn closes_at_tab_limit(&self) -> bool {
         false
+    }
+
+    // Feather: the program goes on, and the window gets a view of its own.
+    fn moves_between_windows(&self) -> bool {
+        true
+    }
+
+    fn view_for_window(
+        &self,
+        workspace: WeakEntity<Workspace>,
+        workspace_id: Option<WorkspaceId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Self>> {
+        let project = self.project.clone();
+        Some(cx.new(|cx| {
+            let terminal = self.terminal.clone();
+            let mut view = Self::new(terminal, workspace, workspace_id, project, window, cx);
+            view.custom_title = self.custom_title.clone();
+            view.read_only = self.read_only;
+            view.has_bell = self.has_bell;
+            view.show_breadcrumbs = self.show_breadcrumbs;
+            view.needs_serialize = true;
+            view
+        }))
     }
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {

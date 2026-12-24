@@ -124,7 +124,11 @@ pub struct SidebarRecentProjectsDelegate {
 }
 
 impl SidebarRecentProjectsDelegate {
-    pub fn set_workspaces(&mut self, workspaces: Vec<RecentWorkspace>) {
+    pub fn set_workspaces(&mut self, mut workspaces: Vec<RecentWorkspace>) {
+        // Feather: no saved project that cannot open.
+        workspaces.retain(|workspace| {
+            !workspace::feather_remote::is_unavailable_location(&workspace.location)
+        });
         self.has_any_non_local_projects = workspaces
             .iter()
             .any(|workspace| !matches!(workspace.location, SerializedWorkspaceLocation::Local));
@@ -413,7 +417,8 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                             cx.emit(DismissEvent);
                         }))
                 })
-                .child(
+                // Feather: remote projects are off.
+                .children(util::REMOTE_PROJECTS_ENABLED.then(|| {
                     ButtonLike::new("open_remote_folder")
                         .child(
                             h_flex()
@@ -439,8 +444,8 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                                 cx,
                             );
                             cx.emit(DismissEvent);
-                        })),
-                )
+                        }))
+                }))
                 .into_any(),
         )
     }

@@ -49,6 +49,4 @@ The **Git** menu has **Merge…**, **Rebase…** and **Pull…**. Each dialog as
 
 ## Limits
 
-A project on another computer pushes at once, without the Push Commits dialog.
-
 In a project that you have not trusted, Feather pushes, pulls and fetches nothing, and changes no remote.

@@ -2366,6 +2366,10 @@ fn restore_serialized_buffer_contents(
     mtime: Option<MTime>,
     cx: &mut Context<Buffer>,
 ) {
+    // Feather: two windows can restore one file, and the user can have typed in it since the first.
+    if buffer.is_dirty() {
+        return;
+    }
     // If we did restore an mtime, store it on the buffer so that
     // the next edit will mark the buffer as dirty/conflicted.
     if mtime.is_some() {

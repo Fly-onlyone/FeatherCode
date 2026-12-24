@@ -107,6 +107,19 @@ pub(crate) fn wait_for(
     panic!("waited too long for {what}");
 }
 
+/// For the end of a test. A Git process that outlives the test wakes a task on the thread of the
+/// system that saw it end, and that aborts the whole test program without a word.
+pub(crate) fn let_git_end(cx: &mut VisualTestContext) {
+    const QUIET_POLLS: usize = 50;
+
+    for _ in 0..QUIET_POLLS {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    cx.run_until_parked();
+}
+
 pub(crate) struct OpenProject {
     pub project: Entity<Project>,
     pub workspace: Entity<Workspace>,
@@ -158,6 +171,13 @@ pub(crate) async fn open<'a>(
     root: &Path,
     cx: &'a mut TestAppContext,
 ) -> (OpenProject, &'a mut VisualTestContext) {
+    open_folders(&[root], cx).await
+}
+
+pub(crate) async fn open_folders<'a>(
+    roots: &[&Path],
+    cx: &'a mut TestAppContext,
+) -> (OpenProject, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         let app_state = AppState::test(cx);
@@ -181,8 +201,12 @@ pub(crate) async fn open<'a>(
             .expect("every key of the dialogs loads"),
         );
     });
-    let project =
-        Project::test_with_worktree_trust(RealFs::new(None, cx.executor()), [root], cx).await;
+    let project = Project::test_with_worktree_trust(
+        RealFs::new(None, cx.executor()),
+        roots.iter().copied(),
+        cx,
+    )
+    .await;
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;
@@ -572,4 +596,31 @@ async fn test_remotes_are_listed_and_only_removed_after_a_question(cx: &mut Test
     wait_for(cx, "the end of the remote", |_| {
         git(root, &["remote"]).is_empty()
     });
+}
+
+#[gpui::test]
+async fn test_a_side_window_puts_a_new_commit_into_its_target(cx: &mut TestAppContext) {
+    let directory = repository_with(&COMMITS);
+    let root = directory.path();
+    write(root, "one.txt", "one\nfixed\n");
+    commit(root, "fixup! one");
+    let (project, cx) = open(root, cx).await;
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    let target = git(root, &["rev-parse", "HEAD~3"]);
+    let commit = git(root, &["rev-parse", "HEAD"]);
+    let repository = project.repository(cx);
+    let side_cx = &mut VisualTestContext::from_window(side_window.into(), cx);
+    side.update_in(side_cx, |side, window, cx| {
+        rebase_into_target(side, repository, target, commit, window, cx);
+    });
+    wait_for(cx, "the rebased branch", |_| {
+        subjects(root) == ["three", "two", "one", "base"]
+    });
+    project.wait_until_idle(cx);
+    assert_eq!(git(root, &["show", "HEAD~2:one.txt"]), "one\nfixed");
+    let_git_end(cx);
 }

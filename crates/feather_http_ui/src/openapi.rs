@@ -888,6 +888,7 @@ impl PickerDelegate for EndpointDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
+                .aria_label(endpoint.label())
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .child(

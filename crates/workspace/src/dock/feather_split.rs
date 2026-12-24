@@ -33,6 +33,7 @@ enum Place {
     Docked { is_in_lower_half: bool },
     Undocked,
     Floating(EntityId),
+    OwnWindow(EntityId),
 }
 
 fn is_in_lower_half(panel: &Arc<dyn PanelHandle>, cx: &App) -> bool {
@@ -98,6 +99,7 @@ impl Dock {
             },
             ToolWindowMode::Undock => Place::Undocked,
             ToolWindowMode::Float => Place::Floating(panel_id),
+            ToolWindowMode::Window => Place::OwnWindow(panel_id),
         })
     }
 
@@ -452,11 +454,9 @@ impl Dock {
     }
 
     /// What the dock draws: the docked window, or both halves with the line between them.
-    pub(super) fn feather_content(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn feather_content(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let view = |panel: &Arc<dyn PanelHandle>| {
-            panel
-                .to_any()
-                .cached(StyleRefinement::default().v_flex().size_full())
+            crate::pane_group::feather_cached_unless_read(panel.to_any(), window)
         };
         let mut docked: Vec<_> = self
             .feather_shown_entries()
@@ -466,7 +466,7 @@ impl Dock {
         docked.sort_by_key(|panel| is_in_lower_half(panel, cx));
         let (upper, lower) = match docked.as_slice() {
             [upper, lower, ..] => (*upper, *lower),
-            [only] => return view(only).into_any_element(),
+            [only] => return view(only),
             [] => return gpui::Empty.into_any_element(),
         };
         let position = self.position;

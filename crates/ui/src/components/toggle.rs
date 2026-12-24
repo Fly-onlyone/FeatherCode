@@ -272,6 +272,16 @@ impl RenderOnce for Checkbox {
 
         h_flex()
             .id(self.id)
+            // Feather: screen readers find the box by its label.
+            .when_some(self.label.clone(), |this, label| {
+                this.role(Role::CheckBox)
+                    .aria_label(label)
+                    .aria_toggled(match self.toggle_state {
+                        ToggleState::Selected => Toggled::True,
+                        ToggleState::Indeterminate => Toggled::Mixed,
+                        ToggleState::Unselected => Toggled::False,
+                    })
+            })
             .map(|this| {
                 if self.disabled {
                     this.cursor_not_allowed()
@@ -693,6 +703,8 @@ impl SwitchField {
 
 impl RenderOnce for SwitchField {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        // Feather: the switch is named by the label of the field.
+        let name = self.label.clone();
         let tooltip = self
             .tooltip
             .zip(self.label.clone())
@@ -744,6 +756,7 @@ impl RenderOnce for SwitchField {
             })
             .child(
                 Switch::new((self.id.clone(), "switch"), self.toggle_state)
+                    .when_some(name, |this, name| this.aria_label(name))
                     .color(self.color)
                     .disabled(self.disabled)
                     .when_some(

@@ -18,7 +18,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use workspace::MultiWorkspace;
+use workspace::{MultiWorkspace, feather_side_windows::open_for_test};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_COUNT: usize = 1500;
@@ -579,4 +579,116 @@ async fn test_an_update_can_stop_asking_and_asks_again(cx: &mut TestAppContext) 
     cx.dispatch_action(UpdateProjectOptions);
     cx.run_until_parked();
     assert!(has_dialog::<UpdateDialog>(&workspace, cx));
+}
+
+/// Another window of the same project.
+fn open_side_window(cx: &mut VisualTestContext) -> (Entity<Workspace>, VisualTestContext) {
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+    let (side_window, side) = open_for_test(main_window, cx);
+    (side, VisualTestContext::from_window(side_window.into(), cx))
+}
+
+#[gpui::test]
+async fn test_a_side_window_shows_the_git_dialogs(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    write(&repositories.work(), "c.txt", "two\n");
+    commit(&repositories.work(), "second");
+    let (project, main, cx) = open(&repositories, cx).await;
+    let actions = actions(&main, cx);
+    let (side, mut side_cx) = open_side_window(cx);
+    let side_cx = &mut side_cx;
+    assert!(
+        side.read_with(side_cx, |side, cx| git_actions(side, cx).as_ref()
+            == Some(&actions))
+    );
+
+    open_dialog_of_push(&side, side_cx);
+    assert!(!has_dialog::<PushDialog>(&main, side_cx));
+
+    side.update_in(side_cx, |side, window, cx| {
+        crate::feather_stash::open_stash_dialog(side, window, cx);
+    });
+    side_cx.run_until_parked();
+    assert!(has_dialog::<crate::feather_stash::StashDialog>(
+        &side, side_cx
+    ));
+
+    // What an operation asks comes in the window where it began.
+    let repository = project.read_with(side_cx, |project, cx| {
+        project.active_repository(cx).unwrap()
+    });
+    side_cx.update(|window, cx| {
+        actions.update(cx, |actions, cx| {
+            actions.create_branch("HEAD".into(), "main", repository, window, cx);
+        });
+    });
+    side_cx.run_until_parked();
+    assert!(has_dialog::<crate::feather_fields_modal::FieldsModal>(
+        &side, side_cx
+    ));
+    assert!(!has_dialog::<crate::feather_fields_modal::FieldsModal>(
+        &main, side_cx
+    ));
+}
+
+#[gpui::test]
+async fn test_an_update_ends_in_another_window_than_it_began(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let work = repositories.work();
+    repositories.push_from_other("main", "a.txt", "theirs\n", "theirs");
+    write(&work, "a.txt", "mine\n");
+    commit(&work, "mine");
+    write(&work, "b.txt", "uncommitted\n");
+    let (_project, main, cx) = open(&repositories, cx).await;
+    let main_actions = actions(&main, cx);
+    stop_update(&main, &main_actions, cx);
+
+    let (side, mut side_cx) = open_side_window(cx);
+    let side_cx = &mut side_cx;
+    let git_window = side.update_in(side_cx, |side, window, cx| {
+        cx.new(|cx| GitWindow::new(side, window, cx))
+    });
+    let side_actions = actions(&side, side_cx);
+    side_actions.read_with(side_cx, |actions, _| {
+        assert_eq!(actions.saved_changes.len(), 1);
+    });
+    side_cx.update(|window, cx| {
+        side_actions.update(cx, |actions, cx| actions.abort_for_test(window, cx));
+    });
+    side_cx.run_until_parked();
+    side_cx.simulate_prompt_answer("Abort");
+    wait_until_idle(&side_actions, side_cx);
+    drop(git_window);
+    assert_eq!(read(&work, "a.txt"), "mine\n");
+    assert_eq!(read(&work, "b.txt"), "uncommitted\n");
+    assert_eq!(git(&work, &["stash", "list"]), "");
+}
+
+#[gpui::test]
+async fn test_an_operation_ends_after_its_window_was_closed(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let (project, main, cx) = open(&repositories, cx).await;
+    let actions = actions(&main, cx);
+    let (side, mut side_cx) = open_side_window(cx);
+    let repository = project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
+    let (finish, finished) = futures::channel::oneshot::channel::<()>();
+    side_cx.update(|window, cx| {
+        actions.update(cx, |actions, cx| {
+            actions.perform("test", repository, window, cx, async move |_, _| {
+                finished.await?;
+                Err(git::repository::ChangesAreAside("It did not work".into()).into())
+            });
+        });
+    });
+    cx.run_until_parked();
+    assert!(actions.read_with(cx, |actions, _| actions.is_running()));
+    drop(side);
+    side_cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    finish.send(()).unwrap();
+    wait_until_idle(&actions, cx);
+    assert!(cx.has_pending_prompt());
 }

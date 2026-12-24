@@ -622,6 +622,20 @@ pub async fn handle_cli_request(
             dev_container,
             cwd,
         } => {
+            // Feather: a plain sentence instead of an attempt to reach another computer.
+            if !util::REMOTE_PROJECTS_ENABLED
+                && (wsl.is_some() || urls.iter().any(|url| util::is_remote_project_address(url)))
+            {
+                responses
+                    .send(CliResponse::Stderr {
+                        message: util::REMOTE_PROJECTS_UNAVAILABLE.to_string(),
+                    })
+                    .log_err();
+                refuse_remote_project(app_state, cx).await.log_err();
+                responses.send(CliResponse::Exit { status: 1 }).log_err();
+                return;
+            }
+
             if !urls.is_empty() {
                 cx.update(|cx| {
                     match OpenRequest::parse(
@@ -743,6 +757,23 @@ pub async fn handle_cli_request(
             responses.send(CliResponse::Exit { status }).log_err();
         }
     }
+}
+
+/// Feather: says why a project on another computer does not open, in a window that is there or
+/// that is restored for it.
+pub async fn refuse_remote_project(app_state: Arc<AppState>, cx: &mut AsyncApp) -> Result<()> {
+    if workspace::activate_any_workspace_window(cx).is_none() {
+        restore_or_create_workspace(app_state, cx).await?;
+    }
+    let window = workspace::activate_any_workspace_window(cx).context("no window to say it in")?;
+    window.update(cx, |multi_workspace, _, cx| {
+        multi_workspace
+            .workspace()
+            .clone()
+            .update(cx, |workspace, cx| {
+                workspace::feather_remote::refuse(workspace, cx);
+            })
+    })
 }
 
 /// Feather: opens folders the way "File > Open" does when a window has a project already, with
@@ -1522,6 +1553,87 @@ mod tests {
             });
             assert_eq!(request.open_paths, vec![expected], "{input}");
         }
+    }
+
+    #[gpui::test]
+    async fn test_a_project_on_another_computer_gets_a_message(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({}))
+            .await;
+        cx.update(|cx| {
+            workspace::open_paths(
+                &[PathBuf::from(path!("/project"))],
+                app_state.clone(),
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (_request_sender, requests) = mpsc::unbounded();
+        cx.spawn({
+            let app_state = app_state.clone();
+            |mut cx| async move {
+                handle_cli_request(
+                    CliRequest::Open {
+                        paths: Vec::new(),
+                        urls: vec!["ssh://me@host/project".into()],
+                        diff_paths: Vec::new(),
+                        diff_all: false,
+                        wait: false,
+                        wsl: None,
+                        open_behavior: Default::default(),
+                        env: None,
+                        user_data_dir: None,
+                        dev_container: false,
+                        cwd: None,
+                    },
+                    requests,
+                    Box::new(SyncResponseSender(sender)),
+                    app_state,
+                    &mut cx,
+                )
+                .await
+            }
+        })
+        .await;
+        let responses = receiver.try_iter().collect::<Vec<_>>();
+        assert!(matches!(
+            responses.as_slice(),
+            [CliResponse::Stderr { message }, CliResponse::Exit { status: 1 }]
+                if message == util::REMOTE_PROJECTS_UNAVAILABLE
+        ));
+
+        // The argument of the program itself takes the other way in.
+        cx.update(|cx| {
+            let request = OpenRequest::parse(
+                RawOpenRequest {
+                    wsl: Some("Ubuntu".into()),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .unwrap();
+            handle_open_request(request, app_state.clone(), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        let multi_workspace = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                assert_eq!(
+                    multi_workspace.workspace().read(cx).notification_ids(),
+                    [workspace::feather_remote::unavailable_notification()]
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]

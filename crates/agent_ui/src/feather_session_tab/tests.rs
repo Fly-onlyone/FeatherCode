@@ -452,6 +452,36 @@ async fn test_a_restored_tab_starts_its_agent_only_when_it_is_shown(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn test_a_restored_tab_leaves_a_session_alone_that_runs_elsewhere(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    let session = save_terminal(path!("/shown"), "First", cx);
+    cx.update(|_, cx| cx.set_global(RunsElsewhere(|_, _| Task::ready(true))));
+    let tab = cx.update(|window, cx| new_tab(session, project_at(path!("/shown")), window, cx));
+    window.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(tab.clone()), None, true, window, cx);
+    });
+    cx.run_until_parked();
+    let is_started = |cx: &mut VisualTestContext| {
+        window.panel.read_with(cx, |panel, _| match session {
+            SessionConversation::Terminal(terminal_id) => panel.has_terminal(terminal_id),
+            SessionConversation::Thread(_) => false,
+        })
+    };
+    assert!(!is_started(cx));
+    tab.read_with(cx, |tab, _| {
+        assert!(matches!(tab.state, TabState::Ended));
+        assert!(tab.runs_elsewhere);
+    });
+
+    // The user has read what can happen.
+    tab.update_in(cx, |tab, window, cx| tab.continue_session(window, cx));
+    cx.run_until_parked();
+    assert!(is_started(cx));
+    tab.read_with(cx, |tab, _| assert!(matches!(tab.state, TabState::Open)));
+}
+
+#[gpui::test]
 async fn test_a_session_of_another_project_opens_in_this_window(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;
@@ -867,6 +897,6 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     cx.run_until_parked();
     let tab = tabs(&window.workspace, cx).remove(0);
     tab.read_with(cx, |tab, cx| {
-        assert_eq!(tab.tab_content_text(0, cx), "Claude Code in Terminal");
+        assert_eq!(tab.tab_content_text(0, cx), "Claude Code");
     });
 }

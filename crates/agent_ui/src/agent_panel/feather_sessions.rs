@@ -100,7 +100,7 @@ impl AgentPanel {
         }
         let title = (!title.is_empty()).then_some(title);
         let initial_title = match (&title, agent) {
-            (None, Some(agent)) => Some(agent.name_in_terminal().into()),
+            (None, Some(agent)) => Some(agent.name.into()),
             _ => None,
         };
 
@@ -507,7 +507,7 @@ async fn wait_for_thread(
         }
         anyhow::ensure!(
             !has_failed,
-            "The agent of this thread did not start. Reload it in the agent panel and send again."
+            "The agent of this session did not start. Reload it in the agent panel and send again."
         );
         futures::select_biased! {
             changed = changed_rx.next() => {
@@ -515,7 +515,7 @@ async fn wait_for_thread(
             }
             _ = timeout => {
                 anyhow::bail!(
-                    "The agent of this thread is not ready. Check the agent panel and send again."
+                    "The agent of this session is not ready. Check the agent panel and send again."
                 );
             }
         }

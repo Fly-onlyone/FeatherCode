@@ -17,17 +17,16 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | Run | `Alt+4` | The output of your programs and tests. See [The Run window](../run-and-debug/run-configurations.md#the-run-window). |
 | Hierarchy | `Ctrl+H` | Types and calls. See [Search](search.md#hierarchies). |
 | Terminal | `Alt+F12` | A shell. See [Terminal](../run-and-debug/terminal.md). |
-| Debugger | `Alt+5` | The debug session. See [Debugger](../run-and-debug/debugger.md). |
+| Debug | `Alt+5` | The debug session. See [Debugger](../run-and-debug/debugger.md). |
 | TODO | none | Comments with TODO or FIXME. |
-| Git log | `Alt+9` | The commit history. See [Log and branches](../git/log.md). |
+| Git | `Alt+9` | The Git log: the commit history. See [Log and branches](../git/log.md). |
 | Database | none | Data sources. See [Databases](../databases.md). |
+| Database Results | none | Rows and messages of statements that you ran. |
 | HTTP Client | none | Responses. See [HTTP client](../http-client.md). |
-| Agent | none | AI agents. See [AI agents](../agents/README.md). |
+| Agent Sessions | none | The sessions of your AI agents. See [Agent sessions](../agents/sessions.md). |
 | Notifications | none | Every message of the window. |
 
 For a tool window without a shortcut, click its button or search its name with `Ctrl+Shift+A`.
-
-![The TODO tool window below the editor, listing two TODO comments by file](../.gitbook/assets/todo-tool-window.png)
 
 ## Project
 
@@ -58,8 +57,13 @@ The **Options** button in the header of a tool window has:
 | **Dock Unpinned** | Beside or below the editor. | When you move to the editor or to another tool window. |
 | **Undock** | Over the editor, at its side. The editor keeps its size. | When you move to the editor or to another tool window. |
 | **Float** | Over the editor, where you put it. | When you hide it. |
+| **Window** | In a window of its own, also on another monitor. | When you hide it or close its window. |
 
 To move a floating window, drag its header. To resize it, drag an edge or a corner. It stays inside the main window. Feather remembers the place and the size as a share of the main window, for each tool window and for all projects.
+
+![The Project window as a floating card over the editor](../.gitbook/assets/floating-tool-window.png)
+
+**Window** is there for Project, Commit, Bookmarks, Problems, TODO, Git, Database and Notifications. The other tool windows work only in the main window. Files that you open from such a window show in the main window. To bring it back, click **Dock** in its title bar or choose another view mode. The window closes with the main window and comes back with it.
 
 A menu, a popup or a dialog does not hide a window. The button on the edge and the shortcut of a tool window work in every mode.
 
@@ -68,6 +72,13 @@ A menu, a popup or a dialog does not hide a window. The button on the edge and t
 Press `Ctrl+Shift+'` in a tool window to give it the largest size. Press it again to go back to the size before. A window over the editor fills the main window. After a restart, the window has the size before.
 
 ## Tabs
+
+To give a tab a window of its own, press `Shift+F4`, right-click it and choose **Open in New Window**, or drag it out of the window. Such a window shows tabs of the same project. A file that is open in two windows has one text.
+
+* To bring the tabs back, click **Dock** in the title bar, or drag a tab over the main window.
+* Tool windows, runs and projects open in the main window.
+* Closing the window asks about unsaved changes that no other window shows. The window comes back when you open the project again.
+* A terminal tab keeps its program when it moves. An agent session stays in the main window.
 
 Right-click a tab of the editor to close all but the pinned ones, to reopen a closed tab, to split and move it, to move it to the other group, to copy its path or to show it in Explorer.
 

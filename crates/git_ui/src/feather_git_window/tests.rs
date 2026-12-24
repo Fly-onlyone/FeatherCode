@@ -27,7 +27,7 @@ struct TestWindow {
     window: Entity<GitWindow>,
 }
 
-fn init_test(cx: &mut TestAppContext) {
+pub(super) fn init_test(cx: &mut TestAppContext) {
     zlog::init_test();
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
@@ -67,6 +67,7 @@ async fn open_window(cx: &mut TestAppContext) -> (TestWindow, &mut VisualTestCon
                     sha: *sha,
                     parents: parents(index),
                     ref_names: Vec::new(),
+                    commit_time: 0,
                 })
             })
             .collect(),
@@ -264,6 +265,36 @@ async fn test_details_go_below_the_commits_of_a_narrow_log(cx: &mut TestAppConte
             assert!(commits.size.height > px(0.));
         }
     }
+}
+
+#[gpui::test]
+async fn test_a_right_click_selects_the_commit_and_shows_its_details(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    // Narrow enough for the details to go below the commits.
+    cx.simulate_resize(gpui::size(px(800.), px(720.)));
+    settle(cx);
+    let graph = test.graph(cx);
+    assert!(!graph.read_with(cx, |graph, _| graph.has_selection()));
+
+    // A row below the headings.
+    let commits = cx
+        .debug_bounds("git-graph-commits")
+        .expect("the commits are drawn");
+    let row = gpui::point(commits.center().x, commits.top() + px(50.));
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, gpui::Modifiers::none());
+    settle(cx);
+
+    assert!(graph.read_with(cx, |graph, _| graph.has_selection()));
+    let details = cx
+        .debug_bounds("commit-details-below")
+        .expect("the details of a narrow log are below the commits");
+    // They are in the window as a whole, high enough to read who made the commit.
+    assert!(
+        details.bottom() <= px(720.) && details.size.height >= px(100.),
+        "{details:?}"
+    );
 }
 
 #[gpui::test]
@@ -766,6 +797,29 @@ async fn test_several_commits_are_picked_from_the_oldest_on(cx: &mut TestAppCont
     test.graph(cx).read_with(cx, |graph, _| {
         assert_eq!(graph.selected_commits_for_test(), [commit(2)]);
     });
+}
+
+#[gpui::test]
+async fn test_the_branch_popup_shrinks_to_the_rows_of_a_search(cx: &mut TestAppContext) {
+    let (test, cx) = open_window(cx).await;
+    test.focus(cx);
+    test.workspace.update_in(cx, |workspace, window, cx| {
+        crate::feather_branches::open(workspace, window, cx);
+    });
+    settle(cx);
+    let height = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("branches-popup-rows")
+            .expect("the rows of the popup")
+            .size
+            .height
+    };
+    let with_all_rows = height(cx);
+
+    cx.simulate_input("feature/one");
+    settle(cx);
+    let found = height(cx);
+    assert!(found < with_all_rows, "{found:?} of {with_all_rows:?}");
+    assert!(found > gpui::px(0.), "{found:?}");
 }
 
 #[gpui::test]

@@ -445,10 +445,13 @@ impl Console {
         cx.spawn_in(window, async move |_, cx| {
             if let Err(error) = task.await {
                 update_in(&workspace, cx, |workspace, window, cx| {
-                    workspace.open_panel::<ResultsPanel>(window, cx);
-                    if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
-                        panel.update(cx, |panel, cx| panel.show_error(name, &error, window, cx));
-                    }
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        workspace.open_panel::<ResultsPanel>(window, cx);
+                        if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                            panel
+                                .update(cx, |panel, cx| panel.show_error(name, &error, window, cx));
+                        }
+                    });
                 });
             }
         })
@@ -731,7 +734,26 @@ fn parameters_of(
     (found, names)
 }
 
-fn start(workspace: &mut Workspace, run: Run, window: &mut Window, cx: &mut Context<Workspace>) {
+fn start(
+    workspace: &mut Workspace,
+    mut run: Run,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    // The results window is in the main window, and it cannot show results below a console of
+    // another window.
+    run.is_in_editor &= !workspace.is_side_window();
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        start_in_main_window(workspace, run, window, cx);
+    });
+}
+
+fn start_in_main_window(
+    workspace: &mut Workspace,
+    run: Run,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let Run {
         purpose,
         engine,

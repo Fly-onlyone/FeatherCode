@@ -6,8 +6,8 @@ use crate::{
     feather_branch_tree::{Group, Row, build_rows, default_favorites},
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_actions::{
-        Finished, GitActions, ask, ask_git, choose_remote, current_branch_name, is_restricted,
-        push, run_operation, save_unsaved_files,
+        Finished, GitActions, UpdateGitActions as _, ask, ask_git, choose_remote,
+        current_branch_name, is_restricted, push, run_operation, save_unsaved_files,
     },
     feather_git_window::{GitWindow, git_actions},
     git_graph::handler,
@@ -22,8 +22,8 @@ use git::{
 use git_ui_core::worktree_picker::open_worktree_paths_in_new_window;
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    Pixels, Point, PromptLevel, ScrollStrategy, SharedString, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, uniform_list,
+    ListSizingBehavior, Pixels, Point, PromptLevel, ScrollStrategy, SharedString, Subscription,
+    Task, UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, uniform_list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -268,10 +268,20 @@ pub(crate) fn add_tracked_branch(
     .separator()
 }
 
-/// The incoming and the outgoing commits of a branch, as of the last fetch.
-pub(crate) fn tracking_arrows(branch: &Branch) -> Option<AnyElement> {
-    let status = branch.upstream.as_ref()?.tracking.status()?;
-    if status.ahead == 0 && status.behind == 0 {
+/// The incoming and the outgoing commits of a branch, as of the last fetch. Of a branch that several
+/// repositories have, all of them.
+pub(crate) fn tracking_arrows<'a>(
+    branches: impl IntoIterator<Item = &'a Branch>,
+) -> Option<AnyElement> {
+    let (mut ahead, mut behind) = (0, 0);
+    for branch in branches {
+        let tracking = branch.upstream.as_ref().map(|upstream| upstream.tracking);
+        if let Some(status) = tracking.and_then(|tracking| tracking.status()) {
+            ahead += status.ahead;
+            behind += status.behind;
+        }
+    }
+    if ahead == 0 && behind == 0 {
         return None;
     }
     let count = |icon: IconName, color: Color, count: u32| {
@@ -287,15 +297,11 @@ pub(crate) fn tracking_arrows(branch: &Branch) -> Option<AnyElement> {
         h_flex()
             .flex_none()
             .gap_1()
-            .when(status.behind > 0, |this| {
-                this.child(count(
-                    IconName::ArrowDownRight,
-                    Color::Accent,
-                    status.behind,
-                ))
+            .when(behind > 0, |this| {
+                this.child(count(IconName::ArrowDownRight, Color::Accent, behind))
             })
-            .when(status.ahead > 0, |this| {
-                this.child(count(IconName::ArrowUpRight, Color::Success, status.ahead))
+            .when(ahead > 0, |this| {
+                this.child(count(IconName::ArrowUpRight, Color::Success, ahead))
             })
             .into_any_element(),
     )
@@ -353,7 +359,7 @@ impl GitActions {
             window,
             cx,
             async move |repository, cx| {
-                let askpass = actions.update_in(cx, |this, window, cx| {
+                let askpass = actions.update_where_begun(cx, |this, window, cx| {
                     this.askpass_delegate("git fetch --all".into(), window, cx)
                 })?;
                 repository
@@ -427,7 +433,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         self.perform(
             "comparison",
             repository,
@@ -459,6 +465,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let place = self.place_of(&repository, cx);
         self.perform(
             "delete",
             repository,
@@ -466,7 +473,7 @@ impl GitActions {
             cx,
             async move |repository, cx| {
                 let is_confirmed = ask(
-                    &format!("Delete the tag {name}?"),
+                    &format!("Delete the tag {name}{place}?"),
                     "It is deleted here only. A remote that has it keeps it.",
                     "Delete",
                     cx,
@@ -571,7 +578,7 @@ impl GitActions {
         };
         let actions = cx.weak_entity();
         open_after_menu(
-            self.workspace.clone(),
+            self.workspace_for(window, cx),
             move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
                     FieldsModal::new(
@@ -656,7 +663,7 @@ impl GitActions {
         if self.is_running() {
             bail!("Another Git operation is running. Wait until it has ended.");
         }
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         self.perform(
             "worktree",
             repository,
@@ -691,7 +698,7 @@ impl GitActions {
         }
         let actions = cx.weak_entity();
         open_after_menu(
-            self.workspace.clone(),
+            self.workspace_for(window, cx),
             move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
                     FieldsModal::new(
@@ -1424,6 +1431,7 @@ impl BranchesPopup {
                         .child(Divider::horizontal())
                         .into_any_element(),
                     PopupRow::Action(action) => item
+                        .aria_label(action.label())
                         .start_slot(
                             Icon::new(action.icon())
                                 .size(IconSize::Small)
@@ -1444,6 +1452,7 @@ impl BranchesPopup {
                     }) => {
                         let (key, is_open) = (key.clone(), *is_open);
                         item.indent_level(*depth + 1)
+                            .aria_label(name.clone())
                             .toggle(is_open)
                             .always_show_disclosure_icon(true)
                             .on_toggle(cx.listener(move |this, _, _, cx| {
@@ -1477,9 +1486,10 @@ impl BranchesPopup {
                                 .branch_list
                                 .iter()
                                 .find(|branch| branch.ref_name == *reference)
-                                .and_then(tracking_arrows)
+                                .and_then(|branch| tracking_arrows([branch]))
                         });
                         item.indent_level(*depth + 1)
+                            .aria_label(name.clone())
                             .start_slot(Icon::new(icon).size(IconSize::Small).color(color))
                             .child(
                                 Label::new(name.clone())
@@ -1593,8 +1603,10 @@ impl Render for BranchesPopup {
                 )
             }))
             .child(
-                div()
-                    .h(rems(26.))
+                // As high as its rows, up to a limit, so that a search leaves no empty room.
+                v_flex()
+                    .debug_selector(|| "branches-popup-rows".into())
+                    .min_h_0()
                     .max_h(gpui::relative(0.7))
                     .child(
                         uniform_list(
@@ -1602,7 +1614,10 @@ impl Render for BranchesPopup {
                             row_count,
                             cx.processor(Self::render_rows),
                         )
-                        .size_full()
+                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                        .w_full()
+                        .min_h_0()
+                        .max_h(rems(26.))
                         .py_1()
                         .track_scroll(&self.scroll_handle),
                     )

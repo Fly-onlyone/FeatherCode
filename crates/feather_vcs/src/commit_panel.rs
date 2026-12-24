@@ -47,21 +47,23 @@ use git_ui::git_panel::feather_commit_window::{
 };
 use git_ui_core::{askpass_modal::AskPassModal, notifications::open_output};
 use gpui::{
-    Action, Anchor, AnyElement, App, AsyncWindowContext, ClickEvent, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, PromptLevel,
-    Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity,
-    Window, anchored, deferred, point, px, uniform_list,
+    Action, Anchor, AnyElement, AnyWindowHandle, App, AsyncApp, AsyncWindowContext, ClickEvent,
+    Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, Pixels, Point, PromptLevel, Render, ScrollStrategy, SharedString, Subscription,
+    Task, UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, px, uniform_list,
 };
 use language::Buffer;
-use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
+use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::{
     Fs, Project,
     git_store::{Repository, RepositoryId},
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -156,10 +158,73 @@ struct FixupTarget {
     subject: String,
 }
 
+/// The panel that has the state of the Commit window, and the window that it is in. The panels of a
+/// project share this, so that what one of them started ends in the one that took over from it.
+#[derive(Clone)]
+struct LivePanel(Rc<RefCell<(WeakEntity<CommitPanel>, AnyWindowHandle)>>);
+
+impl LivePanel {
+    fn set(&self, panel: WeakEntity<CommitPanel>, window: AnyWindowHandle) {
+        *self.0.borrow_mut() = (panel, window);
+    }
+
+    fn panel(&self) -> Option<Entity<CommitPanel>> {
+        self.0.borrow().0.upgrade()
+    }
+
+    fn update<R>(
+        &self,
+        cx: &mut AsyncApp,
+        update: impl FnOnce(&mut CommitPanel, &mut Context<CommitPanel>) -> R,
+    ) -> Result<R> {
+        let panel = self.panel().context("the Commit window is gone")?;
+        Ok(panel.update(cx, update))
+    }
+
+    fn update_in<R>(
+        &self,
+        cx: &mut AsyncApp,
+        update: impl FnOnce(&mut CommitPanel, &mut Window, &mut Context<CommitPanel>) -> R,
+    ) -> Result<R> {
+        let panel = self.panel().context("the Commit window is gone")?;
+        let window = self.0.borrow().1;
+        window.update(cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| update(panel, window, cx))
+        })
+    }
+}
+
+/// What moves with the Commit window to another window of the project.
+struct HandedOver {
+    messages: CommitMessages,
+    messages_root: Option<PathBuf>,
+    message_list: String,
+    message: String,
+    tab: PanelTab,
+    suggestion: Option<SharedString>,
+    amend: Option<Amend>,
+    fixup_target: Option<FixupTarget>,
+    author: Option<(String, String)>,
+    skip_hooks: bool,
+    ticked_shelved: HashSet<(PathBuf, String)>,
+    collapsed: HashSet<String>,
+    expanded: HashSet<(Option<String>, String)>,
+    /// What runs goes on, and ends in the panel that takes over.
+    busy: Option<&'static str>,
+    notice: Option<Notice>,
+    check_notes: Vec<String>,
+}
+
 struct OpenMenu {
     menu: Entity<ContextMenu>,
     position: Point<Pixels>,
     _subscription: Subscription,
+}
+
+/// The files of each changelist and the single changes that rows stand for.
+struct RowChanges {
+    files: BTreeMap<String, Vec<String>>,
+    hunks: BTreeSet<(String, usize)>,
 }
 
 pub struct CommitPanel {
@@ -205,6 +270,13 @@ pub struct CommitPanel {
     menu: Option<OpenMenu>,
     pub(crate) stash: Entity<StashTab>,
     save_messages: Option<Task<()>>,
+    live: LivePanel,
+    /// The window that this panel was made in.
+    window: AnyWindowHandle,
+    /// Another window shows the Commit window, and this panel is only in the dock.
+    is_stand_in: bool,
+    /// The panel that this one took over from, and that takes over again when this one goes.
+    stand_in: Option<WeakEntity<Self>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -289,8 +361,72 @@ impl CommitPanel {
         mut cx: AsyncWindowContext,
     ) -> Result<Entity<Self>> {
         workspace.update_in(&mut cx, |workspace, window, cx| {
-            Self::new(workspace, window, cx)
+            // It moves to a window of its own, or back.
+            let before = workspace.panel_of_project::<Self>(cx);
+            let before = before.map(|before| before.read(cx).live.panel().unwrap_or(before));
+            let panel = Self::with_changes(workspace, before.as_ref(), window, cx);
+            if let Some(before) = before {
+                let handed_over = before.update(cx, |before, cx| before.hand_over(cx));
+                panel.update(cx, |panel, cx| {
+                    panel.stand_in = Some(before.downgrade());
+                    if let Some(handed_over) = handed_over {
+                        panel.take_over(handed_over, window, cx);
+                    }
+                });
+            }
+            panel
         })
+    }
+
+    /// What the user did here and nothing saves. The ticks are in the changes, which both share.
+    /// After that this panel only stands for the one in another window.
+    fn hand_over(&mut self, cx: &App) -> Option<HandedOver> {
+        if self.is_stand_in {
+            return None;
+        }
+        self.is_stand_in = true;
+        self.save_messages = None;
+        Some(HandedOver {
+            messages: std::mem::take(&mut self.messages),
+            messages_root: self.messages_root.take(),
+            message_list: std::mem::take(&mut self.message_list),
+            message: self.message(cx),
+            tab: self.tab,
+            suggestion: self.suggestion.take(),
+            amend: self.amend.take(),
+            fixup_target: self.fixup_target.take(),
+            author: self.author.take(),
+            skip_hooks: self.skip_hooks,
+            ticked_shelved: std::mem::take(&mut self.ticked_shelved),
+            collapsed: std::mem::take(&mut self.collapsed),
+            expanded: std::mem::take(&mut self.expanded),
+            busy: self.busy.take(),
+            notice: self.notice.take(),
+            check_notes: std::mem::take(&mut self.check_notes),
+        })
+    }
+
+    fn take_over(&mut self, before: HandedOver, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_stand_in = false;
+        self.live.set(cx.weak_entity(), self.window);
+        self.messages = before.messages;
+        self.messages_root = before.messages_root;
+        self.message_list = before.message_list;
+        self.tab = before.tab;
+        self.suggestion = before.suggestion;
+        self.amend = before.amend;
+        self.fixup_target = before.fixup_target;
+        self.author = before.author;
+        self.skip_hooks = before.skip_hooks;
+        self.ticked_shelved = before.ticked_shelved;
+        self.collapsed = before.collapsed;
+        self.expanded = before.expanded;
+        self.busy = before.busy;
+        self.notice = before.notice;
+        self.check_notes = before.check_notes;
+        self.set_message(&before.message, window, cx);
+        self.save_messages_later(cx);
+        self.changes_changed(window, cx);
     }
 
     pub fn new(
@@ -298,11 +434,30 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
+        Self::with_changes(workspace, None, window, cx)
+    }
+
+    fn with_changes(
+        workspace: &mut Workspace,
+        before: Option<&Entity<Self>>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
         let project = workspace.project().clone();
         let fs = workspace.app_state().fs.clone();
         let workspace = workspace.weak_handle();
+        let before = before.map(|before| {
+            let before = before.read(cx);
+            (before.changes.clone(), before.live.clone())
+        });
+        let handle = window.window_handle();
         cx.new(|cx| {
-            let changes = cx.new(|cx| Changes::new(project.clone(), cx));
+            let (changes, live) = before.unwrap_or_else(|| {
+                (
+                    cx.new(|cx| Changes::new(project.clone(), cx)),
+                    LivePanel(Rc::new(RefCell::new((cx.weak_entity(), handle)))),
+                )
+            });
             let editor = cx.new(|cx| {
                 let mut editor = Editor::auto_height(3, 8, window, cx);
                 editor.set_placeholder_text("Commit message", window, cx);
@@ -354,6 +509,35 @@ impl CommitPanel {
                         this.message_edited(cx);
                     }
                 }),
+                // A window of its own can close before the message is saved.
+                cx.on_release(|this: &mut Self, cx| {
+                    if this.is_stand_in {
+                        return;
+                    }
+                    if let Some(root) = this.messages_root.as_ref()
+                        && this.save_messages.is_some()
+                    {
+                        let save = this.messages.save(root, cx);
+                        cx.background_spawn(async move { save.await.log_err() })
+                            .detach();
+                    }
+                    if let Some(stand_in) = this.stand_in.take().and_then(|panel| panel.upgrade())
+                        && let Some(handed_back) = this.hand_over(cx)
+                    {
+                        let window = stand_in.read(cx).window;
+                        this.live.set(stand_in.downgrade(), window);
+                        cx.defer(move |cx| {
+                            // The window of the project can close with this one.
+                            window
+                                .update(cx, |_, window, cx| {
+                                    stand_in.update(cx, |stand_in, cx| {
+                                        stand_in.take_over(handed_back, window, cx)
+                                    })
+                                })
+                                .ok();
+                        });
+                    }
+                }),
                 // Another IDE may have written its changelists or its shelf in the meantime.
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
@@ -400,6 +584,10 @@ impl CommitPanel {
                 menu: None,
                 stash,
                 save_messages: None,
+                live,
+                window: handle,
+                is_stand_in: false,
+                stand_in: None,
                 _subscriptions: subscriptions,
             };
             this.changes_changed(window, cx);
@@ -408,6 +596,9 @@ impl CommitPanel {
     }
 
     fn changes_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_stand_in {
+            return;
+        }
         let root = self.changes.read(cx).root().map(Path::to_path_buf);
         if root != self.messages_root
             && let Some(root) = &root
@@ -836,9 +1027,10 @@ impl CommitPanel {
         self.busy = Some(name);
         self.notice = None;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        let live = self.live.clone();
+        cx.spawn(async move |_, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| {
+            live.update(cx, |this, cx| {
                 this.busy = None;
                 match result {
                     Ok(()) => cx.notify(),
@@ -903,7 +1095,7 @@ impl CommitPanel {
         // Git commits the result of a merge as it is, so the checks must not change it.
         let is_unfinished = self.changes.read(cx).operations().next().is_some();
         if self.messages.checks() != CommitChecks::default() && !is_unfinished {
-            self.check_before_commit(chosen, next, window, cx);
+            self.check_before_commit(chosen, next, cx);
         } else {
             self.commit_ticked(next, window, cx);
         }
@@ -968,10 +1160,11 @@ impl CommitPanel {
                 .map(|target| target.sha.clone()),
         };
         let changes = self.changes.clone();
+        let live = self.live.clone();
         self.busy = Some("Committing…");
         self.notice = None;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let result = match ready.await {
                 Ok(()) => {
                     changes
@@ -980,7 +1173,7 @@ impl CommitPanel {
                 }
                 Err(error) => Err(error),
             };
-            this.update_in(cx, |this, window, cx| {
+            live.update_in(cx, |this, window, cx| {
                 this.busy = None;
                 match result {
                     Ok(report) => {
@@ -1378,6 +1571,15 @@ impl CommitPanel {
     }
 
     pub(crate) fn move_selected(&mut self, to: String, cx: &mut Context<Self>) {
+        let chosen = self.chosen_changes(cx);
+        let tasks = self.move_changes(chosen, to, cx);
+        if !tasks.is_empty() {
+            self.run_all("Writing the changelists…", tasks, cx);
+        }
+    }
+
+    /// What the selected rows have in changelists.
+    fn chosen_changes(&self, cx: &App) -> RowChanges {
         let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut hunks = BTreeSet::new();
         for row in self.selected_rows() {
@@ -1408,13 +1610,23 @@ impl CommitPanel {
                 _ => {}
             }
         }
+        RowChanges { files, hunks }
+    }
+
+    fn move_changes(
+        &mut self,
+        chosen: RowChanges,
+        to: String,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<Result<()>>> {
+        let RowChanges {
+            mut files,
+            mut hunks,
+        } = chosen;
         files.remove(&to);
         // A file whose row is selected goes as a whole, so its lines are not moved once more.
         hunks.retain(|(path, _)| !files.values().any(|paths| paths.contains(path)));
-        if files.is_empty() && hunks.is_empty() {
-            return;
-        }
-        let tasks = self.changes.update(cx, |changes, cx| {
+        self.changes.update(cx, |changes, cx| {
             let mut tasks = Vec::new();
             for (from, mut paths) in files {
                 paths.sort();
@@ -1425,8 +1637,44 @@ impl CommitPanel {
                 tasks.push(changes.move_hunk(&path, index, to.clone(), cx));
             }
             tasks
-        });
-        self.run_all("Writing the changelists…", tasks, cx);
+        })
+    }
+
+    /// "Move to Another Changelist" where there is no other one yet: the new list takes the files.
+    fn move_to_new_changelist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Read now, because the rows can change while the name is typed.
+        let chosen = self.chosen_changes(cx);
+        self.ask_for_name(
+            "New Changelist",
+            "Create",
+            "",
+            move |this, name, cx| {
+                let (created, id) = this.changes.update(cx, |changes, cx| {
+                    let is_old = changes
+                        .lists()
+                        .lists()
+                        .iter()
+                        .map(|list| list.id.clone())
+                        .collect::<HashSet<_>>();
+                    let created = changes.create_list(name, cx);
+                    let id = changes
+                        .lists()
+                        .lists()
+                        .iter()
+                        .find(|list| !is_old.contains(&list.id))
+                        .map(|list| list.id.clone());
+                    (created, id)
+                });
+                let mut tasks = vec![created];
+                // Without one the name was refused, which `created` says.
+                if let Some(id) = id {
+                    tasks.extend(this.move_changes(chosen, id, cx));
+                }
+                this.run_all("Writing the changelists…", tasks, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// The changelists that the selected changes can go to.
@@ -1458,7 +1706,7 @@ impl CommitPanel {
         let lists = self.other_lists(cx);
         if lists.is_empty() {
             if self.selected_list().is_some() {
-                self.new_changelist(&NewChangelist, window, cx);
+                self.move_to_new_changelist(window, cx);
             }
             return;
         }
@@ -1471,6 +1719,16 @@ impl CommitPanel {
     }
 
     // Files
+
+    /// Escape in the tree goes back to the editor, as in the other tool windows.
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
+                .log_err();
+        });
+    }
 
     fn open_selected(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected else {
@@ -2131,10 +2389,13 @@ impl CommitPanel {
         v_flex()
             .id("commit-list")
             .key_context("CommitList")
+            .debug_selector(|| "commit-list".into())
             .track_focus(&self.list_focus_handle)
             .flex_1()
-            .min_h_0()
+            // Some rows stay in a short window, where the message gives way.
+            .min_h(rems(Metrics::get(cx).row_height.rems().0 * 3.))
             .w_full()
+            .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -2673,7 +2934,7 @@ impl CommitPanel {
             .anchor(Anchor::BottomRight);
 
         v_flex()
-            .flex_none()
+            .min_h_0()
             .px(metrics.commit_message_inset_x.rems())
             .py(metrics.commit_message_inset_y.rems())
             .gap(metrics.commit_message_inset_y.rems())
@@ -2681,6 +2942,7 @@ impl CommitPanel {
             .border_color(cx.theme().colors().border)
             .child(
                 h_flex()
+                    .flex_none()
                     .justify_between()
                     .child(
                         h_flex()
@@ -2720,16 +2982,26 @@ impl CommitPanel {
             .child(
                 field_shape(
                     div()
+                        // A grid gives the editor the height of the field, which can be less than
+                        // its text needs. The editor scrolls then.
+                        .grid()
+                        .grid_rows(1)
+                        .grid_cols(1)
+                        .min_h(rems(2.25))
+                        .overflow_hidden()
                         .px(metrics.control_inset.rems())
                         .py(metrics.commit_message_inset_y.rems()),
                     is_focused,
                     cx,
                 )
+                .debug_selector(|| "commit-message".into())
                 .key_context("CommitMessage")
                 .child(self.editor.clone()),
             )
             .child(
                 h_flex()
+                    .debug_selector(|| "commit-buttons".into())
+                    .flex_none()
                     .flex_wrap()
                     .gap(metrics.dialog_button_gap.rems())
                     .child(
@@ -3189,6 +3461,7 @@ impl Render for CommitPanel {
         let has_repository = !self.project.read(cx).repositories(cx).is_empty();
         let base = v_flex()
             .id("commit-panel")
+            .debug_selector(|| "commit-panel".into())
             .key_context("CommitPanel")
             .track_focus(&self.focus_handle)
             .size_full()

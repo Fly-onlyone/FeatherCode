@@ -270,7 +270,8 @@ impl RemotesDialog {
                     .get(repository)
                     .map(|(repository, _)| repository.read(cx).display_name())
                     .unwrap_or_default();
-                item.child(Label::new(name).color(Color::Muted))
+                item.aria_label(name.clone())
+                    .child(Label::new(name).color(Color::Muted))
                     .into_any_element()
             }
             Row::Remote { repository, remote } => {
@@ -281,23 +282,24 @@ impl RemotesDialog {
                 let Some(remote) = remote else {
                     return item.into_any_element();
                 };
-                item.child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(rems(9.))
-                                .flex_none()
-                                .child(Label::new(remote.name.clone()).truncate()),
-                        )
-                        .child(
-                            Label::new(shown_url(&remote.url))
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
-                )
-                .into_any_element()
+                item.aria_label(remote.name.clone())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(rems(9.))
+                                    .flex_none()
+                                    .child(Label::new(remote.name.clone()).truncate()),
+                            )
+                            .child(
+                                Label::new(shown_url(&remote.url))
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                    )
+                    .into_any_element()
             }
         }
     }
