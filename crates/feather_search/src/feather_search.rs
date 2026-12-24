@@ -107,6 +107,38 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_settings_are_listed_from_the_first_search_on(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "other.txt": "" }), cx).await;
+        cx.update(|_, cx| {
+            cx.set_global(settings::SettingsDialogCatalog(|_| {
+                settings::SettingsDialogContents {
+                    pages: vec!["Keymap"],
+                    switches: Vec::new(),
+                }
+            }));
+        });
+        let picker = open_search_everywhere(&workspace, cx);
+        let settings_commands = |delegate: &SearchEverywhereDelegate| {
+            delegate
+                .commands
+                .iter()
+                .filter(|command| command.name.as_ref() == "Settings: Keymap")
+                .count()
+        };
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(settings_commands(&picker.delegate), 0);
+        });
+
+        set_query("Settings: Keymap", &picker, cx);
+        set_query("Keymap", &picker, cx);
+
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(settings_commands(&picker.delegate), 1);
+            assert!(!picker.delegate.actions.items.is_empty());
+        });
+    }
+
+    #[gpui::test]
     async fn test_search_everywhere_tab_filters_sections(cx: &mut TestAppContext) {
         let (workspace, cx) =
             open_project(json!({ "toggle_notes.md": "", "other.txt": "" }), cx).await;
@@ -619,6 +651,8 @@ mod tests {
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let app_state: Arc<AppState> = cx.update(|cx| {
             let app_state = AppState::test(cx);
+            // Every test has its own, as the popups keep their choices there.
+            cx.set_global(db::AppDatabase::test_new());
             init(cx);
             editor::init(cx);
             bind_keymaps(cx);

@@ -260,7 +260,8 @@ async fn find_text_searches_the_project_into_a_tab(cx: &mut TestAppContext) {
         panel.tab().map(|tab| tab.title.to_string())
     });
     assert_eq!(title.as_deref(), Some("Occurrences of 'needle'"));
-    assert_eq!(test.found(), ["a.rs:1", "a.rs:2"]);
+    // Usages in comments are a group of their own, above the others.
+    assert_eq!(test.found(), ["a.rs:2", "a.rs:1"]);
 }
 
 #[gpui::test]

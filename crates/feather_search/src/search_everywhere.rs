@@ -37,7 +37,7 @@ use crate::{
     sources::{
         Command, CommandKind, FileResult, GitHit, SymbolMatch, TextMatch, available_commands,
         file_type, is_on, match_command_names, project_file_types, recent_files, search_files,
-        search_git, search_symbols, text_matches,
+        search_git, search_symbols, settings_commands, text_matches,
     },
 };
 
@@ -253,6 +253,7 @@ impl SearchEverywhere {
                 recent_files,
                 current_path,
                 commands,
+                has_settings_commands: false,
                 switched: HashMap::new(),
                 tab: Tab::All,
                 query: String::new(),
@@ -522,6 +523,8 @@ pub(crate) struct SearchEverywhereDelegate {
     recent_files: Vec<FileResult>,
     current_path: Option<Arc<RelPath>>,
     pub commands: Vec<Command>,
+    /// Whether `commands` has the settings yet.
+    has_settings_commands: bool,
     /// The switches flipped in this popup, which the settings file may not show yet.
     switched: HashMap<SharedString, bool>,
     pub tab: Tab,
@@ -1022,6 +1025,14 @@ impl PickerDelegate for SearchEverywhereDelegate {
         let wants_actions =
             sections.contains(&Section::Actions) && (self.tab == Tab::Actions || !query.is_empty());
         if wants_actions {
+            // No earlier matches point into the list while it grows and is sorted again: without
+            // the settings, actions were not searched.
+            if !self.has_settings_commands {
+                self.has_settings_commands = true;
+                self.commands.extend(settings_commands(cx));
+                self.commands
+                    .sort_by(|left, right| left.name.cmp(&right.name));
+            }
             let names = self
                 .commands
                 .iter()

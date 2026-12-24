@@ -1,10 +1,10 @@
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use db::kvp::KeyValueStore;
 use editor::{Editor, display_map::DisplayRow};
 use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use language::Buffer;
-use project::{Project, ProjectPath};
+use project::{Project, ProjectPath, bookmark_store::SerializedBookmark};
 use project_panel::ProjectPanel;
 use serde_json::json;
 use text::Point;
@@ -16,6 +16,8 @@ use super::*;
 fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
         let app_state = AppState::test(cx);
+        // Every test has its own: the lists of a folder are saved under its path, which all share.
+        cx.set_global(db::AppDatabase::test_new());
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
         super::init(cx);
@@ -663,4 +665,158 @@ async fn test_f11_in_the_project_window_bookmarks_the_file(cx: &mut TestAppConte
             .collect::<Vec<_>>()
     });
     assert_eq!(marked, [Path::new(path!("/root")).join("a.txt")]);
+}
+
+/// The bookmarks of the default list, or of the list of that name.
+fn places_of(
+    marks: &Entity<Marks>,
+    name: &str,
+    cx: &mut TestAppContext,
+) -> Vec<(Option<u32>, Option<char>)> {
+    marks.read_with(cx, |marks, cx| {
+        marks
+            .lists()
+            .iter()
+            .filter(|list| list.name == name)
+            .flat_map(|list| &list.marks)
+            .map(|mark| (mark.row(cx), mark.mnemonic))
+            .collect()
+    })
+}
+
+async fn project_of_one_file(
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> Entity<Project> {
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({ "a.txt": "alpha\nbeta\ngamma\ndelta\n" }),
+        )
+        .await;
+    Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await
+}
+
+#[gpui::test]
+async fn test_bookmarks_that_load_late_and_moved_lines_keep_their_marks(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let project = project_of_one_file(&app_state, cx).await;
+    let root = Path::new(path!("/root"));
+    let file = root.join("a.txt");
+
+    // Saved for the first two lines. The file has got a line above them while it was closed.
+    let saved_marks = json!([{ "path": file, "row": 0, "mnemonic": "1" }]).to_string();
+    let saved_lists = json!([
+        { "name": "root", "is_default": true, "marks": [] },
+        { "name": "Later", "is_default": false, "marks": [
+            { "path": file, "row": 0, "mnemonic": "1" },
+            { "path": file, "row": 1, "mnemonic": null },
+        ] },
+    ])
+    .to_string();
+    let store = cx.update(|cx| KeyValueStore::global(cx));
+    for (prefix, value) in [
+        ("feather_bookmarks:", saved_marks),
+        ("feather_bookmark_lists:", saved_lists),
+    ] {
+        store
+            .write_kvp(format!("{prefix}{}", root.display()), value)
+            .await
+            .expect("the database takes it");
+    }
+
+    let marks = cx.update(|cx| Marks::of(&project, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        places_of(&marks, "Later", cx),
+        [(Some(0), Some('1')), (Some(1), None)]
+    );
+
+    let rows = [1, 2]
+        .into_iter()
+        .map(|row| SerializedBookmark {
+            row,
+            label: String::new(),
+        })
+        .collect::<Vec<_>>();
+    let bookmarks = project.read_with(cx, |project, _| project.bookmark_store());
+    bookmarks
+        .update(cx, |bookmarks, cx| {
+            let saved = BTreeMap::from([(Arc::<Path>::from(file.as_path()), rows)]);
+            bookmarks.load_serialized_bookmarks(saved, cx)
+        })
+        .await
+        .expect("the store takes the rows");
+    cx.run_until_parked();
+
+    assert_eq!(
+        places_of(&marks, "Later", cx),
+        [(Some(1), Some('1')), (Some(2), None)]
+    );
+    assert!(places_of(&marks, "root", cx).is_empty());
+}
+
+#[gpui::test]
+async fn test_a_project_opened_twice_keeps_what_both_windows_set(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let first = project_of_one_file(&app_state, cx).await;
+    let second = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let file = Path::new(path!("/root")).join("a.txt");
+    let first_marks = cx.update(|cx| Marks::of(&first, cx));
+    let second_marks = cx.update(|cx| Marks::of(&second, cx));
+    cx.run_until_parked();
+
+    first_marks.update(cx, |marks, cx| marks.create_list("Later", false, cx));
+    cx.run_until_parked();
+    second_marks.update(cx, |marks, cx| {
+        marks.set(&MarkTarget::Path(file.clone()), Some('2'), cx)
+    });
+    cx.run_until_parked();
+
+    for marks in [&first_marks, &second_marks] {
+        let names = marks.read_with(cx, |marks, _| {
+            marks
+                .lists()
+                .iter()
+                .map(|list| list.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["root", "Later"]);
+        assert_eq!(places_of(marks, "root", cx), [(None, Some('2'))]);
+    }
+}
+
+#[gpui::test]
+async fn test_lines_that_become_one_keep_the_mnemonic(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    test.show_panel();
+    let buffer = test.buffer("a.txt").await;
+    let target = MarkTarget::Line {
+        buffer: buffer.clone(),
+        path: Path::new(path!("/root")).join("a.txt"),
+        row: 2,
+    };
+    test.panel.update(test.cx, |panel, cx| {
+        panel
+            .marks
+            .update(cx, |marks, cx| marks.set(&target, Some('3'), cx));
+    });
+    test.settle();
+
+    // The first and the third line, both bookmarked, are one line afterwards.
+    buffer.update(test.cx, |buffer, cx| {
+        buffer.edit([(Point::new(0, 0)..Point::new(2, 0), "")], None, cx);
+    });
+    test.add_bookmark("b.txt", 0, "").await;
+
+    let held = test.panel.read_with(test.cx, |panel, cx| {
+        panel
+            .marks
+            .read(cx)
+            .by_mnemonic('3')
+            .map(|mark| mark.row(cx))
+    });
+    assert_eq!(held, Some(Some(0)));
 }

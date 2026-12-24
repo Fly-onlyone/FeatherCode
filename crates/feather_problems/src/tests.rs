@@ -194,7 +194,7 @@ async fn a_single_click_keeps_the_focus_and_enter_jumps(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn the_editor_opens_the_window_on_the_current_file(cx: &mut TestAppContext) {
-    let mut test = open_project(cx).await;
+    let test = open_project(cx).await;
     test.panel.update_in(test.cx, |panel, window, cx| {
         panel.set_tab(Tab::Project, window, cx);
     });

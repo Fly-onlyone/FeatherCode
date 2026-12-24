@@ -253,8 +253,7 @@ pub(crate) struct Command {
     pub kind: CommandKind,
 }
 
-/// The actions that apply to what is focused, the settings pages and the switches. Call this
-/// before a popup takes the focus.
+/// The actions that apply to what is focused. Call this before a popup takes the focus.
 pub(crate) fn available_commands(window: &mut Window, cx: &mut App) -> Vec<Command> {
     let filter = CommandPaletteFilter::try_global(cx);
     let mut commands = window
@@ -266,30 +265,34 @@ pub(crate) fn available_commands(window: &mut Window, cx: &mut App) -> Vec<Comma
             kind: CommandKind::Action(action),
         })
         .collect::<Vec<_>>();
-    // `settings_ui` tells what its dialog has.
-    if let Some(SettingsDialogCatalog(catalog)) = cx.try_global::<SettingsDialogCatalog>().copied()
-    {
-        let contents = catalog(cx);
-        commands.extend(contents.pages.into_iter().map(|page| Command {
-            name: format!("Settings: {page}").into(),
-            kind: CommandKind::Action(Box::new(OpenSettingsPage {
-                page: page.to_string(),
-                target: None,
-            })),
-        }));
-        let names = switch_names(&contents.switches);
-        commands.extend(
-            names
-                .into_iter()
-                .zip(contents.switches)
-                .map(|(name, switch)| Command {
-                    name,
-                    kind: CommandKind::Switch(switch),
-                }),
-        );
-    }
     commands.sort_by(|left, right| left.name.cmp(&right.name));
     commands
+}
+
+/// The pages and the switches of the settings dialog, which `settings_ui` tells about. It builds
+/// every page of the dialog for this, so it is left until something is searched for.
+pub(crate) fn settings_commands(cx: &App) -> Vec<Command> {
+    let Some(SettingsDialogCatalog(catalog)) = cx.try_global::<SettingsDialogCatalog>().copied()
+    else {
+        return Vec::new();
+    };
+    let contents = catalog(cx);
+    let pages = contents.pages.into_iter().map(|page| Command {
+        name: format!("Settings: {page}").into(),
+        kind: CommandKind::Action(Box::new(OpenSettingsPage {
+            page: page.to_string(),
+            target: None,
+        })),
+    });
+    let names = switch_names(&contents.switches);
+    let switches = names
+        .into_iter()
+        .zip(contents.switches)
+        .map(|(name, switch)| Command {
+            name,
+            kind: CommandKind::Switch(switch),
+        });
+    pages.chain(switches).collect()
 }
 
 /// Ranks action names against the query. An empty query keeps every name in its given order.

@@ -31,6 +31,8 @@ use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
 /// The mnemonics and the bookmarks of files, in the form that earlier versions read.
 const MARKS_PREFIX: &str = "feather_bookmarks:";
 const LISTS_PREFIX: &str = "feather_bookmark_lists:";
+/// The name of the list that is made while the folder of the project is not known.
+const UNNAMED_LIST: &str = "Bookmarks";
 
 #[derive(Serialize, Deserialize)]
 struct SavedMark {
@@ -54,6 +56,9 @@ pub(crate) struct Mark {
     /// Follows the line while its file is edited. It is the anchor of the store's bookmark.
     anchor: Option<(Entity<Buffer>, Anchor)>,
     pub mnemonic: Option<char>,
+    /// Saved by another window of the folder, and not seen in the store of this one, which
+    /// therefore cannot tell that it is gone.
+    is_elsewhere: bool,
 }
 
 impl Mark {
@@ -63,6 +68,7 @@ impl Mark {
             row,
             anchor: None,
             mnemonic,
+            is_elsewhere: false,
         }
     }
 
@@ -136,7 +142,7 @@ pub(crate) struct Marks {
     /// The bookmarks of a version without lists were shown by file and line, and stay so.
     orders_by_place: bool,
     buffer_subscriptions: HashMap<EntityId, Subscription>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<MarksChanged> for Marks {}
@@ -237,15 +243,25 @@ impl Marks {
                 this.attach(buffer, cx);
             }
         });
+        // The first folder may be added after the marks were asked for.
+        let project_subscription = cx.subscribe(project, |this, _, event, cx| {
+            if let project::Event::WorktreeAdded(_) = event {
+                this.load(cx);
+            }
+        });
         Self {
             // A closed project must not be kept alive by its marks.
             project: project.downgrade(),
             root: None,
-            root_name: "Bookmarks".to_string(),
+            root_name: UNNAMED_LIST.to_string(),
             lists: Vec::new(),
             orders_by_place: false,
             buffer_subscriptions: HashMap::new(),
-            _subscriptions: [store_subscription, buffer_subscription],
+            _subscriptions: [
+                store_subscription,
+                buffer_subscription,
+                project_subscription,
+            ],
         }
     }
 
@@ -341,13 +357,24 @@ impl Marks {
                 marks: kept,
             });
         }
+        // What was set up before the folder was known.
         let added = std::mem::replace(&mut self.lists, loaded);
-        let added = added.into_iter().flat_map(|list| list.marks);
-        let unlisted = marks
+        let mut unlisted = marks
             .into_iter()
             .map(|((path, row), mnemonic)| Mark::new(path, row, mnemonic))
-            .chain(added)
             .collect::<Vec<_>>();
+        for list in added {
+            match self.lists.iter_mut().find(|other| other.name == list.name) {
+                Some(other) => {
+                    other.marks.splice(0..0, list.marks);
+                }
+                None if list.name == UNNAMED_LIST => unlisted.extend(list.marks),
+                None => self.lists.push(BookmarkList {
+                    is_default: false,
+                    ..list
+                }),
+            }
+        }
         if let Some(list) = self.default_list() {
             list.marks.splice(0..0, unlisted);
         }
@@ -358,6 +385,8 @@ impl Marks {
             self.attach(&buffer, cx);
         }
         self.sync(cx);
+        cx.emit(MarksChanged);
+        cx.notify();
     }
 
     /// Brings the lists in line with the bookmarks of the store, which the editor changes on its
@@ -411,17 +440,31 @@ impl Marks {
             .collect();
         let known_paths: HashSet<PathBuf> = free.keys().cloned().collect();
 
-        // Two bookmarks whose lines have become one are one.
+        // Two bookmarks whose lines have become one are one, which keeps a mnemonic of either.
+        let mut mnemonics = HashMap::new();
+        for mark in self.lists.iter().flat_map(|list| &list.marks) {
+            if mark.anchor.is_some()
+                && let (Some(row), Some(mnemonic)) = (mark.row(cx), mark.mnemonic)
+            {
+                mnemonics
+                    .entry((mark.path.clone(), row))
+                    .or_insert(mnemonic);
+            }
+        }
         let mut claimed = HashSet::new();
         for list in &mut self.lists {
-            list.marks.retain(|mark| {
+            list.marks.retain_mut(|mark| {
                 if mark.anchor.is_none() {
                     return true;
                 }
                 let Some(row) = mark.row(cx) else {
                     return true;
                 };
-                if !claimed.insert((mark.path.clone(), row)) {
+                let place = (mark.path.clone(), row);
+                if mark.mnemonic.is_none() {
+                    mark.mnemonic = mnemonics.get(&place).copied();
+                }
+                if !claimed.insert(place) {
                     changed = true;
                     return false;
                 }
@@ -432,41 +475,59 @@ impl Marks {
             });
         }
 
-        // Marks of files that are not open: first those whose row the store has, then the others
-        // take the remaining rows in their order.
-        let mut moved = Vec::new();
-        for (list_index, list) in self.lists.iter().enumerate() {
-            for (mark_index, mark) in list.marks.iter().enumerate() {
+        // The marks of files that are not open, by file and in the order of their rows.
+        let mut closed: BTreeMap<PathBuf, Vec<(u32, usize, usize)>> = BTreeMap::new();
+        for (list_index, list) in self.lists.iter_mut().enumerate() {
+            for (mark_index, mark) in list.marks.iter_mut().enumerate() {
                 if mark.anchor.is_none()
                     && let Some(row) = mark.row
-                    && !free
+                {
+                    if !mark.is_elsewhere {
+                        closed
+                            .entry(mark.path.clone())
+                            .or_default()
+                            .push((row, list_index, mark_index));
+                    } else if free
                         .get_mut(&mark.path)
                         .is_some_and(|rows| rows.remove(&row))
-                {
-                    moved.push((mark.path.clone(), row, list_index, mark_index));
+                    {
+                        mark.is_elsewhere = false;
+                    }
                 }
             }
         }
-        moved.sort();
+        let mut moved = Vec::new();
         let mut gone = HashSet::new();
-        for (path, _, list_index, mark_index) in moved {
-            match free.get_mut(&path).and_then(BTreeSet::pop_first) {
-                Some(row) => {
-                    if let Some(mark) = self
-                        .lists
-                        .get_mut(list_index)
-                        .and_then(|list| list.marks.get_mut(mark_index))
-                    {
-                        mark.row = Some(row);
-                        changed = true;
+        for (path, mut marks) in closed {
+            marks.sort();
+            let mut rows = free.remove(&path).unwrap_or_default();
+            // As many as there were: their lines have moved, and they have kept their order. A
+            // row that another one had before says nothing then.
+            if rows.len() != marks.len() {
+                marks.retain(|(row, _, _)| !rows.remove(row));
+            }
+            for (_, list_index, mark_index) in marks {
+                match rows.pop_first() {
+                    Some(row) => moved.push((list_index, mark_index, row)),
+                    // The store knows the file and has fewer bookmarks in it. Without the file in
+                    // the store, nothing is known yet.
+                    None if known_paths.contains(&path) => {
+                        gone.insert((list_index, mark_index));
                     }
+                    None => {}
                 }
-                // The store knows the file and has fewer bookmarks in it. Without the file in the
-                // store, nothing is known yet.
-                None if known_paths.contains(&path) => {
-                    gone.insert((list_index, mark_index));
-                }
-                None => {}
+            }
+            free.insert(path, rows);
+        }
+        for (list_index, mark_index, row) in moved {
+            if let Some(mark) = self
+                .lists
+                .get_mut(list_index)
+                .and_then(|list| list.marks.get_mut(mark_index))
+                && mark.row != Some(row)
+            {
+                mark.row = Some(row);
+                changed = true;
             }
         }
         if !gone.is_empty() {
@@ -543,7 +604,7 @@ impl Marks {
             .map(|mark| mark.saved(cx))
             .filter(|mark| mark.mnemonic.is_some() || mark.row.is_none())
             .collect::<Vec<_>>();
-        let lists = self
+        let saved = self
             .lists
             .iter()
             .map(|list| SavedList {
@@ -554,20 +615,91 @@ impl Marks {
             .collect::<Vec<_>>();
         let (Some(marks), Some(lists)) = (
             serde_json::to_string(&marks).log_err(),
-            serde_json::to_string(&lists).log_err(),
+            serde_json::to_string(&saved).log_err(),
         ) else {
             return;
         };
         let store = KeyValueStore::global(cx);
+        let key_root = root.clone();
         db::write_and_log(cx, move || async move {
             store
-                .write_kvp(format!("{MARKS_PREFIX}{root}"), marks)
+                .write_kvp(format!("{MARKS_PREFIX}{key_root}"), marks)
                 .await?;
             store
-                .write_kvp(format!("{LISTS_PREFIX}{root}"), lists)
+                .write_kvp(format!("{LISTS_PREFIX}{key_root}"), lists)
                 .await?;
             anyhow::Ok(())
         });
+        self.tell_other_windows(root, saved, cx);
+    }
+
+    /// Hands the lists to the other windows of the folder, whose next save would otherwise put
+    /// the old ones back.
+    fn tell_other_windows(&self, root: String, saved: Vec<SavedList>, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        let others = cx
+            .try_global::<AllMarks>()
+            .into_iter()
+            .flat_map(|all| all.0.values())
+            .filter(|marks| marks.entity_id() != id)
+            .cloned()
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            return;
+        }
+        cx.defer(move |cx| {
+            for other in others {
+                other.update(cx, |other, cx| {
+                    if other.root.as_ref() == Some(&root) {
+                        other.adopt(&saved, cx);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Takes over what another window of the folder has saved. Nothing is saved from here.
+    fn adopt(&mut self, saved: &[SavedList], cx: &mut Context<Self>) {
+        let mut own = std::mem::take(&mut self.lists)
+            .into_iter()
+            .flat_map(|list| list.marks)
+            .collect::<Vec<_>>();
+        self.lists = saved
+            .iter()
+            .map(|list| BookmarkList {
+                name: list.name.clone(),
+                is_default: list.is_default,
+                marks: list
+                    .marks
+                    .iter()
+                    .map(|saved| {
+                        let position = own
+                            .iter()
+                            .position(|mark| mark.path == saved.path && mark.row(cx) == saved.row);
+                        match position {
+                            Some(position) => Mark {
+                                mnemonic: saved.mnemonic,
+                                ..own.remove(position)
+                            },
+                            None => Mark {
+                                is_elsewhere: saved.row.is_some(),
+                                ..Mark::new(saved.path.clone(), saved.row, saved.mnemonic)
+                            },
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        // A line that has a bookmark in the store of this window keeps it.
+        own.retain(|mark| mark.anchor.is_some());
+        if !own.is_empty()
+            && let Some(list) = self.default_list()
+        {
+            list.marks.splice(0..0, own);
+        }
+        cx.emit(MarksChanged);
+        cx.notify();
+        cx.refresh_windows();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -854,7 +986,8 @@ impl Marks {
             .entry(buffer.entity_id())
             .or_insert_with(|| {
                 cx.subscribe(buffer, |this, _, event, cx| {
-                    if matches!(event, BufferEvent::Saved) {
+                    // A file that was changed outside has its lines elsewhere after a reload.
+                    if matches!(event, BufferEvent::Saved | BufferEvent::Reloaded) {
                         this.changed(cx);
                     }
                 })

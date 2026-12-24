@@ -437,8 +437,10 @@ impl BookmarksPanel {
         let query = self.filter_editor.read(cx).text(cx).to_lowercase();
         let is_grouped = BookmarksPanelSettings::get_global(cx).group_line_bookmarks;
         let lists = self.marks.read(cx).lists();
-        // A single list without bookmarks says nothing.
-        let is_bare = lists.len() <= 1 && lists.iter().all(|list| list.marks.is_empty());
+        // A single list without bookmarks says nothing, and neither do the lists before their
+        // lines have been read.
+        let is_bare =
+            !self.is_loaded || (lists.len() <= 1 && lists.iter().all(|list| list.marks.is_empty()));
         let mut rows = Vec::new();
         for list in lists.iter().filter(|_| !is_bare) {
             let shown = list
