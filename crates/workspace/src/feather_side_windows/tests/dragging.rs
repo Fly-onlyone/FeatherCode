@@ -159,8 +159,7 @@ async fn a_tab_that_is_dropped_over_the_main_window_moves_into_the_pane_there(
     let (left_before, right_before) = (labels(&left, cx), labels(&right, cx));
     let main_size = bounds_of(family.main_window, cx).size;
     // The pane on the left is not the active one.
-    family
-        .main_window
+    AnyWindowHandle::from(family.main_window)
         .update(cx, |_, window, cx| {
             family
                 .main

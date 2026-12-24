@@ -42,7 +42,7 @@ fn place_under_pointer(source: &mut Window, cx: &mut App) -> Option<PlaceUnderPo
         }
     };
 
-    let source = source.window_handle();
+    let source = Window::window_handle(source);
     let other_window = cx
         .windows()
         .into_iter()
