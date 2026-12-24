@@ -166,9 +166,13 @@ impl Settings for DevContainerSettings {
 #[derive(PartialEq, Clone, Deserialize, Default, Action)]
 #[action(namespace = projects)]
 #[serde(deny_unknown_fields)]
-struct InitializeDevContainer;
+pub struct InitializeDevContainer;
 
 pub fn init(cx: &mut App) {
+    // Feather: dev containers are off with the other remote projects.
+    if !util::REMOTE_PROJECTS_ENABLED {
+        return;
+    }
     cx.on_action(|_: &InitializeDevContainer, cx| {
         with_active_or_new_workspace(cx, move |workspace, window, cx| {
             let weak_entity = cx.weak_entity();

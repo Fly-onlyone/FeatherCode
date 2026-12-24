@@ -2775,7 +2775,7 @@ pub fn into_bedrock(
                         )
                     {
                         anyhow::bail!(
-                            "{} cannot accept tool calls in this thread. Choose another model or start a new thread.",
+                            "{} cannot accept tool calls in this session. Choose another model or start a new session.",
                             model.display_name
                         );
                     }
@@ -2784,7 +2784,7 @@ pub fn into_bedrock(
                             || matches!(block, BedrockInnerContent::ToolResult(result) if result.content().iter().any(|part| matches!(part, BedrockToolResultContentBlock::Image(_)))))
                     {
                         anyhow::bail!(
-                            "{} cannot accept images in this thread. Choose another model or start a new thread.",
+                            "{} cannot accept images in this session. Choose another model or start a new session.",
                             model.display_name
                         );
                     }
@@ -3999,7 +3999,7 @@ mod tests {
             let error = error.to_string();
             assert!(
                 error.contains(expected)
-                    && error.contains("Choose another model or start a new thread"),
+                    && error.contains("Choose another model or start a new session"),
                 "{error}"
             );
         }

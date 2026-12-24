@@ -304,8 +304,8 @@
   //
   // Default: "client"
   "window_decorations": "client",
-  // Whether to optimize Feather's interface for assistive technology such as screen
-  // readers.
+  // Whether to keep the main menu open beside the main toolbar, so that every control
+  // stays in view. It does not turn on screen reader support.
   "accessible_mode": false,
   // Whether to use the system provided dialogs for Open and Save As.
   // When set to false, Feather will use the built-in keyboard-first pickers.

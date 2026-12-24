@@ -66,10 +66,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     zed_actions::ResetAllZoom { persist: false },
                 ),
                 MenuItem::separator(),
-                MenuItem::action("Toggle Left Dock", workspace::ToggleLeftDock),
-                MenuItem::action("Toggle Right Dock", workspace::ToggleRightDock),
-                MenuItem::action("Toggle Bottom Dock", workspace::ToggleBottomDock),
-                MenuItem::action("Toggle All Docks", workspace::ToggleAllDocks),
+                MenuItem::action("Toggle Left Tool Windows", workspace::ToggleLeftDock),
+                MenuItem::action("Toggle Right Tool Windows", workspace::ToggleRightDock),
+                MenuItem::action("Toggle Bottom Tool Windows", workspace::ToggleBottomDock),
+                MenuItem::action("Toggle All Tool Windows", workspace::ToggleAllDocks),
             ],
         }),
         MenuItem::separator(),
@@ -94,7 +94,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         ProjectFolder::Idea => ("Edit Tasks…", "Edit Debug Configurations…"),
     };
 
-    vec![
+    let mut menus = vec![
         Menu {
             name: "File".into(),
             disabled: false,
@@ -437,7 +437,18 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("About Feather", zed_actions::About),
             ],
         },
-    ]
+    ];
+
+    // Feather: remote projects are off.
+    if !util::REMOTE_PROJECTS_ENABLED {
+        let open_remote = zed_actions::OpenRemote::default();
+        for menu in &mut menus {
+            menu.items.retain(|item| {
+                !matches!(item, MenuItem::Action { action, .. } if action.partial_eq(&open_remote))
+            });
+        }
+    }
+    menus
 }
 
 /// Feather: the Git menu of JetBrains IDEs.
@@ -494,4 +505,29 @@ fn git_menu() -> Vec<MenuItem> {
         MenuItem::action("Manage Remotes…", ManageRemotes),
         MenuItem::action("Clone…", git::Clone),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn test_no_menu_leads_to_another_computer(cx: &mut TestAppContext) {
+        let _app_state = crate::zed::tests::init_test(cx);
+
+        cx.update(|cx| {
+            let names = app_menus(cx)
+                .into_iter()
+                .flat_map(|menu| menu.items)
+                .filter_map(|item| match item {
+                    MenuItem::Action { name, .. } => Some(name),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(names.iter().any(|name| name.as_ref() == "Open Recent…"));
+            assert!(!names.iter().any(|name| name.as_ref() == "Open Remote…"));
+        });
+    }
 }

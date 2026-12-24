@@ -68,7 +68,6 @@ It opens as a tab in this window. Its agent works in its own project, which Feat
 
 * Feather asks whether you trust a project that you have not trusted yet.
 * A project that is open in another window shows the session there.
-* A project on another computer must be open first.
 
 ## In a new worktree
 

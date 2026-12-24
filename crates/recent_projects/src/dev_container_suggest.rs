@@ -82,6 +82,11 @@ pub fn suggest_on_worktree_updated(
         return;
     }
 
+    // Feather: dev containers are off with the other remote projects.
+    if !util::REMOTE_PROJECTS_ENABLED {
+        return;
+    }
+
     let devcontainer_updated = updated_entries.iter().any(|(path, _, _)| {
         path.as_ref() == devcontainer_dir_path() || path.as_ref() == devcontainer_json_path()
     });
@@ -175,6 +180,10 @@ pub fn open_dev_container_from_cli(
     cx: &mut Context<Workspace>,
 ) {
     workspace.set_open_in_dev_container(false);
+    // Feather: `--dev-container` opens the folder here and says why not in a container.
+    if workspace::feather_remote::refuse(workspace, cx) {
+        return;
+    }
     let task = cx.spawn_in(window, async move |workspace, cx| {
         let scans_complete =
             workspace.update(cx, |workspace, cx| workspace.worktree_scans_complete(cx))?;

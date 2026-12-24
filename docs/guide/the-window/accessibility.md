@@ -59,7 +59,7 @@ To turn the support off, delete the variable and sign out and in again.
 
 ## Accessible Mode
 
-A setting of its own keeps controls that are otherwise folded away visible and reachable with the keyboard. Press `Ctrl+Alt+S`, search for **Accessible Mode** and turn it on. It is under **Appearance & Behavior**, **System Settings**. It does not turn on screen reader support.
+A setting of its own keeps the main menu open beside the main toolbar, so that no control is folded away and each one is in reach of the keyboard. Press `Ctrl+Alt+S`, search for **Accessible Mode** and turn it on. It is under **Appearance & Behavior**, **System Settings**. It does not turn on screen reader support.
 
 ## Keyboard
 

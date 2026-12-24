@@ -34,7 +34,7 @@ To turn off all AI features, set `"disable_ai": true`.
 
 ## What you start yourself
 
-Databases, the HTTP client, Git, remote projects, tasks and the terminal connect to what you tell them to. Nothing connects to a database by itself, and no request file sends from a project you do not trust.
+Databases, the HTTP client, Git, tasks and the terminal connect to what you tell them to. Nothing connects to a database by itself, and no request file sends from a project you do not trust.
 
 ## Crash reports
 

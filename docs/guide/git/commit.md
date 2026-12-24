@@ -105,4 +105,4 @@ Press `Ctrl+3` for the stashes of Git. Open one to see its files, and press `Ent
 
 ## Use the simple Git panel
 
-Set `"git_panel": { "commit_window": false }` to replace the Commit window with a panel that works with staging. A project on another computer always uses that panel.
+Set `"git_panel": { "commit_window": false }` to replace the Commit window with a panel that works with staging.

@@ -15,7 +15,7 @@ This page lists what Feather 1.0.0 does not do.
 
 ## Projects on another computer
 
-Do not use Feather 1.0.0 for projects over SSH, in WSL or in a dev container. The menus offer them, but Feather publishes no server program that the other side needs, so such a connection fails.
+There is no remote development in Feather 1.0: it cannot open a project over SSH, in WSL or in a dev container. No menu or command offers it, and `feathercode --wsl` or an `ssh://` address only says so. `git clone` over SSH and the SSH tunnel of a database work.
 
 ## Code intelligence
 

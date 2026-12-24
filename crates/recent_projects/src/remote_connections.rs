@@ -127,6 +127,12 @@ pub async fn open_remote_project(
     open_options: workspace::OpenOptions,
     cx: &mut AsyncApp,
 ) -> Result<WindowHandle<MultiWorkspace>> {
+    // Feather: says it instead of an attempt that cannot succeed.
+    anyhow::ensure!(
+        !workspace::feather_remote::is_unavailable(&connection_options),
+        util::REMOTE_PROJECTS_UNAVAILABLE
+    );
+
     let created_new_window = open_options.requesting_window.is_none();
 
     let existing = find_existing_workspace(

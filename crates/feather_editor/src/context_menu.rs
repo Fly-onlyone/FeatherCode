@@ -313,7 +313,7 @@ pub(crate) fn build(
         let menu = menu
             .separator()
             .when(facts.has_ai && facts.has_selections, |menu| {
-                menu.action("Add to Agent Thread", Box::new(AddSelectionToThread))
+                menu.action("Add to Agent Session", Box::new(AddSelectionToThread))
             })
             .action(
                 "Compare with Clipboard",

@@ -199,7 +199,7 @@ fn general_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("General Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Accessible Mode",
-                description: "Optimize Feather's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",
+                description: "Keep the main menu open beside the main toolbar, so that every control stays in view and in reach of the keyboard. It does not turn on screen reader support.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("accessible_mode"),
@@ -10636,7 +10636,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Prevent Idle Sleep",
-                description: "Whether to keep the system awake while agent threads are running.",
+                description: "Whether to keep the system awake while agent sessions are running.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.prevent_idle_sleep"),
@@ -10654,8 +10654,8 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Max Idle Threads",
-                description: "Maximum number of idle agent threads with loadable sessions to keep loaded. When the limit is exceeded, the least recently updated threads are unloaded.",
+                title: "Max Idle Sessions",
+                description: "Maximum number of idle agent sessions that can be loaded again to keep loaded. When the limit is exceeded, the least recently updated sessions are unloaded.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.max_idle_retained_threads"),
@@ -10818,8 +10818,8 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Terminal Thread Init Command",
-                description: "Command to automatically run when Feather creates a Terminal Thread shell in the agent panel. Runs in your configured shell.",
+                title: "Terminal Session Init Command",
+                description: "Command to automatically run when Feather creates the shell of a terminal session in the agent panel. Runs in your configured shell.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.terminal_init_command"),
@@ -11001,8 +11001,8 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Auto-Generate Thread Titles",
-                description: "Whether to automatically generate a title for Feather Agent threads using the summary model. When disabled, titles are only created when manually requested.",
+                title: "Auto-Generate Session Titles",
+                description: "Whether to automatically generate a title for Feather Agent sessions using the summary model. When disabled, titles are only created when manually requested.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.auto_generate_thread_titles"),

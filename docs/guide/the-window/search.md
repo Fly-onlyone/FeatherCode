@@ -26,7 +26,7 @@ You can give a command a short name of your own. On the **Keymap** page, right-c
 ## Recent files and the Switcher
 
 * `Ctrl+E` lists recent files and tool windows. Press `Ctrl+E` again to see edited files only. That choice is kept, over a restart too. `Delete` closes a file and removes it from the list.
-* `Alt` and the letter or digit beside a tool window opens it.
+* `Alt` and the letter or digit beside a tool window opens it. A digit is that of the `Alt` shortcut of the tool window.
 * `Ctrl+Shift+E` lists places you visited, with the code around them. Type to filter. Press `Ctrl+Shift+E` again to see edited places only.
 * Hold `Ctrl` and press `Tab` to switch between open tabs. Release `Ctrl` to open the selected one. `Delete` or `Backspace` closes it.
 

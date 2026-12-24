@@ -76,7 +76,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        recent_files::RecentFiles,
+        recent_files::{Entry, RecentFiles, Target, assign_mnemonics},
         recent_locations::RecentLocations,
         search_everywhere::{Row, SearchEverywhere, SearchEverywhereDelegate, Section, Tab},
         switcher::Switcher,
@@ -316,6 +316,52 @@ mod tests {
                 editor.map(|editor| editor.read(cx).title(cx).to_string()),
                 Some("2.txt".to_string())
             );
+        });
+    }
+
+    #[test]
+    fn test_only_an_alt_shortcut_gives_a_tool_window_a_number() {
+        let entry = |name: &'static str, mnemonic| Entry {
+            name: name.into(),
+            detail: Default::default(),
+            icon: None,
+            mnemonic,
+            target: Target::RecentLocations,
+        };
+        let mut entries = [
+            entry("Database", None),
+            entry("Debug", Some('5')),
+            entry("Dependencies", None),
+        ];
+
+        assign_mnemonics(&mut entries);
+
+        let mnemonics = entries.map(|entry| entry.mnemonic);
+        assert_eq!(mnemonics, [Some('D'), Some('5'), Some('A')]);
+    }
+
+    #[gpui::test]
+    async fn test_a_tool_window_keeps_its_number_wherever_the_focus_is(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.update(|_, cx| {
+            terminal_view::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "alt-7",
+                Toggle,
+                Some("SomewhereElse"),
+            )]);
+        });
+        open_file("one.txt", &workspace, cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(terminal_panel, window, cx);
+        });
+
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+
+        active_modal::<Switcher>(&workspace, cx).read_with(cx, |switcher, _| {
+            assert!(switcher.columns.tool_windows.by_mnemonic('7').is_some());
         });
     }
 

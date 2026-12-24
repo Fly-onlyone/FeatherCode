@@ -307,7 +307,7 @@ impl Render for QuickActionBar {
                             .when(!disable_ai, |this| {
                                 this.separator().action_disabled_when(
                                     !has_selection,
-                                    "Add to Agent Thread",
+                                    "Add to Agent Session",
                                     Box::new(AddSelectionToThread),
                                 )
                             })
