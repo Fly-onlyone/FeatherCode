@@ -5,7 +5,7 @@ use std::{cmp::Ordering, sync::Arc};
 
 use collections::{HashMap, HashSet};
 use git::status::GitSummary;
-use gpui::{Anchor, Context, Subscription, Task, Window, actions};
+use gpui::{Anchor, Context, Div, Subscription, Task, Window, actions};
 use project::{GitEntry, GitEntryRef, ProjectEntryId, WorktreeId};
 use settings::{ProjectPanelSortMode, ProjectPanelSortOrder};
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
@@ -227,6 +227,26 @@ impl ProjectPanel {
         self.step_view(false, window, cx);
     }
 
+    /// What a view says that lists no file, where the tree has the project folders only.
+    pub(crate) fn render_empty_view(&self) -> Option<Div> {
+        let is_empty = self.feather.view == ProjectView::ChangedFiles
+            && self
+                .state
+                .visible_entries
+                .iter()
+                .all(|worktree| worktree.entries.iter().all(|entry| entry.path.is_empty()));
+        is_empty.then(|| {
+            div()
+                .debug_selector(|| "project-panel-empty-view".into())
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Label::new("No changed files").color(Color::Muted))
+        })
+    }
+
     /// The title of the header, which opens the list of the views.
     pub(crate) fn render_view_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let panel = cx.weak_entity();
@@ -236,6 +256,8 @@ impl ProjectPanel {
             .with_handle(self.feather.view_menu_handle.clone())
             .trigger_with_tooltip(
                 Button::new("project-view", current.label())
+                    // A long name loses its end before the buttons of the header cover it.
+                    .truncate(true)
                     .end_icon(
                         Icon::new(IconName::ChevronDown)
                             .size(IconSize::XSmall)

@@ -4795,7 +4795,14 @@ impl Editor {
             .is_some_and(|store| store.read(cx).is_muted());
 
         let (color, icon) = {
+            // Feather: a temporary breakpoint has a mark of its own, unless it logs.
             let icon = match (&breakpoint.message.is_some(), breakpoint.is_disabled()) {
+                (false, false) if breakpoint.state.is_temporary() => {
+                    ui::IconName::DebugTemporaryBreakpoint
+                }
+                (false, true) if breakpoint.state.is_temporary() => {
+                    ui::IconName::DebugDisabledTemporaryBreakpoint
+                }
                 (false, false) => ui::IconName::DebugBreakpoint,
                 (true, false) => ui::IconName::DebugLogBreakpoint,
                 (false, true) => ui::IconName::DebugDisabledBreakpoint,

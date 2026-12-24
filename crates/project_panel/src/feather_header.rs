@@ -416,7 +416,12 @@ impl ProjectPanel {
             .child(
                 ToolWindowHeader::new("project-panel-header")
                     // The title is the switcher of the views.
-                    .child(self.render_view_switcher(cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .pr(Metrics::get(cx).row_icon_gap.rems())
+                            .child(self.render_view_switcher(cx)),
+                    )
                     .action(actions),
             )
     }

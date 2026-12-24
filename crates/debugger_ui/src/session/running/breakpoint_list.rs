@@ -827,10 +827,15 @@ impl LineBreakpoint {
         focus_handle: FocusHandle,
         weak: WeakEntity<BreakpointList>,
     ) -> ListItem {
-        let icon_name = if self.breakpoint.state.is_enabled() {
-            IconName::DebugBreakpoint
-        } else {
-            IconName::DebugDisabledBreakpoint
+        // Feather: a temporary breakpoint has a mark of its own.
+        let icon_name = match (
+            self.breakpoint.state.is_enabled(),
+            self.breakpoint.state.is_temporary(),
+        ) {
+            (true, false) => IconName::DebugBreakpoint,
+            (false, false) => IconName::DebugDisabledBreakpoint,
+            (true, true) => IconName::DebugTemporaryBreakpoint,
+            (false, true) => IconName::DebugDisabledTemporaryBreakpoint,
         };
         let path = self.breakpoint.path.clone();
         let row = self.breakpoint.row;

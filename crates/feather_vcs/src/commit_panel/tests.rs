@@ -378,6 +378,36 @@ async fn lines_of_one_file_go_to_two_changelists(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn moving_to_another_changelist_with_one_list_takes_the_files(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with(&[("first.txt", "a\n"), ("second.txt", "b\n")]);
+    let root = directory.path();
+    write(root, "first.txt", "changed\n");
+    write(root, "second.txt", "changed\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the changes", |panel, _| {
+        file_names(panel) == ["first.txt", "second.txt"]
+    });
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selected = Some(index_of_file(panel, "second.txt"));
+        panel.move_to_changelist(&MoveToChangelist, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Later");
+    cx.dispatch_action(menu::Confirm);
+    wait_for(&panel, cx, "the move", |panel, cx| {
+        let lists = panel.changes.read(cx).lists();
+        let later = lists.lists().iter().find(|list| list.name == "Later");
+        later.is_some_and(|later| {
+            panel.busy.is_none()
+                && lists.list_of("second.txt").id == later.id
+                && lists.list_of("first.txt").id != later.id
+        })
+    });
+}
+
+#[gpui::test]
 async fn shelved_changes_leave_and_come_back(cx: &mut TestAppContext) {
     init_test(cx);
     let directory = repository_with(&[

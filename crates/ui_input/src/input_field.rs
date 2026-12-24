@@ -1,6 +1,6 @@
 use component::{example_group, single_example};
 
-use gpui::{App, FocusHandle, Focusable, Hsla, Length};
+use gpui::{App, FocusHandle, Focusable, Hsla, Length, Role};
 use std::sync::Arc;
 
 use ui::prelude::*;
@@ -166,6 +166,12 @@ impl Render for InputField {
             focus_handle
         };
 
+        // Feather: screen readers name the field by its label, or by what it asks for.
+        let accessible_name = self
+            .label
+            .clone()
+            .unwrap_or_else(|| self.placeholder.clone());
+
         v_flex()
             .id(self.placeholder.clone())
             .w_full()
@@ -175,6 +181,9 @@ impl Render for InputField {
             })
             .child(
                 h_flex()
+                    .id("field")
+                    .role(Role::TextInput)
+                    .aria_label(accessible_name)
                     .track_focus(&configured_handle)
                     .min_w(self.min_width)
                     // Feather: the height and the inset of a field in a JetBrains IDE. The padding

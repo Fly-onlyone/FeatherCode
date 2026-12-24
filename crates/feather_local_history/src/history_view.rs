@@ -25,7 +25,7 @@ use gpui::{
 use language::{Buffer, BufferEvent, Capability, OffsetRangeExt as _, Point, Rope};
 use project::{Project, ProjectEntryId, ProjectPath, feather_local_history::is_available};
 use settings::Settings as _;
-use ui::{Button, Divider, ListItem, Metrics, Tooltip, prelude::*};
+use ui::{Button, Divider, ListItem, Metrics, Tooltip, field_shape, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Item, ItemHandle as _, Workspace,
@@ -1211,13 +1211,7 @@ impl LocalHistoryView {
         let revision = self.history.revisions.get(index)?;
         let id = revision.id;
         let is_label = revision.cause == Cause::Label || revision.cause == Cause::Action;
-        let title: SharedString = if let Some(label) = &revision.label {
-            label.clone().into()
-        } else if revision.is_deleted {
-            Cause::Deleted.description().into()
-        } else {
-            revision.cause.description().into()
-        };
+        let title = revision_title(revision);
         let time = format_time(revision.time);
         let files = (!self.target.is_file() && revision.files > 0).then(|| {
             let count = revision.files;
@@ -1390,7 +1384,12 @@ impl LocalHistoryView {
             )
     }
 
-    fn render_revisions(&self, is_wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_revisions(
+        &self,
+        is_wide: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let count = self.history.revisions.len();
         let border = cx.theme().colors().border_variant;
         v_flex()
@@ -1407,7 +1406,12 @@ impl LocalHistoryView {
             .py_1()
             .border_r_1()
             .border_color(border)
-            .child(div().flex_none().px_2().py_1().child(self.filter.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .py_1()
+                    .child(self.render_search_field(window, cx)),
+            )
             .when(count == 0 && self.is_loaded, |list| {
                 list.child(
                     div()
@@ -1428,6 +1432,66 @@ impl LocalHistoryView {
                 .size_full()
                 .track_scroll(&self.revisions_scroll),
             )
+    }
+
+    fn render_search_field(&self, window: &Window, cx: &App) -> Div {
+        let metrics = Metrics::get(cx);
+        let is_focused = self.filter.focus_handle(cx).is_focused(window);
+        field_shape(h_flex(), is_focused, cx)
+            .w_full()
+            .h(metrics.control_height.rems())
+            .px(metrics.control_inset.rems())
+            .gap_1()
+            .child(
+                Icon::new(IconName::MagnifyingGlass)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(div().flex_1().min_w_0().child(self.filter.clone()))
+    }
+
+    /// The names of the two sides of the difference: the version that is selected, and the file as
+    /// it is now.
+    fn render_diff_header(&self, cx: &App) -> Option<Div> {
+        let (path, _) = self.shown.as_ref()?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let selected = self.selected_revision?;
+        let revision = self
+            .history
+            .revisions
+            .iter()
+            .find(|revision| revision.id == selected)?;
+        let version = format!(
+            "{}, {}",
+            format_time(revision.time),
+            revision_title(revision)
+        );
+        let metrics = Metrics::get(cx);
+        Some(
+            h_flex()
+                .debug_selector(|| "local-history-diff-header".into())
+                .flex_none()
+                .w_full()
+                .h(metrics.header_height.rems())
+                .px(metrics.header_inset.rems())
+                .gap_2()
+                .border_b_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(Label::new(name).single_line())
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(version)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    Label::new("Compared with the current file")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+        )
     }
 
     fn render_files(&self, is_wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1460,13 +1524,17 @@ impl LocalHistoryView {
             )
     }
 
-    fn render_content(&self, is_wide: bool, cx: &mut Context<Self>) -> Div {
+    fn render_content(&self, is_wide: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let diff = match &self.diff {
             DiffPane::Message(message) => div()
                 .p_4()
                 .child(Label::new(message.clone()).color(Color::Muted))
                 .into_any_element(),
-            DiffPane::Diff(shown) => shown.editor.clone().into_any_element(),
+            DiffPane::Diff(shown) => v_flex()
+                .size_full()
+                .children(self.render_diff_header(cx))
+                .child(div().flex_1().min_h_0().child(shown.editor.clone()))
+                .into_any_element(),
         };
         let diff = div()
             .debug_selector(|| "local-history-diff".into())
@@ -1474,7 +1542,7 @@ impl LocalHistoryView {
             .min_w_0()
             .min_h_0()
             .child(diff);
-        let revisions = self.render_revisions(is_wide, cx);
+        let revisions = self.render_revisions(is_wide, window, cx);
         let files = (!self.target.is_file()).then(|| self.render_files(is_wide, cx));
         if is_wide {
             return h_flex()
@@ -1552,6 +1620,16 @@ impl LocalHistoryView {
             DiffPane::Message(message) => Some(message.clone()),
             DiffPane::Diff(_) => None,
         }
+    }
+}
+
+fn revision_title(revision: &Revision) -> SharedString {
+    if let Some(label) = &revision.label {
+        label.clone().into()
+    } else if revision.is_deleted {
+        Cause::Deleted.description().into()
+    } else {
+        revision.cause.description().into()
     }
 }
 
@@ -1859,7 +1937,7 @@ impl Render for LocalHistoryView {
             .child(
                 container_query(move |size, window, cx| {
                     let is_wide = size.width >= window.rem_size() * WIDE_VIEW_REMS;
-                    view.update(cx, |this, cx| this.render_content(is_wide, cx))
+                    view.update(cx, |this, cx| this.render_content(is_wide, window, cx))
                 })
                 .w_full()
                 .flex_1()

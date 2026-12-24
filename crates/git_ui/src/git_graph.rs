@@ -4440,6 +4440,11 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Feather: a right click outside the selection selects the commit, so that the details show
+        // what the menu acts on.
+        if !self.feather.is_selected(entry_idx) {
+            self.select_entry(entry_idx, ScrollStrategy::Nearest, cx);
+        }
         self.deploy_entry_context_menu(event.position, entry_idx, None, window, cx);
         cx.stop_propagation();
     }

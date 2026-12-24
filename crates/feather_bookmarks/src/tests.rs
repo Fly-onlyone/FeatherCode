@@ -332,6 +332,29 @@ async fn test_mnemonics_are_set_jumped_to_and_not_overwritten_unasked(cx: &mut T
 }
 
 #[gpui::test]
+async fn test_the_mnemonic_popup_closes_when_it_loses_the_focus(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    // A window that is not active reports no change of the focus.
+    test.cx.update(|window, _| window.activate_window());
+    test.show_panel();
+    test.select(2);
+    test.dispatch(Confirm);
+    let popup = |test: &mut TestPanel| {
+        test.workspace.update(test.cx, |workspace, cx| {
+            workspace.active_modal::<crate::marks::MnemonicPopup>(cx)
+        })
+    };
+
+    test.dispatch(ChooseMnemonic);
+    assert!(popup(&mut test).is_some());
+
+    // As the shortcut of the Bookmarks window does.
+    test.show_panel();
+    test.settle();
+    assert!(popup(&mut test).is_none());
+}
+
+#[gpui::test]
 async fn test_marks_do_not_keep_a_closed_project(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
     let project = Project::test(app_state.fs.clone(), [], cx).await;

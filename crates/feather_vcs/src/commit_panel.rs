@@ -162,6 +162,12 @@ struct OpenMenu {
     _subscription: Subscription,
 }
 
+/// The files of each changelist and the single changes that rows stand for.
+struct ChosenChanges {
+    files: BTreeMap<String, Vec<String>>,
+    hunks: BTreeSet<(String, usize)>,
+}
+
 pub struct CommitPanel {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
@@ -1363,6 +1369,15 @@ impl CommitPanel {
     }
 
     pub(crate) fn move_selected(&mut self, to: String, cx: &mut Context<Self>) {
+        let chosen = self.chosen_changes(cx);
+        let tasks = self.move_changes(chosen, to, cx);
+        if !tasks.is_empty() {
+            self.run_all("Writing the changelists…", tasks, cx);
+        }
+    }
+
+    /// What the selected rows have in changelists.
+    fn chosen_changes(&self, cx: &App) -> ChosenChanges {
         let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut hunks = BTreeSet::new();
         for row in self.selected_rows() {
@@ -1393,13 +1408,23 @@ impl CommitPanel {
                 _ => {}
             }
         }
+        ChosenChanges { files, hunks }
+    }
+
+    fn move_changes(
+        &mut self,
+        chosen: ChosenChanges,
+        to: String,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<Result<()>>> {
+        let ChosenChanges {
+            mut files,
+            mut hunks,
+        } = chosen;
         files.remove(&to);
         // A file whose row is selected goes as a whole, so its lines are not moved once more.
         hunks.retain(|(path, _)| !files.values().any(|paths| paths.contains(path)));
-        if files.is_empty() && hunks.is_empty() {
-            return;
-        }
-        let tasks = self.changes.update(cx, |changes, cx| {
+        self.changes.update(cx, |changes, cx| {
             let mut tasks = Vec::new();
             for (from, mut paths) in files {
                 paths.sort();
@@ -1410,8 +1435,44 @@ impl CommitPanel {
                 tasks.push(changes.move_hunk(&path, index, to.clone(), cx));
             }
             tasks
-        });
-        self.run_all("Writing the changelists…", tasks, cx);
+        })
+    }
+
+    /// "Move to Another Changelist" where there is no other one yet: the new list takes the files.
+    fn move_to_new_changelist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Read now, because the rows can change while the name is typed.
+        let chosen = self.chosen_changes(cx);
+        self.ask_for_name(
+            "New Changelist",
+            "Create",
+            "",
+            move |this, name, cx| {
+                let (created, id) = this.changes.update(cx, |changes, cx| {
+                    let is_old = changes
+                        .lists()
+                        .lists()
+                        .iter()
+                        .map(|list| list.id.clone())
+                        .collect::<HashSet<_>>();
+                    let created = changes.create_list(name, cx);
+                    let id = changes
+                        .lists()
+                        .lists()
+                        .iter()
+                        .find(|list| !is_old.contains(&list.id))
+                        .map(|list| list.id.clone());
+                    (created, id)
+                });
+                let mut tasks = vec![created];
+                // Without one the name was refused, which `created` says.
+                if let Some(id) = id {
+                    tasks.extend(this.move_changes(chosen, id, cx));
+                }
+                this.run_all("Writing the changelists…", tasks, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// The changelists that the selected changes can go to.
@@ -1443,7 +1504,7 @@ impl CommitPanel {
         let lists = self.other_lists(cx);
         if lists.is_empty() {
             if self.selected_list().is_some() {
-                self.new_changelist(&NewChangelist, window, cx);
+                self.move_to_new_changelist(window, cx);
             }
             return;
         }

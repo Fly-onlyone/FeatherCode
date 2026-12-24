@@ -25,7 +25,7 @@ use crate::{
 
 pub(crate) const POPUP_WIDTH_REMS: f32 = 44.;
 const TOOL_WINDOW_COLUMN_WIDTH_REMS: f32 = 15.;
-const COLUMN_MAX_HEIGHT_REMS: f32 = 24.;
+const COLUMN_MAX_HEIGHT_REMS: f32 = 30.;
 
 #[derive(Clone)]
 pub(crate) enum Target {

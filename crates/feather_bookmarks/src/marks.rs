@@ -525,6 +525,15 @@ impl Focusable for MnemonicPopup {
     }
 }
 
+/// The popup closes when something else takes the focus, such as a tool window that a shortcut
+/// opens. It would lie over it and take no keys.
+fn closing_focus_handle(window: &mut Window, cx: &mut Context<MnemonicPopup>) -> FocusHandle {
+    let focus_handle = cx.focus_handle();
+    cx.on_focus_out(&focus_handle, window, |_, _, _, cx| cx.emit(DismissEvent))
+        .detach();
+    focus_handle
+}
+
 pub(crate) fn choose_mnemonic(
     workspace: &mut Workspace,
     window: &mut Window,
@@ -534,10 +543,10 @@ pub(crate) fn choose_mnemonic(
         return;
     };
     let marks = Marks::of(workspace.project(), cx);
-    workspace.toggle_modal(window, cx, move |_, cx| MnemonicPopup {
+    workspace.toggle_modal(window, cx, move |window, cx| MnemonicPopup {
         marks,
         target,
-        focus_handle: cx.focus_handle(),
+        focus_handle: closing_focus_handle(window, cx),
     });
 }
 

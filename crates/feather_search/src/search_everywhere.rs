@@ -277,6 +277,7 @@ impl SearchEverywhere {
             let picker = cx.new(|cx| {
                 Picker::uniform_list(delegate, window, cx)
                     .embedded()
+                    .keeps_height()
                     .initial_width(rems(WIDTH_REMS))
                     .reopenable(false, cx)
                     .show_scrollbar(true)
@@ -500,6 +501,7 @@ impl Render for SearchEverywhere {
 
         v_flex()
             .key_context("FeatherSearchEverywhere")
+            .debug_selector(|| "search-everywhere".into())
             .w(rems(WIDTH_REMS))
             .elevation_3(cx)
             .on_action(cx.listener(Self::select_next_tab))
