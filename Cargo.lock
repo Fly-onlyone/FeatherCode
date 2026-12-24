@@ -16892,6 +16892,7 @@ dependencies = [
  "anyhow",
  "askpass",
  "chrono",
+ "command_palette_hooks",
  "db",
  "dev_container",
  "editor",

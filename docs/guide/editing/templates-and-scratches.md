@@ -38,4 +38,4 @@ To list them, open **File**, then **Scratch Files**. In the list:
 | Rename | `F2` or `Shift+F6` |
 | Move to the Recycle Bin | `Shift+Delete` |
 
-Scratch files are in `%LOCALAPPDATA%\FeatherCode\scratches`. They are kept on this computer, not on a remote one.
+Scratch files are in `%LOCALAPPDATA%\FeatherCode\scratches`. They are kept on this computer.

@@ -359,8 +359,8 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
 }
 
 /// Gives each entry without a digit of its own the first free capital of its name, and else the
-/// first free digit or letter.
-fn assign_mnemonics(entries: &mut [Entry]) {
+/// first free letter. A digit is that of the Alt shortcut of a tool window only.
+pub(crate) fn assign_mnemonics(entries: &mut [Entry]) {
     let mut taken = entries
         .iter()
         .filter_map(|entry| entry.mnemonic)
@@ -370,7 +370,6 @@ fn assign_mnemonics(entries: &mut [Entry]) {
             .name
             .chars()
             .filter(char::is_ascii_uppercase)
-            .chain('0'..='9')
             .chain('A'..='Z')
             .find(|key| !taken.contains(key));
         entry.mnemonic = mnemonic;

@@ -46,7 +46,7 @@ Accept the license and choose the options you want:
 | Add "Open with Feather" to the menu of files in File Explorer | Yes |
 | Register Feather as an editor for supported file types | Yes |
 | Add to PATH (restart your shell afterward) | Yes |
-| Start the Feather icon in the notification area when you sign in | Yes |
+| Start the Feather tray icon with Windows | Yes |
 {% endstep %}
 
 {% step %}

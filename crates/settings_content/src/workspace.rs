@@ -89,8 +89,8 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: auto ("on" on macOS, "off" otherwise)
     pub when_closing_with_no_tabs: Option<CloseWindowWhenNoItems>,
-    /// Whether to optimize Zed's interface for assistive technology such as
-    /// screen readers.
+    /// Whether to keep the main menu open beside the main toolbar, so that every
+    /// control stays in view. It does not turn on screen reader support.
     ///
     /// Default: false
     pub accessible_mode: Option<bool>,

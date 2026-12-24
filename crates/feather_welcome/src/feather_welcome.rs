@@ -227,6 +227,10 @@ async fn read_branch(folder: &Path, fs: &dyn Fs) -> Option<SharedString> {
 async fn read_recent_projects(db: WorkspaceDb, fs: Arc<dyn Fs>) -> Result<Vec<RecentProject>> {
     let mut projects = Vec::new();
     for workspace in db.recent_project_workspaces(fs.as_ref()).await? {
+        // No saved project that cannot open.
+        if workspace::feather_remote::is_unavailable_location(&workspace.location) {
+            continue;
+        }
         let folders: Vec<PathBuf> = workspace.paths.ordered_paths().cloned().collect();
         let Some(first) = folders.first() else {
             continue;

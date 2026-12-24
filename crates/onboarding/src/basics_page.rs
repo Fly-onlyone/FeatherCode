@@ -757,7 +757,7 @@ fn render_ai_section(user_store: &Entity<UserStore>, cx: &mut App) -> impl IntoE
         .gap_0p5()
         .child(Label::new("Agent Setup"))
         .child(
-            Label::new("Install your favorite agents and start your first thread.")
+            Label::new("Install your favorite agents and start your first session.")
                 .color(Color::Muted),
         )
         .child(grid)

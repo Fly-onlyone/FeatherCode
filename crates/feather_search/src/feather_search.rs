@@ -76,7 +76,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        recent_files::RecentFiles,
+        recent_files::{Entry, RecentFiles, Target, assign_mnemonics},
         recent_locations::RecentLocations,
         search_everywhere::{Row, SearchEverywhere, SearchEverywhereDelegate, Section, Tab},
         switcher::Switcher,
@@ -317,6 +317,27 @@ mod tests {
                 Some("2.txt".to_string())
             );
         });
+    }
+
+    #[test]
+    fn test_only_an_alt_shortcut_gives_a_tool_window_a_number() {
+        let entry = |name: &'static str, mnemonic| Entry {
+            name: name.into(),
+            detail: Default::default(),
+            icon: None,
+            mnemonic,
+            target: Target::RecentLocations,
+        };
+        let mut entries = [
+            entry("Database", None),
+            entry("Debug", Some('5')),
+            entry("Dependencies", None),
+        ];
+
+        assign_mnemonics(&mut entries);
+
+        let mnemonics = entries.map(|entry| entry.mnemonic);
+        assert_eq!(mnemonics, [Some('D'), Some('5'), Some('A')]);
     }
 
     #[gpui::test]

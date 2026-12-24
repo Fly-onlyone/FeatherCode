@@ -10,6 +10,7 @@ pub mod feather_side_windows;
 // Feather: the header actions, view modes and stripe places of tool windows, and the slot of the
 // welcome screen.
 pub mod feather_notification_log;
+pub mod feather_remote;
 pub mod feather_tab_bar;
 pub mod feather_tool_window;
 pub mod history_manager;
@@ -8440,6 +8441,10 @@ impl Workspace {
     #[cfg(target_os = "windows")]
     fn notify_wsl_path(&mut self, wsl_path: util::paths::WslPath, cx: &mut Context<Self>) {
         struct OpenInWsl;
+        // Feather: there is nothing to offer, the folder opens as any other.
+        if !util::REMOTE_PROJECTS_ENABLED {
+            return;
+        }
         let util::paths::WslPath { distro, path } = wsl_path;
         self.show_notification(NotificationId::unique::<OpenInWsl>(), cx, move |cx| {
             let display_path = util::markdown::MarkdownInlineCode(&path.to_string_lossy());

@@ -633,6 +633,17 @@ fn run() -> Result<()> {
     #[cfg(not(target_os = "windows"))]
     let wsl = None;
 
+    // Feather: says it in the terminal, before anything asks WSL or starts the program.
+    anyhow::ensure!(
+        util::REMOTE_PROJECTS_ENABLED
+            || (wsl.is_none()
+                && !args
+                    .paths_with_position
+                    .iter()
+                    .any(|path| util::is_remote_project_address(path))),
+        util::REMOTE_PROJECTS_UNAVAILABLE
+    );
+
     for path in args.paths_with_position.iter() {
         if URL_PREFIX.iter().any(|&prefix| path.starts_with(prefix)) {
             urls.push(path.to_string());

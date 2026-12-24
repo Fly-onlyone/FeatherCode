@@ -110,7 +110,7 @@ actions!(
 /// The entries under Tools in the main menu, in the order of JetBrains IDEs.
 pub fn tools_menu() -> MenuItem {
     MenuItem::submenu(Menu::new("HTTP Client").items([
-        MenuItem::action("Create Request in HTTP Client", CreateRequest),
+        MenuItem::action("New HTTP Request", CreateRequest),
         MenuItem::action("Convert cURL to HTTP Request", ConvertCurlToRequest),
         MenuItem::action("Show HTTP Requests History", ShowHistory),
         MenuItem::action("Show Cookies", ShowCookies),

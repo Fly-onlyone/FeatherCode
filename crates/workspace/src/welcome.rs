@@ -275,6 +275,11 @@ impl WelcomePage {
                     .unwrap_or_default();
 
                 this.update(cx, |this, cx| {
+                    // Feather: no saved project that cannot open.
+                    let mut workspaces = workspaces;
+                    workspaces.retain(|workspace| {
+                        !crate::feather_remote::is_unavailable_location(&workspace.location)
+                    });
                     this.recent_workspaces = Some(workspaces);
                     cx.notify();
                 })

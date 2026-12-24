@@ -9,7 +9,7 @@ Feather runs the `.http` and `.rest` files of JetBrains IDEs.
 
 ## Send a request
 
-To create a file, choose **File > New HTTP Request** or **Tools > HTTP Client > Create Request in HTTP Client**.
+To create a file, choose **File > New HTTP Request** or **Tools > HTTP Client > New HTTP Request**.
 
 ```http
 ### List items

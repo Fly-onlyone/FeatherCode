@@ -15,7 +15,7 @@ You can use an installed agent in two ways. The menu of **New Session** lists bo
 
 **Claude Agent** is the name of Claude Code in the list of agents that you can install.
 
-An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the project is on another computer or its terminal runs WSL.
+An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the terminal of the project runs WSL.
 
 ## Feather Agent
 

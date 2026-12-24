@@ -43,6 +43,18 @@ use std::{
 use unicase::UniCase;
 
 pub use gpui_util::*;
+
+// Feather: it publishes no server program for the other side, so every connection over SSH, WSL or
+// a dev container fails, and nothing leads to one. `git clone` over SSH and the SSH tunnel of a
+// database are something else.
+pub const REMOTE_PROJECTS_ENABLED: bool = false;
+pub const REMOTE_PROJECTS_UNAVAILABLE: &str =
+    "Feather 1.0 cannot open projects on another computer yet";
+
+/// Whether an argument or a link names a project on another computer.
+pub fn is_remote_project_address(address: &str) -> bool {
+    address.starts_with("ssh://") || address.starts_with("feathercode://ssh")
+}
 pub use path::PathExt;
 pub use path::rel_path;
 
