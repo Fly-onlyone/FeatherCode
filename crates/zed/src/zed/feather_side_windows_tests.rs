@@ -694,3 +694,58 @@ async fn a_tool_window_comes_back_in_its_window_after_a_restart(cx: &mut TestApp
         .unwrap();
     assert_eq!(size, gpui::size(gpui::px(640.), gpui::px(480.)));
 }
+
+/// Exits right after a tab moved to a window of its own, while a tool window has one too, and
+/// starts again.
+async fn exit_and_start_again(quits_in_side_window: bool, cx: &mut TestAppContext) {
+    let app_state = shop(cx).await;
+    let project = OpenProject::new(&app_state, cx).await;
+    let panel_key = show_in_dock(&project, "Project Panel", cx);
+    set_mode(panel_key, ToolWindowMode::Window, cx);
+    project.open(path!("/shop/a.txt"), cx).await;
+    project.open(path!("/shop/b.txt"), cx).await;
+    let before = cx.windows();
+    cx.dispatch_action(project.window.into(), OpenInNewWindow);
+    let side = side_windows(cx)
+        .into_iter()
+        .find(|side| !before.contains(&side.window.into()))
+        .expect("the tab has a window of its own");
+    let window = if quits_in_side_window {
+        side.window
+    } else {
+        project.window
+    };
+    cx.dispatch_action(window.into(), zed_actions::Quit);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 3);
+
+    // The test platform does not end the program.
+    project
+        .window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    settle(cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+
+    let project = OpenProject::new(&app_state, cx).await;
+    assert_eq!(project.texts(cx), [clean("a")]);
+    let (tool_windows, with_tabs): (Vec<_>, Vec<_>) =
+        side_windows(cx).into_iter().partition(|side| {
+            side.workspace
+                .read_with(cx, |workspace, _| workspace.own_tool_window().is_some())
+        });
+    assert_eq!(tool_windows.len(), 1);
+    assert_eq!(with_tabs.len(), 1);
+    assert_eq!(with_tabs[0].texts(cx), [clean("b")]);
+}
+
+#[gpui::test]
+async fn every_window_comes_back_after_an_exit_in_a_side_window(cx: &mut TestAppContext) {
+    exit_and_start_again(true, cx).await;
+}
+
+#[gpui::test]
+async fn every_window_comes_back_after_an_exit_in_the_main_window(cx: &mut TestAppContext) {
+    exit_and_start_again(false, cx).await;
+}

@@ -126,16 +126,19 @@ impl Workspace {
             .and_then(|place| place.display)
             .and_then(|display| cx.find_display(display))
             .or_else(|| window.display(cx));
-        let mut bounds = Bounds {
-            origin: window_bounds.origin + point(OFFSET, OFFSET),
-            size: pane_size,
-        };
-        if let Some(place) = place {
-            bounds.origin = place.on_screen;
-            if let Some(display) = &display {
-                bounds = fit_into_screen(bounds, display.visible_bounds());
+        let screen = display.as_ref().map(|display| display.visible_bounds());
+        let bounds = match place {
+            Some(place) => {
+                let bounds = Bounds::new(place.on_screen, pane_size);
+                screen.map_or(bounds, |screen| fit_into_screen(bounds, screen))
             }
-        }
+            None => beside(
+                window_bounds,
+                pane_size,
+                window.is_maximized() || window.is_fullscreen(),
+                screen,
+            ),
+        };
         let display_uuid = display.as_ref().and_then(|display| display.uuid().ok());
         let mut options = (self.app_state.build_window_options)(display_uuid, cx);
         options.window_bounds = Some(WindowBounds::Windowed(bounds));
@@ -289,6 +292,33 @@ impl Workspace {
     }
 }
 
+/// Where a window for a tab of `window` opens: a little beside it, and wholly on the screen without
+/// the task bar. `fills_screen` is whether `window` is maximized or in full screen.
+fn beside(
+    window: Bounds<Pixels>,
+    pane_size: Size<Pixels>,
+    fills_screen: bool,
+    screen: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    let bounds = Bounds::new(window.origin + point(OFFSET, OFFSET), pane_size);
+    let Some(screen) = screen else {
+        return bounds;
+    };
+    if !fills_screen && move_into_screen(bounds, screen) == bounds {
+        return bounds;
+    }
+    let size = size(screen.size.width * (2. / 3.), screen.size.height * 0.75);
+    move_into_screen(Bounds::new(bounds.origin, size), screen)
+}
+
+/// A window that is larger than the screen gets the size of the screen.
+pub(super) fn move_into_screen(bounds: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = bounds.size.min(&screen.size);
+    let last_origin = screen.bottom_right() - point(size.width, size.height);
+    let origin = bounds.origin.min(&last_origin).max(&screen.origin);
+    Bounds::new(origin, size)
+}
+
 /// Keeps the tab under the pointer where it was dropped. The window gets smaller when the screen
 /// ends, and at the edge of the screen it moves.
 fn fit_into_screen(mut bounds: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -297,13 +327,8 @@ fn fit_into_screen(mut bounds: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds
         screen_end.x - bounds.origin.x,
         screen_end.y - bounds.origin.y,
     );
-    bounds.size = bounds
-        .size
-        .min(&room.max(&SMALLEST_DROPPED_WINDOW))
-        .min(&screen.size);
-    let last_origin = screen_end - point(bounds.size.width, bounds.size.height);
-    bounds.origin = bounds.origin.min(&last_origin).max(&screen.origin);
-    bounds
+    bounds.size = bounds.size.min(&room.max(&SMALLEST_DROPPED_WINDOW));
+    move_into_screen(bounds, screen)
 }
 
 async fn keep_place(side_window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Result<()> {
@@ -376,4 +401,60 @@ fn remove_when_empty(side_window: WindowHandle<MultiWorkspace>, cx: &mut AsyncAp
             })
             .log_err();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn a_new_window_lies_on_the_screen() {
+        // The task bar takes 48 pixels.
+        let screen = bounds(0., 0., 1920., 1032.);
+        let place = |window: Bounds<Pixels>, fills_screen, screen| {
+            beside(window, window.size, fills_screen, Some(screen))
+        };
+        let window = bounds(100., 100., 900., 700.);
+        assert_eq!(place(window, false, screen), bounds(124., 124., 900., 700.));
+        assert_eq!(
+            beside(window, window.size, false, None),
+            bounds(124., 124., 900., 700.)
+        );
+
+        assert_eq!(place(screen, true, screen), bounds(24., 24., 1280., 774.));
+        // A full screen covers the task bar.
+        assert_eq!(
+            place(bounds(0., 0., 1920., 1080.), true, screen),
+            bounds(24., 24., 1280., 774.)
+        );
+        // Two panes side by side in a maximized window.
+        assert_eq!(
+            beside(screen, size(px(800.), px(900.)), true, Some(screen)),
+            bounds(24., 24., 1280., 774.)
+        );
+        // At the edge of the screen it moves back.
+        assert_eq!(
+            place(bounds(1200., 400., 700., 600.), false, screen),
+            bounds(640., 258., 1280., 774.)
+        );
+
+        let small = bounds(0., 0., 1020., 720.);
+        assert_eq!(place(small, true, small), bounds(24., 24., 680., 540.));
+
+        // Another screen at the left, a little higher.
+        let left = bounds(-1920., -120., 1920., 1032.);
+        assert_eq!(place(left, true, left), bounds(-1896., -96., 1280., 774.));
+        assert_eq!(
+            place(bounds(-1800., 0., 900., 700.), false, left),
+            bounds(-1776., 24., 900., 700.)
+        );
+        assert_eq!(
+            fit_into_screen(bounds(-100., 900., 900., 700.), left),
+            bounds(-480., 592., 480., 320.)
+        );
+    }
 }
