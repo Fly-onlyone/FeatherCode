@@ -442,17 +442,23 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
 
 /// Feather: the Git menu of JetBrains IDEs.
 fn git_menu() -> Vec<MenuItem> {
-    use git_ui::{feather_branches_dialogs as dialogs, feather_update::UpdateProject};
+    use git_ui::{
+        feather_branches_dialogs as dialogs,
+        feather_remotes::ManageRemotes,
+        feather_update::{UpdateProject, UpdateProjectOptions},
+    };
 
     vec![
         MenuItem::action("Commit…", git_ui::git_panel::FocusEditor),
         MenuItem::action("Push…", git::Push),
         MenuItem::action("Update Project…", UpdateProject),
+        MenuItem::action("Update Project Options…", UpdateProjectOptions),
         MenuItem::action("Pull…", git::Pull),
         MenuItem::action("Fetch", git::Fetch),
         MenuItem::separator(),
         MenuItem::action("Merge…", dialogs::MergeBranch),
         MenuItem::action("Rebase…", dialogs::RebaseBranch),
+        MenuItem::action("Interactively Rebase…", dialogs::InteractiveRebase),
         MenuItem::action(
             "Resolve Conflicts…",
             zed_actions::feather_merge::ShowConflicts,
@@ -463,7 +469,17 @@ fn git_menu() -> Vec<MenuItem> {
         MenuItem::action("New Tag…", git::CreateTagAtHead),
         MenuItem::action("Reset HEAD…", dialogs::ResetHead),
         MenuItem::separator(),
+        MenuItem::action("New Worktree…", dialogs::NewWorktree),
+        MenuItem::separator(),
         MenuItem::action("Show Git Log", git_ui::git_graph::Open),
+        MenuItem::submenu(Menu::new("Patch").items([
+            MenuItem::action("Create Patch from Local Changes…", feather_vcs::CreatePatch),
+            MenuItem::action("Apply Patch…", feather_vcs::ApplyPatch),
+            MenuItem::action(
+                "Apply Patch from Clipboard…",
+                feather_vcs::ApplyPatchFromClipboard,
+            ),
+        ])),
         MenuItem::submenu(Menu::new("Uncommitted Changes").items([
             MenuItem::action("Stash Changes…", git::StashAll),
             MenuItem::action("Unstash Changes…", zed_actions::git::ViewStash),
@@ -475,6 +491,7 @@ fn git_menu() -> Vec<MenuItem> {
         ])),
         MenuItem::separator(),
         MenuItem::action("Create Pull Request…", zed_actions::git::CreatePullRequest),
+        MenuItem::action("Manage Remotes…", ManageRemotes),
         MenuItem::action("Clone…", git::Clone),
     ]
 }

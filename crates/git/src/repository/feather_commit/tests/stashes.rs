@@ -271,3 +271,46 @@ async fn test_stashing_keeps_the_index_when_asked_and_says_when_there_is_nothing
     assert_eq!(repository.read("a.txt"), b"base\n");
     assert_eq!(repository.read("staged.txt"), b"staged\n");
 }
+
+#[gpui::test]
+async fn test_a_file_that_leaves_git_but_stays_on_the_disk_is_partly_staged(
+    cx: &mut TestAppContext,
+) {
+    let repository = TestRepository::with_base(cx);
+    repository.write("deleted.txt", "base\n");
+    repository.commit_all("another");
+    repository.run(&["rm", "--quiet", "deleted.txt"]);
+    repository.run(&["rm", "--quiet", "--cached", "a.txt"]);
+    repository.write(".git/info/exclude", "a.txt\n");
+    let changes = repository
+        .git
+        .tracked_changes(&repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(
+        changes.staged,
+        [repo_path("a.txt"), repo_path("deleted.txt")]
+    );
+    assert_eq!(changes.partly_staged, [repo_path("a.txt")]);
+}
+
+#[gpui::test]
+async fn test_a_hook_that_fails_does_not_undo_a_checkout(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_base(cx);
+    repository.write_hook("post-checkout", "exit 1");
+    repository.write("a.txt", "changed\n");
+    let path = [repo_path("a.txt")];
+    repository
+        .git
+        .check_out_from_head(&path, &repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(repository.read("a.txt"), b"base\n");
+
+    // Without the hook an error is still one.
+    repository
+        .git
+        .check_out_from_head(&[repo_path("missing.txt")], &repository.environment)
+        .await
+        .unwrap_err();
+}

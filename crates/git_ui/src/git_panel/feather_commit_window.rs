@@ -1,18 +1,9 @@
 //! Feather: the Commit window of `feather_vcs` takes the place of the Git panel. The panel stays
 //! loaded, because push, pull and the branch views use it.
 
-use super::GitStatusEntry;
-use crate::{git_panel_settings::GitPanelSettings, solo_diff_view::SoloDiffView};
-use anyhow::Result;
-use git::{
-    repository::RepoPath,
-    status::{DiffStat, FileStatus},
-};
-use gpui::{App, Context, Entity, Pixels, Task, WeakEntity, Window};
-use project::{
-    Project,
-    git_store::{Repository, diff_buffer_list::DiffBase},
-};
+use crate::git_panel_settings::GitPanelSettings;
+use gpui::{App, Context, Entity, Pixels, Window};
+use project::{Project, git_store::Repository};
 use settings::Settings as _;
 use workspace::{Workspace, dock::DockPosition};
 
@@ -44,25 +35,16 @@ impl CommitWindowSettings {
     }
 }
 
-/// Opens the changes of one file since the last commit.
-pub fn open_file_changes(
+/// "Commit and Rebase…": puts the commit that was just made into the one it is about.
+pub fn rebase_into_target(
+    workspace: &mut Workspace,
     repository: Entity<Repository>,
-    repo_path: RepoPath,
-    status: FileStatus,
-    diff_stat: Option<DiffStat>,
-    workspace: WeakEntity<Workspace>,
+    target: String,
+    commit: String,
     window: &mut Window,
-    cx: &mut App,
-) -> Task<Result<()>> {
-    let entry = GitStatusEntry {
-        repo_path,
-        status,
-        staging: status.staging(),
-        diff_stat,
-    };
-    let view =
-        SoloDiffView::open_or_focus(entry, repository, DiffBase::Head, workspace, window, cx);
-    cx.spawn(async move |_| view.await.map(|_| ()))
+    cx: &mut Context<Workspace>,
+) {
+    crate::feather_history::rebase_into_target(workspace, repository, target, commit, window, cx);
 }
 
 /// "Commit and Push…": the Push dialog for the repositories that were committed to.

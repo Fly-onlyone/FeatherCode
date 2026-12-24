@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     feather_git_window::{GitWindow, git_actions},
+    feather_remotes::{ManageRemotes, RemotesDialog, RemoveRemote},
     git_graph::GitGraph,
 };
 use ::fs::RealFs;
@@ -482,4 +483,93 @@ async fn test_the_log_goes_to_a_tag(cx: &mut TestAppContext) {
     wait_for(cx, "the explanation", |cx| cx.has_pending_prompt());
     let (_, detail) = cx.pending_prompt().unwrap();
     assert!(detail.contains("nowhere"), "{detail}");
+}
+
+#[gpui::test]
+async fn test_a_new_commit_is_put_into_its_target(cx: &mut TestAppContext) {
+    let directory = repository_with(&COMMITS);
+    let root = directory.path();
+    write(root, "one.txt", "one\nfixed\n");
+    commit(root, "fixup! one");
+    write(root, "two.txt", "two\nunsaved\n");
+    let old_head = git(root, &["rev-parse", "HEAD"]);
+    let (project, cx) = open(root, cx).await;
+    let put = |target: &str, cx: &mut VisualTestContext| {
+        let target = git(root, &["rev-parse", target]);
+        let commit = git(root, &["rev-parse", "HEAD"]);
+        let repository = project.repository(cx);
+        project.workspace.update_in(cx, |workspace, window, cx| {
+            rebase_into_target(workspace, repository, target, commit, window, cx);
+        });
+    };
+
+    // A commit that a remote branch has stays as it is, and so does the new one.
+    put("HEAD~4", cx);
+    wait_for(cx, "the reason", |cx| cx.has_pending_prompt());
+    let (title, _) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "The commit is made, but not rebased");
+    cx.simulate_prompt_answer("OK");
+    project.wait_until_idle(cx);
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), old_head);
+
+    put("HEAD~3", cx);
+    wait_for(cx, "the rebased branch", |_| {
+        subjects(root) == ["three", "two", "one", "base"]
+    });
+    project.wait_until_idle(cx);
+    assert_eq!(git(root, &["show", "HEAD~2:one.txt"]), "one\nfixed");
+    assert_eq!(read(root, "two.txt"), "two\nunsaved\n");
+
+    cx.dispatch_action(zed_actions::toast::RunAction);
+    wait_for(cx, "the way back", |_| {
+        git(root, &["rev-parse", "HEAD"]) == old_head
+    });
+    project.wait_until_idle(cx);
+    assert_eq!(read(root, "two.txt"), "two\nunsaved\n");
+}
+
+#[gpui::test]
+async fn test_remotes_are_listed_and_only_removed_after_a_question(cx: &mut TestAppContext) {
+    let directory = repository_with(&COMMITS);
+    let root = directory.path();
+    let url = "https://example.com/project.git";
+    git(root, &["remote", "add", "origin", url]);
+    let (project, cx) = open(root, cx).await;
+    let open_dialog = |cx: &mut VisualTestContext| {
+        cx.dispatch_action(ManageRemotes);
+        project.wait_for_modal::<RemotesDialog>(cx)
+    };
+    let dialog = open_dialog(cx);
+    let names = dialog.read_with(cx, |dialog, _| dialog.names());
+    assert_eq!(names, [format!("origin {url}")]);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.remove(&RemoveRemote, window, cx);
+    });
+    wait_for(cx, "the question", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    project.wait_until_idle(cx);
+    assert_eq!(git(root, &["remote"]), "origin");
+
+    // The list comes back by itself after a change.
+    let dialog = project.wait_for_modal::<RemotesDialog>(cx);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.edit(&Confirm, window, cx);
+    });
+    let form = project.wait_for_modal::<FieldsModal>(cx);
+    let name = form.read_with(cx, |form, _| form.field(0).clone());
+    name.update_in(cx, |editor, window, cx| {
+        editor.set_text("upstream", window, cx);
+    });
+    cx.dispatch_action(Confirm);
+    wait_for(cx, "the new name", |_| git(root, &["remote"]) == "upstream");
+    project.wait_until_idle(cx);
+    let dialog = project.wait_for_modal::<RemotesDialog>(cx);
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.remove(&RemoveRemote, window, cx);
+    });
+    wait_for(cx, "the question", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Remove");
+    wait_for(cx, "the end of the remote", |_| {
+        git(root, &["remote"]).is_empty()
+    });
 }

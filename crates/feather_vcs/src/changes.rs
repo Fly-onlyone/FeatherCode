@@ -20,7 +20,7 @@ use git::{
         AskPassDelegate, ChosenCommit, ChosenFile, CommitOptions, CommitOutcome, FileHunks,
         HunkPart, RepoPath, UnfinishedOperation, UnpushedCommit,
     },
-    status::{DiffStat, FileStatus, StatusCode},
+    status::{FileStatus, StatusCode},
 };
 use gpui::{App, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, TaskExt as _};
 use project::{
@@ -50,7 +50,6 @@ pub struct ChangedFile {
     pub path: String,
     pub status: FileStatus,
     pub kind: ChangeKind,
-    pub diff_stat: Option<DiffStat>,
 }
 
 impl ChangedFile {
@@ -131,6 +130,18 @@ impl ChosenChanges {
             .map(|change| &change.file)
     }
 }
+
+/// Changes that are on the shelf only for the time of another operation.
+pub struct SetAside {
+    list: ShelvedList,
+    /// The changelists by the paths of the files.
+    changelists: HashMap<String, String>,
+    replaced: ReplacedFiles,
+}
+
+/// What stayed behind of the shelved files that come back as a whole. Nothing but another content
+/// says that such a file has got changes of somebody else, which it would undo.
+type ReplacedFiles = BTreeMap<PathBuf, u64>;
 
 #[derive(Clone, Default)]
 pub struct CommitRequest {
@@ -373,7 +384,6 @@ impl Changes {
                         path,
                         status: entry.status,
                         kind,
-                        diff_stat: entry.diff_stat,
                     },
                 );
             }
@@ -1263,14 +1273,19 @@ impl Changes {
         cx.notify();
     }
 
-    /// Tells Git that the conflicts in these files are resolved.
-    pub fn mark_resolved(&mut self, path: &str, cx: &mut Context<Self>) -> Task<Result<()>> {
-        let Some(file) = self.files.get(path).cloned() else {
-            return Task::ready(Ok(()));
-        };
-        file.repository.update(cx, |repository, cx| {
-            repository.stage_entries(vec![file.repo_path], cx)
-        })
+    /// The name and the folder of the innermost repository that holds a path.
+    pub fn repository_of(&self, path: &str, cx: &App) -> Option<(String, String)> {
+        self.repositories(cx)
+            .into_iter()
+            .filter_map(|repository| {
+                let repository = repository.read(cx);
+                let folder = key_of(&repository.work_directory_abs_path);
+                let is_inside = path
+                    .strip_prefix(&folder)
+                    .is_some_and(|rest| rest.starts_with('/'));
+                is_inside.then(|| (repository.display_name().to_string(), folder))
+            })
+            .max_by_key(|(_, folder)| folder.len())
     }
 
     /// Brings files back to the last commit. New files go to the recycle bin.
@@ -1408,13 +1423,14 @@ impl Changes {
     }
 
     /// Runs a change of the shelf and shows the new state, also after an error.
-    fn with_shelf<Fut>(
+    fn with_shelf<Fut, R>(
         &mut self,
         change: impl FnOnce(Shelf, Arc<dyn Fs>, AsyncApp) -> Fut + 'static,
         cx: &mut Context<Self>,
-    ) -> Task<Result<()>>
+    ) -> Task<Result<R>>
     where
-        Fut: Future<Output = Result<()>> + 'static,
+        Fut: Future<Output = Result<R>> + 'static,
+        R: 'static,
     {
         let shelf = self.load_shelf(cx);
         let fs = self.fs.clone();
@@ -1441,6 +1457,17 @@ impl Changes {
         description: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        let shelved = self.shelve_list(chosen, description, cx);
+        cx.spawn(async move |_, _| shelved.await.map(|_| ()))
+    }
+
+    /// Like [`Self::shelve`], and gives the new list with what stayed behind.
+    fn shelve_list(
+        &mut self,
+        chosen: Vec<ChosenChanges>,
+        description: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(ShelvedList, ReplacedFiles)>> {
         for changes in &chosen {
             if let Some(operation) = self.operations.get(&changes.repository_id) {
                 return Task::ready(Err(anyhow!(
@@ -1464,7 +1491,7 @@ impl Changes {
                         read.into_iter().map(|(_, file)| file).collect(),
                     ));
                 }
-                let (_, rest) = shelf.write(fs.as_ref(), &description, &files).await?;
+                let (list, rest) = shelf.write(fs.as_ref(), &description, &files).await?;
                 let rest: HashMap<PathBuf, Vec<u8>> = files
                     .into_iter()
                     .zip(rest)
@@ -1474,24 +1501,144 @@ impl Changes {
                 for (repository, files) in taken {
                     take_out(&repository, files, &rest, &fs, &mut cx)
                         .await
-                        .context(
-                            "The changes are on the shelf, but they are also still in the \
-                             working tree",
-                        )?;
+                        .with_context(|| {
+                            format!(
+                                "All of the changes are on the shelf in \"{}\", but not all of them \
+                                 could be taken out of the files",
+                                list.description
+                            )
+                        })?;
+                }
+                let whole_files: Vec<ShelvedFile> = list
+                    .files
+                    .iter()
+                    .filter(|file| matches!(file, ShelvedFile::Binary(_)))
+                    .cloned()
+                    .collect();
+                let mut replaced = ReplacedFiles::default();
+                for path in shelf.paths_of(&whole_files)? {
+                    // A file that cannot be read counts as changed when the list comes back.
+                    if let Some(content) = read_if_exists(fs.as_ref(), &path).await.log_err() {
+                        replaced.insert(path, fingerprint(&content));
+                    } else {
+                        replaced.insert(path, 0);
+                    }
                 }
                 this.update(&mut cx, |this, cx| {
                     for changes in &chosen {
                         this.forget_ticks(changes, cx);
                     }
-                })
+                })?;
+                Ok((list, replaced))
             },
             cx,
         )
     }
 
-    /// `files` is `None` for the whole list, which leaves the shelf when `is_removed`. The files go
-    /// to the changelist `target`, or to the active one.
-    pub fn unshelve(
+    /// Puts whole files on the shelf that come back soon, and remembers their changelists.
+    pub fn set_aside(
+        &mut self,
+        paths: &[String],
+        description: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<SetAside>> {
+        let changelists: HashMap<String, String> = paths
+            .iter()
+            .map(|path| (path.clone(), self.lists.list_of(path).id.clone()))
+            .collect();
+        let chosen = self.whole_files(paths);
+        let shelved = self.shelve_list(chosen, description, cx);
+        cx.spawn(async move |_, _| {
+            let (list, replaced) = shelved.await?;
+            Ok(SetAside {
+                list,
+                changelists,
+                replaced,
+            })
+        })
+    }
+
+    /// Puts them back into the changelists that they came from.
+    pub fn bring_back(&mut self, set_aside: SetAside, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let SetAside {
+            list,
+            changelists,
+            replaced,
+        } = set_aside;
+        self.expected.clear();
+        self.put_back(
+            list.files.clone(),
+            move |path| changelists.get(path).cloned(),
+            Some(list),
+            replaced,
+            true,
+            cx,
+        )
+    }
+
+    /// Whether the files that Git lists as changed are known here, and these other ones are not
+    /// listed as changed any more.
+    pub fn is_current(
+        &self,
+        repository_id: RepositoryId,
+        changed: &[RepoPath],
+        unchanged: &[RepoPath],
+    ) -> bool {
+        let known: HashSet<&RepoPath> = self
+            .files
+            .values()
+            .filter(|file| file.repository_id == repository_id && !file.is_unversioned())
+            .map(|file| &file.repo_path)
+            .collect();
+        changed.iter().all(|path| known.contains(path))
+            && !unchanged.iter().any(|path| known.contains(path))
+    }
+
+    pub fn paths_of(&self, repository_id: RepositoryId, files: &[RepoPath]) -> Vec<String> {
+        let files: HashSet<&RepoPath> = files.iter().collect();
+        self.files
+            .values()
+            .filter(|file| file.repository_id == repository_id && files.contains(&file.repo_path))
+            .map(|file| file.path.clone())
+            .collect()
+    }
+
+    /// Puts several lists back in turn. The first one that has no place stops the others.
+    pub fn unshelve_all(
+        &mut self,
+        parts: Vec<(ShelvedList, Option<Vec<ShelvedFile>>)>,
+        target: Option<String>,
+        is_removed: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.expected.clear();
+        cx.spawn(async move |this, cx| {
+            let mut done = Vec::new();
+            for (list, files) in parts {
+                let name = format!("\"{}\"", list.description);
+                let result = this
+                    .update(cx, |this, cx| {
+                        this.unshelve(list, files, target.clone(), is_removed, cx)
+                    })?
+                    .await;
+                match result {
+                    Ok(()) => done.push(name),
+                    Err(error) if done.is_empty() => return Err(error),
+                    Err(error) => {
+                        return Err(error.context(format!(
+                            "{} was put back, but {name} was not",
+                            done.join(", ")
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `files` is `None` for the whole list. What was put back leaves the list when `is_removed`. The
+    /// files go to the changelist `target`, or to the active one.
+    fn unshelve(
         &mut self,
         list: ShelvedList,
         files: Option<Vec<ShelvedFile>>,
@@ -1502,9 +1649,15 @@ impl Changes {
         if let Some(problem) = &list.problem {
             return Task::ready(Err(anyhow!("This list cannot be read: {problem}")));
         }
-        let is_removed = is_removed && files.is_none();
         let files = files.unwrap_or_else(|| list.files.clone());
-        self.put_back(files, target, is_removed.then_some(list), true, cx)
+        self.put_back(
+            files,
+            move |_| target.clone(),
+            is_removed.then_some(list),
+            ReplacedFiles::default(),
+            true,
+            cx,
+        )
     }
 
     /// Applies patches whose paths start at the project folder: all of them, or none.
@@ -1515,14 +1668,26 @@ impl Changes {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let files = patches.into_iter().map(ShelvedFile::Text).collect();
-        self.put_back(files, target, None, false, cx)
+        if target.is_some() {
+            self.expected.clear();
+        }
+        self.put_back(
+            files,
+            move |_| target.clone(),
+            None,
+            ReplacedFiles::default(),
+            false,
+            cx,
+        )
     }
 
     fn put_back(
         &mut self,
         files: Vec<ShelvedFile>,
-        target: Option<String>,
+        // The changelist of each file. Without one it goes to the active list.
+        target: impl Fn(&str) -> Option<String> + 'static,
         applied_list: Option<ShelvedList>,
+        replaced: ReplacedFiles,
         // A list from the shelf is still there while its conflicts wait. A patch is not, so it is
         // applied as a whole or not at all.
         leaves_conflicts: bool,
@@ -1546,7 +1711,14 @@ impl Changes {
                     )
                 });
                 kept.await;
-                let has_changes = |path: &Path| changed.contains(&key_of(path));
+                let mut changed_since = HashSet::default();
+                for (path, known) in &replaced {
+                    if fingerprint(&read_if_exists(fs.as_ref(), path).await?) != *known {
+                        changed_since.insert(path.clone());
+                    }
+                }
+                let has_changes =
+                    |path: &Path| changed.contains(&key_of(path)) || changed_since.contains(path);
                 let written = match shelf.unshelve(fs.as_ref(), &files, has_changes).await {
                     Ok(written) => written,
                     Err(error) if !leaves_conflicts => return Err(error),
@@ -1564,23 +1736,26 @@ impl Changes {
                             .await;
                     }
                 };
-                if let Some(list) = applied_list {
-                    shelf.set_unshelved(fs.as_ref(), &list).await?;
-                }
-                if let Some(target) = target {
-                    this.update(&mut cx, |this, _| {
-                        this.expected.clear();
-                        // A file with changes of its own stays in its list.
-                        this.expected.extend(
-                            written
-                                .iter()
-                                .map(|path| key_of(path))
-                                .filter(|path| !changed.contains(path))
-                                .map(|path| (path, target.clone())),
-                        );
-                    })?;
-                }
-                Ok(())
+                let removed = match applied_list {
+                    Some(list) => shelf.keep_rest(fs.as_ref(), &list, &files).await.context(
+                        "The changes are in the project, but they are also still on the shelf",
+                    ),
+                    None => Ok(()),
+                };
+                this.update(&mut cx, |this, _| {
+                    // A file with changes of its own stays in its list.
+                    this.expected.extend(
+                        written
+                            .iter()
+                            .map(|path| key_of(path))
+                            .filter(|path| !changed.contains(path))
+                            .filter_map(|path| {
+                                let target = target(&path)?;
+                                Some((path, target))
+                            }),
+                    );
+                })?;
+                removed
             },
             cx,
         )
@@ -1975,6 +2150,12 @@ async fn take_out(
         )
     });
     done.await?
+}
+
+fn fingerprint(content: &Option<Vec<u8>>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
 }
 
 async fn read_lists(fs: &dyn Fs, root: &Path, macros: &PathMacros) -> Result<Option<ChangeLists>> {

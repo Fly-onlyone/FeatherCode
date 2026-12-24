@@ -796,3 +796,63 @@ fn test_joined_messages_leave_out_the_marks() {
         "one\n\nbody\n\nmore"
     );
 }
+
+#[gpui::test]
+async fn test_the_last_commit_goes_into_the_one_it_fixes(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
+    repository.write("one.txt", "one\nfixed\n");
+    repository.commit_all("fixup! one\n\na note");
+    // Neither an edit nor something staged has a part in this.
+    repository.write("two.txt", "two\nunsaved\n");
+    repository.write("staged.txt", "staged\n");
+    repository.run(&["add", "staged.txt"]);
+    let status = repository.status();
+    let (target, commit) = (repository.sha("HEAD~3"), repository.sha("HEAD"));
+
+    let history = repository.history().await;
+    let change = repository.changed(history.put_into(&target, &commit)).await;
+    assert_eq!(repository.subjects(), ["three", "two", "one", "base"]);
+    assert_eq!(
+        repository
+            .run(&["log", "-1", "--format=%B", "HEAD~2"])
+            .trim(),
+        "one"
+    );
+    assert_eq!(repository.run(&["show", "HEAD~2:one.txt"]), "one\nfixed");
+    assert_eq!(repository.status(), status);
+    assert_eq!(repository.read("two.txt"), b"two\nunsaved\n");
+    assert!(!change.moves_files);
+
+    repository.take_back(&change).await.unwrap();
+    assert_eq!(repository.sha("HEAD"), commit);
+    assert_eq!(repository.status(), status);
+}
+
+#[gpui::test]
+async fn test_a_squash_keeps_what_was_written_for_it(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 1, cx);
+    repository.write("three.txt", "three\nmore\n");
+    repository.commit_all("squash! three\n\nand more");
+    let (target, commit) = (repository.sha("HEAD~1"), repository.sha("HEAD"));
+    let history = repository.history().await;
+    repository.changed(history.put_into(&target, &commit)).await;
+    assert_eq!(repository.subjects(), ["three", "two", "one", "base"]);
+    assert_eq!(
+        repository.run(&["log", "-1", "--format=%B"]).trim(),
+        "three\n\nand more"
+    );
+}
+
+#[gpui::test]
+async fn test_only_the_last_commit_can_be_put_into_another(cx: &mut TestAppContext) {
+    let repository = TestRepository::with_commits(&THREE_FILES, 2, cx);
+    let state = repository.state();
+    let history = repository.history().await;
+    let (last, before) = (repository.sha("HEAD"), repository.sha("HEAD~1"));
+    let pushed = repository.sha("HEAD~2");
+    // Another commit was made in the meantime.
+    assert!(history.put_into(&last, &before).is_err());
+    assert!(history.put_into(&last, &last).is_err());
+    assert!(history.put_into(&pushed, &last).is_err());
+    assert_eq!(repository.state(), state);
+}

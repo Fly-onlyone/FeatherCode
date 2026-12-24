@@ -8,6 +8,8 @@ use std::fs as std_fs;
 use workspace::{AppState, MultiWorkspace};
 
 mod history;
+mod selection;
+mod update_shelf;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_COUNT: usize = 1500;
@@ -726,7 +728,7 @@ async fn a_new_todo_stops_the_commit_and_keeps_the_message(cx: &mut TestAppConte
     });
     tick_file(&panel, "a.txt", cx);
     let notice = commit(&panel, "With a comment", cx);
-    assert_eq!(notice.commit_anyway, Some(false));
+    assert_eq!(notice.commit_anyway, Some(AfterCommit::Nothing));
     let details = notice.details.unwrap();
     assert!(details.contains("a.txt, line 2: TODO: new"), "{details}");
     assert!(!details.contains("old"), "{details}");
@@ -737,7 +739,7 @@ async fn a_new_todo_stops_the_commit_and_keeps_the_message(cx: &mut TestAppConte
     });
 
     panel.update_in(cx, |panel, window, cx| {
-        panel.commit_ticked(false, window, cx)
+        panel.commit_ticked(AfterCommit::Nothing, window, cx)
     });
     wait_for(&panel, cx, "the commit", |panel, _| {
         panel.busy.is_none() && panel.notice.is_some()
@@ -944,8 +946,7 @@ async fn unshelved_changes_go_to_the_chosen_changelist(cx: &mut TestAppContext) 
         let list = panel.changes.read(cx).shelved()[0].file.clone();
         panel.unshelve_as(
             UnshelveRequest {
-                list,
-                files: None,
+                parts: vec![(list, None)],
                 target: UnshelveTarget::New("Later".into()),
                 is_removed: false,
             },

@@ -65,6 +65,7 @@ struct SavedState {
     /// Branches are listed under their whole names and not in folders.
     flat_branches: bool,
     hides_tags: bool,
+    shows_only_my_branches: bool,
 }
 
 pub struct GitWindow {
@@ -161,6 +162,8 @@ impl GitWindow {
                 window,
                 |this, _, event, window, cx| match event {
                     GitStoreEvent::ActiveRepositoryChanged(_) | GitStoreEvent::RepositoryAdded => {
+                        this.actions
+                            .update(cx, |actions, cx| actions.look_for_waiting_changes(cx));
                         this.open_log(window, cx);
                     }
                     GitStoreEvent::RepositoryRemoved(repository_id) => {
@@ -170,7 +173,11 @@ impl GitWindow {
                     _ => {}
                 },
             );
-        let actions = cx.new(|cx| GitActions::new(project.clone(), workspace.clone(), cx));
+        let actions = cx.new(|cx| {
+            let mut actions = GitActions::new(project.clone(), workspace.clone(), cx);
+            actions.look_for_waiting_changes(cx);
+            actions
+        });
         Self {
             focus_handle: cx.focus_handle(),
             project,
@@ -284,6 +291,7 @@ impl GitWindow {
             );
             tree.set_shown_references(filter.references.clone(), cx);
             tree.set_view_options(state.flat_branches, state.hides_tags, cx);
+            tree.set_shows_only_mine(state.shows_only_my_branches, cx);
             tree
         });
         let graph = cx.new(|cx| {
@@ -366,6 +374,7 @@ impl GitWindow {
             hides_branches: self.hides_branches,
             flat_branches,
             hides_tags,
+            shows_only_my_branches: tree.shows_only_mine(),
         };
         write_state(state_key(&log.repository, cx), state, cx);
     }

@@ -241,6 +241,26 @@ impl ThreeWay {
     }
 }
 
+/// What a merge of whole files leaves of a conflict.
+impl ThreeWay {
+    /// The merged text. `None` when at least one conflict needs a decision.
+    pub fn resolve_wholly(&self) -> Option<String> {
+        let mut text = String::new();
+        let mut position = 0;
+        for chunk in &self.chunks {
+            text.push_str(self.base.slice(&(position..chunk.base.start)));
+            match chunk.kind {
+                ChunkKind::OneSide(side) => text.push_str(self.text_of(chunk, side)),
+                ChunkKind::Same => text.push_str(self.text_of(chunk, Side::Left)),
+                ChunkKind::Conflict => text.push_str(&self.resolve_by_words(chunk)?),
+            }
+            position = chunk.base.end;
+        }
+        text.push_str(self.base.slice(&(position..self.base.count())));
+        Some(text)
+    }
+}
+
 struct JoinedChange {
     left: Range<usize>,
     base: Range<usize>,

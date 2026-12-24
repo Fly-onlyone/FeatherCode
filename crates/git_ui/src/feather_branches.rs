@@ -6,23 +6,24 @@ use crate::{
     feather_branch_tree::{Group, Row, build_rows, default_favorites},
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_actions::{
-        Finished, GitActions, ask, ask_git, choose_remote, current_branch_name, push,
-        run_operation, save_unsaved_files,
+        Finished, GitActions, ask, ask_git, choose_remote, current_branch_name, is_restricted,
+        push, run_operation, save_unsaved_files,
     },
     feather_git_window::{GitWindow, git_actions},
     git_graph::handler,
 };
-use anyhow::bail;
+use anyhow::{Result, bail, ensure};
 use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent};
 use git::{
     feather_operations::{GitOperation, GitRequest, GitResponse, RebaseOption, short_reference},
-    repository::{Branch, FetchOptions, UpdateMethod},
+    repository::{Branch, CreateWorktreeTarget, FetchOptions, UpdateMethod},
 };
+use git_ui_core::worktree_picker::open_worktree_paths_in_new_window;
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    Pixels, Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, anchored, deferred, point, uniform_list,
+    Pixels, Point, PromptLevel, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, uniform_list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -34,7 +35,8 @@ use project::{
 use settings::Settings as _;
 use std::{
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -52,6 +54,7 @@ const FETCH_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
 pub(crate) enum BranchCommand {
     Checkout,
     NewBranch,
+    NewWorktree,
     CheckoutAndRebase,
     Compare,
     ShowDifference,
@@ -96,6 +99,7 @@ pub(crate) fn branch_commands(
             format!("Checkout and Rebase onto {current}"),
         ));
     }
+    checkout.push((NewWorktree, format!("New Worktree from {name}…")));
     groups.push(checkout);
 
     let mut compare = Vec::new();
@@ -168,6 +172,9 @@ pub(crate) fn run_branch_command(
         BranchCommand::NewBranch => {
             actions.create_branch(reference.to_string(), &name, repository, window, cx);
         }
+        BranchCommand::NewWorktree => {
+            actions.ask_for_worktree(Some(reference), repository, window, cx);
+        }
         BranchCommand::CheckoutAndRebase => {
             actions.check_out_and_rebase(reference, repository, window, cx);
         }
@@ -205,6 +212,60 @@ pub(crate) fn run_branch_command(
             _ => actions.delete_branch(name, repository, window, cx),
         },
     }
+}
+
+/// The submenu with the actions on the remote branch that a local one follows. `before_run` closes
+/// what the menu belongs to.
+pub(crate) fn add_tracked_branch(
+    menu: ContextMenu,
+    upstream: Option<SharedString>,
+    current: Option<&str>,
+    actions: &Entity<GitActions>,
+    repository: &Entity<Repository>,
+    before_run: impl Fn(&mut Window, &mut App) + 'static,
+) -> ContextMenu {
+    let Some(upstream) = upstream.filter(|upstream| Group::of(upstream) == Some(Group::Remote))
+    else {
+        return menu;
+    };
+    let commands = branch_commands(&upstream, false, false, current);
+    let (actions, repository) = (actions.clone(), repository.clone());
+    let before_run = Rc::new(before_run);
+    menu.submenu(
+        format!("Tracked Branch '{}'", short_reference(&upstream)),
+        move |mut menu, _, _| {
+            for (index, group) in commands.iter().enumerate() {
+                if index > 0 {
+                    menu = menu.separator();
+                }
+                for (command, label) in group {
+                    let command = *command;
+                    let upstream = upstream.clone();
+                    let run = handler(
+                        &actions,
+                        &repository,
+                        move |actions, repository, window, cx| {
+                            run_branch_command(
+                                actions,
+                                command,
+                                upstream.clone(),
+                                repository,
+                                window,
+                                cx,
+                            );
+                        },
+                    );
+                    let before_run = before_run.clone();
+                    menu = menu.entry(label.clone(), None, move |window, cx| {
+                        before_run(window, cx);
+                        run(window, cx);
+                    });
+                }
+            }
+            menu
+        },
+    )
+    .separator()
 }
 
 /// The incoming and the outgoing commits of a branch, as of the last fetch.
@@ -461,6 +522,163 @@ impl GitActions {
         );
     }
 
+    /// Asks for the branch and the folder of a new worktree. `start` is a branch or a tag, and the
+    /// last commit without it.
+    pub(crate) fn ask_for_worktree(
+        &mut self,
+        start: Option<SharedString>,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.are_available(cx) {
+            return;
+        }
+        // A checkout runs hooks and filters of the repository.
+        if is_restricted(&self.project, cx) {
+            self.explain(
+                PromptLevel::Warning,
+                "The project is not trusted",
+                "Feather makes no worktree of a project that is not trusted. Trust it first.",
+                window,
+                cx,
+            );
+            return;
+        }
+        // The files of a remote branch are here already, and only a local branch can be checked out.
+        let existing = start
+            .as_ref()
+            .filter(|start| Group::of(start) == Some(Group::Local))
+            .map(|start| short_reference(start).to_string())
+            .filter(|name| {
+                let repository = repository.read(cx);
+                let branch = repository.branch.as_ref();
+                branch.is_none_or(|branch| branch.name() != name)
+            });
+        let label = match &start {
+            Some(start) => short_reference(start).to_string(),
+            None => current_branch_name(&repository, cx).to_string(),
+        };
+        let name = existing.unwrap_or_default();
+        let folder = {
+            let root = repository.read(cx).work_directory_abs_path.clone();
+            let suffix = label.replace(|character: char| !character.is_alphanumeric(), "-");
+            let name = root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            root.with_file_name(format!("{name}-{suffix}"))
+        };
+        let actions = cx.weak_entity();
+        open_after_menu(
+            self.workspace.clone(),
+            move |workspace, window, cx| {
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    FieldsModal::new(
+                        format!("New Worktree from {label}"),
+                        vec![
+                            ModalField {
+                                label: "Branch for the worktree, an existing or a new one",
+                                placeholder: "Branch name",
+                                initial_text: name,
+                            },
+                            ModalField {
+                                label: "Location, a folder that is empty or not there yet",
+                                placeholder: "Folder",
+                                initial_text: folder.to_string_lossy().into_owned(),
+                            },
+                        ],
+                        vec!["Create and Open", "Create"],
+                        move |texts, button, window, cx| {
+                            let [name, folder] = texts else {
+                                return Ok(());
+                            };
+                            actions.update(cx, |actions, cx| {
+                                actions.create_worktree(
+                                    name,
+                                    PathBuf::from(folder),
+                                    start.clone(),
+                                    button == 0,
+                                    repository.clone(),
+                                    window,
+                                    cx,
+                                )
+                            })?
+                        },
+                        window,
+                        cx,
+                    )
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_worktree(
+        &mut self,
+        name: &str,
+        folder: PathBuf,
+        start: Option<SharedString>,
+        is_opened: bool,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        ensure!(!name.is_empty(), "Enter a name for the branch.");
+        ensure!(
+            folder.is_absolute(),
+            "Enter the whole path of the folder, from the drive on."
+        );
+        let reference = format!("refs/heads/{name}");
+        let is_existing = repository
+            .read(cx)
+            .branch_list
+            .iter()
+            .any(|branch| branch.ref_name.as_str() == reference);
+        let target = if is_existing {
+            // A new start for a branch that is there already would be left out without a word.
+            ensure!(
+                start.as_ref().is_none_or(|start| *start == reference),
+                "The branch {name} exists already. Choose another name, or make the worktree from {name}."
+            );
+            CreateWorktreeTarget::ExistingBranch {
+                branch_name: name.to_string(),
+            }
+        } else {
+            let name = git::normalize_branch_name(name);
+            CreateWorktreeTarget::NewBranch {
+                branch_name: name,
+                base_sha: start.as_ref().map(|start| start.to_string()),
+            }
+        };
+        if self.is_running() {
+            bail!("Another Git operation is running. Wait until it has ended.");
+        }
+        let workspace = self.workspace.clone();
+        self.perform(
+            "worktree",
+            repository,
+            window,
+            cx,
+            async move |repository, cx| {
+                let created = repository.update(cx, |repository, _| {
+                    repository.create_worktree(target, folder.clone())
+                });
+                created.await??;
+                let done = format!("The worktree is in {}", folder.display());
+                if is_opened {
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        open_worktree_paths_in_new_window(workspace, vec![folder], window, cx);
+                    })?;
+                }
+                Finished::message(done)
+            },
+        );
+        Ok(())
+    }
+
     /// Asks for a tag, a hash or anything else that names a commit, and checks it out.
     pub(crate) fn ask_for_revision(
         &mut self,
@@ -548,6 +766,7 @@ pub(crate) enum PopupAction {
     Commit,
     Push,
     NewBranch,
+    NewWorktree,
     CheckoutRevision,
 }
 
@@ -558,6 +777,7 @@ impl PopupAction {
             Self::Commit => "Commit…",
             Self::Push => "Push…",
             Self::NewBranch => "New Branch…",
+            Self::NewWorktree => "New Worktree…",
             Self::CheckoutRevision => "Checkout Tag or Revision…",
         }
     }
@@ -568,6 +788,7 @@ impl PopupAction {
             Self::Commit => IconName::GitCommit,
             Self::Push => IconName::ArrowUpRight,
             Self::NewBranch => IconName::Plus,
+            Self::NewWorktree => IconName::GitWorktree,
             Self::CheckoutRevision => IconName::Hash,
         }
     }
@@ -577,7 +798,7 @@ impl PopupAction {
             Self::UpdateProject => Some(crate::feather_update::UpdateProject.boxed_clone()),
             Self::Commit => Some(crate::git_panel::FocusEditor.boxed_clone()),
             Self::Push => Some(git::Push.boxed_clone()),
-            Self::NewBranch | Self::CheckoutRevision => None,
+            Self::NewBranch | Self::NewWorktree | Self::CheckoutRevision => None,
         }
     }
 }
@@ -630,7 +851,12 @@ fn popup_rows(
                 PopupAction::Push,
             ]
             .as_slice(),
-            [PopupAction::NewBranch, PopupAction::CheckoutRevision].as_slice(),
+            [
+                PopupAction::NewBranch,
+                PopupAction::NewWorktree,
+                PopupAction::CheckoutRevision,
+            ]
+            .as_slice(),
         ] {
             let matching = group
                 .iter()
@@ -1028,8 +1254,10 @@ impl BranchesPopup {
             )
         };
         let is_head = branch.as_ref().is_some_and(|branch| branch.is_head);
-        let has_upstream = branch.is_some_and(|branch| branch.upstream.is_some());
-        let commands = branch_commands(&reference, is_head, has_upstream, current.as_deref());
+        let upstream = branch
+            .and_then(|branch| branch.upstream)
+            .map(|upstream| upstream.ref_name);
+        let commands = branch_commands(&reference, is_head, upstream.is_some(), current.as_deref());
         let is_favorite = self.favorites.contains(reference.as_str());
         let popup = cx.weak_entity();
         let header = SharedString::from(short_reference(&reference).to_string());
@@ -1065,6 +1293,14 @@ impl BranchesPopup {
                 }
                 menu = menu.separator();
             }
+            menu = add_tracked_branch(menu, upstream, current.as_deref(), &actions, &repository, {
+                let popup = popup.clone();
+                move |window, cx| {
+                    popup
+                        .update(cx, |popup, cx| popup.dismiss(window, cx))
+                        .log_err();
+                }
+            });
             menu.entry(
                 if is_favorite {
                     "Remove from Favorites"
@@ -1282,17 +1518,21 @@ fn run_popup_action(
             window.dispatch_action(crate::git_panel::FocusEditor.boxed_clone(), cx);
         }
         PopupAction::Push => crate::feather_push::open_push(workspace, window, cx),
-        PopupAction::NewBranch | PopupAction::CheckoutRevision => {
+        PopupAction::NewBranch | PopupAction::NewWorktree | PopupAction::CheckoutRevision => {
             let (Some(actions), Some(repository)) = (git_actions(workspace, cx), repository) else {
                 return;
             };
-            actions.update(cx, |actions, cx| {
-                if action == PopupAction::CheckoutRevision {
+            actions.update(cx, |actions, cx| match action {
+                PopupAction::CheckoutRevision => {
                     actions.ask_for_revision(repository, window, cx);
-                    return;
                 }
-                let current = current_branch_name(&repository, cx);
-                actions.create_branch("HEAD".into(), &current, repository, window, cx);
+                PopupAction::NewWorktree => {
+                    actions.ask_for_worktree(None, repository, window, cx);
+                }
+                _ => {
+                    let current = current_branch_name(&repository, cx);
+                    actions.create_branch("HEAD".into(), &current, repository, window, cx);
+                }
             });
         }
     }
@@ -1405,7 +1645,7 @@ mod tests {
         assert_eq!(
             commands(&other),
             [
-                vec![Checkout, NewBranch, CheckoutAndRebase],
+                vec![Checkout, NewBranch, CheckoutAndRebase, NewWorktree],
                 vec![Compare, ShowDifference],
                 vec![Rebase, Merge],
                 vec![Update, Push],
@@ -1424,7 +1664,7 @@ mod tests {
                 Some("main")
             )),
             [
-                vec![NewBranch],
+                vec![NewBranch, NewWorktree],
                 vec![ShowDifference],
                 vec![Push],
                 vec![Rename],
@@ -1438,7 +1678,7 @@ mod tests {
                 Some("main")
             )),
             [
-                vec![Checkout, NewBranch, CheckoutAndRebase],
+                vec![Checkout, NewBranch, CheckoutAndRebase, NewWorktree],
                 vec![Compare, ShowDifference],
                 vec![Rebase, Merge],
                 vec![PullWithRebase, PullWithMerge],
@@ -1448,7 +1688,7 @@ mod tests {
         assert_eq!(
             commands(&branch_commands("refs/tags/v1", false, false, None)),
             [
-                vec![Checkout, NewBranch],
+                vec![Checkout, NewBranch, NewWorktree],
                 vec![ShowDifference],
                 vec![PushTag, Delete],
             ]
@@ -1494,6 +1734,7 @@ mod tests {
                 "Push…",
                 "-",
                 "New Branch…",
+                "New Worktree…",
                 "Checkout Tag or Revision…",
                 "-",
                 "[Recent]",

@@ -341,3 +341,33 @@ fn every_merge_can_give_each_of_its_texts_back() {
         }
     }
 }
+
+#[test]
+fn a_file_is_only_resolved_wholly() {
+    let merged = |base: &str, left: &str, right: &str| {
+        ThreeWay::new(Some(base.into()), left.into(), right.into()).resolve_wholly()
+    };
+    // Different words of one line, a change of one side only, and the same change on both.
+    assert_eq!(
+        merged(
+            "a x b\nkept\nsecond\nkept\nthird\nlast",
+            "A x b\nkept\nSECOND\nkept\n3\nlast",
+            "a x B\nkept\nsecond\nkept\n3\nlast",
+        )
+        .as_deref(),
+        Some("A x B\nkept\nSECOND\nkept\n3\nlast")
+    );
+    // One conflict that needs a decision leaves the whole file alone.
+    assert_eq!(
+        merged(
+            "a x b\nkept\nsecond\n",
+            "A x b\nkept\nleft\n",
+            "a x B\nkept\nright\n"
+        ),
+        None
+    );
+    assert_eq!(
+        merged("same\n", "same\n", "same\n").as_deref(),
+        Some("same\n")
+    );
+}

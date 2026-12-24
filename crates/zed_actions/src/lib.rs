@@ -248,7 +248,7 @@ pub mod feather_clipboard {
 
 // Feather: the crate `feather_merge` handles this. The Commit window and the Git window offer it.
 pub mod feather_merge {
-    use gpui::actions;
+    use gpui::{Action, actions};
 
     actions!(
         feather_merge,
@@ -257,6 +257,15 @@ pub mod feather_merge {
             ShowConflicts,
         ]
     );
+
+    /// Merges one file with conflicts from its three versions.
+    #[derive(PartialEq, Clone, Debug, Action)]
+    #[action(namespace = feather_merge, no_json, no_register)]
+    pub struct MergeConflictedFile {
+        pub repository_id: u64,
+        /// From the folder of the repository, with forward slashes.
+        pub path: String,
+    }
 }
 
 // Feather: what the log in `git_ui` asks of the Commit window in `feather_vcs`, which it cannot
@@ -270,6 +279,9 @@ pub mod feather_history {
     #[action(namespace = feather_vcs, no_json, no_register)]
     pub struct WriteCommitMessage {
         pub message: String,
+        pub repository_id: u64,
+        /// The hash of the commit that the new one is squashed into.
+        pub target: String,
     }
 
     /// Puts the changes of a commit that was undone into a changelist, and its message into the

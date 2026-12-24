@@ -9,7 +9,10 @@ use super::{
 };
 use crate::{
     feather_operations::{STOPPED_TO_EDIT, short_reference},
-    repository::{GitBinary, GitBinaryCommandError, RepoPath},
+    repository::{
+        GitBinary, GitBinaryCommandError, RepoPath,
+        feather_remote::{ChangesAreAside, half_stashed},
+    },
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use collections::{HashMap, HashSet};
@@ -236,6 +239,30 @@ impl EditableHistory {
         }
         squashed.extend(others);
         self.edit(squashed, format!("squash {}", self.names(shas)))
+    }
+
+    /// Puts the last commit, a fixup or a squash that was just made, into the one it is about.
+    pub fn put_into(&self, target: &str, commit: &str) -> Result<HistoryEdit> {
+        ensure!(self.head.as_deref() == Some(commit), BRANCH_MOVED);
+        let mut steps = self.steps_from(target)?;
+        ensure!(steps.len() > 1, "A commit cannot be put into itself.");
+        let mut added = steps.pop().context(BRANCH_MOVED)?;
+        ensure!(added.sha == commit, BRANCH_MOVED);
+        let is_squash = self
+            .commit(commit)
+            .is_some_and(|commit| commit.message.starts_with("squash! "));
+        added.kind = if is_squash {
+            StepKind::Squash
+        } else {
+            StepKind::Fixup
+        };
+        steps.insert(1, added);
+        let reason = format!(
+            "put {} into {}",
+            commit.get(..8).unwrap_or(commit),
+            self.names(&[target.to_string()])
+        );
+        self.edit(steps, reason)
     }
 
     /// The result of the dialog for an interactive rebase.
@@ -834,11 +861,11 @@ impl FeatherGit {
                 stash_title(reason)
             ))),
             (Err(error), Ok(None)) => Err(error),
-            (Err(error), Ok(Some(warning))) => Err(error.context(warning)),
-            (Err(error), Err(restore_error)) => Err(error.context(format!(
+            (Err(error), Ok(Some(warning))) => Err(error.context(ChangesAreAside(warning))),
+            (Err(error), Err(restore_error)) => Err(error.context(ChangesAreAside(format!(
                 "Your uncommitted changes are in the stash \"{}\": {restore_error:#}",
                 stash_title(reason)
-            ))),
+            )))),
         }
     }
 
@@ -863,7 +890,7 @@ impl FeatherGit {
 
     /// Git overwrites a file that it ignores without a word. So the files that it does not track are
     /// looked up at the places of `paths`, before anything changes.
-    pub(super) async fn ensure_no_file_in_the_way(
+    pub(in crate::repository) async fn ensure_no_file_in_the_way(
         &self,
         git: &GitBinary,
         paths: &BTreeSet<String>,
@@ -920,19 +947,18 @@ impl FeatherGit {
     /// Puts the uncommitted changes into a stash. `None` when there are none that Git knows of.
     async fn set_aside(&self, git: &GitBinary, reason: &str) -> Result<Option<String>> {
         let before = last_stash(git).await?;
-        self.run_with_index_lock(
-            git,
-            &[
-                "stash",
-                "push",
-                "--quiet",
-                "--message",
-                &stash_title(reason),
-            ],
-        )
-        .await?;
-        let after = last_stash(git).await?;
-        Ok(after.filter(|after| before.as_ref() != Some(after)))
+        let title = stash_title(reason);
+        let pushed = self
+            .run_with_index_lock(git, &["stash", "push", "--quiet", "--message", &title])
+            .await;
+        let stash = last_stash(git)
+            .await?
+            .filter(|after| before.as_ref() != Some(after));
+        match pushed {
+            Ok(()) => Ok(stash),
+            Err(error) if stash.is_some() => Err(error.context(half_stashed(&title))),
+            Err(error) => Err(error),
+        }
     }
 
     /// The answer is what the user has to look after.

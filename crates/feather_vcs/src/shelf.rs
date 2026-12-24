@@ -360,7 +360,7 @@ impl Shelf {
         fs.write(&patch_file, patch::write(&patches).as_bytes())
             .await?;
 
-        let mut root = self.list_element(name, description, &patch_file);
+        let mut root = self.list_element(name, description, &patch_file, false);
         for (file, _) in files
             .iter()
             .zip(planned)
@@ -688,7 +688,7 @@ impl Shelf {
         let patch_file = folder.join(PATCH_FILE);
         fs.write(&patch_file, patch::write(patches).as_bytes())
             .await?;
-        let root = self.list_element(name, description, &patch_file);
+        let root = self.list_element(name, description, &patch_file, false);
         fs.write(
             list_file,
             IdeaDocument::create(&root)?.into_text().as_bytes(),
@@ -705,11 +705,17 @@ impl Shelf {
         Ok(())
     }
 
-    fn list_element(&self, name: &str, description: &str, patch_file: &Path) -> NewElement {
+    fn list_element(
+        &self,
+        name: &str,
+        description: &str,
+        patch_file: &Path,
+        is_unshelved: bool,
+    ) -> NewElement {
         NewElement::new("changelist")
             .attribute("name", name)
             .attribute("date", now().to_string())
-            .attribute("recycled", "false")
+            .attribute("recycled", is_unshelved.to_string())
             .child(option(PATH, &self.collapsed(patch_file)))
             .child(option(DESCRIPTION, &description.replace('\n', " ")))
     }
@@ -871,6 +877,185 @@ impl Shelf {
             document.set_attribute(&ElementPath::root(), "recycled", "true")
         })
         .await
+    }
+
+    /// Takes these files out of a list after they were unshelved. They get a list of their own among
+    /// those that were unshelved before, like in a JetBrains IDE, so that nothing leaves the shelf for
+    /// good.
+    pub async fn keep_rest(
+        &self,
+        fs: &dyn Fs,
+        list: &ShelvedList,
+        unshelved: &[ShelvedFile],
+    ) -> Result<()> {
+        if list.is_unshelved || list.is_deleted {
+            return Ok(());
+        }
+        let current = self
+            .load_list(fs, &list.file)
+            .await?
+            .context("the list is not on the shelf any more")?;
+        ensure!(
+            current.problem.is_none() && current.files == list.files,
+            "the list was changed at the same time"
+        );
+        let (taken, rest): (Vec<_>, Vec<_>) = list
+            .files
+            .iter()
+            .cloned()
+            .partition(|file| unshelved.contains(file));
+        if rest.is_empty() {
+            return self.set_unshelved(fs, list).await;
+        }
+        ensure!(!taken.is_empty(), "the files are not in the list any more");
+        let list_folder = list
+            .patch_file
+            .parent()
+            .filter(|folder| folder.parent() == Some(self.folder.as_path()))
+            .context("the list has no folder in the shelf")?;
+
+        let patches_in = |files: &[ShelvedFile]| -> Vec<FilePatch> {
+            files
+                .iter()
+                .filter_map(|file| match file {
+                    ShelvedFile::Text(patch) => Some(patch.clone()),
+                    ShelvedFile::Binary(_) => None,
+                })
+                .collect()
+        };
+        let taken_patches = patches_in(&taken);
+        let text = fs.load(&list.patch_file).await?;
+        let copied_text = patch::without(&text, &patches_in(&rest))?;
+
+        // The copy comes first. When something fails after it, the files are there twice.
+        self.write_unshelved_copy(fs, &list.description, &taken, &copied_text)
+            .await?;
+        let taken_binaries: Vec<PathBuf> = taken
+            .iter()
+            .filter_map(|file| match file {
+                ShelvedFile::Binary(binary) => binary.content.clone(),
+                ShelvedFile::Text(_) => None,
+            })
+            .filter(|content| {
+                !rest.iter().any(|file| match file {
+                    ShelvedFile::Binary(binary) => binary.content.as_ref() == Some(content),
+                    ShelvedFile::Text(_) => false,
+                })
+            })
+            .collect();
+        self.edit(fs, list, |document| {
+            let elements = {
+                let tree = document.tree()?;
+                // The binary files are listed in the order of these elements.
+                let binaries = list
+                    .files
+                    .iter()
+                    .filter(|file| matches!(file, ShelvedFile::Binary(_)));
+                element_children(tree.root_element())
+                    .filter(|child| child.has_tag_name("binary"))
+                    .zip(binaries)
+                    .filter(|(_, file)| taken.contains(file))
+                    .map(|(element, _)| ElementPath::of(element))
+                    .collect::<Vec<_>>()
+            };
+            if elements.is_empty() {
+                return Ok(());
+            }
+            document.remove_elements(&elements)
+        })
+        .await?;
+        if !taken_patches.is_empty() {
+            let text = patch::without(&fs.load(&list.patch_file).await?, &taken_patches)?;
+            fs.atomic_write(list.patch_file.clone(), text)
+                .await
+                .with_context(|| format!("{} cannot be written", list.patch_file.display()))?;
+        }
+        for content in taken_binaries {
+            // The path comes from the file of the list, so it is not trusted.
+            if content.parent() == Some(list_folder) {
+                fs.remove_file(
+                    &content,
+                    RemoveOptions {
+                        recursive: false,
+                        ignore_if_not_exists: true,
+                    },
+                )
+                .await
+                .log_err();
+            }
+        }
+        Ok(())
+    }
+
+    async fn write_unshelved_copy(
+        &self,
+        fs: &dyn Fs,
+        description: &str,
+        files: &[ShelvedFile],
+        // Of the files with text, as they were written, because a JetBrains IDE puts more into a patch
+        // than Feather reads.
+        patch_text: &str,
+    ) -> Result<()> {
+        let (name, folder) = self.free_name(fs, description).await?;
+        fs.create_dir(&folder)
+            .await
+            .with_context(|| format!("{} cannot be created", folder.display()))?;
+        let list_file = self.folder.join(format!("{name}.xml"));
+        let result: Result<()> = async {
+            let patch_file = folder.join(PATCH_FILE);
+            let mut root = self.list_element(&name, description, &patch_file, true);
+            for file in files {
+                let ShelvedFile::Binary(binary) = file else {
+                    continue;
+                };
+                let mut element = NewElement::new("binary");
+                if let Some(before) = &binary.before {
+                    element = element.child(option(BEFORE_PATH, before));
+                }
+                if let Some(after) = &binary.after {
+                    element = element.child(option(AFTER_PATH, after));
+                }
+                if let Some(content) = &binary.content {
+                    let bytes = fs
+                        .load_bytes(content)
+                        .await
+                        .with_context(|| format!("{} is missing", content.display()))?;
+                    let copy = free_file(fs, &folder, Path::new(file.path())).await;
+                    fs.write(&copy, &bytes).await?;
+                    element = element.child(option(SHELVED_PATH, &self.collapsed(&copy)));
+                }
+                root = root.child(element);
+            }
+            fs.write(&patch_file, patch_text.as_bytes()).await?;
+            fs.write(
+                &list_file,
+                IdeaDocument::create(&root)?.into_text().as_bytes(),
+            )
+            .await?;
+            let copy = self
+                .load_list(fs, &list_file)
+                .await?
+                .context("the list of the unshelved files cannot be read")?;
+            let texts = |files: &[ShelvedFile]| -> Vec<ShelvedFile> {
+                files
+                    .iter()
+                    .filter(|file| matches!(file, ShelvedFile::Text(_)))
+                    .cloned()
+                    .collect()
+            };
+            ensure!(
+                copy.problem.is_none()
+                    && copy.files.len() == files.len()
+                    && texts(&copy.files) == texts(files),
+                "the list of the unshelved files is not complete"
+            );
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            self.remove_files(fs, &list_file, &folder).await.log_err();
+        }
+        result
     }
 
     pub async fn delete_for_good(&self, fs: &dyn Fs, list: &ShelvedList) -> Result<()> {

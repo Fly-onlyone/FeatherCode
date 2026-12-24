@@ -1,7 +1,7 @@
 //! What runs before a commit: reformatting, organizing imports and looking for new TODO comments.
 //! Something the user should decide about stops the commit, and the message stays.
 
-use super::{CommitPanel, Notice, names_of};
+use super::{AfterCommit, CommitPanel, Notice, names_of};
 use crate::{
     changelists::ChangeKind,
     changes::{ChangedFile, Changes, ChosenChanges},
@@ -32,7 +32,7 @@ impl CheckReport {
         !self.todos.is_empty() || !self.problems.is_empty()
     }
 
-    fn into_notice(self, is_pushed: bool) -> Notice {
+    fn into_notice(self, next: AfterCommit) -> Notice {
         let mut text = Vec::new();
         match self.todos.len() {
             0 => {}
@@ -56,7 +56,7 @@ impl CheckReport {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            commit_anyway: Some(is_pushed),
+            commit_anyway: Some(next),
         }
     }
 }
@@ -66,7 +66,7 @@ impl CommitPanel {
     pub(super) fn check_before_commit(
         &mut self,
         chosen: Vec<ChosenChanges>,
-        is_pushed: bool,
+        next: AfterCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -82,12 +82,12 @@ impl CommitPanel {
                 this.busy = None;
                 match report {
                     Ok(report) if report.stops_the_commit() => {
-                        this.notice = Some(report.into_notice(is_pushed));
+                        this.notice = Some(report.into_notice(next));
                         cx.notify();
                     }
                     Ok(report) => {
                         this.check_notes = report.notes;
-                        this.commit_ticked(is_pushed, window, cx);
+                        this.commit_ticked(next, window, cx);
                     }
                     Err(error) => {
                         this.notice = Some(
@@ -95,7 +95,7 @@ impl CommitPanel {
                                 problems: vec![format!("{error:#}")],
                                 ..CheckReport::default()
                             }
-                            .into_notice(is_pushed),
+                            .into_notice(next),
                         );
                         cx.notify();
                     }
