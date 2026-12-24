@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use acp_thread::AcpThread;
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::CLAUDE_AGENT_ID;
 use anyhow::{Context as _, Result};
@@ -84,6 +85,13 @@ pub fn was_started_outside(
             terminal_id.to_key_string() == outside.to_key_string()
         }
     }
+}
+
+/// Whether a chat goes on with a session that was started elsewhere. It can be without messages,
+/// because an agent need not show the earlier ones again, and it is still no empty session.
+pub(crate) fn continues_outside_session(thread_id: ThreadId, thread: &AcpThread) -> bool {
+    let agent_id = thread.connection().agent_id();
+    thread_id == outside_thread_id(agent_id.as_ref(), &thread.session_id().0)
 }
 
 /// Takes a session off the list for good. Its agent keeps it.
