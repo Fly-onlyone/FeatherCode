@@ -667,7 +667,7 @@ async fn test_consoles_are_listed_under_the_scratches(cx: &mut TestAppContext) {
         json!({ "console.sql": "select 1", "notes.txt": "" }),
     )
     .await;
-    let mut test = open_panel_on(fs, cx).await;
+    let test = open_panel_on(fs, cx).await;
 
     test.panel.update(test.cx, |panel, cx| {
         panel.toggle_node(NodeId::Scratches, cx);
