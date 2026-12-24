@@ -20,6 +20,7 @@ use settings::{BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsSto
 use ui::{ContextMenu, DropdownMenu, Tooltip, prelude::*, right_click_menu};
 use ui_input::InputField;
 use util::ResultExt as _;
+use workspace::WorkspaceSettings;
 
 use super::{
     DeleteBinding, KeymapEventChannel, binding_is_unbound_by_unbind,
@@ -627,6 +628,41 @@ struct Adding {
 enum Naming {
     Duplicate,
     Rename(String),
+    /// The abbreviation of this action, which Search Everywhere finds it by.
+    Abbreviation(&'static str),
+}
+
+/// The abbreviations of an action: the entries of `command_aliases` that name it.
+fn abbreviations_of(action: &str, cx: &App) -> Vec<String> {
+    let mut abbreviations: Vec<String> = WorkspaceSettings::get_global(cx)
+        .command_aliases
+        .iter()
+        .filter(|(_, target)| {
+            let target: &str = (*target).as_ref();
+            target == action
+        })
+        .map(|(abbreviation, _)| abbreviation.clone())
+        .collect();
+    abbreviations.sort();
+    abbreviations
+}
+
+/// Gives an action one more abbreviation, or takes one away.
+fn set_abbreviation(
+    content: &mut settings::SettingsContent,
+    action: &str,
+    abbreviation: &str,
+    is_added: bool,
+) {
+    let aliases = &mut content.workspace.command_aliases;
+    if is_added {
+        aliases.insert(
+            abbreviation.to_string(),
+            settings::CommandAliasTarget::new(action),
+        );
+    } else {
+        aliases.remove(abbreviation);
+    }
 }
 
 pub struct KeymapPage {
@@ -667,7 +703,7 @@ impl KeymapPage {
             input.set_search(true);
             input
         });
-        let name_field = cx.new(|cx| InputField::new(window, cx, "Keymap name").tab_index(0));
+        let name_field = cx.new(|cx| InputField::new(window, cx, "Name").tab_index(0));
         let subscriptions = vec![
             cx.subscribe(&search, |_, _, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
@@ -1116,9 +1152,15 @@ impl KeymapPage {
                 };
                 let name = action.name;
                 let shortcuts: Vec<Shortcut> = action.shown().into_iter().cloned().collect();
+                let abbreviations = abbreviations_of(name, cx);
                 let text = shortcuts
                     .iter()
-                    .map(|shortcut| shortcut.text.as_ref())
+                    .map(|shortcut| shortcut.text.to_string())
+                    .chain(
+                        abbreviations
+                            .iter()
+                            .map(|abbreviation| format!("“{abbreviation}”")),
+                    )
                     .collect::<Vec<_>>()
                     .join(",  ");
                 let is_selected = self.selected == Some(name);
@@ -1151,7 +1193,14 @@ impl KeymapPage {
                 right_click_menu(("keymap-menu", position))
                     .trigger(move |_, _, _| item)
                     .menu(move |window, cx| {
-                        action_menu(page.clone(), name, shortcuts.clone(), window, cx)
+                        action_menu(
+                            page.clone(),
+                            name,
+                            shortcuts.clone(),
+                            abbreviations.clone(),
+                            window,
+                            cx,
+                        )
                     })
                     .into_any_element()
             }
@@ -1269,9 +1318,72 @@ impl KeymapPage {
         let change = match &self.naming {
             Some(Naming::Duplicate) => SchemeChange::Duplicate(name),
             Some(Naming::Rename(from)) => SchemeChange::Rename(from.clone(), name),
+            Some(Naming::Abbreviation(action)) => {
+                let action = *action;
+                self.add_abbreviation(action, name, cx);
+                return;
+            }
             None => return,
         };
         self.change_scheme(change, cx);
+    }
+
+    fn add_abbreviation(
+        &mut self,
+        action: &'static str,
+        abbreviation: String,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = WorkspaceSettings::get_global(cx)
+            .command_aliases
+            .get(&abbreviation)
+            .map(|target| target.as_ref().to_string());
+        let refusal = if abbreviation.is_empty() {
+            Some("Type the abbreviation first.".to_string())
+        } else {
+            owner
+                .filter(|owner| owner != action)
+                .map(|owner| format!("The abbreviation is taken by “{}”.", names_of(&owner).1))
+        };
+        if let Some(refusal) = refusal {
+            self.error = Some(refusal.into());
+            cx.notify();
+            return;
+        }
+        self.naming = None;
+        self.error = None;
+        self.write_abbreviation(action, abbreviation, true, cx);
+    }
+
+    fn write_abbreviation(
+        &mut self,
+        action: &'static str,
+        abbreviation: String,
+        is_added: bool,
+        cx: &mut Context<Self>,
+    ) {
+        SettingsStore::global(cx).update_settings_file(self.files.fs.clone(), move |content, _| {
+            set_abbreviation(content, action, &abbreviation, is_added);
+        });
+        (self.on_change)(cx);
+        cx.notify();
+    }
+
+    fn start_abbreviation(
+        &mut self,
+        action: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(action);
+        self.error = None;
+        self.naming = Some(Naming::Abbreviation(action));
+        self.name_field
+            .update(cx, |field, cx| field.set_text("", window, cx));
+        let focus_handle = self.name_field.focus_handle(cx);
+        // The menu that asked for the field takes the focus back when it closes.
+        window.defer(cx, move |window, cx| window.focus(&focus_handle, cx));
+        cx.notify();
     }
 
     fn render_adding(&self, adding: &Adding, cx: &mut Context<Self>) -> AnyElement {
@@ -1391,6 +1503,7 @@ fn action_menu(
     page: WeakEntity<KeymapPage>,
     name: &'static str,
     shortcuts: Vec<Shortcut>,
+    abbreviations: Vec<String>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
@@ -1408,6 +1521,25 @@ fn action_menu(
                 })
                 .log_err();
             });
+        }
+        let abbreviate = page.clone();
+        menu = menu.entry("Add Abbreviation…", None, move |window, cx| {
+            abbreviate
+                .update(cx, |this, cx| this.start_abbreviation(name, window, cx))
+                .log_err();
+        });
+        for abbreviation in abbreviations.clone() {
+            let page = page.clone();
+            menu = menu.entry(
+                format!("Remove Abbreviation “{abbreviation}”"),
+                None,
+                move |_, cx| {
+                    page.update(cx, |this, cx| {
+                        this.write_abbreviation(name, abbreviation.clone(), false, cx)
+                    })
+                    .log_err();
+                },
+            );
         }
         let reset = page.clone();
         menu.entry("Reset Shortcuts", None, move |_, cx| {
@@ -1450,6 +1582,10 @@ impl Render for KeymapPage {
                         .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
                             this.naming = None;
                             cx.notify();
+                        }))
+                        .child(Label::new(match self.naming {
+                            Some(Naming::Abbreviation(_)) => "Abbreviation:",
+                            _ => "Keymap name:",
                         }))
                         .child(div().w(rems(20.)).child(self.name_field.clone()))
                         .child(
@@ -1586,6 +1722,18 @@ mod tests {
         assert!(!result.contains("editor::MoveUp"));
         assert!(result.contains("\"ctrl-2\": \"editor::MoveDown\""));
         KeymapFile::parse(&result).expect("still a keymap");
+    }
+
+    #[test]
+    fn an_abbreviation_is_a_command_alias() {
+        let mut content = settings::SettingsContent::default();
+        set_abbreviation(&mut content, "editor::Format", "fmt", true);
+        assert_eq!(
+            content.workspace.command_aliases.get("fmt"),
+            Some(&settings::CommandAliasTarget::new("editor::Format"))
+        );
+        set_abbreviation(&mut content, "editor::Format", "fmt", false);
+        assert!(content.workspace.command_aliases.is_empty());
     }
 
     #[test]

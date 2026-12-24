@@ -14,12 +14,13 @@ use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use workspace::{OpenInTerminal, Workspace, notifications::NotifyResultExt as _};
 
 use crate::{
-    CompareMarkedFiles, CompareWith, Copy, CopyFileName, CopyFiles, CopyPathFromRepositoryRoot,
-    Cut, Delete, DownloadFromRemote, FindUsagesOfFile, FoldDirectory, MoveFiles,
+    CollapseAllEntries, CollapseSelectedEntryAndChildren, CompareMarkedFiles, CompareWith, Copy,
+    CopyFileName, CopyFiles, CopyPathFromRepositoryRoot, Cut, Delete, DownloadFromRemote,
+    ExpandAllEntries, ExpandSelectedEntryAndChildren, FindUsagesOfFile, FoldDirectory, MoveFiles,
     NewSearchInDirectory, OpenInBrowser, OpenMarkdownPreview, OpenSplitVertical, OpenSvgPreview,
-    OptimizeImports, Paste, ProjectPanel, QuickLook, ReformatFiles, ReloadFromDisk,
+    OptimizeImports, Paste, ProjectPanel, QuickLook, Redo, ReformatFiles, ReloadFromDisk,
     RemoveFromProject, Rename, ReplaceInDirectory, RevealInFileManager, SafeDelete,
-    ToggleFileBookmark, Trash, UnfoldDirectory, entry_file_name, feather_code,
+    ToggleFileBookmark, Trash, Undo, UnfoldDirectory, entry_file_name, feather_code,
     feather_new::NewSubmenu, project_panel_settings::ProjectPanelSettings,
 };
 use markdown_preview::markdown_preview_view::MarkdownPreviewView;
@@ -294,6 +295,8 @@ impl ProjectPanel {
         });
 
         let has_pasteable_content = self.has_pasteable_content(cx);
+        let can_undo = self.undo_manager.can_undo();
+        let can_redo = self.undo_manager.can_redo();
         let has_quick_look = self.quick_look_entry(window, cx).is_some();
         let has_git_changes = !is_dir && self.has_git_changes(entry_id);
         let new_submenu = NewSubmenu::new(self, worktree_id, entry, cx);
@@ -339,6 +342,11 @@ impl ProjectPanel {
             });
             let menu = menu
                 .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+                // Takes back what the Project window did: move, copy, rename, delete.
+                .when(!is_collab, |menu| {
+                    menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
+                        .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+                })
                 .when(is_remote, |menu| {
                     menu.action("Download…", Box::new(DownloadFromRemote))
                 })
@@ -508,6 +516,19 @@ impl ProjectPanel {
                     .when(is_foldable, |menu| {
                         menu.action("Fold Directory", Box::new(FoldDirectory))
                     })
+            })
+            .when(is_dir, |menu| {
+                let (expand, collapse): (Box<dyn Action>, Box<dyn Action>) = if is_root {
+                    (Box::new(ExpandAllEntries), Box::new(CollapseAllEntries))
+                } else {
+                    (
+                        Box::new(ExpandSelectedEntryAndChildren),
+                        Box::new(CollapseSelectedEntryAndChildren),
+                    )
+                };
+                menu.separator()
+                    .action("Expand All", expand)
+                    .action("Collapse All", collapse)
             })
             .when(!is_collab && is_root, |menu| {
                 menu.separator()

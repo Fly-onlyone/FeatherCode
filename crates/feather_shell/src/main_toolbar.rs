@@ -8,15 +8,21 @@ use settings::{Settings as _, SettingsStore};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use title_bar::platform_title_bar::TitleBarSettings;
-use ui::{ContextMenu, Metrics, PopoverMenu, Tooltip, prelude::*};
+use ui::{ContextMenu, Metrics, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::Workspace;
 
+use crate::customize_toolbar::{
+    CustomizeToolbarDialog, MainToolbarSettings, NEW_SESSION, RUN_WIDGET, SEARCH_EVERYWHERE,
+    SEPARATOR, SETTINGS, ToolbarPart, action_title, remove_item,
+};
+
 const MAX_RUN_TARGET_NAME_LENGTH: usize = 40;
 
-/// The buttons at the right of the title bar: the run widget, Search Everywhere and
-/// Settings.
+/// One part of the main toolbar in the title bar: by default the run widget, Search Everywhere
+/// and Settings at the right.
 pub struct MainToolbar {
+    part: ToolbarPart,
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     run_store: Entity<RunStore>,
@@ -150,11 +156,18 @@ impl MainToolbar {
             }),
         ];
         Self {
+            part: ToolbarPart::Right,
             workspace,
             project,
             run_store,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The same toolbar for another part of the title bar.
+    pub fn in_part(mut self, part: ToolbarPart) -> Self {
+        self.part = part;
+        self
     }
 
     fn last_task_label(&self, cx: &App) -> Option<String> {
@@ -353,12 +366,9 @@ fn more_menu(
     })
 }
 
-impl Render for MainToolbar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !TitleBarSettings::get_global(cx).show_main_toolbar {
-            return div();
-        }
-
+impl MainToolbar {
+    /// The buttons of the run widget.
+    fn render_run_widget(&self, cx: &App) -> AnyElement {
         let RunTarget {
             name,
             run,
@@ -368,13 +378,8 @@ impl Render for MainToolbar {
             stop,
         } = self.run_target(cx);
         let run_label = if is_running { "Rerun" } else { "Run" };
-        let search = self.dispatching(search_everywhere_action);
-        let open_settings = self.dispatching(settings_action);
-        let draw_new_session = cx.try_global::<NewSessionSlot>().map(|slot| slot.0);
-        let new_session = draw_new_session.map(|draw| draw(self.workspace.clone(), window, cx));
 
         h_flex()
-            .debug_selector(|| "main-toolbar".into())
             .gap(Metrics::get(cx).toolbar_gap.rems())
             .child(self.render_run_target(name, cx))
             .child(
@@ -414,8 +419,26 @@ impl Render for MainToolbar {
                 )
             })
             .children(self.render_more(cx))
-            .children(new_session)
-            .child(
+            .into_any_element()
+    }
+
+    /// One item of the settings. `None` for what cannot be shown now, such as an action that
+    /// this version does not have.
+    fn render_item(
+        &self,
+        position: usize,
+        item: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Some(match item {
+            RUN_WIDGET => self.render_run_widget(cx),
+            NEW_SESSION => {
+                let draw = cx.try_global::<NewSessionSlot>().map(|slot| slot.0)?;
+                draw(self.workspace.clone(), window, cx)
+            }
+            SEARCH_EVERYWHERE => {
+                let search = self.dispatching(search_everywhere_action);
                 IconButton::new("main-toolbar-search", IconName::MagnifyingGlass)
                     .for_main_toolbar(cx)
                     .tab_index(0isize)
@@ -424,16 +447,127 @@ impl Render for MainToolbar {
                         "Search Everywhere",
                         search_everywhere_action,
                     ))
-                    .on_click(move |_, window, cx| search(window, cx)),
-            )
-            .child(
+                    .on_click(move |_, window, cx| search(window, cx))
+                    .into_any_element()
+            }
+            SETTINGS => {
+                let open_settings = self.dispatching(settings_action);
                 IconButton::new("main-toolbar-settings", IconName::Settings)
                     .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .aria_label("Settings")
                     .tooltip(action_tooltip("Settings", settings_action))
-                    .on_click(move |_, window, cx| open_settings(window, cx)),
-            )
+                    .on_click(move |_, window, cx| open_settings(window, cx))
+                    .into_any_element()
+            }
+            SEPARATOR => div()
+                .w_px()
+                .h_4()
+                .bg(cx.theme().colors().border)
+                .into_any_element(),
+            name => {
+                // Not logged: a name of a setting that no action has would fill the log with
+                // every frame.
+                let action = cx.build_action(name, None).ok()?;
+                let full_title: SharedString = action_title(name).into();
+                let label: SharedString = full_title
+                    .rsplit(": ")
+                    .next()
+                    .unwrap_or(&full_title)
+                    .to_string()
+                    .into();
+                let shown = action.boxed_clone();
+                let workspace = self.workspace.clone();
+                Button::new(("main-toolbar-action", position), label)
+                    .for_main_toolbar(cx)
+                    .tab_index(0isize)
+                    .tooltip(move |_, cx| Tooltip::for_action(full_title.clone(), &*shown, cx))
+                    .on_click(move |_, window, cx| {
+                        // With nothing focused, a dispatched action starts above the
+                        // workspace's handlers.
+                        if window.focused(cx).is_none()
+                            && let Some(workspace) = workspace.upgrade()
+                        {
+                            let focus_handle = workspace.read(cx).focus_handle(cx);
+                            window.focus(&focus_handle, cx);
+                        }
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    })
+                    .into_any_element()
+            }
+        })
+    }
+
+    /// The item with the menu that a right click on it opens.
+    fn with_menu(&self, position: usize, item: AnyElement) -> AnyElement {
+        let workspace = self.workspace.clone();
+        let part = self.part;
+        right_click_menu(("main-toolbar-item-menu", position))
+            .trigger(move |_, _, _| item)
+            .menu(move |window, cx| {
+                let workspace = workspace.clone();
+                ContextMenu::build(window, cx, move |menu, _, _| {
+                    let remove = workspace.clone();
+                    let add = workspace.clone();
+                    let customize = workspace.clone();
+                    menu.entry("Remove from Toolbar", None, move |_, cx| {
+                        let Some(workspace) = remove.upgrade() else {
+                            return;
+                        };
+                        let fs = workspace.read(cx).app_state().fs.clone();
+                        remove_item(fs, part, position, cx);
+                    })
+                    .separator()
+                    .entry("Add Action to Main Toolbar…", None, move |window, cx| {
+                        add.update(cx, |workspace, cx| {
+                            CustomizeToolbarDialog::open(workspace, true, window, cx);
+                        })
+                        .log_err();
+                    })
+                    .entry("Customize Toolbar…", None, move |window, cx| {
+                        customize
+                            .update(cx, |workspace, cx| {
+                                CustomizeToolbarDialog::open(workspace, false, window, cx);
+                            })
+                            .log_err();
+                    })
+                })
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for MainToolbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !TitleBarSettings::get_global(cx).show_main_toolbar {
+            return div();
+        }
+        let items = MainToolbarSettings::get_global(cx)
+            .items(self.part)
+            .to_vec();
+        // An empty part takes no room, so that the rest of the title bar is as without it.
+        if items.is_empty() && self.part != ToolbarPart::Right {
+            return div();
+        }
+        let mut rendered = Vec::new();
+        for (position, item) in items.iter().enumerate() {
+            if let Some(element) = self.render_item(position, item, window, cx) {
+                rendered.push(self.with_menu(position, element));
+            }
+        }
+
+        let selector = match self.part {
+            ToolbarPart::Left => "main-toolbar-left",
+            ToolbarPart::Center => "main-toolbar-center",
+            ToolbarPart::Right => "main-toolbar",
+        };
+        h_flex()
+            .debug_selector(move || selector.into())
+            .gap(Metrics::get(cx).toolbar_gap.rems())
+            .when(self.part == ToolbarPart::Center, |this| {
+                this.flex_1().justify_center()
+            })
+            .children(rendered)
     }
 }
 
@@ -605,5 +739,39 @@ mod tests {
         cx.run_until_parked();
 
         assert!(cx.debug_bounds("main-toolbar").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_the_parts_follow_the_setting(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.weak_entity();
+            let project = workspace.project().clone();
+            let center = cx.new(|cx| {
+                MainToolbar::new(weak_workspace, project, cx).in_part(ToolbarPart::Center)
+            });
+            workspace.set_titlebar_item(center.into(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("main-toolbar-center").is_none());
+
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .title_bar
+                    .get_or_insert_default()
+                    .main_toolbar
+                    .get_or_insert_default()
+                    .center = Some(vec![SETTINGS.to_string(), "no::SuchAction".to_string()]);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("main-toolbar-center").is_some());
     }
 }

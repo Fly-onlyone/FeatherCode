@@ -138,7 +138,10 @@ mod tests {
     use util::path;
 
     use super::*;
-    use crate::{ProjectSettingsUpdateQueue, test::register_settings};
+    use crate::{
+        ProjectSettingsUpdateQueue, feather_pages::reset_project_component,
+        settings_dialog::after_project_writes, test::register_settings,
+    };
 
     const CONTENT: &str = "<project version=\"4\">\r\n  <!-- keep -->\r\n  \
         <component name=\"FeatherSettings\"><![CDATA[{ \"tab_size\": 2 }]]></component>\r\n  \
@@ -233,6 +236,36 @@ mod tests {
         setup.cancel();
         assert_eq!(setup.content().await.as_deref(), Some(CONTENT));
         assert!(!setup.is_window_open());
+    }
+
+    #[gpui::test]
+    async fn reset_takes_back_the_component_of_a_project(cx: &mut TestAppContext) {
+        let mut setup = Setup::new(json!({ ".idea": { "feather.xml": CONTENT } }), cx).await;
+        setup.set_tab_size(8);
+        let writes = setup
+            .settings_window
+            .read_with(&setup.cx, |this, _| this.dialog.writes.clone());
+        let worktree_id = setup.project.read_with(&setup.cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("one worktree");
+            worktree.read(cx).id()
+        });
+        let project_path = ProjectPath {
+            worktree_id,
+            path: feather_file::path(),
+        };
+
+        let reset = setup.cx.update(|_, cx| {
+            after_project_writes(cx, move |mut cx| {
+                Box::pin(async move {
+                    reset_project_component(writes, project_path, vec!["tab_size"], &mut cx).await
+                })
+            })
+        });
+        setup.cx.run_until_parked();
+
+        let kept = reset.await.expect("run").expect("reset");
+        assert_eq!(kept, None);
+        assert_eq!(setup.content().await.as_deref(), Some(CONTENT));
     }
 
     #[gpui::test]

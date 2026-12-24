@@ -61,97 +61,40 @@ pub fn clone_and_open(
                 return None;
             }
 
-            let has_worktrees = workspace
-                .read_with(cx, |workspace, cx| {
-                    workspace.project().read(cx).worktrees(cx).next().is_some()
-                })
-                .ok()?;
-
-            let prompt_answer = if has_worktrees {
-                cx.update(|window, cx| {
-                    window.prompt(
-                        gpui::PromptLevel::Info,
-                        &format!("Git Clone: {}", repo_name),
-                        None,
-                        &["Add repo to project", "Open repo in new project"],
-                        cx,
-                    )
-                })
-                .ok()?
-                .await
-                .ok()?
-            } else {
-                // Don't ask if project is empty
-                0
-            };
-
             destination_dir.push(&repo_name);
 
-            match prompt_answer {
-                0 => {
-                    workspace
-                        .update_in(cx, |workspace, window, cx| {
-                            let create_task = workspace.project().update(cx, |project, cx| {
-                                project.create_worktree(destination_dir.as_path(), true, cx)
-                            });
+            // Feather: the clone opens as any other project does, with the question "This
+            // Window" or "New Window" where the window has a project already.
+            let multi_workspace = workspace
+                .read_with(cx, |workspace, _| workspace.multi_workspace().cloned())
+                .ok()
+                .flatten()?;
+            let open = multi_workspace
+                .update_in(cx, |multi_workspace, window, cx| {
+                    multi_workspace.open_project_from_ui(vec![destination_dir.clone()], window, cx)
+                })
+                .ok()?;
+            open.await.log_err()?;
 
-                            let workspace_weak = cx.weak_entity();
-                            let on_success = on_success.clone();
-                            cx.spawn_in(window, async move |_window, cx| {
-                                if create_task.await.log_err().is_some() {
-                                    workspace_weak
-                                        .update_in(cx, |workspace, window, cx| {
-                                            (on_success)(workspace, window, cx);
-                                        })
-                                        .ok();
-                                }
-                            })
-                            .detach();
+            multi_workspace
+                .update_in(cx, |multi_workspace, window, cx| {
+                    multi_workspace
+                        .workspace()
+                        .clone()
+                        .update(cx, |workspace, cx| {
+                            let shows_the_clone =
+                                workspace.project().read(cx).visible_worktrees(cx).any(
+                                    |worktree| {
+                                        worktree.read(cx).abs_path().as_ref() == destination_dir
+                                    },
+                                );
+                            // Not while the question is asked: the focus stays with it.
+                            if shows_the_clone {
+                                (on_success)(workspace, window, cx);
+                            }
                         })
-                        .ok()?;
-                }
-                1 => {
-                    workspace
-                        .update(cx, move |workspace, cx| {
-                            let app_state = workspace.app_state().clone();
-                            let destination_path = destination_dir.clone();
-                            let on_success = on_success.clone();
-
-                            workspace::open_new(
-                                Default::default(),
-                                app_state,
-                                cx,
-                                move |workspace, window, cx| {
-                                    cx.activate(true);
-
-                                    let create_task =
-                                        workspace.project().update(cx, |project, cx| {
-                                            project.create_worktree(
-                                                destination_path.as_path(),
-                                                true,
-                                                cx,
-                                            )
-                                        });
-
-                                    let workspace_weak = cx.weak_entity();
-                                    cx.spawn_in(window, async move |_window, cx| {
-                                        if create_task.await.log_err().is_some() {
-                                            workspace_weak
-                                                .update_in(cx, |workspace, window, cx| {
-                                                    (on_success)(workspace, window, cx);
-                                                })
-                                                .ok();
-                                        }
-                                    })
-                                    .detach();
-                                },
-                            )
-                            .detach();
-                        })
-                        .ok();
-                }
-                _ => {}
-            }
+                })
+                .log_err();
 
             Some(())
         })

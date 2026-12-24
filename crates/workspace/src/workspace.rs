@@ -41,6 +41,8 @@ pub mod workspace_error;
 mod workspace_settings;
 
 pub use dock::Panel;
+// Feather: the command line follows the same setting as "Open".
+pub use feather_open_project::open_project_in;
 pub use feather_session_tabs::{SessionTabs, session_tabs_enabled};
 pub use multi_workspace::{
     CloseWorkspaceSidebar, DraggedSidebar, FocusWorkspaceSidebar, MoveProjectDown,

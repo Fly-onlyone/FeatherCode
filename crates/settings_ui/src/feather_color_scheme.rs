@@ -3,11 +3,14 @@
 //! theme in the user's settings and a duplicate is a theme file of the user, so a theme that is
 //! shipped or installed is never written. The preview of Editor > Font is here too.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result};
 use fs::Fs;
-use gpui::{AnyElement, AsyncApp, Hsla, ReadGlobal as _, Rgba};
+use gpui::{AnyElement, AsyncApp, Hsla, PromptLevel, ReadGlobal as _, Rgba, TaskExt as _};
 use serde_json::Value;
 use settings::{
     HighlightStyleContent, Settings as _, SettingsStore, ThemeColor, ThemeStyleContent,
@@ -235,11 +238,12 @@ pub(crate) fn select_scheme(name: SharedString, cx: &mut App) {
 
 pub(crate) fn render(
     settings_window: &SettingsWindow,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let name = theme.name.clone();
+    let own_file = own_file_row(&name, settings_window, window, cx);
     let overrides = ThemeSettings::get_global(cx)
         .theme_overrides
         .get(name.as_ref())
@@ -319,6 +323,7 @@ pub(crate) fn render(
     v_flex()
         .gap_4()
         .child(header)
+        .children(own_file)
         .child(preview(&theme, cx))
         .children(groups)
         .into_any_element()
@@ -563,7 +568,323 @@ async fn find_theme(name: &str, fs: &Arc<dyn Fs>, cx: &mut AsyncApp) -> Result<V
             return Ok(theme);
         }
     }
-    anyhow::bail!("The colors of “{name}” come from an extension and cannot be copied")
+    // The themes that extensions bring lie in the folder of each extension.
+    let installed = paths::extensions_dir().join("installed");
+    if let Ok(mut extensions) = fs.read_dir(&installed).await {
+        while let Some(extension) = extensions.next().await {
+            let Some(extension) = extension.log_err() else {
+                continue;
+            };
+            let Ok(mut entries) = fs.read_dir(&extension.join("themes")).await else {
+                continue;
+            };
+            while let Some(entry) = entries.next().await {
+                let Some(path) = entry.log_err() else {
+                    continue;
+                };
+                if let Some(theme) = fs
+                    .load(&path)
+                    .await
+                    .log_err()
+                    .and_then(|text| named(&text, name))
+                {
+                    return Ok(theme);
+                }
+            }
+        }
+    }
+    anyhow::bail!("The file of the colors of “{name}” was not found")
+}
+
+/// The file of a scheme of the user: one in the themes folder that holds this theme and no
+/// other, as Duplicate writes it.
+async fn own_scheme_file(name: &str, fs: &Arc<dyn Fs>) -> Option<PathBuf> {
+    use futures::StreamExt as _;
+
+    let mut entries = fs.read_dir(paths::themes_dir()).await.ok()?;
+    while let Some(entry) = entries.next().await {
+        let Some(path) = entry.log_err() else {
+            continue;
+        };
+        let Some(text) = fs.load(&path).await.log_err() else {
+            continue;
+        };
+        if holds_only(&text, name) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Whether the file holds this theme and no other. A file with several themes was written by
+/// hand, so it is never renamed or deleted as a whole.
+fn holds_only(text: &str, name: &str) -> bool {
+    let Ok(family) = settings::parse_json_with_comments::<Value>(text) else {
+        return false;
+    };
+    matches!(
+        family.get("themes").and_then(Value::as_array).map(Vec::as_slice),
+        Some([theme]) if theme.get("name").and_then(Value::as_str) == Some(name)
+    )
+}
+
+/// The text of the file of a scheme, read again before it is renamed or deleted: it may have
+/// changed since the page found it.
+async fn read_own_scheme(path: &Path, name: &str, fs: &Arc<dyn Fs>) -> Result<String> {
+    let text = fs.load(path).await?;
+    anyhow::ensure!(
+        holds_only(&text, name),
+        "{} no longer holds only this scheme, so it was left as it is",
+        path.display()
+    );
+    Ok(text)
+}
+
+/// Removes the file of a scheme and returns what it held.
+async fn remove_own_scheme(path: &Path, name: &str, fs: &Arc<dyn Fs>) -> Result<String> {
+    let text = read_own_scheme(path, name, fs).await?;
+    fs.remove_file(path, Default::default()).await?;
+    Ok(text)
+}
+
+/// The name and Delete of a scheme that is the user's own.
+fn own_file_row(
+    name: &SharedString,
+    settings_window: &SettingsWindow,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) -> Option<AnyElement> {
+    let generation = settings_window.dialog.generation;
+    let key = SharedString::from(format!("scheme-file-{generation}-{name}"));
+    let file = window.use_keyed_state(key, cx, {
+        let name = name.clone();
+        move |_, cx| {
+            let fs = <dyn Fs>::global(cx);
+            cx.spawn(async move |this, cx| {
+                let file = own_scheme_file(&name, &fs).await;
+                this.update(cx, |this: &mut Option<PathBuf>, cx| {
+                    *this = file;
+                    cx.notify();
+                })
+                .log_err();
+            })
+            .detach();
+            None::<PathBuf>
+        }
+    });
+    let path = file.read(cx).clone()?;
+    let writes = settings_window.dialog.writes.clone();
+    let settings_window = cx.weak_entity();
+
+    let name_field = SettingsInputField::new(SharedString::from(format!("scheme-name-{name}")))
+        .tab_index(0)
+        .aria_label("Scheme name")
+        .with_initial_text(name.to_string())
+        .confirm_on_focus_out()
+        .on_confirm({
+            let (name, path, writes) = (name.clone(), path.clone(), writes.clone());
+            let settings_window = settings_window.clone();
+            move |value, window, cx| {
+                let Some(to) = value.map(|value| value.trim().to_string()) else {
+                    return;
+                };
+                let (name, path, writes) = (name.clone(), path.clone(), writes.clone());
+                settings_window
+                    .update(cx, |_, cx| {
+                        rename_scheme(path, name, to, writes, window, cx)
+                    })
+                    .log_err();
+            }
+        });
+    let delete = Button::new("color-scheme-delete", "Delete")
+        .style(ButtonStyle::OutlinedGhost)
+        .tab_index(0_isize)
+        .on_click({
+            let name = name.clone();
+            move |_, window, cx| {
+                let (name, path, writes) = (name.clone(), path.clone(), writes.clone());
+                settings_window
+                    .update(cx, |_, cx| delete_scheme(path, name, writes, window, cx))
+                    .log_err();
+            }
+        });
+
+    Some(
+        h_flex()
+            .gap_2()
+            .child(Label::new("Name:"))
+            .child(name_field)
+            .child(delete)
+            .into_any_element(),
+    )
+}
+
+/// Takes a scheme's name out of the settings: for `to`, or for the default scheme when it was
+/// deleted.
+fn replace_scheme(content: &mut settings::SettingsContent, from: &str, to: Option<&str>) {
+    let replace = |theme: &mut settings::ThemeName, appearance: theme::Appearance| {
+        if theme.0.as_ref() == from {
+            let name = to.unwrap_or_else(|| theme_settings::default_theme(appearance));
+            *theme = settings::ThemeName(name.into());
+        }
+    };
+    match content.theme.theme.as_mut() {
+        Some(settings::ThemeSelection::Static(theme)) => replace(theme, theme::Appearance::Dark),
+        Some(settings::ThemeSelection::Dynamic { light, dark, .. }) => {
+            replace(light, theme::Appearance::Light);
+            replace(dark, theme::Appearance::Dark);
+        }
+        None => {}
+    }
+    if let Some(style) = content.theme.theme_overrides.remove(from)
+        && let Some(to) = to
+    {
+        content.theme.theme_overrides.insert(to.to_string(), style);
+    }
+}
+
+fn rename_scheme(
+    path: PathBuf,
+    from: SharedString,
+    to: String,
+    writes: SettingsWrites,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) {
+    if to == from.as_ref() {
+        return;
+    }
+    let is_taken = ThemeRegistry::global(cx)
+        .list_names()
+        .iter()
+        .any(|name| name.as_ref() == to);
+    if to.is_empty() || is_taken || file_stem(&to).is_empty() {
+        cx.defer_in(window, |this, _, cx| {
+            this.dialog.set_notice(Some(
+                "A color scheme needs a name that no other one has.".into(),
+            ));
+            cx.notify();
+        });
+        return;
+    }
+    let written = after_user_writes(cx, {
+        let (from, to) = (from.clone(), to.clone());
+        move |cx| {
+            Box::pin(async move {
+                let fs = cx.update(|cx| <dyn Fs>::global(cx));
+                let text = read_own_scheme(&path, &from, &fs).await?;
+                let mut family: Value = settings::parse_json_with_comments(&text)?;
+                family
+                    .as_object_mut()
+                    .context("the theme file is not an object")?
+                    .insert("name".into(), Value::String(to.clone()));
+                family
+                    .get_mut("themes")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|themes| themes.first_mut())
+                    .and_then(Value::as_object_mut)
+                    .context("the theme file holds no theme")?
+                    .insert("name".into(), Value::String(to.clone()));
+                let new_path = paths::themes_dir().join(format!("{}.json", file_stem(&to)));
+                anyhow::ensure!(
+                    new_path == path || !fs.is_file(&new_path).await,
+                    "{} exists already",
+                    new_path.display()
+                );
+                let new_text = serde_json::to_string_pretty(&family)?;
+                fs.atomic_write(new_path.clone(), new_text.clone()).await?;
+                if new_path == path {
+                    writes.record_file(&path, Some(&text), Some(&new_text));
+                } else {
+                    writes.record_file(&new_path, None, Some(&new_text));
+                    fs.remove_file(&path, Default::default()).await?;
+                    writes.record_file(&path, Some(&text), None);
+                }
+                anyhow::Ok(new_text)
+            })
+        }
+    });
+
+    cx.spawn_in(window, async move |this, cx| {
+        let result = written
+            .await
+            .context("the dialog was closed")
+            .and_then(|result| result);
+        this.update(cx, |this, cx| {
+            let loaded = result.and_then(|text| {
+                theme_settings::load_user_theme(&ThemeRegistry::global(cx), text.as_bytes())
+            });
+            match loaded {
+                Ok(()) => {
+                    ThemeRegistry::global(cx).remove_user_themes(std::slice::from_ref(&from));
+                    SettingsStore::global(cx)
+                        .update_settings_file(<dyn Fs>::global(cx), move |content, _| {
+                            replace_scheme(content, &from, Some(&to))
+                        });
+                    this.dialog.set_notice(None);
+                }
+                Err(error) => this.dialog.set_notice(Some(
+                    format!("Could not rename the scheme: {error:#}").into(),
+                )),
+            }
+            cx.notify();
+        })
+        .log_err();
+    })
+    .detach();
+}
+
+/// Asks first and names what is lost.
+fn delete_scheme(
+    path: PathBuf,
+    name: SharedString,
+    writes: SettingsWrites,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) {
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &format!("Delete the color scheme “{name}”?"),
+        Some("Its file and the colors that you set for it are lost."),
+        &["Delete", "Cancel"],
+        cx,
+    );
+    cx.spawn_in(window, async move |this, cx| {
+        if answer.await? != 0 {
+            return anyhow::Ok(());
+        }
+        let name_in_file = name.clone();
+        let written = this.update(cx, |_, cx| {
+            after_user_writes(cx, move |cx| {
+                Box::pin(async move {
+                    let fs = cx.update(|cx| <dyn Fs>::global(cx));
+                    let text = remove_own_scheme(&path, &name_in_file, &fs).await?;
+                    writes.record_file(&path, Some(&text), None);
+                    anyhow::Ok(())
+                })
+            })
+        })?;
+        let result = written
+            .await
+            .context("the dialog was closed")
+            .and_then(|result| result);
+        this.update(cx, |this, cx| {
+            match result {
+                Ok(()) => {
+                    SettingsStore::global(cx).update_settings_file(<dyn Fs>::global(cx), {
+                        let name = name.clone();
+                        move |content, _| replace_scheme(content, &name, None)
+                    });
+                    ThemeRegistry::global(cx).remove_user_themes(std::slice::from_ref(&name));
+                }
+                Err(error) => this.dialog.set_notice(Some(
+                    format!("Could not delete the scheme: {error:#}").into(),
+                )),
+            }
+            cx.notify();
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Puts the colors that are set here into the style of a theme.
@@ -689,6 +1010,30 @@ fn duplicate_scheme(
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    async fn a_file_that_holds_several_schemes_is_not_removed(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/themes"),
+            serde_json::json!({
+                "one.json": r#"{ "themes": [{ "name": "Mine" }] }"#,
+                "two.json": r#"{ "themes": [{ "name": "Mine" }, { "name": "Other" }] }"#,
+            }),
+        )
+        .await;
+        let fs: Arc<dyn Fs> = fs;
+        let one = Path::new(util::path!("/themes/one.json"));
+        let two = Path::new(util::path!("/themes/two.json"));
+
+        assert!(remove_own_scheme(two, "Mine", &fs).await.is_err());
+        assert!(remove_own_scheme(one, "Other", &fs).await.is_err());
+        assert!(fs.is_file(two).await);
+        assert!(fs.is_file(one).await);
+
+        assert!(remove_own_scheme(one, "Mine", &fs).await.is_ok());
+        assert!(!fs.is_file(one).await);
+    }
+
     #[test]
     fn a_color_is_set_and_taken_back_without_leftovers() {
         let mut content = settings::SettingsContent::default();
@@ -746,6 +1091,38 @@ mod tests {
         let taken = vec![SharedString::from("Night copy")];
         assert_eq!(copy_name("Night", &taken), "Night copy 2");
         assert_eq!(file_stem("Night copy 2"), "night-copy-2");
+    }
+
+    #[test]
+    fn a_renamed_or_deleted_scheme_leaves_the_settings() {
+        let mut content = settings::SettingsContent::default();
+        content.theme.theme = Some(settings::ThemeSelection::Dynamic {
+            mode: Default::default(),
+            light: settings::ThemeName("Day".into()),
+            dark: settings::ThemeName("Night copy".into()),
+        });
+        set_color(
+            "Night copy",
+            Key::Added,
+            Some("#00ff00".into()),
+            &mut content,
+        );
+
+        replace_scheme(&mut content, "Night copy", Some("Mine"));
+        assert!(content.theme.theme_overrides.contains_key("Mine"));
+        assert!(!content.theme.theme_overrides.contains_key("Night copy"));
+
+        replace_scheme(&mut content, "Mine", None);
+        assert!(content.theme.theme_overrides.is_empty());
+        let Some(settings::ThemeSelection::Dynamic { light, dark, .. }) = content.theme.theme
+        else {
+            panic!("a selection by appearance");
+        };
+        assert_eq!(light.0.as_ref(), "Day");
+        assert_eq!(
+            dark.0.as_ref(),
+            theme_settings::default_theme(theme::Appearance::Dark)
+        );
     }
 
     #[test]

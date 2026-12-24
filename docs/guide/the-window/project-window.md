@@ -17,9 +17,9 @@ Click the title of the window to choose what it lists:
 | Open Files | The files that are open in tabs. |
 | Changed Files | The files that Git reports as new or changed. Deleted files are not listed. |
 
-`Alt+Left` and `Alt+Right` go from one view to the next.
+`Alt+Left` and `Alt+Right` go from one view to the next. Feather remembers the view of each project.
 
-**External Libraries** lists the packages of Cargo (`Cargo.lock`), of `node_modules` and of the Python environments `.venv` and `venv`, with their versions. A package is read when you open it. Its files cannot be changed. **Scratches and Consoles** lists your scratch files.
+**External Libraries** lists the packages of Cargo (`Cargo.lock`), of `node_modules` and of the Python environments `.venv` and `venv`, with their versions. A package is read when you open it. Its files cannot be changed. Packages that Cargo gets from a Git repository are listed too, once Cargo has fetched them. **Scratches and Consoles** lists your scratch files and, under **Database Consoles**, the consoles of your data sources.
 
 ## Search in the tree
 
@@ -27,7 +27,7 @@ Type while the tree has the focus. The selection moves to the first row that mat
 
 ## Menu
 
-Right-click a file or folder.
+Right-click a file or folder. **Undo** and **Redo** take back and repeat what you did in this window, such as a move or a rename. A folder also has **Expand All** and **Collapse All**.
 
 | To | Press |
 | --- | --- |
@@ -51,7 +51,7 @@ The keys are those of the JetBrains keymap.
 
 Move and Copy show a dialog with the target directory. The dialog also opens after drag and drop. **Do not ask again** turns that off. **Search for references** is offered when a language server can update the places that name the file. A file is never written over another one.
 
-Safe Delete asks the language server where the symbols of the files are used. You can view the usages, delete anyway or cancel. When there is no language server, or it is not ready, Feather says that it could not search.
+Safe Delete asks the language server where the symbols of the files are used. You can view the usages, delete anyway or cancel. When there is no language server, or it is not ready, Feather says that it could not search. `Escape` stops a search that takes too long; nothing is deleted then.
 
 ## Options
 
@@ -61,4 +61,6 @@ The gear in the header has the options: single click and preview tab, **Compact 
 
 Click the name of the project in the toolbar. The list starts with **New Project…**, **Open…** and **Clone Repository…**, then the open and the recent projects.
 
-When the window already has a project, Feather asks **This Window** or **New Window**. To change the answer later, set **Open Project In** in Settings.
+When the window already has a project, Feather asks **This Window** or **New Window**. It asks the same after **Clone Repository…**, for a folder that you drop on the editor, and for a folder that you open from the command line. To change the answer later, set **Open Project In** in Settings.
+
+On the command line, a flag such as `--new` decides without the question. So does the setting `cli_default_open_behavior` once it is in your settings file.

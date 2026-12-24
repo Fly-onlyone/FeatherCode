@@ -12,6 +12,7 @@ mod feather_transfer;
 mod feather_views;
 
 pub use feather_menu::{MenuSlot, MenuTarget, SlotEntry, add_menu_provider};
+pub use feather_nodes::{ConsoleFolder, ConsoleFolderProvider};
 
 use feather_code::{
     CompareWith, CopyFileName, CopyPathFromRepositoryRoot, OpenInBrowser, OptimizeImports,
@@ -861,6 +862,8 @@ impl ProjectPanel {
                     | project::Event::WorktreeAdded(_)
                     | project::Event::WorktreeOrderChanged => {
                         this.update_visible_entries(None, false, false, window, cx);
+                        // Feather: the folders say which view this project was left in.
+                        this.restore_view(window, cx);
                         cx.notify();
                     }
                     project::Event::ExpandedAllForEntry(worktree_id, entry_id) => {
@@ -1011,6 +1014,8 @@ impl ProjectPanel {
                 ),
             };
             this.update_visible_entries(None, false, false, window, cx);
+            // Feather: the view that the project was left in.
+            this.restore_view(window, cx);
 
             this
         });
@@ -2343,7 +2348,15 @@ impl ProjectPanel {
             return;
         }
         // Feather: Escape ends the search of the tree, and the one for usages, first.
-        if self.end_speed_search(cx) || self.cancel_usage_search() {
+        if self.end_speed_search(cx) {
+            return;
+        }
+        if self.cancel_usage_search() {
+            self.feather_toast(
+                "The search for usages was stopped.",
+                IconName::MagnifyingGlass,
+                cx,
+            );
             return;
         }
         self.marked_entries.clear();

@@ -30,6 +30,46 @@ impl Settings for OpenProjectSettings {
     }
 }
 
+/// The setting `open_project_in`, for the places outside of this crate that open projects.
+pub fn open_project_in(cx: &App) -> OpenProjectIn {
+    OpenProjectSettings::get_global(cx).open_project_in
+}
+
+impl Workspace {
+    /// Folders that were dropped on a window with a project open as projects do, after the same
+    /// question. Returns whether that is so.
+    pub(crate) fn ask_for_dropped_folders(
+        &mut self,
+        folders: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let project = self.project().read(cx);
+        let has_project = project.visible_worktrees(cx).next().is_some();
+        if folders.is_empty() || !has_project || !project.is_local() {
+            return false;
+        }
+        let Some(multi_workspace) = self.multi_workspace().cloned() else {
+            return false;
+        };
+        let folders = folders.to_vec();
+        // Deferred, because the question reads this workspace.
+        window.defer(cx, move |window, cx| {
+            if let Some(open) = multi_workspace
+                .update(cx, |multi_workspace, cx| {
+                    multi_workspace.open_project_from_ui(folders, window, cx)
+                })
+                .log_err()
+            {
+                open.detach_and_prompt_err("Failed to open the project", window, cx, |_, _, _| {
+                    None
+                });
+            }
+        });
+        true
+    }
+}
+
 fn holds_a_project(workspace: &Entity<Workspace>, cx: &App) -> bool {
     workspace
         .read(cx)

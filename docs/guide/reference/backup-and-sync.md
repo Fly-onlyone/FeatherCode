@@ -37,7 +37,7 @@ You can switch each group off.
 | Group | Holds |
 | --- | --- |
 | User Interface | Themes, fonts, window layout, tabs and panels. |
-| Keymap | The keymap, the base keymap, and Vim and Helix mode. |
+| Keymap | The keymap and its copies, the base keymap, and Vim and Helix mode. |
 | Code Editing | Indentation, formatting, completion, language settings and snippets. |
 | Tools | Terminal, version control, debugger, AI and task settings. |
 | Extensions | Which language support is installed and updated by itself. |
