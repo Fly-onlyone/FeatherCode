@@ -411,12 +411,21 @@ function Invoke-NamedControl {
 
 # ---------------------------------------------------------------- steps
 
-$script:groupEnd = [datetime]::MaxValue
-$script:stepEnd = [datetime]::MaxValue
+# The deadlines of the groups and steps count the seconds that the computer was awake:
+# one that sleeps during a run takes no time from a step.
+Add-Type -Namespace VmHost -Name Clock -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryUnbiasedInterruptTime(out ulong time);'
+function Get-AwakeSeconds {
+    $time = [uint64]0
+    if (-not [VmHost.Clock]::QueryUnbiasedInterruptTime([ref]$time)) { throw "Windows did not give the time it was awake" }
+    $time / 1e7
+}
+
+$script:groupEnd = [double]::MaxValue
+$script:stepEnd = [double]::MaxValue
 
 function Start-GroupClock {
     param([double]$Minutes)
-    $script:groupEnd = (Get-Date).AddMinutes($Minutes * $Pace)
+    $script:groupEnd = (Get-AwakeSeconds) + 60 * $Minutes * $Pace
     $script:stepProject = ""
 }
 
@@ -424,11 +433,11 @@ function Start-GroupClock {
 # does not stop the next one.
 function Invoke-Step {
     param([string]$Id, [string]$Title, [string]$Expect, [int]$LimitSec, [scriptblock]$Body, [switch]$Setup)
-    if ((Get-Date) -ge $script:groupEnd) {
+    if ((Get-AwakeSeconds) -ge $script:groupEnd) {
         Add-Result -Id $Id -Title $Title -Expect $Expect -Status inconclusive -Observed "not run: the group's time was used up, or its setup failed"
         return
     }
-    $script:stepEnd = (Get-Date).AddSeconds($LimitSec * $Pace)
+    $script:stepEnd = (Get-AwakeSeconds) + $LimitSec * $Pace
     $script:pictures = [System.Collections.Generic.List[string]]::new()
     $script:verdict = $null
     $first = $results.Count
@@ -451,7 +460,7 @@ function Invoke-Step {
     } catch {
         try { Add-Picture "$Id-error" } catch { Write-Host "no picture: $($_.Exception.Message)" }
         Add-Result -Id $Id -Title $Title -Expect $Expect -Status error -Observed "the harness failed: $($_.Exception.Message)" -Shots @($script:pictures)
-        if ($Setup) { $script:groupEnd = Get-Date }
+        if ($Setup) { $script:groupEnd = Get-AwakeSeconds }
     } finally {
         Add-ErrorCheck $Id
         $ended = Get-Date
@@ -491,7 +500,7 @@ function Set-Check {
 # Wait-Until within what is left of the step's time.
 function Wait-Step {
     param([string]$What, [double]$Seconds, [scriptblock]$Until)
-    $remaining = ($script:stepEnd - (Get-Date)).TotalSeconds / $Pace
+    $remaining = ($script:stepEnd - (Get-AwakeSeconds)) / $Pace
     if ($remaining -le 0) { throw "the step ran out of time before: $What" }
     [bool](Wait-Until -What $What -TimeoutSec ([math]::Min($Seconds, $remaining)) -IntervalMs 700 $Until)
 }
@@ -1237,7 +1246,7 @@ function Invoke-DatabaseGroup {
     }
 
     # Read even when the time is used up: it takes seconds.
-    if ($script:stepProject) { $script:groupEnd = [datetime]::MaxValue }
+    if ($script:stepProject) { $script:groupEnd = [double]::MaxValue }
     Invoke-Step -Id "T11.8" -Title "The app's log holds no password and no connection text" -Expect "neither the password, the database's file name nor a JDBC URL" -LimitSec 30 {
         $log = Get-GuestText $app.Log
         if (-not $log) { throw "the app's log is empty or absent" }
@@ -1797,7 +1806,7 @@ function Format-Processes {
 function Wait-ProcessesGone {
     param([object[]]$Processes, [double]$Within, [int]$Kill = 0, [string]$Ignore = '(?!)')
     if (-not $Processes) { throw "there is no list of processes to wait for" }
-    $limit = [math]::Max(1, [math]::Min($Within * $script:Timing.Pace, ($script:stepEnd - (Get-Date)).TotalSeconds))
+    $limit = [math]::Max(1, [math]::Min($Within * $script:Timing.Pace, ($script:stepEnd - (Get-AwakeSeconds))))
     $code = @'
 $watch = @{}
 foreach ($pair in '__PAIRS__' -split ',') { $number, $started = $pair -split ':'; $watch[[int]$number] = [long]$started }
