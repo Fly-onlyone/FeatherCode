@@ -1143,7 +1143,7 @@ pub(crate) const COUNTERPARTS: &[Counterpart] = &[
     entry(
         "ToggleBookmarkWithMnemonic",
         &["control F11"],
-        &[target(IN_FULL_EDITOR, "editor::ToggleBookmarkWithLabel")],
+        &[target(IN_FULL_EDITOR, "feather_bookmarks::ChooseMnemonic")],
     ),
     entry(
         "ShowBookmarks",

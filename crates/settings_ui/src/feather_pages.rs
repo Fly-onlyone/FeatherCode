@@ -12,7 +12,7 @@ use fs::Fs;
 use gpui::{AnyElement, AsyncApp, Task};
 use project::{ProjectPath, feather_file};
 use serde_json::Value;
-use settings::{SettingsContent, SettingsStore};
+use settings::{SettingSwitch, SettingsContent, SettingsDialogContents, SettingsStore};
 use ui::{IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
@@ -20,7 +20,7 @@ use crate::{
     HEADER_CONTAINER_TAB_INDEX, PROJECT, SettingField, SettingItem, SettingsPage, SettingsPageItem,
     SettingsUiFile, SettingsWindow, SubPageLink, USER, page_data,
     settings_dialog::{
-        ProjectWrite, SettingsWrites, after_project_writes, after_user_writes, page_crumbs,
+        self, ProjectWrite, SettingsWrites, after_project_writes, after_user_writes, page_crumbs,
         restore_file,
     },
 };
@@ -163,6 +163,42 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
 
 /// The pages that stay as they are written.
 const KEPT: &[&str] = &["Terminal", "AI", "Developer", "Backup and Sync"];
+
+/// What Search Everywhere lists of the dialog: its pages under their titles, and every setting of
+/// the user that is a switch.
+pub(crate) fn catalog(cx: &App) -> SettingsDialogContents {
+    let pages = settings_dialog::arrange_pages(regroup(page_data::settings_data(cx)));
+    let mut switches = Vec::new();
+    for page in &pages {
+        let mut section = page.title;
+        for item in page.items.iter() {
+            let setting = match item {
+                SettingsPageItem::SectionHeader(header) => {
+                    section = *header;
+                    continue;
+                }
+                SettingsPageItem::SettingItem(setting) => setting,
+                _ => continue,
+            };
+            if !setting.files.contains(USER) {
+                continue;
+            }
+            if let Some(field) = setting.field.as_any().downcast_ref::<SettingField<bool>>() {
+                switches.push(SettingSwitch {
+                    title: setting.title,
+                    page: page.title,
+                    section,
+                    pick: field.pick,
+                    write: field.write,
+                });
+            }
+        }
+    }
+    SettingsDialogContents {
+        pages: pages.iter().map(|page| page.title).collect(),
+        switches,
+    }
+}
 
 type Sections = Vec<((&'static str, &'static str), Vec<SettingsPageItem>)>;
 
@@ -1378,6 +1414,26 @@ mod tests {
             for page in regroup(page_data::settings_data(cx)) {
                 assert!(!page.items.is_empty(), "{} is empty", page.title);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn the_catalog_has_the_pages_and_the_switches(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::test::register_settings(cx);
+            let app_state = workspace::AppState::test(cx);
+            workspace::AppState::set_global(app_state, cx);
+            let contents = catalog(cx);
+            for page in ["Appearance", "Keymap", "Color Scheme", "Live Templates"] {
+                assert!(contents.pages.contains(&page), "{page}");
+            }
+            let line_numbers = contents
+                .switches
+                .iter()
+                .find(|switch| switch.title == "Show Line Numbers")
+                .expect("the switch of the line numbers");
+            let settings = SettingsStore::global(cx).merged_settings();
+            assert_eq!((line_numbers.pick)(settings), Some(&true));
         });
     }
 

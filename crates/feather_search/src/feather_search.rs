@@ -465,6 +465,16 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
 
+        // The choice is kept for the next popup, as for the one after a restart.
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleRecentFiles);
+        cx.run_until_parked();
+        active_modal::<RecentFiles>(&workspace, cx).read_with(cx, |recent_files, _| {
+            assert!(recent_files.edited_only);
+            assert_eq!(recent_files.columns.files.visible_names(), ["notes.txt"]);
+        });
+        cx.simulate_keystrokes("escape");
+
         workspace.update_in(cx, |workspace, window, cx| {
             toggle_recent_locations(workspace, window, cx);
         });
@@ -555,11 +565,34 @@ mod tests {
     }
 
     #[test]
-    fn test_the_settings_pages_listed_exist() {
-        let dialog = include_str!("../../settings_ui/src/settings_dialog.rs");
-        for page in crate::sources::SETTINGS_PAGES {
-            assert!(dialog.contains(&format!("\"{page}\"")), "{page}");
-        }
+    fn test_switches_are_told_apart_by_their_sections() {
+        let switch = |title, page, section| settings::SettingSwitch {
+            title,
+            page,
+            section,
+            pick: |_| None,
+            write: |_, _, _| {},
+        };
+        let names = crate::sources::switch_names(&[
+            switch("Show Line Numbers", "Editor Appearance", "Gutter"),
+            switch("Enabled", "Version Control", "Git Gutter"),
+            switch("File Icons", "Tool Windows", "Project Panel"),
+            switch("File Icons", "Tool Windows", "Structure"),
+            switch("Starts Open", "Tool Windows", "Database"),
+            switch("Starts Open", "Terminal", "Database"),
+        ]);
+        let names = names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Show Line Numbers",
+                "Git Gutter: Enabled",
+                "Project Panel: File Icons",
+                "Structure: File Icons",
+                "Tool Windows, Database: Starts Open",
+                "Terminal, Database: Starts Open",
+            ]
+        );
     }
 
     fn bind_keymaps(cx: &mut App) {

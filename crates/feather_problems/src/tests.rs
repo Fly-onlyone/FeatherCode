@@ -191,3 +191,19 @@ async fn a_single_click_keeps_the_focus_and_enter_jumps(cx: &mut TestAppContext)
         assert!(editor.focus_handle(cx).contains_focused(window, cx));
     });
 }
+
+#[gpui::test]
+async fn the_editor_opens_the_window_on_the_current_file(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        panel.set_tab(Tab::Project, window, cx);
+    });
+
+    test.cx.dispatch_action(ShowCurrentFile);
+    test.cx.run_until_parked();
+
+    test.panel.update_in(test.cx, |panel, window, cx| {
+        assert!(panel.tab == Tab::File);
+        assert!(panel.focus_handle.contains_focused(window, cx));
+    });
+}

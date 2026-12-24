@@ -7171,9 +7171,32 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn bookmarks_panel_section() -> [SettingsPageItem; 5] {
+    fn bookmarks_panel_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Bookmarks"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Group Line Bookmarks by File",
+                description: "Show the line bookmarks of a file together below the file.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("bookmarks_panel.group_line_bookmarks"),
+                    pick: |settings_content| {
+                        settings_content
+                            .bookmarks_panel
+                            .as_ref()?
+                            .group_line_bookmarks
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .bookmarks_panel
+                            .get_or_insert_default()
+                            .group_line_bookmarks = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Bookmarks Button",
                 description: "Show the Bookmarks button in the status bar.",

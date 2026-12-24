@@ -129,7 +129,9 @@ pub use element::{
 pub use feather_breakpoint::ToggleTemporaryBreakpoint;
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
 pub use feather_gutter_checks::GutterChecks;
-pub use feather_hooks::{DocumentationFontSize, FeatherContextMenu, FeatherDocumentation};
+pub use feather_hooks::{
+    DocumentationFontSize, FeatherBookmarkMnemonic, FeatherContextMenu, FeatherDocumentation,
+};
 pub use feather_review::{ReviewComment, ReviewLocation};
 pub use feather_run_marks::{RunMark, RunMarkState};
 pub use feather_run_menu::{RunnableAction, RunnableFiles};
@@ -4433,7 +4435,11 @@ impl Editor {
         bookmark_display_points
     }
 
-    fn render_bookmark(&self, row: DisplayRow, cx: &mut Context<Self>) -> IconButton {
+    fn render_bookmark(&self, row: DisplayRow, cx: &mut Context<Self>) -> AnyElement {
+        // Feather: a bookmark with a mnemonic shows it.
+        if let Some(mnemonic) = self.feather_bookmark_mnemonic(row, cx) {
+            return self.render_mnemonic_bookmark(row, mnemonic, cx);
+        }
         let focus_handle = self.focus_handle.clone();
         IconButton::new(("bookmark indicator", row.0 as usize), IconName::Bookmark)
             .icon_size(IconSize::XSmall)
@@ -4455,6 +4461,7 @@ impl Editor {
                     cx,
                 )
             })
+            .into_any_element()
     }
 
     /// Get all display points of breakpoints that will be rendered within editor

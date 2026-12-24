@@ -14,15 +14,12 @@ use futures::StreamExt as _;
 use fuzzy_nucleo::{MaxResults, StringMatch, StringMatchCandidate, StringMatchOptions};
 use git::repository::{LogSource, SearchCommitArgs};
 use gpui::{Action, App, AppContext as _, AsyncApp, Entity, Task, Window};
-use language::{
-    Anchor, Bias, Buffer, Point, SymbolKind, ToOffset as _, ToPoint as _,
-    language_settings::AllLanguageSettings,
-};
+use language::{Anchor, Bias, Buffer, Point, SymbolKind, ToOffset as _, ToPoint as _};
 use project::{Project, ProjectPath, Symbol, WorktreeId, lsp_store::SymbolLocation};
-use settings::{Settings as _, SettingsContent};
+use settings::{SettingSwitch, SettingsDialogCatalog, SettingsStore};
 use ui::{Icon, IconName, SharedString};
 use util::{paths::PathStyle, rel_path::RelPath};
-use workspace::{StatusBarSettings, TabBarSettings, Workspace};
+use workspace::Workspace;
 use zed_actions::OpenSettingsPage;
 
 const MAX_RECENT_FILES: usize = 50;
@@ -36,32 +33,6 @@ const MAX_GIT_BRANCHES: usize = 50;
 const MAX_GIT_COMMITS: usize = 30;
 /// A shorter query would match nearly every commit.
 const MIN_COMMIT_QUERY_CHARS: usize = 3;
-
-/// The titles of the pages of the settings editor. A test compares them with the pages.
-pub(crate) const SETTINGS_PAGES: &[&str] = &[
-    "Appearance",
-    "Tool Windows",
-    "System Settings",
-    "Keymap",
-    "General",
-    "Editor Appearance",
-    "Editor Tabs",
-    "Font",
-    "Color Scheme",
-    "Code Style",
-    "Inspections",
-    "File and Code Templates",
-    "Live Templates",
-    "File Types",
-    "Inlay Hints",
-    "Version Control",
-    "Debugger",
-    "Languages & Tools",
-    "Terminal",
-    "AI",
-    "Developer",
-    "Backup and Sync",
-];
 
 #[derive(Clone, Debug)]
 pub(crate) struct FileResult {
@@ -242,65 +213,39 @@ pub(crate) fn search_files(
     })
 }
 
-/// A boolean setting that Search Everywhere lists with its switch.
-pub(crate) struct SettingSwitch {
-    pub name: &'static str,
-    pub read: fn(&App) -> bool,
-    pub write: fn(&mut SettingsContent, bool),
+/// Whether a switch of the settings dialog is on for the user.
+pub(crate) fn is_on(switch: &SettingSwitch, cx: &App) -> bool {
+    let settings = cx.global::<SettingsStore>().merged_settings();
+    (switch.pick)(settings).copied().unwrap_or_default()
 }
 
-const SWITCHES: &[SettingSwitch] = &[
-    SettingSwitch {
-        name: "Show Line Numbers",
-        read: |cx| editor::EditorSettings::get_global(cx).gutter.line_numbers,
-        write: |content, value| {
-            content.editor.gutter.get_or_insert_default().line_numbers = Some(value);
-        },
-    },
-    SettingSwitch {
-        name: "Show Sticky Lines",
-        read: |cx| editor::EditorSettings::get_global(cx).sticky_scroll.enabled,
-        write: |content, value| {
-            content.editor.sticky_scroll.get_or_insert_default().enabled = Some(value);
-        },
-    },
-    SettingSwitch {
-        name: "Show Inlay Hints",
-        read: |cx| {
-            AllLanguageSettings::get_global(cx)
-                .defaults
-                .inlay_hints
-                .enabled
-        },
-        write: |content, value| {
-            content
-                .project
-                .all_languages
-                .defaults
-                .inlay_hints
-                .get_or_insert_default()
-                .enabled = Some(value);
-        },
-    },
-    SettingSwitch {
-        name: "Show Editor Tabs",
-        read: |cx| TabBarSettings::get_global(cx).show,
-        write: |content, value| {
-            content.tab_bar.get_or_insert_default().show = Some(value);
-        },
-    },
-    SettingSwitch {
-        name: "Show Status Bar",
-        read: |cx| StatusBarSettings::get_global(cx).show,
-        write: |content, value| {
-            content.status_bar.get_or_insert_default().show = Some(value);
-        },
-    },
-];
+/// The switches under their titles. A title that several of them share, or one that says nothing
+/// by itself, gets the section of the dialog, and the page too where that is not enough.
+pub(crate) fn switch_names(switches: &[SettingSwitch]) -> Vec<SharedString> {
+    let count = |name: &str, of: &dyn Fn(&SettingSwitch) -> String| {
+        switches.iter().filter(|switch| of(switch) == name).count()
+    };
+    let title = |switch: &SettingSwitch| switch.title.to_string();
+    let with_section = |switch: &SettingSwitch| format!("{}: {}", switch.section, switch.title);
+    switches
+        .iter()
+        .map(|switch| -> SharedString {
+            if switch.title.contains(' ') && count(switch.title, &title) == 1 {
+                return switch.title.into();
+            }
+            let name = with_section(switch);
+            if count(&name, &with_section) == 1 {
+                name.into()
+            } else {
+                format!("{}, {name}", switch.page).into()
+            }
+        })
+        .collect()
+}
 
 pub(crate) enum CommandKind {
     Action(Box<dyn Action>),
-    Switch(&'static SettingSwitch),
+    Switch(SettingSwitch),
 }
 
 pub(crate) struct Command {
@@ -321,17 +266,28 @@ pub(crate) fn available_commands(window: &mut Window, cx: &mut App) -> Vec<Comma
             kind: CommandKind::Action(action),
         })
         .collect::<Vec<_>>();
-    commands.extend(SETTINGS_PAGES.iter().map(|page| Command {
-        name: format!("Settings: {page}").into(),
-        kind: CommandKind::Action(Box::new(OpenSettingsPage {
-            page: (*page).to_string(),
-            target: None,
-        })),
-    }));
-    commands.extend(SWITCHES.iter().map(|switch| Command {
-        name: switch.name.into(),
-        kind: CommandKind::Switch(switch),
-    }));
+    // `settings_ui` tells what its dialog has.
+    if let Some(SettingsDialogCatalog(catalog)) = cx.try_global::<SettingsDialogCatalog>().copied()
+    {
+        let contents = catalog(cx);
+        commands.extend(contents.pages.into_iter().map(|page| Command {
+            name: format!("Settings: {page}").into(),
+            kind: CommandKind::Action(Box::new(OpenSettingsPage {
+                page: page.to_string(),
+                target: None,
+            })),
+        }));
+        let names = switch_names(&contents.switches);
+        commands.extend(
+            names
+                .into_iter()
+                .zip(contents.switches)
+                .map(|(name, switch)| Command {
+                    name,
+                    kind: CommandKind::Switch(switch),
+                }),
+        );
+    }
     commands.sort_by(|left, right| left.name.cmp(&right.name));
     commands
 }

@@ -10,7 +10,7 @@ A tool window is a panel beside or below the editor. Click its button on an edge
 | --- | --- | --- |
 | Project | `Alt+1` | The files of your project. |
 | Commit | `Alt+0` | Your changes. See [Commit window](../git/commit.md). |
-| Bookmarks | `Alt+2` | Your bookmarks by file. |
+| Bookmarks | `Alt+2` | Your bookmarks in lists. |
 | Find | `Alt+3` | Results of Find Usages and Find in Files. |
 | Problems | `Alt+6` | Errors and warnings. |
 | Structure | `Alt+7` | The symbols of the current file. |
@@ -76,7 +76,7 @@ After **Replace in Files**, type the replacement in the Find window and click **
 
 ## Problems
 
-**File** lists the problems of the current file. **Project Errors** lists the errors and warnings that the language servers report for the project. The button shows the number of errors.
+**File** lists the problems of the current file. **Project Errors** lists the errors and warnings that the language servers report for the project. The button shows the number of errors. The problem counts at the top right of the editor open the window on **File**.
 
 Click a problem to see it in the preview. Press `Enter` or `F4` to go to it, `Alt+Enter` to see its quick fixes, and `Ctrl+C` to copy its message. The view options button hides errors, warnings or information.
 
@@ -84,10 +84,24 @@ To see all problems as code excerpts in an editor tab, run **diagnostics: deploy
 
 ## TODO
 
-The TODO tool window has the tabs **Project**, **Current File**, **Scope Based** and **Current Changelist**. **Scope Based** lists the open files. Press `Alt+Left` or `Alt+Right` to change tabs. The header buttons go to the previous or next item, group by directory and show the source below the list. To search for other words, change `todo.patterns` in your settings.
+The TODO tool window has the tabs **Project**, **Current File**, **Scope Based** and **Current Changelist**. **Scope Based** lists the open files. **Current Changelist** lists the files of the changelist that new changes go to, and names it. Press `Alt+Left` or `Alt+Right` to change tabs. The header buttons go to the previous or next item, group by directory and show the source below the list.
+
+The **Filter TODO Items** button lists the items of one filter. **Edit Filters…** in the same menu changes the patterns: each has a regular expression, a case option, a colour such as `#ff8800` and a name. Patterns with one name are one filter. Nothing is written until you click **OK**.
 
 ## Bookmarks
 
-Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` and a digit or letter to give it a mnemonic. `Ctrl+Shift` and a digit does this at once, and `Ctrl` and the digit goes there. In the Project window, `Ctrl+F11` bookmarks a file or a folder. In the Bookmarks window, press `F2` to edit a description and `Delete` to remove a bookmark.
+Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` and a digit or letter to give it a mnemonic, which the mark beside the line shows. `Ctrl+Shift` and a digit does this at once, and `Ctrl` and the digit goes there. In the Project window, `F11` bookmarks a file or a folder.
+
+Bookmarks are kept in lists. New ones go to the top of the default list, which has the name of the project at first.
+
+| In the Bookmarks window, to | Do this |
+| --- | --- |
+| Create a list | Click **Create Bookmark List** or press `Alt+Insert` |
+| Rename a list or edit a description | `F2` |
+| Delete a bookmark or a list | `Delete`. Feather asks before it removes several bookmarks. |
+| Move a bookmark or a list up or down | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` |
+| Make a list the default, sort it, or move a bookmark to another list | Right-click, or press `Shift+F10` |
+
+**Group Line Bookmarks by File**, in the options menu, is on at first. Turn it off to see each bookmark in its own place. A line bookmark is in one list.
 
 In both windows, `Ctrl+F` filters the list and `Space` shows the selected entry without leaving the list.

@@ -53,6 +53,8 @@ Move and Copy show a dialog with the target directory. The dialog also opens aft
 
 Safe Delete asks the language server where the symbols of the files are used. You can view the usages, delete anyway or cancel. When there is no language server, or it is not ready, Feather says that it could not search.
 
+It also looks for lines that import a deleted file by its name, such as `mod library;` or `from "./library"`. This is a text search: those lines are marked **(text search)**, and it can miss some or name an import of another file of the same name.
+
 ## Options
 
 The gear in the header has the options: single click and preview tab, **Compact Middle Directories**, what to hide, **Sort By** (name, type or modification time) and **Folders Always on Top**.

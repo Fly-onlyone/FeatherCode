@@ -15,8 +15,10 @@ pub use feather_menu::{MenuSlot, MenuTarget, SlotEntry, add_menu_provider};
 
 use feather_code::{
     CompareWith, CopyFileName, CopyPathFromRepositoryRoot, OpenInBrowser, OptimizeImports,
-    ReformatFiles, ReloadFromDisk, ReplaceInDirectory, ToggleFileBookmark,
+    ReformatFiles, ReloadFromDisk, ReplaceInDirectory,
 };
+// Feather: `feather_bookmarks` handles it, which has the bookmarks of files.
+pub use feather_code::ToggleFileBookmark;
 use feather_transfer::{CopyFiles, FindUsagesOfFile, MoveFiles, SafeDelete, TransferKind};
 use feather_views::{FeatherState, ProjectView};
 pub mod project_panel_settings;
@@ -7843,7 +7845,6 @@ impl ProjectPanel {
                 .on_action(cx.listener(Self::open_in_browser))
                 .on_action(cx.listener(Self::compare_with))
                 .on_action(cx.listener(Self::find_usages_of_file))
-                .on_action(cx.listener(Self::toggle_file_bookmark))
                 .on_key_down(cx.listener(Self::speed_search_key_down))
                 .when(!project.is_read_only(cx), |el| {
                     el.on_action(cx.listener(Self::new_file))

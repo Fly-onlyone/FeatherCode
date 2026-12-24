@@ -248,6 +248,22 @@ impl Search<'_> {
 }
 
 #[gpui::test]
+async fn find_text_searches_the_project_into_a_tab(cx: &mut TestAppContext) {
+    let mut test = search_project(json!({ "a.rs": "fn Needle() {}\n// needle\n" }), cx).await;
+
+    test.cx.dispatch_action(FindText {
+        query: "needle".into(),
+    });
+    test.cx.run_until_parked();
+
+    let title = test.panel.read_with(test.cx, |panel, _| {
+        panel.tab().map(|tab| tab.title.to_string())
+    });
+    assert_eq!(title.as_deref(), Some("Occurrences of 'needle'"));
+    assert_eq!(test.found(), ["a.rs:1", "a.rs:2"]);
+}
+
+#[gpui::test]
 async fn comments_and_string_literals_are_told_apart(cx: &mut TestAppContext) {
     let mut test = search_project(
         json!({ "a.rs": "// needle\nfn needle() {}\nconst S: &str = \"needle\";\n" }),

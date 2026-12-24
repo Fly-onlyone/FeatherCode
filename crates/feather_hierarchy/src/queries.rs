@@ -1,16 +1,19 @@
 //! What the hierarchies ask the language servers.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Arc,
+};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp, Entity, SharedString};
 use language::{
-    Anchor, Bias, Buffer, LanguageServerId, Location, SymbolKind, ToOffset as _, ToPoint as _,
-    ToPointUtf16 as _, point_to_lsp, range_from_lsp,
+    Anchor, Bias, Buffer, LanguageServerId, Location, PointUtf16, SymbolKind, ToOffset as _,
+    ToPoint as _, ToPointUtf16 as _, Unclipped, point_to_lsp, range_from_lsp,
 };
 use lsp::LanguageServer;
 use project::{
-    CallHierarchyItem, Project, lsp_command::file_path_to_lsp_url,
+    CallHierarchyItem, DocumentSymbol, Project, lsp_command::file_path_to_lsp_url,
     project_settings::ProjectSettings,
 };
 use settings::Settings as _;
@@ -21,6 +24,8 @@ use crate::{Kind, View};
 /// How far the supertypes above a class are followed.
 const MAX_SUPERTYPE_DEPTH: usize = 16;
 const NO_SERVER: &str = "No language server runs for this file, so there is no hierarchy.";
+const NO_TYPE_HIERARCHY: &str = "The language server of this file has no type hierarchy.";
+const NO_ANSWER: &str = "The language server did not answer";
 
 /// What the children of a node are asked for with.
 #[derive(Clone)]
@@ -31,6 +36,25 @@ pub(crate) enum Query {
     },
     Calls(Arc<CallHierarchyItem>),
     Implementations(Location),
+    /// Implementations that were asked for already, below a type of a server without type
+    /// hierarchies.
+    Found(Arc<[Location]>),
+}
+
+/// The path from the top to what was asked for.
+pub(crate) struct Roots {
+    pub chain: Vec<Seed>,
+    /// Whether the implementations stand in for a type hierarchy that the server does not have.
+    pub from_implementations: bool,
+}
+
+impl Roots {
+    fn of(chain: Vec<Seed>) -> Self {
+        Self {
+            chain,
+            from_implementations: false,
+        }
+    }
 }
 
 /// A node that was found, before it has a place in the tree.
@@ -51,7 +75,7 @@ pub(crate) async fn roots(
     buffer: Entity<Buffer>,
     position: Anchor,
     cx: &mut AsyncApp,
-) -> Result<Vec<Seed>> {
+) -> Result<Roots> {
     let servers = servers_of(project, &buffer, cx);
     if servers.is_empty() {
         bail!(NO_SERVER);
@@ -77,7 +101,13 @@ pub(crate) async fn roots(
                 buffer: item.buffer.clone(),
                 range: item.selection_range.clone(),
             };
-            Ok(vec![call_seed(item, symbol.clone(), symbol, 1, cx)])
+            Ok(Roots::of(vec![call_seed(
+                item,
+                symbol.clone(),
+                symbol,
+                1,
+                cx,
+            )]))
         }
         Kind::Method => {
             if !servers
@@ -90,7 +120,7 @@ pub(crate) async fn roots(
                 buffer,
                 range: position..position,
             };
-            Ok(vec![cx.update(|cx| place_seed(location, cx))])
+            Ok(Roots::of(vec![cx.update(|cx| place_seed(location, cx))]))
         }
     }
 }
@@ -148,6 +178,17 @@ pub(crate) async fn children(
                 })
                 .collect())
         }
+        Query::Found(locations) => Ok(cx.update(|cx| {
+            locations
+                .iter()
+                .cloned()
+                .map(|location| Seed {
+                    // What an implementation has below it is not asked for.
+                    query: None,
+                    ..place_seed(location, cx)
+                })
+                .collect()
+        })),
         Query::Implementations(location) => {
             let links = project
                 .update(cx, |project, cx| {
@@ -203,8 +244,11 @@ async fn type_roots(
     buffer: Entity<Buffer>,
     position: Anchor,
     cx: &mut AsyncApp,
-) -> Result<Vec<Seed>> {
-    let (server, item) = prepare_types(project, &servers, &buffer, position, cx).await?;
+) -> Result<Roots> {
+    let cursor = cursor_of(project, &buffer, position, cx).await?;
+    let Some((server, item)) = prepare_types(&servers, &cursor, cx).await? else {
+        return implementation_roots(project, &servers, &buffer, &cursor, cx).await;
+    };
     let seed = type_seed(project, server, item.clone(), cx).await?;
     let mut chain = vec![seed];
     if view == View::Class {
@@ -223,18 +267,23 @@ async fn type_roots(
             chain.insert(0, type_seed(project, server, first, cx).await?);
         }
     }
-    Ok(chain)
+    Ok(Roots::of(chain))
 }
 
-/// The type at the cursor, or else the class that the cursor is in.
-async fn prepare_types(
+/// What is known about the cursor before a server is asked for a hierarchy.
+struct Cursor {
+    uri: lsp::Uri,
+    position: PointUtf16,
+    symbols: Vec<DocumentSymbol>,
+}
+
+async fn cursor_of(
     project: &Entity<Project>,
-    servers: &[Arc<LanguageServer>],
     buffer: &Entity<Buffer>,
     position: Anchor,
     cx: &mut AsyncApp,
-) -> Result<(LanguageServerId, lsp::TypeHierarchyItem)> {
-    let (uri, at_cursor) = cx.update(|cx| {
+) -> Result<Cursor> {
+    let (uri, position) = cx.update(|cx| {
         let buffer = buffer.read(cx);
         let file = buffer
             .file()
@@ -243,56 +292,445 @@ async fn prepare_types(
         let uri = file_path_to_lsp_url(&file.abs_path(cx))?;
         anyhow::Ok((uri, position.to_point_utf16(&buffer.snapshot())))
     })?;
-
     let symbols = project
         .update(cx, |project, cx| project.document_symbols(buffer, cx))
-        .await?;
-    let mut enclosing = None;
-    let mut level = symbols.as_slice();
-    while let Some(symbol) = level
-        .iter()
-        .find(|symbol| symbol.range.start.0 <= at_cursor && at_cursor <= symbol.range.end.0)
-    {
-        if matches!(
-            symbol.kind,
-            SymbolKind::Class | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Interface
-        ) {
-            enclosing = Some(symbol.selection_range.start.0);
-        }
-        level = &symbol.children;
-    }
+        .await
+        .context(NO_ANSWER)?;
+    Ok(Cursor {
+        uri,
+        position,
+        symbols,
+    })
+}
 
+fn is_type(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Interface
+    )
+}
+
+/// The type whose name is at `position`.
+fn named_type(symbols: &[DocumentSymbol], position: PointUtf16) -> Option<&DocumentSymbol> {
+    symbols.iter().find_map(|symbol| {
+        let range = &symbol.selection_range;
+        if is_type(symbol.kind) && range.start.0 <= position && position <= range.end.0 {
+            return Some(symbol);
+        }
+        named_type(&symbol.children, position)
+    })
+}
+
+/// The innermost type around `position`.
+fn enclosing_type(symbols: &[DocumentSymbol], position: PointUtf16) -> Option<&DocumentSymbol> {
+    let symbol = symbols
+        .iter()
+        .find(|symbol| symbol.range.start.0 <= position && position <= symbol.range.end.0)?;
+    enclosing_type(&symbol.children, position).or_else(|| is_type(symbol.kind).then_some(symbol))
+}
+
+fn position_params(uri: lsp::Uri, position: PointUtf16) -> lsp::TextDocumentPositionParams {
+    lsp::TextDocumentPositionParams {
+        text_document: lsp::TextDocumentIdentifier { uri },
+        position: point_to_lsp(position),
+    }
+}
+
+/// Whether the server said that it does not know the request, which a busy one does not.
+fn is_unsupported(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<lsp::ResponseError>()
+        .is_some_and(|error| error.code == lsp::ResponseErrorCode::MethodNotFound)
+}
+
+/// What the servers have at one position.
+enum Prepared {
+    Item(LanguageServerId, Box<lsp::TypeHierarchyItem>),
+    Nothing,
+    /// No server has type hierarchies.
+    Unsupported,
+}
+
+async fn prepare_at(
+    servers: &[Arc<LanguageServer>],
+    uri: &lsp::Uri,
+    position: PointUtf16,
+    cx: &mut AsyncApp,
+) -> Result<Prepared> {
     let timeout = request_timeout(cx);
     let mut answered = false;
-    for position in [Some(at_cursor), enclosing].into_iter().flatten() {
-        for server in servers {
-            let params = lsp::TypeHierarchyPrepareParams {
-                text_document_position_params: lsp::TextDocumentPositionParams {
-                    text_document: lsp::TextDocumentIdentifier { uri: uri.clone() },
-                    position: point_to_lsp(position),
-                },
-                work_done_progress_params: Default::default(),
-            };
-            // A server without type hierarchies answers with an error.
-            let response = server
-                .request::<lsp::request::TypeHierarchyPrepare>(params, timeout)
-                .await
-                .into_response();
-            match response {
-                Ok(items) => {
-                    answered = true;
-                    if let Some(item) = items.unwrap_or_default().into_iter().next() {
-                        return Ok((server.server_id(), item));
-                    }
+    let mut failure = None;
+    for server in servers {
+        let params = lsp::TypeHierarchyPrepareParams {
+            text_document_position_params: position_params(uri.clone(), position),
+            work_done_progress_params: Default::default(),
+        };
+        // A server without type hierarchies answers with an error.
+        let response = server
+            .request::<lsp::request::TypeHierarchyPrepare>(params, timeout)
+            .await
+            .into_response();
+        match response {
+            Ok(items) => {
+                answered = true;
+                if let Some(item) = items.unwrap_or_default().into_iter().next() {
+                    return Ok(Prepared::Item(server.server_id(), Box::new(item)));
                 }
-                Err(error) => log::debug!("no type hierarchy from {}: {error:#}", server.name()),
             }
+            Err(error) if is_unsupported(&error) => {
+                log::debug!("no type hierarchy from {}: {error:#}", server.name())
+            }
+            Err(error) => failure = Some(error),
+        }
+    }
+    match failure {
+        Some(error) => Err(error.context(NO_ANSWER)),
+        None if answered => Ok(Prepared::Nothing),
+        None => Ok(Prepared::Unsupported),
+    }
+}
+
+/// The type at the cursor, or else the class that the cursor is in. `None` when no server has
+/// type hierarchies.
+async fn prepare_types(
+    servers: &[Arc<LanguageServer>],
+    cursor: &Cursor,
+    cx: &mut AsyncApp,
+) -> Result<Option<(LanguageServerId, lsp::TypeHierarchyItem)>> {
+    let enclosing = enclosing_type(&cursor.symbols, cursor.position)
+        .map(|symbol| symbol.selection_range.start.0);
+    let mut answered = false;
+    for position in [Some(cursor.position), enclosing].into_iter().flatten() {
+        match prepare_at(servers, &cursor.uri, position, cx).await? {
+            Prepared::Item(server, item) => return Ok(Some((server, *item))),
+            Prepared::Nothing => answered = true,
+            Prepared::Unsupported => {}
         }
     }
     if answered {
         bail!("There is no class or interface at the cursor.");
     }
-    bail!("The language server of this file has no type hierarchy.");
+    Ok(None)
+}
+
+/// The classes of a file whose inherited members are looked up.
+const INHERITING_CLASSES: usize = 20;
+
+/// The members that one class takes from one of its supertypes.
+pub(crate) struct Inherited {
+    pub class: SharedString,
+    pub from: SharedString,
+    pub members: Vec<Member>,
+}
+
+pub(crate) struct Member {
+    pub name: SharedString,
+    pub kind: SymbolKind,
+    pub location: Location,
+}
+
+fn types_of<'a>(symbols: &'a [DocumentSymbol], types: &mut Vec<&'a DocumentSymbol>) {
+    for symbol in symbols {
+        if is_type(symbol.kind) {
+            types.push(symbol);
+        }
+        types_of(&symbol.children, types);
+    }
+}
+
+fn is_member(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Method
+            | SymbolKind::Function
+            | SymbolKind::Field
+            | SymbolKind::Property
+            | SymbolKind::Constant
+            | SymbolKind::Variable
+            | SymbolKind::Event
+            | SymbolKind::Operator
+            | SymbolKind::EnumMember
+    )
+}
+
+/// What the classes of a file inherit, by the type hierarchy of the server and the symbols of the
+/// supertypes. A member that a nearer class has by the same name is left out.
+pub(crate) async fn inherited(
+    project: &Entity<Project>,
+    buffer: Entity<Buffer>,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Inherited>> {
+    let servers = servers_of(project, &buffer, cx);
+    if servers.is_empty() {
+        bail!(NO_SERVER);
+    }
+    let start = buffer.read_with(cx, |buffer, _| buffer.anchor_before(0));
+    let cursor = cursor_of(project, &buffer, start, cx).await?;
+    let mut classes = Vec::new();
+    types_of(&cursor.symbols, &mut classes);
+
+    let mut inherited = Vec::new();
+    for class in classes.into_iter().take(INHERITING_CLASSES) {
+        let position = class.selection_range.start.0;
+        let (server, item) = match prepare_at(&servers, &cursor.uri, position, cx).await? {
+            Prepared::Item(server, item) => (server, *item),
+            Prepared::Nothing => continue,
+            Prepared::Unsupported => bail!(
+                "The language server of this file has no type hierarchy, so the inherited \
+                 members are not known."
+            ),
+        };
+        let mut names = class
+            .children
+            .iter()
+            .map(|member| member.name.clone())
+            .collect::<HashSet<_>>();
+        let mut seen = HashSet::new();
+        let mut waiting = VecDeque::from([(item, 0)]);
+        while let Some((current, depth)) = waiting.pop_front() {
+            if depth >= MAX_SUPERTYPE_DEPTH {
+                continue;
+            }
+            for parent in type_items(project, server, &current, true, cx).await? {
+                let start = parent.selection_range.start;
+                if !seen.insert((parent.uri.to_string(), start.line, start.character)) {
+                    continue;
+                }
+                let members = members_of(project, server, &parent, cx)
+                    .await?
+                    .into_iter()
+                    .filter(|member| !names.contains(&*member.name))
+                    .collect::<Vec<_>>();
+                names.extend(members.iter().map(|member| member.name.to_string()));
+                if !members.is_empty() {
+                    inherited.push(Inherited {
+                        class: class.name.clone().into(),
+                        from: parent.name.clone().into(),
+                        members,
+                    });
+                }
+                waiting.push_back((parent, depth + 1));
+            }
+        }
+    }
+    Ok(inherited)
+}
+
+/// The members that a type of the hierarchy declares itself.
+async fn members_of(
+    project: &Entity<Project>,
+    server: LanguageServerId,
+    item: &lsp::TypeHierarchyItem,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Member>> {
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_via_lsp(item.uri.clone(), server, cx)
+        })
+        .await?;
+    // The server tells the symbols of a file that it has open.
+    let _handle = project.update(cx, |project, cx| {
+        project.register_buffer_with_language_servers(&buffer, cx)
+    });
+    let symbols = project
+        .update(cx, |project, cx| project.document_symbols(&buffer, cx))
+        .await
+        .context(NO_ANSWER)?;
+    let position = range_from_lsp(item.selection_range).start.0;
+    let Some(declared) = named_type(&symbols, position) else {
+        return Ok(Vec::new());
+    };
+    Ok(declared
+        .children
+        .iter()
+        .filter(|member| is_member(member.kind))
+        .map(|member| Member {
+            name: member.name.clone().into(),
+            kind: member.kind,
+            location: location_of(&buffer, member.selection_range.clone(), cx),
+        })
+        .collect())
+}
+
+/// Where no server has type hierarchies, as with rust-analyzer: the trait or type at the cursor,
+/// with what the server names as its implementations below it.
+async fn implementation_roots(
+    project: &Entity<Project>,
+    servers: &[Arc<LanguageServer>],
+    buffer: &Entity<Buffer>,
+    cursor: &Cursor,
+    cx: &mut AsyncApp,
+) -> Result<Roots> {
+    let Some(server) = servers
+        .iter()
+        .find(|server| server.capabilities().implementation_provider.is_some())
+    else {
+        bail!(NO_TYPE_HIERARCHY);
+    };
+    let own = |symbol: &DocumentSymbol, cx: &mut AsyncApp| {
+        let location = location_of(buffer, symbol.selection_range.clone(), cx);
+        (symbol.name.clone(), location)
+    };
+    // The name under the cursor first, then what that name stands for, then the type around it.
+    let (name, location) = match named_type(&cursor.symbols, cursor.position) {
+        Some(symbol) => own(symbol, cx),
+        None => match defined_type(project, server, cursor, cx).await? {
+            Some(found) => found,
+            None => match enclosing_type(&cursor.symbols, cursor.position) {
+                Some(symbol) => own(symbol, cx),
+                None => bail!("There is no trait or type at the cursor."),
+            },
+        },
+    };
+
+    let (uri, position) = cx.update(|cx| {
+        let buffer = location.buffer.read(cx);
+        let file = buffer
+            .file()
+            .and_then(|file| file.as_local())
+            .ok_or_else(|| anyhow!("The file has to be saved first."))?;
+        let uri = file_path_to_lsp_url(&file.abs_path(cx))?;
+        anyhow::Ok((uri, location.range.start.to_point_utf16(&buffer.snapshot())))
+    })?;
+    let params = lsp::GotoDefinitionParams {
+        text_document_position_params: position_params(uri, position),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let timeout = request_timeout(cx);
+    let response = server
+        .request::<lsp::request::GotoImplementation>(params, timeout)
+        .await
+        .into_response()
+        .context(NO_ANSWER)?;
+    let mut found = locations_of(project, server.server_id(), response, cx).await?;
+    cx.update(|cx| {
+        let line = |location: &Location| {
+            let buffer = location.buffer.read(cx);
+            (
+                location.buffer.entity_id(),
+                location.range.start.to_point(buffer).row,
+            )
+        };
+        let own = line(&location);
+        let mut seen = HashSet::new();
+        found.retain(|target| {
+            let place = line(target);
+            place != own && seen.insert(place)
+        });
+    });
+    if found.is_empty() {
+        bail!(
+            "The language server gave no implementations of {name}, so there is no hierarchy \
+             to show."
+        );
+    }
+    let detail = cx.update(|cx| {
+        let buffer = location.buffer.read(cx);
+        place_text(buffer, location.range.start, cx)
+    });
+    Ok(Roots {
+        chain: vec![Seed {
+            name: name.into(),
+            detail: detail.into(),
+            icon: IconName::Box,
+            query: Some(Query::Found(found.into())),
+            target: location.clone(),
+            symbol: location,
+        }],
+        from_implementations: true,
+    })
+}
+
+/// The type that the name at the cursor stands for, such as the trait in `impl Shape for Square`.
+async fn defined_type(
+    project: &Entity<Project>,
+    server: &Arc<LanguageServer>,
+    cursor: &Cursor,
+    cx: &mut AsyncApp,
+) -> Result<Option<(String, Location)>> {
+    if server.capabilities().definition_provider.is_none() {
+        return Ok(None);
+    }
+    let params = lsp::GotoDefinitionParams {
+        text_document_position_params: position_params(cursor.uri.clone(), cursor.position),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let timeout = request_timeout(cx);
+    let response = server
+        .request::<lsp::request::GotoDefinition>(params, timeout)
+        .await
+        .into_response()
+        .context(NO_ANSWER)?;
+    let found = locations_of(project, server.server_id(), response, cx).await?;
+    let Some(location) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    // The server tells the symbols of a file that it has open.
+    let _handle = project.update(cx, |project, cx| {
+        project.register_buffer_with_language_servers(&location.buffer, cx)
+    });
+    let symbols = project
+        .update(cx, |project, cx| {
+            project.document_symbols(&location.buffer, cx)
+        })
+        .await
+        .context(NO_ANSWER)?;
+    let position = location.buffer.read_with(cx, |buffer, _| {
+        location.range.start.to_point_utf16(&buffer.snapshot())
+    });
+    Ok(named_type(&symbols, position).map(|symbol| {
+        let found = location_of(&location.buffer, symbol.selection_range.clone(), cx);
+        (symbol.name.clone(), found)
+    }))
+}
+
+fn location_of(
+    buffer: &Entity<Buffer>,
+    range: std::ops::Range<Unclipped<PointUtf16>>,
+    cx: &mut AsyncApp,
+) -> Location {
+    let range = buffer.read_with(cx, |buffer, _| {
+        let start = buffer.clip_point_utf16(range.start, Bias::Left);
+        let end = buffer.clip_point_utf16(range.end, Bias::Left);
+        buffer.anchor_after(start)..buffer.anchor_before(end)
+    });
+    Location {
+        buffer: buffer.clone(),
+        range,
+    }
+}
+
+/// The places of an answer to a request for definitions or implementations.
+async fn locations_of(
+    project: &Entity<Project>,
+    server: LanguageServerId,
+    response: Option<lsp::GotoDefinitionResponse>,
+    cx: &mut AsyncApp,
+) -> Result<Vec<Location>> {
+    let targets = match response {
+        None => Vec::new(),
+        Some(lsp::GotoDefinitionResponse::Scalar(location)) => vec![(location.uri, location.range)],
+        Some(lsp::GotoDefinitionResponse::Array(locations)) => locations
+            .into_iter()
+            .map(|location| (location.uri, location.range))
+            .collect(),
+        Some(lsp::GotoDefinitionResponse::Link(links)) => links
+            .into_iter()
+            .map(|link| (link.target_uri, link.target_selection_range))
+            .collect(),
+    };
+    let mut locations = Vec::new();
+    for (uri, range) in targets {
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_via_lsp(uri, server, cx)
+            })
+            .await?;
+        locations.push(location_of(&buffer, range_from_lsp(range), cx));
+    }
+    Ok(locations)
 }
 
 async fn type_items(

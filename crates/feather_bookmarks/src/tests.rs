@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
-use editor::Editor;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use db::kvp::KeyValueStore;
+use editor::{Editor, display_map::DisplayRow};
+use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use language::Buffer;
 use project::{Project, ProjectPath};
+use project_panel::ProjectPanel;
 use serde_json::json;
 use text::Point;
 use util::{path, rel_path::rel_path};
@@ -108,20 +110,41 @@ impl TestPanel<'_> {
     }
 
     fn rows(&mut self) -> Vec<String> {
-        self.panel.read_with(self.cx, |panel, _| {
-            (0..panel.tree.len())
-                .filter_map(|index| panel.tree.row(index))
-                .filter_map(|(path, item)| match item {
-                    None => Some(path.path.as_unix_str().to_string()),
-                    Some(item) => {
-                        let bookmark = panel.files.get(path)?.get(item)?;
-                        Some(format!(
-                            "  {}: {} | {}",
-                            bookmark.row + 1,
-                            bookmark.description,
-                            bookmark.line
-                        ))
-                    }
+        self.panel.read_with(self.cx, |panel, cx| {
+            panel
+                .tree
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let indent = "  ".repeat(row.depth);
+                    let name = |path: &Path| {
+                        path.file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    };
+                    Some(match &row.node {
+                        Node::List(list) => {
+                            let is_default = panel.list(list, cx)?.is_default;
+                            let marker = if is_default { " (default)" } else { "" };
+                            format!("{list}{marker}")
+                        }
+                        Node::File(_, path) => format!("{indent}{}", name(path)),
+                        Node::Line(_, path, line) => {
+                            let bookmark = panel.line(path, *line)?;
+                            // A row below its file does not repeat the name.
+                            let file = if row.depth == 1 {
+                                format!("{}:", name(path))
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "{indent}{file}{}: {} | {}",
+                                line + 1,
+                                bookmark.description,
+                                bookmark.line
+                            )
+                        }
+                    })
                 })
                 .collect()
         })
@@ -130,6 +153,50 @@ impl TestPanel<'_> {
     fn select(&mut self, index: usize) {
         self.panel
             .update(self.cx, |panel, _| panel.tree.select(index));
+    }
+
+    /// Fills the dialog that is open and presses Enter.
+    fn answer_dialog(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.dispatch(Confirm);
+    }
+
+    fn open_file(&mut self, path: &str, row: u32) -> Entity<Editor> {
+        let project_path = self.project.read_with(self.cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("a worktree");
+            ProjectPath {
+                worktree_id: worktree.read(cx).id(),
+                path: rel_path(path).into(),
+            }
+        });
+        let task = self.workspace.update_in(self.cx, |workspace, window, cx| {
+            workspace.open_path(project_path, None, true, window, cx)
+        });
+        task.detach();
+        self.settle();
+        let editor = self.workspace.read_with(self.cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("an active editor")
+        });
+        editor.update_in(self.cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_point(Point::new(row, 0), window, cx);
+        });
+        editor
+    }
+
+    fn group_line_bookmarks(&mut self, grouped: bool) {
+        self.cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .bookmarks_panel
+                        .get_or_insert_default()
+                        .group_line_bookmarks = Some(grouped);
+                });
+            });
+        });
+        self.settle();
     }
 
     fn dispatch(&mut self, action: impl Action) {
@@ -152,24 +219,34 @@ impl TestPanel<'_> {
     }
 }
 
-const ALL_ROWS: [&str; 5] = [
-    "a.txt",
-    "  1: first | alpha",
-    "  3: third | gamma",
-    "b.txt",
-    "  2:  | epsilon",
+const ALL_ROWS: [&str; 6] = [
+    "root (default)",
+    "  a.txt",
+    "    1: first | alpha",
+    "    3: third | gamma",
+    "  b.txt",
+    "    2:  | epsilon",
 ];
 
 #[gpui::test]
-async fn test_bookmarks_are_listed_by_file(cx: &mut TestAppContext) {
+async fn test_bookmarks_are_listed_in_the_order_they_were_set(cx: &mut TestAppContext) {
     let mut test = open_project(cx).await;
     assert_eq!(test.rows(), Vec::<String>::new());
 
     test.show_panel();
     assert_eq!(test.rows(), ALL_ROWS);
 
+    // A new bookmark goes to the top, and its file with it.
     test.add_bookmark("b.txt", 0, "added").await;
-    assert_eq!(test.rows()[4], "  1: added | delta");
+    assert_eq!(
+        test.rows()[..4],
+        [
+            "root (default)",
+            "  b.txt",
+            "    1: added | delta",
+            "    2:  | epsilon"
+        ]
+    );
 
     test.panel.update_in(test.cx, |panel, window, cx| {
         panel.filter_editor.update(cx, |editor, cx| {
@@ -177,7 +254,10 @@ async fn test_bookmarks_are_listed_by_file(cx: &mut TestAppContext) {
         });
     });
     test.settle();
-    assert_eq!(test.rows(), ["a.txt", "  3: third | gamma"]);
+    assert_eq!(
+        test.rows(),
+        ["root (default)", "  a.txt", "    3: third | gamma"]
+    );
 }
 
 #[gpui::test]
@@ -192,8 +272,13 @@ async fn test_an_edit_above_moves_a_bookmark(cx: &mut TestAppContext) {
     test.settle();
 
     assert_eq!(
-        test.rows()[..3],
-        ["a.txt", "  1: first | alpha", "  4: third | gamma"]
+        test.rows()[..4],
+        [
+            "root (default)",
+            "  a.txt",
+            "    1: first | alpha",
+            "    4: third | gamma"
+        ]
     );
 }
 
@@ -201,19 +286,19 @@ async fn test_an_edit_above_moves_a_bookmark(cx: &mut TestAppContext) {
 async fn test_editing_a_description(cx: &mut TestAppContext) {
     let mut test = open_project(cx).await;
     test.show_panel();
-    test.select(1);
+    test.select(2);
 
     test.dispatch(EditDescription);
     test.cx.simulate_input("renamed");
     test.dispatch(Confirm);
 
-    assert_eq!(test.rows()[1], "  1: renamed | alpha");
+    assert_eq!(test.rows()[2], "    1: renamed | alpha");
     assert!(test.stored().contains(&(0, "renamed".to_string())));
 
     test.dispatch(EditDescription);
     test.cx.simulate_input("dropped");
     test.dispatch(Cancel);
-    assert_eq!(test.rows()[1], "  1: renamed | alpha");
+    assert_eq!(test.rows()[2], "    1: renamed | alpha");
 }
 
 #[gpui::test]
@@ -221,23 +306,32 @@ async fn test_removing_bookmarks(cx: &mut TestAppContext) {
     let mut test = open_project(cx).await;
     test.show_panel();
 
-    test.select(1);
+    test.select(2);
     test.dispatch(RemoveSelected);
     assert_eq!(
         test.rows(),
-        ["a.txt", "  3: third | gamma", "b.txt", "  2:  | epsilon"]
+        [
+            "root (default)",
+            "  a.txt",
+            "    3: third | gamma",
+            "  b.txt",
+            "    2:  | epsilon"
+        ]
     );
 
-    test.select(0);
+    test.select(1);
     test.dispatch(RemoveSelected);
     test.cx.simulate_prompt_answer("Cancel");
     test.settle();
-    assert_eq!(test.rows().len(), 4);
+    assert_eq!(test.rows().len(), 5);
 
     test.dispatch(RemoveSelected);
     test.cx.simulate_prompt_answer("Remove All");
     test.settle();
-    assert_eq!(test.rows(), ["b.txt", "  2:  | epsilon"]);
+    assert_eq!(
+        test.rows(),
+        ["root (default)", "  b.txt", "    2:  | epsilon"]
+    );
     assert_eq!(test.stored(), [(1, String::new())]);
 }
 
@@ -245,7 +339,7 @@ async fn test_removing_bookmarks(cx: &mut TestAppContext) {
 async fn test_opening_a_bookmark(cx: &mut TestAppContext) {
     let mut test = open_project(cx).await;
     test.show_panel();
-    test.select(2);
+    test.select(3);
 
     test.dispatch(PreviewSelectedEntry);
     test.panel.update_in(test.cx, |panel, window, cx| {
@@ -340,4 +434,233 @@ async fn test_marks_do_not_keep_a_closed_project(cx: &mut TestAppContext) {
     drop(project);
     cx.run_until_parked();
     assert!(closed.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn test_lists_are_made_named_and_deleted(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    test.show_panel();
+
+    test.dispatch(CreateList);
+    test.answer_dialog("Later");
+    assert_eq!(test.rows().last().map(String::as_str), Some("Later"));
+
+    // A taken name keeps the dialog open and changes nothing.
+    test.dispatch(CreateList);
+    test.answer_dialog("Later");
+    test.dispatch(Cancel);
+    assert_eq!(test.rows().len(), ALL_ROWS.len() + 1);
+
+    test.select(ALL_ROWS.len());
+    test.dispatch(EditDescription);
+    test.answer_dialog("Soon");
+    assert_eq!(test.rows().last().map(String::as_str), Some("Soon"));
+
+    // The default list is the first one, and takes the new bookmarks.
+    test.select(ALL_ROWS.len());
+    test.dispatch(MarkListAsDefault);
+    test.add_bookmark("b.txt", 0, "new").await;
+    assert_eq!(
+        test.rows()[..4],
+        ["Soon (default)", "  b.txt", "    1: new | delta", "root"]
+    );
+
+    test.select(0);
+    test.dispatch(RemoveSelected);
+    test.cx.simulate_prompt_answer("Cancel");
+    test.settle();
+    assert_eq!(test.rows()[0], "Soon (default)");
+    assert!(test.stored().contains(&(0, "new".to_string())));
+
+    test.dispatch(RemoveSelected);
+    test.cx.simulate_prompt_answer("Delete");
+    test.settle();
+    assert_eq!(test.rows(), ALL_ROWS);
+    assert!(!test.stored().contains(&(0, "new".to_string())));
+}
+
+#[gpui::test]
+async fn test_bookmarks_are_moved_sorted_and_shown_ungrouped(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    test.show_panel();
+
+    // Within its file.
+    test.select(2);
+    test.dispatch(MoveBookmarkDown);
+    assert_eq!(
+        test.rows()[1..4],
+        ["  a.txt", "    3: third | gamma", "    1: first | alpha"]
+    );
+
+    // A file moves with all of its bookmarks.
+    test.select(1);
+    test.dispatch(MoveBookmarkDown);
+    assert_eq!(test.rows()[1], "  b.txt");
+
+    test.group_line_bookmarks(false);
+    assert_eq!(
+        test.rows(),
+        [
+            "root (default)",
+            "  b.txt:2:  | epsilon",
+            "  a.txt:3: third | gamma",
+            "  a.txt:1: first | alpha"
+        ]
+    );
+
+    // Ungrouped, removing the bookmark of a file leaves the bookmarks of its lines.
+    let file = test.project.read_with(test.cx, |project, cx| {
+        let worktree = project.worktrees(cx).next().expect("a worktree");
+        worktree.read(cx).abs_path().join("a.txt")
+    });
+    test.panel.update(test.cx, |panel, cx| {
+        panel.marks.update(cx, |marks, cx| {
+            marks.set(&MarkTarget::Path(file), None, cx);
+        });
+    });
+    test.settle();
+    assert_eq!(test.rows()[1], "  a.txt");
+    test.select(1);
+    test.dispatch(RemoveSelected);
+    assert_eq!(test.rows().len(), 4);
+
+    test.select(1);
+    test.dispatch(SortList);
+    assert_eq!(
+        test.rows(),
+        [
+            "root (default)",
+            "  a.txt:1: first | alpha",
+            "  a.txt:3: third | gamma",
+            "  b.txt:2:  | epsilon"
+        ]
+    );
+}
+
+#[gpui::test]
+async fn test_bookmarks_of_an_earlier_version_stay(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({ "a.txt": "alpha\nbeta\n", "b.txt": "delta\nepsilon\n" }),
+        )
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+
+    // What an earlier version saved: a mnemonic and a bookmarked file.
+    let root = Path::new(path!("/root"));
+    let marks = json!([
+        { "path": root.join("b.txt"), "row": 1, "mnemonic": "1" },
+        { "path": root.join("a.txt"), "row": null, "mnemonic": null },
+    ])
+    .to_string();
+    let store = cx.update(|cx| KeyValueStore::global(cx));
+    store
+        .write_kvp(format!("feather_bookmarks:{}", root.display()), marks)
+        .await
+        .expect("the database takes it");
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .expect("a worktree")
+            .read(cx)
+            .id()
+    });
+    for (file, row) in [("b.txt", 1), ("a.txt", 1)] {
+        let buffer = project
+            .update(cx, |project, cx| {
+                let path = ProjectPath {
+                    worktree_id,
+                    path: rel_path(file).into(),
+                };
+                project.open_buffer(path, cx)
+            })
+            .await
+            .expect("the file opens");
+        let bookmarks = project.read_with(cx, |project, _| project.bookmark_store());
+        bookmarks.update(cx, |bookmarks, cx| {
+            let anchor = buffer
+                .read(cx)
+                .text_snapshot()
+                .anchor_before(Point::new(row, 0));
+            bookmarks.toggle_bookmark(buffer.clone(), anchor, String::new(), cx);
+        });
+    }
+
+    let marks = cx.update(|cx| Marks::of(&project, cx));
+    cx.run_until_parked();
+    marks.read_with(cx, |marks, cx| {
+        let list = &marks.lists()[0];
+        assert!(list.is_default);
+        let places = list
+            .marks
+            .iter()
+            .map(|mark| (mark.path.clone(), mark.row(cx), mark.mnemonic))
+            .collect::<Vec<_>>();
+        assert_eq!(places.len(), 3, "{places:?}");
+        assert!(places.contains(&(root.join("a.txt"), None, None)));
+        assert!(places.contains(&(root.join("a.txt"), Some(1), None)));
+        assert!(places.contains(&(root.join("b.txt"), Some(1), Some('1'))));
+    });
+}
+
+#[gpui::test]
+async fn test_the_gutter_has_the_mnemonic(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    let editor = test.open_file("a.txt", 1);
+    test.dispatch(ToggleMnemonic("7".into()));
+
+    let shown = editor.update(test.cx, |editor, cx| {
+        (
+            editor.feather_bookmark_mnemonic(DisplayRow(1), cx),
+            editor.feather_bookmark_mnemonic(DisplayRow(0), cx),
+        )
+    });
+    assert_eq!(shown, (Some('7'), None));
+}
+
+#[gpui::test]
+async fn test_f11_in_the_project_window_bookmarks_the_file(cx: &mut TestAppContext) {
+    let mut test = open_project(cx).await;
+    test.cx.update(|_, cx| project_panel::init(cx));
+    let panel = test
+        .workspace
+        .update_in(test.cx, |_, window, cx| {
+            let workspace = cx.weak_entity();
+            cx.spawn_in(window, async move |_, cx| {
+                ProjectPanel::load(workspace, cx.clone()).await
+            })
+        })
+        .await
+        .expect("the panel loads");
+    test.workspace.update_in(test.cx, |workspace, window, cx| {
+        workspace.add_panel(panel, window, cx);
+        workspace.focus_panel::<ProjectPanel>(window, cx);
+    });
+    test.settle();
+    let lines = test.stored();
+
+    // The folder of the project, and below it its first file.
+    test.dispatch(menu::SelectFirst);
+    test.dispatch(SelectNext);
+    test.dispatch(project_panel::ToggleFileBookmark);
+    // The file has a bookmark of its own, and no line got one.
+    assert_eq!(test.stored(), lines);
+    test.show_panel();
+    let marked = test.panel.read_with(test.cx, |panel, cx| {
+        panel
+            .marks
+            .read(cx)
+            .lists()
+            .iter()
+            .flat_map(|list| &list.marks)
+            .filter(|mark| mark.row(cx).is_none())
+            .map(|mark| mark.path.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(marked, [Path::new(path!("/root")).join("a.txt")]);
 }

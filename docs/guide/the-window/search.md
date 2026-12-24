@@ -11,8 +11,8 @@ Press `Shift` twice. Type what you are looking for. The tabs are **All**, **Clas
 * Press `Shift` twice again, or `Alt+N`, to turn on **Include non-project items**. It searches ignored files and symbols of libraries too.
 * The filter button leaves out file types.
 * The eye button shows a preview below the list. It stays on until you turn it off.
-* **Open in Find Window** takes the text you typed to the project search.
-* **Actions** also lists settings pages, and switches such as **Show Line Numbers**.
+* **Open in Find Window** shows the matches of the text you typed in the Find tool window.
+* **Actions** also lists the pages of Settings and every setting that is a switch, under its title. A title that several settings share has its section in front.
 * **Git** finds branches, and commits by message or hash.
 
 Text search starts after two characters. **Classes** and **Symbols** need a language server that supports them.
@@ -23,7 +23,7 @@ Every command has a name. Press `Ctrl+Shift+A`, type a part of the name and pres
 
 ## Recent files and the Switcher
 
-* `Ctrl+E` lists recent files and tool windows. Press `Ctrl+E` again to see edited files only. `Delete` closes a file and removes it from the list.
+* `Ctrl+E` lists recent files and tool windows. Press `Ctrl+E` again to see edited files only. That choice is kept, over a restart too. `Delete` closes a file and removes it from the list.
 * `Alt` and the letter or digit beside a tool window opens it.
 * `Ctrl+Shift+E` lists places you visited, with the code around them. Type to filter. Press `Ctrl+Shift+E` again to see edited places only.
 * Hold `Ctrl` and press `Tab` to switch between open tabs. Release `Ctrl` to open the selected one. `Delete` or `Backspace` closes it.
@@ -40,7 +40,7 @@ Press `Ctrl+Enter` or click **Open in Find Window** to keep the results in the F
 
 ## Find usages
 
-Put the caret on a name. Press `Alt+F7` to list its usages in the Find tool window. Press `Ctrl+Alt+F7` to list them in a small popup. `Ctrl+B` on a declaration opens the same popup. This needs a language server.
+Put the caret on a name. Press `Alt+F7` to list its usages in the Find tool window. Press `Ctrl+Alt+F7` to list them in a small popup at the caret. `Ctrl+B` on a declaration opens the same popup. This needs a language server.
 
 In the popup, type to filter the list, press `Enter` to go to a usage, or press `Ctrl+Enter` to move the list to the Find tool window. The same key moves the call hierarchy there.
 
@@ -55,7 +55,9 @@ In the popup, type to filter the list, press `Enter` to go to a usage, or press 
 
 ## Structure
 
-In the list of `Ctrl+F12`, `Alt+A` sorts alphabetically, `Alt+V` sorts by visibility and `Alt+F` shows or hides fields. The Structure window has the same choices behind its filter button, and **Expand All** and **Collapse All**. Visibility is read from the declaration, such as `pub` or `private`.
+In the list of `Ctrl+F12`, `Alt+A` sorts alphabetically, `Alt+V` sorts by visibility and `Alt+F` shows or hides fields. The Structure window has the same choices behind its filter button, and **Expand All** and **Collapse All**. Language servers do not report visibility, so it is read from the declaration, such as `pub` or `private`.
+
+**Show Inherited Members**, in the filter button of the Structure window, lists below the symbols what the classes of the file take from their supertypes. It is off at first and needs a language server with a type hierarchy; Rust servers have none.
 
 ## Hierarchies
 
@@ -65,6 +67,8 @@ Put the cursor on a class or a method.
 * `Ctrl+Alt+H` shows the call hierarchy, with **Callers** and **Callees**.
 * `Ctrl+Shift+H` shows where a method is overridden or implemented.
 
-Open a node to load what is below it. Double click or press `Enter` to go there. **Pin Tab** keeps the hierarchy when you build the next one. The language server must offer the function. If it does not, the window says so.
+Open a node to load what is below it. Double click or press `Enter` to go there. **Pin Tab** keeps the hierarchy when you build the next one. The language server must offer the function. If it does not, the window says so. A server that is busy or does not answer is reported as that.
+
+Where the server has no type hierarchy, as with Rust, `Ctrl+H` shows the trait or type under the cursor with its implementations below it. The window says that it is built from implementations.
 
 ![The file structure list opened with Ctrl+F12, with the symbols of a Rust file](../.gitbook/assets/file-structure.png)

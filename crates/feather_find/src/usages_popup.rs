@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use editor::{Editor, Usages};
 use gpui::{
-    Action as _, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    SharedString, Subscription, Task, WeakEntity, Window,
+    Action as _, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
+    Point, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use picker::{Picker, PickerDelegate};
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
@@ -16,6 +16,8 @@ use crate::{counted, open_in_editor, results::Usage, show_usages, title_of, usag
 
 pub(crate) struct UsagesPopup {
     pub(crate) picker: Entity<Picker<UsagesDelegate>>,
+    /// Below the caret of the editor that asked.
+    position: Option<Point<Pixels>>,
     _subscription: Subscription,
 }
 
@@ -42,6 +44,14 @@ impl UsagesPopup {
             ))
         });
         let weak_workspace = workspace.weak_handle();
+        let position = workspace
+            .active_item(cx)
+            .and_then(|item| item.act_as::<Editor>(cx))
+            .and_then(|editor| {
+                editor.update(cx, |editor, cx| {
+                    editor.feather_caret_popup_position(window, cx)
+                })
+            });
         workspace.toggle_modal(window, cx, |window, cx| {
             let delegate = UsagesDelegate {
                 title: title_of(usages.kind, &usages.target).into(),
@@ -61,13 +71,18 @@ impl UsagesPopup {
             });
             Self {
                 picker,
+                position,
                 _subscription: subscription,
             }
         });
     }
 }
 
-impl ModalView for UsagesPopup {}
+impl ModalView for UsagesPopup {
+    fn anchor_position(&self) -> Option<Point<Pixels>> {
+        self.position
+    }
+}
 
 impl EventEmitter<DismissEvent> for UsagesPopup {}
 

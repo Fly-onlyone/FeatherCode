@@ -9,6 +9,16 @@
     },
   },
   {
+    // The fields of "TODO Filters" are editors, which have Tab for themselves.
+    "context": "FeatherTodoFilters > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious",
+      "ctrl-enter": "menu::SecondaryConfirm",
+    },
+  },
+  {
     "context": "TodoPanel || BookmarksPanel",
     "use_key_equivalents": true,
     "bindings": {
@@ -38,6 +48,11 @@
       "shift-f6": "feather_bookmarks::EditDescription",
       "delete": "feather_bookmarks::RemoveSelected",
       "backspace": "feather_bookmarks::RemoveSelected",
+      "alt-insert": "feather_bookmarks::CreateList",
+      "ctrl-alt-up": "feather_bookmarks::MoveBookmarkUp",
+      "ctrl-alt-down": "feather_bookmarks::MoveBookmarkDown",
+      "menu": "feather_bookmarks::OpenContextMenu",
+      "shift-f10": "feather_bookmarks::OpenContextMenu",
     },
   },
   {
