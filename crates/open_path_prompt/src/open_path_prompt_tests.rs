@@ -794,8 +794,7 @@ async fn test_open_path_prompt_window_choices(cx: &mut TestAppContext) {
                     Some(if default_new_window {
                         "Open in New Window"
                     } else {
-                        // Feather: where the project goes is asked for afterwards.
-                        "Open"
+                        "Open in This Window"
                     })
                 );
                 (key != "escape").then(|| vec![PathBuf::from(path!("/root/file.txt"))])

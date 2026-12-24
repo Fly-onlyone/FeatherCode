@@ -163,7 +163,7 @@ struct OpenMenu {
 }
 
 /// The files of each changelist and the single changes that rows stand for.
-struct ChosenChanges {
+struct RowChanges {
     files: BTreeMap<String, Vec<String>>,
     hunks: BTreeSet<(String, usize)>,
 }
@@ -1377,7 +1377,7 @@ impl CommitPanel {
     }
 
     /// What the selected rows have in changelists.
-    fn chosen_changes(&self, cx: &App) -> ChosenChanges {
+    fn chosen_changes(&self, cx: &App) -> RowChanges {
         let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut hunks = BTreeSet::new();
         for row in self.selected_rows() {
@@ -1408,16 +1408,16 @@ impl CommitPanel {
                 _ => {}
             }
         }
-        ChosenChanges { files, hunks }
+        RowChanges { files, hunks }
     }
 
     fn move_changes(
         &mut self,
-        chosen: ChosenChanges,
+        chosen: RowChanges,
         to: String,
         cx: &mut Context<Self>,
     ) -> Vec<Task<Result<()>>> {
-        let ChosenChanges {
+        let RowChanges {
             mut files,
             mut hunks,
         } = chosen;
