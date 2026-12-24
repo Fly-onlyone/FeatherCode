@@ -50,7 +50,7 @@ Runs of `claude -p`, such as those of a script, are not in the list. Claude Code
 
 Click such a session to go on with it. Claude Code opens in the chat view if it is [connected](connect.md) there, and otherwise in a terminal.
 
-**Open elsewhere** in a row means that another program has the session open right now. Feather then asks before it opens the session, because messages can get lost when two programs write to one session.
+**Open elsewhere** in a row means that another program has the session open right now. Feather then asks before it opens the session, because messages can get lost when two programs write to one session. A tab that comes back after a restart stays closed to such a session until you press **Continue Anyway**.
 
 **Delete…** only takes such a session off the list. No file of the agent is deleted, and Claude Code can still resume it. The list has no command that brings it back.
 
