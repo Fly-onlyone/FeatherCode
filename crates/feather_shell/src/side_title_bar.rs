@@ -28,9 +28,15 @@ impl SideTitleBar {
         }
     }
 
-    fn title(&self, cx: &App) -> Option<(SharedString, SharedString)> {
+    fn title(&self, window: &Window, cx: &App) -> Option<(SharedString, SharedString)> {
         let workspace = self.workspace.upgrade()?;
         let workspace = workspace.read(cx);
+        if workspace.own_tool_window().is_some() {
+            let title = workspace
+                .own_tool_window_title(window, cx)
+                .unwrap_or_default();
+            return Some((title, workspace.side_window_project_name(cx)));
+        }
         let file = workspace
             .active_item(cx)
             .map(|item| item.tab_content_text(0, cx))
@@ -40,11 +46,15 @@ impl SideTitleBar {
 }
 
 impl Render for SideTitleBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
         let gap = metrics.toolbar_gap.rems();
         let size = metrics.bar_label_size();
-        let (file, project) = self.title(cx).unwrap_or_default();
+        let (file, project) = self.title(window, cx).unwrap_or_default();
+        let has_tool_window = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).own_tool_window().is_some());
         let title = h_flex()
             .id("side-title")
             .min_w_0()
@@ -69,7 +79,11 @@ impl Render for SideTitleBar {
                     .label_size(size)
                     .tab_index(0isize)
                     .tooltip(Tooltip::for_action_title(
-                        "Move the tabs of this window to the main window",
+                        if has_tool_window {
+                            "Dock this tool window in the main window"
+                        } else {
+                            "Move the tabs of this window to the main window"
+                        },
                         &DockTabs,
                     ))
                     .on_click(move |_, window, cx| {

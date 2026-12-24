@@ -106,7 +106,6 @@ pub fn init(cx: &mut App) {
     pass_on::<git::ForcePush>(cx);
     pass_on::<git::Pull>(cx);
     pass_on::<git::PullRebase>(cx);
-    pass_on::<git::StashAll>(cx);
     pass_on::<git::StashStaged>(cx);
     pass_on::<git::StashTracked>(cx);
     pass_on::<git::StashPop>(cx);
@@ -114,8 +113,6 @@ pub fn init(cx: &mut App) {
     pass_on::<git::StageAll>(cx);
     pass_on::<git::UnstageAll>(cx);
     pass_on::<git::Uncommit>(cx);
-    pass_on::<git::Commit>(cx);
-    pass_on::<git::Amend>(cx);
     pass_on::<git::RenameBranch>(cx);
     pass_on::<git::CreateTagAtHead>(cx);
     pass_on::<git::OpenModifiedFiles>(cx);
@@ -124,8 +121,6 @@ pub fn init(cx: &mut App) {
     pass_on::<feather_branches_dialogs::RebaseBranch>(cx);
     pass_on::<feather_branches_dialogs::ResetHead>(cx);
     pass_on::<feather_branches_dialogs::NewBranch>(cx);
-    pass_on::<zed_actions::git::ViewStash>(cx);
-    pass_on::<git_panel::FocusEditor>(cx);
     pass_on::<git::ExpandCommitEditor>(cx);
     pass_on::<git::ToggleFillCommitEditor>(cx);
     pass_on::<git::ToggleCommitEditor>(cx);

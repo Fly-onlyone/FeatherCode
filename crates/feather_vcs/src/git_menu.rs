@@ -46,8 +46,9 @@ struct Target {
 pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, action: &CommitFile, window, cx| {
         if let Some((target, panel)) = target_and_panel(workspace, action.entry_id, window, cx) {
-            workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+            workspace.show_tool_window::<CommitPanel>(window, cx, move |workspace, window, cx| {
                 workspace.focus_panel::<CommitPanel>(window, cx);
+                let panel = workspace.panel::<CommitPanel>(cx).unwrap_or(panel);
                 panel.update(cx, |panel, cx| {
                     let paths = changed_paths(panel, &target, cx);
                     panel.commit_files(&paths, window, cx);
@@ -73,7 +74,8 @@ pub fn register(workspace: &mut Workspace) {
     });
     workspace.register_action(|workspace, action: &RollbackFile, window, cx| {
         if let Some((target, panel)) = target_and_panel(workspace, action.entry_id, window, cx) {
-            workspace.show_in_main_window(window, cx, move |_, window, cx| {
+            workspace.show_tool_window::<CommitPanel>(window, cx, move |workspace, window, cx| {
+                let panel = workspace.panel::<CommitPanel>(cx).unwrap_or(panel);
                 panel.update(cx, |panel, cx| {
                     let paths = changed_paths(panel, &target, cx);
                     panel.ask_to_roll_back(paths, window, cx);

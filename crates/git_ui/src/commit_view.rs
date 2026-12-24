@@ -43,8 +43,8 @@ use util::{ResultExt, paths::PathStyle, rel_path::RelPath, truncate_and_trailoff
 use workspace::item::TabTooltipContent;
 use workspace::{
     Item, ItemHandle, ItemNavHistory, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
-    Workspace, item::ItemEvent, notifications::NotifyTaskExt, pane::SaveIntent,
-    searchable::SearchableItemHandle,
+    Workspace, feather_side_windows::with_editors, item::ItemEvent, notifications::NotifyTaskExt,
+    pane::SaveIntent, searchable::SearchableItemHandle,
 };
 
 use crate::commit_tooltip::CommitAvatar;
@@ -211,7 +211,11 @@ impl CommitView {
         window: &mut Window,
         cx: &mut App,
     ) {
-        Self::open_with_options(commit_sha, repo, workspace, options, false, window, cx)
+        // Feather: a tool window in a window of its own opens it in the main window.
+        with_editors(workspace, true, window, cx, |workspace, window, cx| {
+            Self::open_with_options(commit_sha, repo, workspace, options, false, window, cx)
+        })
+        .log_err();
     }
 
     pub(crate) fn commit_sha(&self) -> &SharedString {

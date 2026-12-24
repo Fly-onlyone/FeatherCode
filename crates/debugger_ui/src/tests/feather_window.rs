@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    DebugPanel, StepOver,
+    DebugPanel, Start, StepOver,
+    new_process_modal::NewProcessModal,
     persistence::DebuggerPaneItem,
     session::running::{RunningState, feather_view::DebugTab},
     tests::{active_debug_session_panel, init_test, init_test_workspace, start_debug_session},
@@ -502,4 +503,51 @@ async fn a_step_in_a_side_window_reaches_the_session_of_the_main_window(
     cx.update(|cx| {
         assert_eq!(cx.active_window(), Some(side_window.into()));
     });
+}
+
+#[gpui::test]
+async fn start_in_a_side_window_is_about_its_file(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let main_window = init_test_workspace(&project, cx).await;
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    let opened = side_window
+        .update(cx, |_, window, cx| {
+            side.update(cx, |side, cx| {
+                side.open_abs_path(
+                    path!("/project/main.js").into(),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .expect("the side window is open");
+    opened.await.expect("the file opens");
+    cx.run_until_parked();
+
+    cx.dispatch_action(side_window.into(), Start);
+    cx.run_until_parked();
+    let main = main_window
+        .read_with(cx, |main_window, _| main_window.workspace().clone())
+        .expect("the main window is open");
+    side.read_with(cx, |side, cx| {
+        assert!(side.active_modal::<NewProcessModal>(cx).is_some());
+    });
+    main.read_with(cx, |main, cx| {
+        assert!(main.active_modal::<NewProcessModal>(cx).is_none());
+    });
+    let contexts = gpui::AnyWindowHandle::from(side_window)
+        .update(cx, |_, window, cx| {
+            side.update(cx, |side, cx| tasks_ui::task_contexts(side, window, cx))
+        })
+        .expect("the side window is open")
+        .await;
+    let file = contexts
+        .active_context()
+        .and_then(|context| context.task_variables.get(&task::VariableName::Filename))
+        .map(str::to_string);
+    assert_eq!(file.as_deref(), Some("main.js"));
 }

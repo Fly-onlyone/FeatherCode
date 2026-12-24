@@ -269,6 +269,27 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         true
     }
 
+    // Feather: whether `view_for_window` gives a tab. For an item whose copy would be something
+    // else, such as a second shell.
+    fn moves_between_windows(&self) -> bool {
+        false
+    }
+
+    // Feather: a tab over the same content, for another window of the project. This one closes
+    // then.
+    fn view_for_window(
+        &self,
+        _workspace: WeakEntity<Workspace>,
+        _workspace_id: Option<WorkspaceId>,
+        _window: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Entity<Self>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn can_split(&self) -> bool {
         false
     }
@@ -517,6 +538,15 @@ pub trait ItemHandle: 'static + Send {
     fn boxed_clone(&self) -> Box<dyn ItemHandle>;
     // Feather: the pane asks before it closes items over the tab limit.
     fn closes_at_tab_limit(&self, cx: &App) -> bool;
+    // Feather
+    fn moves_between_windows(&self, cx: &App) -> bool;
+    fn view_for_window(
+        &self,
+        workspace: WeakEntity<Workspace>,
+        workspace_id: Option<WorkspaceId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn ItemHandle>>;
     fn can_split(&self, cx: &App) -> bool;
     fn clone_on_split(
         &self,
@@ -754,6 +784,24 @@ impl<T: Item> ItemHandle for Entity<T> {
     // Feather: see `Item::closes_at_tab_limit`.
     fn closes_at_tab_limit(&self, cx: &App) -> bool {
         self.read(cx).closes_at_tab_limit()
+    }
+
+    // Feather
+    fn moves_between_windows(&self, cx: &App) -> bool {
+        self.read(cx).moves_between_windows()
+    }
+
+    fn view_for_window(
+        &self,
+        workspace: WeakEntity<Workspace>,
+        workspace_id: Option<WorkspaceId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn ItemHandle>> {
+        let view = self.update(cx, |item, cx| {
+            item.view_for_window(workspace, workspace_id, window, cx)
+        })?;
+        Some(Box::new(view))
     }
 
     fn can_split(&self, cx: &App) -> bool {

@@ -49,6 +49,7 @@ use util::ResultExt as _;
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::with_editors,
 };
 
 const PANEL_KEY: &str = "DatabasePanel";
@@ -918,19 +919,21 @@ impl DatabasePanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    data_editor::open_table(
-                        workspace,
-                        &store,
-                        TableRequest {
-                            source,
-                            schema,
-                            name: table,
-                            has_row_ids,
-                            filter: None,
-                        },
-                        window,
-                        cx,
-                    );
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        data_editor::open_table(
+                            workspace,
+                            &store,
+                            TableRequest {
+                                source,
+                                schema,
+                                name: table,
+                                has_row_ids,
+                                filter: None,
+                            },
+                            window,
+                            cx,
+                        );
+                    });
                 })
                 .log_err();
         });
@@ -947,9 +950,11 @@ impl DatabasePanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    if let Some(panel) = workspace.focus_panel::<ResultsPanel>(window, cx) {
-                        panel.update(cx, |panel, cx| action(panel, window, cx));
-                    }
+                    workspace.show_in_main_window(window, cx, |workspace, window, cx| {
+                        if let Some(panel) = workspace.focus_panel::<ResultsPanel>(window, cx) {
+                            panel.update(cx, |panel, cx| action(panel, window, cx));
+                        }
+                    });
                 })
                 .log_err();
         });
@@ -974,7 +979,10 @@ impl DatabasePanel {
         }
         let schema = self.selected_schema();
         let store = self.store.clone();
-        let open = open_console(&store, source, schema, is_new, window, cx);
+        let open = with_editors(self.workspace.clone(), true, window, cx, |_, window, cx| {
+            open_console(&store, source, schema, is_new, window, cx)
+        })
+        .unwrap_or_else(|error| Task::ready(Err(error)));
         cx.spawn(async move |this, cx| {
             if let Err(error) = open.await {
                 // The window was closed when this fails.
@@ -1577,7 +1585,9 @@ impl DatabasePanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    diagram_view::open(workspace, &store, source, schema, table, window, cx)
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        diagram_view::open(workspace, &store, source, schema, table, window, cx)
+                    });
                 })
                 .log_err();
         });
@@ -1689,7 +1699,9 @@ impl DatabasePanel {
         cx.spawn_in(window, async move |this, cx| match statement.await {
             Ok(text) => {
                 update_in(&workspace, cx, |workspace, window, cx| {
-                    schema_changes::open_text(workspace, title, text, is_read_only, window, cx)
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        schema_changes::open_text(workspace, title, text, is_read_only, window, cx)
+                    });
                 });
             }
             Err(error) => {

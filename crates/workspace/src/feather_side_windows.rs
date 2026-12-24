@@ -10,6 +10,7 @@
 mod closing;
 mod dragging;
 mod opening;
+mod own_window;
 mod passing_on;
 mod saved;
 mod tool_windows;
@@ -34,8 +35,11 @@ use gpui::{
 };
 pub(crate) use opening::reason_to_stay;
 pub use opening::{DockTabs, OpenInNewWindow};
+pub(crate) use own_window::can_have_own_window;
+use own_window::{OwnToolWindow, OwnWindows};
+pub use own_window::{offer_own_window, with_editors};
 pub(crate) use passing_on::{capture_passed_on, window_of_passed_on_action};
-pub use passing_on::{pass_on, pass_on_behind};
+pub use passing_on::{pass_on, pass_on_behind, pass_on_to};
 pub use saved::collect_garbage;
 pub(crate) use saved::save_tabs;
 pub(crate) use tool_windows::thread_status_of_project;
@@ -62,6 +66,8 @@ struct SideWindow {
     main: WeakEntity<Workspace>,
     /// `None` when it closed, or let go of its workspace, before this side window closed.
     main_window: Option<WindowHandle<MultiWorkspace>>,
+    /// `None` when it has tabs.
+    tool_window: Option<OwnToolWindow>,
 }
 
 #[derive(Default)]
@@ -76,6 +82,7 @@ struct SideWindows {
     in_hand: Option<dragging::TabInHand>,
     /// The window of each main workspace, or of one of its side windows, that was active last.
     last_active: HashMap<EntityId, WindowId>,
+    own_windows: OwnWindows,
 }
 
 impl Global for SideWindows {}
@@ -173,7 +180,15 @@ impl SideWindows {
 
     fn window_was_closed(cx: &mut App, closed: WindowId) {
         if let Some(side_window) = Self::forget(closed, cx) {
-            closing::bring_texts_back(side_window, cx);
+            let main = side_window.main_window.zip(side_window.main.upgrade());
+            match (&side_window.tool_window, main) {
+                (Some(tool_window), Some((main_window, main))) => {
+                    let panel_key = tool_window.panel_key;
+                    cx.defer(move |cx| own_window::hide_in_dock(main_window, &main, panel_key, cx));
+                }
+                (Some(_), None) => {}
+                (None, _) => closing::bring_texts_back(side_window, cx),
+            }
         }
         Self::main_is_gone(
             |side_window| {
@@ -330,18 +345,22 @@ pub fn active_main_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
 fn build_side_window(
     main: &Entity<Workspace>,
     main_window: WindowHandle<MultiWorkspace>,
+    tool_window: Option<OwnToolWindow>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MultiWorkspace> {
-    let workspace = cx.new(|cx| Workspace::new_side_window(main, main_window, window, cx));
+    let workspace =
+        cx.new(|cx| Workspace::new_side_window(main, main_window, tool_window, window, cx));
     cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
 }
 
 impl Workspace {
-    /// A workspace for the root of a new window that shows tabs of `main`.
-    pub fn new_side_window(
+    /// A workspace for the root of a new window that shows tabs of `main`, or one of its tool
+    /// windows.
+    fn new_side_window(
         main: &Entity<Workspace>,
         main_window: WindowHandle<MultiWorkspace>,
+        tool_window: Option<OwnToolWindow>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -351,6 +370,9 @@ impl Workspace {
         };
         let mut workspace = Self::new(None, project, app_state.clone(), window, cx);
         workspace.side_window_of = Some(main.downgrade());
+        workspace.own_tool_window = tool_window
+            .as_ref()
+            .map(|tool_window| tool_window.panel_key);
         // Followers and settings look for one workspace of a project, and the session restores one.
         let this = cx.weak_entity();
         app_state.workspace_store.update(cx, |store, _| {
@@ -367,6 +389,7 @@ impl Workspace {
                 workspace: this,
                 main: main.downgrade(),
                 main_window: Some(main_window),
+                tool_window,
             }),
             None => log::error!("a side window needs a MultiWorkspace as its root"),
         }
@@ -425,7 +448,8 @@ pub fn open_for_test(
         .read_with(cx, |main_window, _| main_window.workspace().clone())
         .expect("the main window is open");
     let side_window = cx.add_window(|window, cx| {
-        let workspace = cx.new(|cx| Workspace::new_side_window(&main, main_window, window, cx));
+        let workspace =
+            cx.new(|cx| Workspace::new_side_window(&main, main_window, None, window, cx));
         MultiWorkspace::new(workspace, window, cx)
     });
     cx.run_until_parked();

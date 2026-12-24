@@ -65,8 +65,9 @@ impl NotificationsPanel {
         workspace: WeakEntity<Workspace>,
         mut cx: AsyncWindowContext,
     ) -> anyhow::Result<Entity<Self>> {
-        workspace.update_in(&mut cx, |_, _, cx| {
-            let workspace = cx.entity_id();
+        workspace.update_in(&mut cx, |workspace, _, cx| {
+            // In a window of its own it lists what the main window was told.
+            let workspace = workspace.editor_workspace(cx).entity_id();
             cx.new(|cx| Self::new(workspace, cx))
         })
     }

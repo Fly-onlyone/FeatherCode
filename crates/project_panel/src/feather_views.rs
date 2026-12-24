@@ -239,6 +239,10 @@ impl ProjectPanel {
             let Some(workspace) = this.workspace.upgrade() else {
                 return;
             };
+            let workspace = match workspace.read(cx).own_tool_window() {
+                Some(_) => workspace.read(cx).main_workspace().unwrap_or(workspace),
+                None => workspace,
+            };
             let mut paths = HashSet::default();
             for item in workspace.read(cx).items(cx) {
                 if let Some(path) = item.project_path(cx) {

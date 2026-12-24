@@ -58,8 +58,11 @@ The **Options** button in the header of a tool window has:
 | **Dock Unpinned** | Beside or below the editor. | When you move to the editor or to another tool window. |
 | **Undock** | Over the editor, at its side. The editor keeps its size. | When you move to the editor or to another tool window. |
 | **Float** | Over the editor, where you put it. | When you hide it. |
+| **Window** | In a window of its own, also on another monitor. | When you hide it or close its window. |
 
 To move a floating window, drag its header. To resize it, drag an edge or a corner. It stays inside the main window. Feather remembers the place and the size as a share of the main window, for each tool window and for all projects.
+
+**Window** is there for Project, Commit, Bookmarks, Problems, TODO, Git log, Database and Notifications. The other tool windows work only in the main window. Files that you open from such a window show in the main window. To bring it back, click **Dock** in its title bar or choose another view mode. The window closes with the main window and comes back with it.
 
 A menu, a popup or a dialog does not hide a window. The button on the edge and the shortcut of a tool window work in every mode.
 
@@ -68,6 +71,13 @@ A menu, a popup or a dialog does not hide a window. The button on the edge and t
 Press `Ctrl+Shift+'` in a tool window to give it the largest size. Press it again to go back to the size before. A window over the editor fills the main window. After a restart, the window has the size before.
 
 ## Tabs
+
+To give a tab a window of its own, press `Shift+F4`, right-click it and choose **Open in New Window**, or drag it out of the window. Such a window shows tabs of the same project. A file that is open in two windows has one text.
+
+* To bring the tabs back, click **Dock** in the title bar, or drag a tab over the main window.
+* Tool windows, runs and projects open in the main window.
+* Closing the window asks about unsaved changes that no other window shows. The window comes back when you open the project again.
+* A terminal tab keeps its program when it moves. An agent session stays in the main window.
 
 Right-click a tab of the editor to close all but the pinned ones, to reopen a closed tab, to split and move it, to move it to the other group, to copy its path or to show it in Explorer.
 

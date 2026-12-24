@@ -18,7 +18,10 @@ mod update_shelf;
 pub use commit_panel::CommitPanel;
 
 use gpui::{App, actions};
-use workspace::{Workspace, feather_side_windows::pass_on};
+use workspace::{
+    Workspace,
+    feather_side_windows::{pass_on, pass_on_to},
+};
 use zed_actions::feather_history::{KeepUndoneCommit, WriteCommitMessage};
 
 actions!(
@@ -131,12 +134,19 @@ actions!(
 
 /// Must run before `git_ui::init`: the Commit window handles the actions of the Git panel first.
 pub fn init(cx: &mut App) {
-    // A side window has no Commit window.
-    pass_on::<ApplyPatch>(cx);
-    pass_on::<ApplyPatchFromClipboard>(cx);
-    pass_on::<git_ui::feather_stash::StashChanges>(cx);
-    pass_on::<WriteCommitMessage>(cx);
-    pass_on::<KeepUndoneCommit>(cx);
+    // Where the user sees the Commit window. The Git panel, which takes its place in some projects,
+    // is always in the main window.
+    pass_on_to::<CommitPanel, git::Commit>(cx);
+    pass_on_to::<CommitPanel, git::Amend>(cx);
+    pass_on_to::<CommitPanel, git::StashAll>(cx);
+    pass_on_to::<CommitPanel, git_ui::git_panel::FocusEditor>(cx);
+    pass_on_to::<CommitPanel, zed_actions::git::ViewStash>(cx);
+    pass_on_to::<CommitPanel, ApplyPatch>(cx);
+    pass_on_to::<CommitPanel, ApplyPatchFromClipboard>(cx);
+    pass_on_to::<CommitPanel, git_ui::feather_stash::StashChanges>(cx);
+    pass_on_to::<CommitPanel, WriteCommitMessage>(cx);
+    pass_on_to::<CommitPanel, KeepUndoneCommit>(cx);
+    pass_on::<zed_actions::feather_vcs::OnCommittedFile>(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| commit_panel::register(workspace))
         .detach();
     update_shelf::init(cx);

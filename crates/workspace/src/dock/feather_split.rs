@@ -33,6 +33,7 @@ enum Place {
     Docked { is_in_lower_half: bool },
     Undocked,
     Floating(EntityId),
+    OwnWindow(EntityId),
 }
 
 fn is_in_lower_half(panel: &Arc<dyn PanelHandle>, cx: &App) -> bool {
@@ -98,6 +99,7 @@ impl Dock {
             },
             ToolWindowMode::Undock => Place::Undocked,
             ToolWindowMode::Float => Place::Floating(panel_id),
+            ToolWindowMode::Window => Place::OwnWindow(panel_id),
         })
     }
 

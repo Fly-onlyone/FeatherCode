@@ -150,7 +150,7 @@ pub fn collect_garbage(cx: &mut App) -> Task<Result<()>> {
 }
 
 /// Moves a window that no screen shows any more into the first one.
-fn into_view(place: WindowBounds, screens: &[Bounds<Pixels>]) -> WindowBounds {
+pub(super) fn into_view(place: WindowBounds, screens: &[Bounds<Pixels>]) -> WindowBounds {
     let bounds = place.get_bounds();
     let is_reachable = screens.iter().any(|screen| {
         let visible = screen.intersect(&bounds);
@@ -241,7 +241,7 @@ async fn restore(
     let side_window = cx
         .open_window(options, {
             let main = main.clone();
-            move |window, cx| build_side_window(&main, main_window, window, cx)
+            move |window, cx| build_side_window(&main, main_window, None, window, cx)
         })
         .await?;
     let side = side_window.read_with(cx, |side_window, _| side_window.workspace().clone())?;

@@ -492,6 +492,11 @@ impl Dock {
         });
         // Feather: the same as below for the windows over the editor.
         feather_overlay::watch_focus(&dock, window, cx);
+        // Feather: the windows of the tool windows that have their own.
+        cx.observe_in(&dock, window, |workspace, _, window, cx| {
+            workspace.sync_own_windows(window, cx);
+        })
+        .detach();
 
         cx.on_focus_in(&focus_handle, window, {
             let dock = dock.downgrade();
@@ -821,6 +826,8 @@ impl Dock {
                             this.activate_panel(ix, window, cx);
                             this.set_open(true, window, cx);
                             window.focus(&panel.read(cx).activation_focus_handle(cx), cx);
+                            // Feather: the workspace shows it when it has a window of its own.
+                            cx.notify();
                         }
                     }
                     PanelEvent::Close => {
@@ -865,7 +872,7 @@ impl Dock {
             PanelEntry {
                 panel: Arc::new(panel.clone()),
                 size_state,
-                mode: ToolWindowLayout::preferences(T::panel_key(), cx).mode,
+                mode: ToolWindowMode::of(T::panel_key(), cx),
                 _subscriptions: subscriptions,
             },
         );
@@ -1325,7 +1332,7 @@ impl Dock {
         }
     }
 
-    fn dispatch_context(cx: &App) -> KeyContext {
+    pub(crate) fn dispatch_context(cx: &App) -> KeyContext {
         let mut dispatch_context = KeyContext::new_with_defaults(cx.platform_info().os);
         dispatch_context.add("Dock");
 

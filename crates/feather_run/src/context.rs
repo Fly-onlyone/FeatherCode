@@ -216,6 +216,13 @@ pub(crate) fn use_current_file(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    // The files are in the main window when this one has only a tool window.
+    if workspace.own_tool_window().is_some() {
+        workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+            use_current_file(workspace, action, selects, window, cx);
+        });
+        return;
+    }
     match current_file(workspace, cx) {
         Some(path) => use_file(workspace, &path, action, selects, window, cx),
         None => show_notice(workspace, "Open a file to run it.", cx),

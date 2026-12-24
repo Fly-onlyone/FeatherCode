@@ -8,7 +8,8 @@ use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 use util::path;
 use workspace::{
-    AppState, CloseWindow, MultiWorkspace, OpenMode, OpenOptions, SplitDirection, Workspace,
+    AppState, CloseWindow, MultiWorkspace, OpenMode, OpenOptions, SplitDirection, ToolWindowLayout,
+    ToolWindowMode, Workspace,
     feather_side_windows::{OpenInNewWindow, main_windows, open_for_test},
 };
 
@@ -566,4 +567,130 @@ async fn exit_keeps_a_file_that_both_windows_show(cx: &mut TestAppContext) {
     let windows = side_windows(cx);
     assert_eq!(windows.len(), 1);
     assert_eq!(windows[0].texts(cx), [unsaved("changed a")]);
+}
+
+/// Shows a tool window in the dock where it is, and gives its key.
+fn show_in_dock(project: &OpenProject, name: &str, cx: &mut TestAppContext) -> &'static str {
+    let panel_key = project
+        .window
+        .update(cx, |_, window, cx| {
+            let docks = project
+                .workspace
+                .read(cx)
+                .all_docks()
+                .map(|dock| dock.clone());
+            docks.into_iter().find_map(|dock| {
+                dock.update(cx, |dock, cx| {
+                    let index = dock
+                        .panels()
+                        .position(|panel| panel.persistent_name() == name)?;
+                    let panel_key = dock.panels().nth(index)?.panel_key();
+                    dock.activate_panel(index, window, cx);
+                    dock.set_open(true, window, cx);
+                    Some(panel_key)
+                })
+            })
+        })
+        .unwrap()
+        .unwrap_or_else(|| panic!("there is no {name}"));
+    settle(cx);
+    panel_key
+}
+
+fn set_mode(panel_key: &str, mode: ToolWindowMode, cx: &mut TestAppContext) {
+    cx.update(|cx| ToolWindowLayout::set(panel_key, cx, |preferences| preferences.mode = mode));
+    settle(cx);
+}
+
+fn draw_all(cx: &mut TestAppContext) {
+    for window in cx.windows() {
+        window
+            .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+    settle(cx);
+}
+
+#[gpui::test]
+async fn tool_windows_have_windows_of_their_own(cx: &mut TestAppContext) {
+    let app_state = shop(cx).await;
+    let project = OpenProject::new(&app_state, cx).await;
+    project.open(path!("/shop/a.txt"), cx).await;
+    for name in [
+        "Project Panel",
+        "Todo Panel",
+        "Bookmarks Panel",
+        "Problems Panel",
+        "GitWindow",
+        "CommitPanel",
+        "Database Panel",
+        "Notifications Panel",
+    ] {
+        let panel_key = show_in_dock(&project, name, cx);
+        set_mode(panel_key, ToolWindowMode::Window, cx);
+        draw_all(cx);
+        let windows = side_windows(cx);
+        assert_eq!(windows.len(), 1, "{name}");
+        windows[0].workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.own_tool_window(), Some(panel_key));
+        });
+        assert_eq!(project.texts(cx), [clean("a")]);
+        set_mode(panel_key, ToolWindowMode::DockPinned, cx);
+        draw_all(cx);
+        assert!(side_windows(cx).is_empty(), "{name}");
+    }
+}
+
+#[gpui::test]
+async fn a_tool_window_comes_back_in_its_window_after_a_restart(cx: &mut TestAppContext) {
+    let app_state = shop(cx).await;
+    let project = OpenProject::new(&app_state, cx).await;
+    let panel_key = show_in_dock(&project, "Project Panel", cx);
+    set_mode(panel_key, ToolWindowMode::Window, cx);
+    let own = side_windows(cx).remove(0);
+    own.window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.simulate_window_resize(
+        own.window.into(),
+        gpui::size(gpui::px(640.), gpui::px(480.)),
+    );
+    settle(cx);
+
+    // A file from the tree opens in the main window.
+    let opened = own
+        .window
+        .update(cx, |_, window, cx| {
+            own.workspace.update(cx, |workspace, cx| {
+                workspace.open_abs_path(
+                    PathBuf::from(path!("/shop/b.txt")),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    opened.await.unwrap();
+    settle(cx);
+    assert_eq!(project.texts(cx), [clean("b")]);
+    assert!(own.texts(cx).is_empty());
+
+    close(project.window, cx);
+    settle(cx);
+    assert_eq!(cx.windows().len(), 0);
+
+    let project = OpenProject::new(&app_state, cx).await;
+    settle(cx);
+    let windows = side_windows(cx);
+    assert_eq!(windows.len(), 1);
+    windows[0].workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.own_tool_window(), Some(panel_key));
+        assert_eq!(workspace.main_workspace(), Some(project.workspace.clone()));
+    });
+    let size = windows[0]
+        .window
+        .update(cx, |_, window, _| window.bounds().size)
+        .unwrap();
+    assert_eq!(size, gpui::size(gpui::px(640.), gpui::px(480.)));
 }

@@ -572,7 +572,9 @@ pub(super) async fn copy_into(
 ) -> Result<Option<(Entity<Pane>, Box<dyn ItemHandle>)>> {
     let copy = cx.update(|window, cx| {
         let workspace_id = workspace.read(cx).database_id();
-        if item.can_split(cx) {
+        if item.moves_between_windows(cx) {
+            Task::ready(item.view_for_window(workspace.downgrade(), workspace_id, window, cx))
+        } else if item.can_split(cx) {
             item.clone_on_split(workspace_id, window, cx)
         } else {
             Task::ready(None)
@@ -744,6 +746,13 @@ pub(crate) async fn close(
     cx: &mut AsyncApp,
 ) -> Result<bool> {
     let (side, mut window_cx) = workspace_and_context(side_window, cx)?;
+    if side.read_with(cx, |side, _| side.own_tool_window().is_some()) {
+        // It is hidden then, and the main window closes it.
+        window_cx.update(|window, cx| {
+            side.update(cx, |side, cx| side.hide_own_tool_window(window, cx));
+        })?;
+        return Ok(false);
+    }
     if !may_close_side_window(&side, false, &mut window_cx).await? {
         return Ok(false);
     }
@@ -771,7 +780,7 @@ async fn close_until_next_time(
     Ok(true)
 }
 
-fn workspace_and_context(
+pub(super) fn workspace_and_context(
     side_window: WindowHandle<MultiWorkspace>,
     cx: &mut AsyncApp,
 ) -> Result<(Entity<Workspace>, AsyncWindowContext)> {
@@ -781,7 +790,7 @@ fn workspace_and_context(
 }
 
 /// Its texts are settled, so nothing goes to the main window.
-fn remove_window(side_window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Result<()> {
+pub(super) fn remove_window(side_window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Result<()> {
     SideWindows::forget(side_window.window_id(), cx);
     side_window.update(cx, |_, window, _| window.remove_window())
 }

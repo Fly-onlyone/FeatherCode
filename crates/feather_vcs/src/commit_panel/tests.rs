@@ -1068,3 +1068,88 @@ async fn unshelved_changes_go_to_the_chosen_changelist(cx: &mut TestAppContext) 
         assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
     });
 }
+
+#[gpui::test]
+async fn the_ticks_and_the_message_move_with_the_window(cx: &mut TestAppContext) {
+    use workspace::{
+        Panel as _, ToolWindowLayout, ToolWindowMode,
+        feather_side_windows::{offer_own_window, side_windows_of},
+    };
+
+    init_test(cx);
+    cx.update(|cx| offer_own_window(CommitPanel::load, cx));
+    let directory = repository_with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    write(directory.path(), "a.txt", "changed\n");
+    write(directory.path(), "b.txt", "changed\n");
+    let (workspace, panel, cx) = open_panel(directory.path(), cx).await;
+    wait_for(&panel, cx, "two files", |panel, _| {
+        file_names(panel).len() == 2
+    });
+    tick_file(&panel, "b.txt", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_message("Say why", window, cx);
+    });
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+
+    let set_mode = |mode: ToolWindowMode, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            ToolWindowLayout::set(CommitPanel::panel_key(), cx, |preferences| {
+                preferences.mode = mode
+            })
+        });
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.panel_of_project::<CommitPanel>(cx).unwrap()
+        })
+    };
+    #[track_caller]
+    fn check(panel: &Entity<CommitPanel>, cx: &mut VisualTestContext) {
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.message(cx), "Say why");
+            assert_eq!(file_names(panel).len(), 2);
+            for (name, tick) in [
+                ("a.txt", ToggleState::Unselected),
+                ("b.txt", ToggleState::Selected),
+            ] {
+                let row = panel.rows[index_of_file(panel, name)].clone();
+                assert_eq!(panel.tick_of(&row, cx), Some(tick), "{name}");
+            }
+        });
+    }
+
+    set_mode(ToolWindowMode::Window, cx);
+    let own_windows = cx.update(|_, cx| side_windows_of(main_window, cx));
+    assert_eq!(own_windows.len(), 1);
+    let in_window = shown(cx);
+    assert_ne!(in_window, panel);
+    check(&in_window, cx);
+
+    // Hidden and shown again, it is a new panel each time.
+    drop(in_window);
+    for _ in 0..2 {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.hide_tool_window(panel.entity_id(), window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(side_windows_of(main_window, cx).is_empty()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<CommitPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(side_windows_of(main_window, cx).len(), 1));
+        check(&shown(cx), cx);
+    }
+
+    set_mode(ToolWindowMode::DockPinned, cx);
+    cx.update(|_, cx| assert!(side_windows_of(main_window, cx).is_empty()));
+    let in_dock = workspace.read_with(cx, |workspace, cx| {
+        workspace.panel::<CommitPanel>(cx).unwrap()
+    });
+    assert_ne!(in_dock, panel);
+    check(&in_dock, cx);
+}

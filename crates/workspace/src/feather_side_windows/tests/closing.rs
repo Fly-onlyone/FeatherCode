@@ -489,6 +489,16 @@ fn close_all_tabs(
     cx.run_until_parked();
 }
 
+/// The button in the title bar.
+pub(super) fn close_window_by_user(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+    window
+        .update(cx, |root, window, cx| {
+            root.close_window(&CloseWindow, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
 pub(super) fn close_tab(family: &Family, place: Place, cx: &mut TestAppContext) {
     AnyWindowHandle::from(family.window(place))
         .update(cx, |_, window, cx| {
