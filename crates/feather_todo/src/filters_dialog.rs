@@ -85,6 +85,21 @@ impl FiltersDialog {
         });
     }
 
+    pub fn add_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = TodoPattern {
+            pattern: String::new(),
+            case_sensitive: false,
+            name: String::new(),
+            color: None,
+        };
+        self.add_row(&empty, window, cx);
+        if let Some(row) = self.rows.last() {
+            window.focus(&row.pattern.focus_handle(cx), cx);
+        }
+        self.scroll_handle.scroll_to_bottom();
+        cx.notify();
+    }
+
     /// The patterns as they are to be written, or why they cannot be. A row without a regular
     /// expression is left out.
     fn patterns(&self, cx: &App) -> Result<Vec<TodoPatternContent>, String> {
@@ -219,14 +234,7 @@ impl Render for FiltersDialog {
                         Button::new("todo-add-pattern", "Add Pattern")
                             .tab_index(0isize)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let empty = TodoPattern {
-                                    pattern: String::new(),
-                                    case_sensitive: false,
-                                    name: String::new(),
-                                    color: None,
-                                };
-                                this.add_row(&empty, window, cx);
-                                cx.notify();
+                                this.add_pattern(window, cx);
                             })),
                     )
                     .child(

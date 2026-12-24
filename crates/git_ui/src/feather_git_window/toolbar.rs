@@ -200,6 +200,10 @@ impl GitWindow {
                     sha: *sha,
                 })
             });
+            // The window can be closed while Git looks for the commit.
+            if this.upgrade().is_none() {
+                return Ok(());
+            }
             this.update_in(cx, |this, window, cx| match (commit, refusal) {
                 (Some(commit), _) => {
                     if graph.read(cx).lists(commit) {

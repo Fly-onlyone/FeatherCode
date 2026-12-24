@@ -726,3 +726,22 @@ async fn a_list_that_changed_meanwhile_is_not_written(cx: &mut TestAppContext) {
     assert_eq!(test.get(patch_file).unwrap(), changed.as_bytes());
     assert_eq!(test.load().await.len(), 1);
 }
+
+#[gpui::test]
+async fn a_patch_is_made_between_two_kinds_of_line_break(cx: &mut TestAppContext) {
+    let test = TestShelf::new(cx);
+    let file =
+        |before: &[u8], after: &[u8]| test.file(at("src/b.txt", before), at("src/b.txt", after));
+
+    let patches = test
+        .shelf
+        .patches_of(&[file(b"one\r\ntwo\r\n", b"one\nthree\n")])
+        .unwrap();
+    let text = crate::patch::write(&patches);
+    assert!(text.contains("-two") && text.contains("+three"), "{text}");
+    assert!(!text.contains("-one"), "{text}");
+
+    let refusal = |file| test.shelf.patches_of(&[file]).unwrap_err().to_string();
+    assert!(refusal(file(b"one\r\n", b"one\n")).contains("Only the line breaks"));
+    assert!(refusal(file(b"one\n", b"\0\x01")).contains("not text"));
+}
