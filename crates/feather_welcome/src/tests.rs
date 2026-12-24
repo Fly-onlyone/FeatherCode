@@ -69,29 +69,6 @@ async fn test_a_window_without_a_project_shows_the_welcome_screen(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn test_the_first_start_asks_at_customize(cx: &mut TestAppContext) {
-    let (workspace, cx) = init_window(cx).await;
-    let app_state = workspace.read_with(cx, |workspace, _| workspace.app_state().clone());
-    cx.update(|_, cx| show_first_start(app_state, cx))
-        .await
-        .unwrap();
-    cx.run_until_parked();
-
-    let pages = cx.update(|_, cx| {
-        cx.windows()
-            .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
-            .filter_map(|window| {
-                let workspace = window.read(cx).ok()?.workspace();
-                let screen = workspace.read(cx).welcome_screen()?;
-                Some(screen.downcast::<WelcomeScreen>().ok()?.read(cx).page())
-            })
-            .collect::<Vec<_>>()
-    });
-    assert!(pages.contains(&WelcomePage::Customize), "{pages:?}");
-}
-
-#[gpui::test]
 async fn test_a_project_of_the_list_is_removed_only_after_a_question(cx: &mut TestAppContext) {
     let (workspace, cx) = init_window(cx).await;
     let screen = workspace

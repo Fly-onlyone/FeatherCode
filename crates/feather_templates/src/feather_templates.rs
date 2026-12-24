@@ -483,7 +483,7 @@ fn new_scratch_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     let choices = languages
         .iter()
         .map(|language| Choice {
-            label: shown_language_name(&language.name.to_string()).into(),
+            label: shown_language_name(language.name.as_ref()).into(),
             detail: language.extension.clone().into(),
             icon: None,
         })

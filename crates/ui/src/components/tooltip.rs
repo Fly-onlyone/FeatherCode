@@ -319,10 +319,11 @@ impl Component for Tooltip {
 mod tests {
     use std::time::Duration;
 
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+    use gpui::{Modifiers, Point, TestAppContext, VisualTestContext, point};
 
-    use super::*;
-    use crate::Button;
+    // Not `super::*`: with `Borrow` in scope, the expansion of `gpui::test` does not compile.
+    use super::Tooltip;
+    use crate::prelude::*;
 
     struct ButtonWithTooltip;
 
