@@ -1451,3 +1451,41 @@ pub(crate) fn editor_of(input: &ui_input::InputField) -> Option<Entity<Editor>> 
         .downcast_ref::<Entity<Editor>>()
         .cloned()
 }
+
+#[gpui::test]
+async fn run_and_debug_in_a_side_window_are_about_its_file(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(
+        json!({ "main.js": "main();\n", "side.js": "side();\n" }),
+        cx,
+    )
+    .await;
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    for (window, workspace, file) in [
+        (main_window, &fixture.workspace, path!("/project/main.js")),
+        (side_window, &side, path!("/project/side.js")),
+    ] {
+        let opened = gpui::AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(file.into(), Default::default(), window, cx)
+                })
+            })
+            .unwrap();
+        opened.await.unwrap();
+    }
+    let mut side_cx = VisualTestContext::from_window(side_window.into(), cx);
+    side_cx.dispatch_action(RunContext);
+    side_cx.run_until_parked();
+    let task = fixture.terminals.finish("side.js", true, cx);
+    assert_eq!(task.label, "side.js");
+
+    side_cx.dispatch_action(DebugContext);
+    side_cx.run_until_parked();
+    let debugged = fixture.debuggers.0.borrow();
+    assert_eq!(debugged.len(), 1);
+    assert!(debugged[0].0.config.to_string().contains("side.js"));
+}

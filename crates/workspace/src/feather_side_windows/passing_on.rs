@@ -3,13 +3,16 @@
 //! comes to the front.
 
 use super::SideWindows;
-use crate::{MultiWorkspace, Workspace};
+use crate::{MaximizeToolWindow, MultiWorkspace, Panel, ToolWindowMode, Workspace};
 use gpui::{Action, App, Div, Entity, Global, InteractiveElement as _, Window, WindowHandle};
 use util::ResultExt as _;
 
 #[derive(Default)]
 struct PassedOn {
     captures: Vec<fn(Div) -> Div>,
+    /// Those of a tool window. The main window passes them on too, when the tool window has a
+    /// window of its own.
+    tool_window_captures: Vec<fn(Div) -> Div>,
     /// The main window, while it runs an action of a side window.
     running_in: Option<WindowHandle<MultiWorkspace>>,
 }
@@ -30,14 +33,56 @@ pub fn pass_on_behind<A: Action>(cx: &mut App) {
         .push(|div| div.capture_action(run_behind::<A>));
 }
 
-/// Takes the actions that a side window passes on before anything in the window gets them.
-pub(crate) fn capture_passed_on(mut div: Div, cx: &App) -> Div {
+/// Runs this action where the user sees the tool window of the panel `P`, also when that has a
+/// window of its own.
+pub fn pass_on_to<P: Panel, A: Action>(cx: &mut App) {
+    cx.default_global::<PassedOn>()
+        .tool_window_captures
+        .push(|div| div.capture_action(run_in_tool_window::<P, A>));
+}
+
+/// Takes the actions that a window passes on before anything in the window gets them.
+pub(crate) fn capture_passed_on(mut div: Div, is_side_window: bool, cx: &App) -> Div {
     if let Some(passed_on) = cx.try_global::<PassedOn>() {
-        for capture in &passed_on.captures {
+        for capture in &passed_on.tool_window_captures {
             div = capture(div);
+        }
+        if is_side_window {
+            for capture in &passed_on.captures {
+                div = capture(div);
+            }
         }
     }
     div
+}
+
+fn run_in_tool_window<P: Panel, A: Action>(action: &A, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    if workspace.read(cx).own_tool_window() == Some(P::panel_key()) {
+        return;
+    }
+    let has_panel = |workspace: &Workspace| {
+        workspace
+            .panel::<P>(cx)
+            .is_some_and(|panel| panel.read(cx).enabled(cx))
+    };
+    let is_offered = match workspace.read(cx).main_workspace() {
+        Some(main) => has_panel(main.read(cx)),
+        None => has_panel(workspace.read(cx)),
+    };
+    if !is_offered || ToolWindowMode::of(P::panel_key(), cx) != ToolWindowMode::Window {
+        leave_to_main_window(action, true, window, cx);
+        return;
+    }
+    cx.stop_propagation();
+    let action = action.boxed_clone();
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_tool_window::<P>(window, cx, move |_, window, cx| {
+            window.dispatch_action(action, cx);
+        });
+    });
 }
 
 /// The window for an action that asks for the active one. Windows activates a window later than the
@@ -60,6 +105,15 @@ fn leave_to_main_window(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // That one is about the tool window of this window.
+    if action.as_any().is::<MaximizeToolWindow>()
+        && Workspace::for_window(window, cx)
+            .is_some_and(|workspace| workspace.read(cx).own_tool_window().is_some())
+    {
+        cx.stop_propagation();
+        window.zoom_window();
+        return;
+    }
     let Some((main_window, main)) = SideWindows::find(window.window_handle().window_id(), cx)
         .and_then(|side_window| Some((side_window.main_window?, side_window.main.upgrade()?)))
     else {

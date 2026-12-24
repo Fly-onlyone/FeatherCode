@@ -8,12 +8,13 @@ use super::{
     saved,
 };
 use crate::{
-    MultiWorkspace, Pane, Toast, Workspace, item::ItemHandle, notifications::NotificationId,
+    MultiWorkspace, Pane, Toast, ToolWindowLayout, ToolWindowMode, Workspace, item::ItemHandle,
+    notifications::NotificationId,
 };
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityId, Pixels, Size, TaskExt as _,
-    Window, WindowBounds, WindowHandle, actions, point, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityId, Focusable as _, Pixels,
+    Size, TaskExt as _, Window, WindowBounds, WindowHandle, actions, point, px, size,
 };
 use util::ResultExt as _;
 
@@ -36,6 +37,9 @@ const SMALLEST_DROPPED_WINDOW: Size<Pixels> = Size {
 
 /// Why no other window can show what is in this tab.
 pub(super) fn reason_against_moving(item: &dyn ItemHandle, cx: &App) -> Option<&'static str> {
+    if item.moves_between_windows(cx) {
+        return None;
+    }
     if !item.closes_at_tab_limit(cx) {
         return Some("A tab with a running program stays in its window.");
     }
@@ -54,6 +58,13 @@ pub(crate) fn reason_to_stay(
 ) -> Option<&'static str> {
     if let Some(reason) = reason_against_moving(item, cx) {
         return Some(reason);
+    }
+    // The Terminal window has panes of its own.
+    let is_in_editor_area = SideWindows::panes_of(pane.workspace.entity_id(), cx)
+        .iter()
+        .any(|other| other.focus_handle(cx) == pane.focus_handle(cx));
+    if item.moves_between_windows(cx) && !is_in_editor_area {
+        return Some("Open it as an editor tab first.");
     }
     let is_alone = pane.items_len() == 1
         && super::is_side_window(window.window_handle().window_id(), cx)
@@ -139,7 +150,7 @@ impl Workspace {
         cx.spawn(async move |workspace, cx| {
             let side_window = cx
                 .open_window(options, move |window, cx| {
-                    super::build_side_window(&main, main_window, window, cx)
+                    super::build_side_window(&main, main_window, None, window, cx)
                 })
                 .await;
             let moved = match side_window {
@@ -203,6 +214,13 @@ impl Workspace {
         if !self.is_side_window() {
             return;
         }
+        if let Some(panel_key) = self.own_tool_window() {
+            // The main window sees the view mode and brings the tool window back.
+            ToolWindowLayout::set(panel_key, cx, |preferences| {
+                preferences.mode = ToolWindowMode::DockPinned
+            });
+            return;
+        }
         let this_window = window.window_handle();
         let Some(main_window) = super::main_window_of(this_window.window_id(), cx) else {
             self.explain_side_window("The main window of this project is closed.", cx);
@@ -254,7 +272,7 @@ impl Workspace {
 
     /// A side window without a tab has nothing to show.
     pub(crate) fn close_empty_side_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_side_window() {
+        if !self.is_side_window() || self.own_tool_window().is_some() {
             return;
         }
         // Later, because a tab that moves to another split is in none for a moment.
@@ -314,7 +332,9 @@ pub(crate) async fn move_to(
     let (pane, copy) = copy_into(target, item, true, target_pane, &mut target_cx)
         .await?
         .context("it cannot be shown twice")?;
-    let is_there = cx.update(|cx| holds_text_of(&pane, copy.item_id(), item, cx));
+    let is_there = cx.update(|cx| {
+        item.moves_between_windows(cx) || holds_text_of(&pane, copy.item_id(), item, cx)
+    });
     if !is_there {
         target_cx.update(|window, cx| {
             pane.update(cx, |pane, cx| {

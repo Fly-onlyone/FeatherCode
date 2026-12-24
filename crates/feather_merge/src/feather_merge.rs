@@ -62,6 +62,8 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    // The merge window opens a tab.
+    workspace::feather_side_windows::pass_on::<MergeConflictedFile>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &ShowConflicts, window, cx| {
             ConflictsDialog::show(workspace, window, cx);

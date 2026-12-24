@@ -315,6 +315,9 @@ impl TwoColumns {
 /// Must not run while the workspace is being updated, as in an action handler of the workspace:
 /// a panel may read the workspace to describe itself, as the terminal does, and that panics.
 pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Entry> {
+    // A side window has those of its main window.
+    let main = workspace.main_workspace();
+    let workspace = main.as_ref().map_or(workspace, |main| main.read(cx));
     let mut entries = Vec::new();
     for dock in workspace.all_docks() {
         for panel in dock.read(cx).panels() {
@@ -439,9 +442,18 @@ pub(crate) fn open_target(
 ) {
     match target {
         Target::ToolWindow { dock, panel_id } => {
+            let workspace = workspace.clone();
             // Deferred so that the popup has given the focus back before the panel takes it.
             window.defer(cx, move |window, cx| {
-                show_tool_window(&dock, panel_id, window, cx)
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_in_main_window(window, cx, move |_, window, cx| {
+                            window.defer(cx, move |window, cx| {
+                                show_tool_window(&dock, panel_id, window, cx)
+                            });
+                        });
+                    })
+                    .log_err();
             });
         }
         Target::RecentLocations => {
@@ -499,6 +511,8 @@ fn show_tool_window(dock: &Entity<Dock>, panel_id: EntityId, window: &mut Window
         }
     };
     window.focus(&focus_handle, cx);
+    // One with a window of its own comes to the front there.
+    dock.update(cx, |_, cx| cx.notify());
     if let Some(action) = action {
         window.dispatch_action(action, cx);
     }
@@ -538,13 +552,30 @@ fn shown_files(files: &[Entry], edited_only: bool, cx: &App) -> Vec<Entry> {
 }
 
 pub(crate) fn register(workspace: &mut Workspace) {
-    workspace.register_action(|_, _: &ToggleRecentFiles, window, cx| {
-        let workspace = cx.entity();
-        // Deferred because of `tool_window_entries`.
-        window.defer(cx, move |window, cx| {
+    workspace.register_action(|workspace, _: &ToggleRecentFiles, window, cx| {
+        in_window_with_tabs(workspace, window, cx, |workspace, window, cx| {
             RecentFiles::toggle(&workspace, window, cx)
         });
     });
+}
+
+/// Opens a popup about the tabs, in the main window when this one has only a tool window. Deferred
+/// because of `tool_window_entries`.
+pub(crate) fn in_window_with_tabs(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    open: impl FnOnce(Entity<Workspace>, &mut Window, &mut App) + 'static,
+) {
+    let open = move |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        let workspace = cx.entity();
+        window.defer(cx, move |window, cx| open(workspace, window, cx));
+    };
+    if workspace.own_tool_window().is_some() {
+        workspace.show_in_main_window(window, cx, open);
+    } else {
+        open(workspace, window, cx);
+    }
 }
 
 impl RecentFiles {

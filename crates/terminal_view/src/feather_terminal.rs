@@ -20,7 +20,8 @@ use terminal::{Clear, ScrollToBottom, Terminal};
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
-    ItemId, Pane, SplitDirection, SplitMode, Workspace, WorkspaceDb, WorkspaceId, move_item,
+    Item as _, ItemId, Pane, SplitDirection, SplitMode, Workspace, WorkspaceDb, WorkspaceId,
+    move_item,
 };
 
 actions!(
@@ -149,9 +150,38 @@ fn move_to_tool_window(view: Entity<TerminalView>, window: &mut Window, cx: &mut
         return;
     };
     workspace.update(cx, |workspace, cx| {
-        let Some(panel) = workspace.panel::<TerminalPanel>(cx) else {
+        let Some(panel) = workspace.panel_of_project::<TerminalPanel>(cx) else {
             return;
         };
+        if workspace.is_side_window() {
+            let Some(source) = workspace.pane_for(&view) else {
+                return;
+            };
+            let source_window = window.window_handle();
+            workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                let main = workspace.weak_handle();
+                let database_id = workspace.database_id();
+                let moved = view.update(cx, |view, cx| {
+                    view.view_for_window(main, database_id, window, cx)
+                });
+                let Some(moved) = moved else {
+                    return;
+                };
+                let destination = panel.read(cx).active_pane.clone();
+                destination.update(cx, |pane, cx| {
+                    pane.add_item(Box::new(moved), true, true, None, window, cx)
+                });
+                workspace.focus_panel::<TerminalPanel>(window, cx);
+                source_window
+                    .update(cx, |_, window, cx| {
+                        source.update(cx, |pane, cx| {
+                            pane.remove_item(view.entity_id(), false, true, window, cx)
+                        });
+                    })
+                    .log_err();
+            });
+            return;
+        }
         let destination = panel.read(cx).active_pane.clone();
         let Some(source) = workspace
             .pane_for(&view)

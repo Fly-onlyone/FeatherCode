@@ -71,7 +71,7 @@ impl Family {
     }
 }
 
-fn active_window(cx: &mut TestAppContext) -> Option<AnyWindowHandle> {
+pub(super) fn active_window(cx: &mut TestAppContext) -> Option<AnyWindowHandle> {
     cx.update(|cx| cx.active_window())
 }
 

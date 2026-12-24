@@ -7,15 +7,19 @@ use collections::HashMap;
 use db::kvp::KeyValueStore;
 use gpui::{
     Along as _, Anchor, AnyView, App, Bounds, Context, Entity, EntityId, FocusHandle,
-    Focusable as _, Global, Pixels, Size, Task, Window, actions, point, size,
+    Focusable as _, Global, Pixels, Size, Task, Window, WindowBounds, actions, point, size,
 };
 use serde::{Deserialize, Serialize};
-use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
+use ui::{
+    ContextMenu, ContextMenuEntry, DocumentationSide, Metrics, PopoverMenu, ToolWindowHeader,
+    Tooltip, prelude::*,
+};
 use util::ResultExt as _;
 
 use crate::{
     Workspace,
     dock::{Dock, DockPosition, PanelHandle},
+    feather_side_windows,
 };
 
 const LAYOUT_KEY: &str = "feather_tool_windows";
@@ -60,19 +64,34 @@ pub enum ToolWindowMode {
     Undock,
     /// Lies over the editor as a card with a place of its own, until it is hidden.
     Float,
-    // A window of its own is a fifth value here, in `VIEW_MODES` and in `SavedPreferences`.
+    /// Has a window of its own.
+    Window,
 }
 
-/// The entries of the menu "View Mode", in the words and the order of JetBrains IDEs. "Window"
-/// comes last once a tool window can have a window of its own.
-const VIEW_MODES: [(&str, ToolWindowMode); 4] = [
+/// The entries of the menu "View Mode", in the words and the order of JetBrains IDEs.
+const VIEW_MODES: [(&str, ToolWindowMode); 5] = [
     ("Dock Pinned", ToolWindowMode::DockPinned),
     ("Dock Unpinned", ToolWindowMode::DockUnpinned),
     ("Undock", ToolWindowMode::Undock),
     ("Float", ToolWindowMode::Float),
+    ("Window", ToolWindowMode::Window),
 ];
 
 impl ToolWindowMode {
+    /// What the user chose, as far as this tool window can do it.
+    pub fn of(panel_key: &str, cx: &App) -> Self {
+        let mode = ToolWindowLayout::preferences(panel_key, cx).mode;
+        if mode == Self::Window && !feather_side_windows::can_have_own_window(panel_key, cx) {
+            return Self::DockPinned;
+        }
+        mode
+    }
+
+    /// Whether the main window draws it over the editor.
+    pub fn is_over_editor(self) -> bool {
+        matches!(self, Self::Undock | Self::Float)
+    }
+
     pub fn is_docked(self) -> bool {
         matches!(self, Self::DockPinned | Self::DockUnpinned)
     }
@@ -98,6 +117,42 @@ impl Default for FloatingPlace {
             y: 0.15,
             width: 0.5,
             height: 0.6,
+        }
+    }
+}
+
+/// Where the window of a tool window is on the screens.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnWindowPlace {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    is_maximized: bool,
+}
+
+impl OwnWindowPlace {
+    pub(crate) fn of(bounds: WindowBounds) -> Self {
+        let is_maximized = !matches!(bounds, WindowBounds::Windowed(_));
+        let bounds = bounds.get_bounds();
+        Self {
+            x: bounds.origin.x.as_f32(),
+            y: bounds.origin.y.as_f32(),
+            width: bounds.size.width.as_f32(),
+            height: bounds.size.height.as_f32(),
+            is_maximized,
+        }
+    }
+
+    pub(crate) fn bounds(self) -> WindowBounds {
+        let bounds = Bounds::new(
+            point(px(self.x), px(self.y)),
+            size(px(self.width), px(self.height)),
+        );
+        if self.is_maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
         }
     }
 }
@@ -197,6 +252,8 @@ pub struct ToolWindowPreferences {
     pub mode: ToolWindowMode,
     /// Where it floats. None until the user moved it.
     pub floating_place: Option<FloatingPlace>,
+    /// Where its own window was last.
+    pub own_window: Option<OwnWindowPlace>,
     /// The place among the buttons of its stripe.
     pub order: Option<u32>,
 }
@@ -211,6 +268,7 @@ struct SavedPreferences {
     is_unpinned: bool,
     mode: Option<String>,
     floating_place: Option<FloatingPlace>,
+    own_window: Option<OwnWindowPlace>,
     order: Option<u32>,
 }
 
@@ -220,6 +278,7 @@ impl From<SavedPreferences> for ToolWindowPreferences {
             Some("dock_unpinned") => ToolWindowMode::DockUnpinned,
             Some("undock") => ToolWindowMode::Undock,
             Some("float") => ToolWindowMode::Float,
+            Some("window") => ToolWindowMode::Window,
             None if saved.is_unpinned => ToolWindowMode::DockUnpinned,
             // The mode of a later version must not cost the choices for all other tool windows.
             Some(_) | None => ToolWindowMode::DockPinned,
@@ -229,6 +288,7 @@ impl From<SavedPreferences> for ToolWindowPreferences {
             is_hidden_from_stripe: saved.is_hidden_from_stripe,
             mode,
             floating_place: saved.floating_place,
+            own_window: saved.own_window,
             order: saved.order,
         }
     }
@@ -352,6 +412,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.own_tool_window().is_some() {
+            self.hide_own_tool_window(window, cx);
+            return;
+        }
         let Some((dock, panel)) = self.tool_window(panel_id, cx) else {
             return;
         };
@@ -414,7 +478,7 @@ impl Workspace {
             return;
         };
         let step = if grows { STRETCH_STEP } else { -STRETCH_STEP };
-        let mode = ToolWindowLayout::preferences(panel.panel_key(), cx).mode;
+        let mode = ToolWindowMode::of(panel.panel_key(), cx);
         // The size of a side is that of the window in use there.
         dock.update(cx, |dock, cx| dock.feather_make_active(panel_id, cx));
         let position = dock.read(cx).position();
@@ -646,8 +710,21 @@ pub fn add_view_mode_submenu(
     };
     let panel_key = panel.panel_key();
     menu.submenu("View Mode", move |mut menu, _, cx| {
-        let current = ToolWindowLayout::preferences(panel_key, cx).mode;
+        let current = ToolWindowMode::of(panel_key, cx);
         for (label, mode) in VIEW_MODES {
+            if mode == ToolWindowMode::Window
+                && !feather_side_windows::can_have_own_window(panel_key, cx)
+            {
+                menu = menu.item(
+                    ContextMenuEntry::new(label)
+                        .disabled(true)
+                        .documentation_aside(DocumentationSide::Right, |_| {
+                            Label::new("This tool window works only in the main window.")
+                                .into_any_element()
+                        }),
+                );
+                continue;
+            }
             menu = menu.toggleable_entry(
                 label,
                 mode == current,
@@ -709,7 +786,7 @@ fn add_resize_submenu(
     let Some((dock, panel)) = find_tool_window(panel_id, window, cx) else {
         return menu;
     };
-    let mode = ToolWindowLayout::preferences(panel.panel_key(), cx).mode;
+    let mode = ToolWindowMode::of(panel.panel_key(), cx);
     let dock = dock.read(cx);
     let maximize_label = if dock.feather_is_maximized(panel_id) {
         "Restore Tool Window Size"
@@ -770,8 +847,16 @@ pub fn add_tool_window_entries(
     cx: &App,
 ) -> ContextMenu {
     let menu = add_view_mode_submenu(menu, panel_id, window, cx);
-    let menu = add_move_to_submenu(menu, panel_id, window, cx);
-    add_resize_submenu(menu, panel_id, window, cx).entry("Hide", None, move |window, cx| {
+    let has_own_window = Workspace::for_window(window, cx)
+        .is_some_and(|workspace| workspace.read(cx).own_tool_window().is_some());
+    // The rest is about the main window.
+    let menu = if has_own_window {
+        menu
+    } else {
+        let menu = add_move_to_submenu(menu, panel_id, window, cx);
+        add_resize_submenu(menu, panel_id, window, cx)
+    };
+    menu.entry("Hide", None, move |window, cx| {
         update_workspace(window, cx, |workspace, window, cx| {
             workspace.hide_tool_window(panel_id, window, cx)
         })

@@ -232,12 +232,14 @@ impl ProblemsPanel {
     ) -> Entity<Self> {
         let project = workspace.project().clone();
         let workspace_entity = cx.entity();
+        // In a window of its own this follows the tabs of the main window.
+        let editors = workspace.editor_workspace(cx);
         let initial_buffer = active_buffer(workspace, cx);
 
         cx.new(|cx| {
             let subscriptions = [
                 cx.subscribe_in(
-                    &workspace_entity,
+                    &editors,
                     window,
                     |this: &mut Self, workspace, event, window, cx| {
                         if let workspace::Event::ActiveItemChanged = event {
@@ -503,23 +505,29 @@ impl ProblemsPanel {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    let point: Point = start.to_point(&buffer.read(cx).snapshot());
-                    let pane = workspace.active_pane().clone();
-                    let editor = workspace.open_project_item::<Editor>(
-                        Some(pane),
-                        buffer,
-                        true,
-                        true,
-                        true,
-                        false,
-                        window,
-                        cx,
-                    );
-                    editor.update(cx, |editor, cx| {
-                        editor.go_to_singleton_buffer_point(point, window, cx);
-                        if fixes {
-                            editor.toggle_code_actions(&ToggleCodeActions::default(), window, cx);
-                        }
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        let point: Point = start.to_point(&buffer.read(cx).snapshot());
+                        let pane = workspace.active_pane().clone();
+                        let editor = workspace.open_project_item::<Editor>(
+                            Some(pane),
+                            buffer,
+                            true,
+                            true,
+                            true,
+                            false,
+                            window,
+                            cx,
+                        );
+                        editor.update(cx, |editor, cx| {
+                            editor.go_to_singleton_buffer_point(point, window, cx);
+                            if fixes {
+                                editor.toggle_code_actions(
+                                    &ToggleCodeActions::default(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
                     });
                 })
                 .log_err();

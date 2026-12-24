@@ -160,6 +160,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | New scratch file | `Ctrl+Alt+Shift+Insert` |
 | Close the tab | `Ctrl+F4` |
 | Reopen a closed tab | `Ctrl+Shift+T` |
+| Move the tab to a window of its own | `Shift+F4` |
 | Settings | `Ctrl+Alt+S` |
 | Quick Switch Scheme | ``Ctrl+` `` |
 | Project settings | `Ctrl+Alt+Shift+S` |

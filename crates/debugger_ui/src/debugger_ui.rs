@@ -116,7 +116,6 @@ actions!(
 pub fn init(cx: &mut App) {
     workspace::FollowableViewRegistry::register::<DebugSession>(cx);
     // Feather: a side window has no Debug window.
-    pass_on::<Start>(cx);
     pass_on::<Rerun>(cx);
     pass_on::<feather_debug::ShowExecutionPoint>(cx);
     pass_on_behind::<ClearAllBreakpoints>(cx);

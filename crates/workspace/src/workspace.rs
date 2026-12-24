@@ -1828,6 +1828,8 @@ pub struct Workspace {
     postponed_items: Option<PendingWorkspaceItems>,
     /// Feather: the workspace whose tabs this one shows in a window of their own.
     side_window_of: Option<WeakEntity<Workspace>>,
+    /// Feather: the only thing that this side window shows, when it has no tabs.
+    own_tool_window: Option<&'static str>,
 }
 
 impl EventEmitter<Event> for Workspace {}
@@ -2376,6 +2378,7 @@ impl Workspace {
             presenter: None,
             postponed_items: None,
             side_window_of: None,
+            own_tool_window: None,
         }
     }
 
@@ -4045,6 +4048,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
         // Feather: a side window closes its tabs, and the project stays open.
+        if self.own_tool_window.is_some() {
+            // Its window closes as soon as the main window knows.
+            self.hide_own_tool_window(window, cx);
+            return Task::ready(Ok(false));
+        }
         if self.is_side_window() {
             let this = cx.entity();
             return cx.spawn_in(window, async move |_, cx| {
@@ -4833,6 +4841,12 @@ impl Workspace {
     }
 
     pub fn active_item(&self, cx: &App) -> Option<Box<dyn ItemHandle>> {
+        // Feather: a window that has only a tool window is about the tabs of the main window.
+        if self.own_tool_window.is_some()
+            && let Some(main) = self.main_workspace()
+        {
+            return main.read(cx).active_item(cx);
+        }
         self.active_pane().read(cx).active_item()
     }
 
@@ -5255,6 +5269,10 @@ impl Workspace {
         }) {
             return true;
         }
+        // Feather: in its own window the shortcut goes back to the main window.
+        if let Some(is_shown) = self.toggle_own_tool_window::<T>(window, cx) {
+            return is_shown;
+        }
         // Feather: there is no dock to go back from.
         if self.show_panel_in_tab::<T>(true, window, cx).is_some() {
             return true;
@@ -5411,7 +5429,12 @@ impl Workspace {
         self.open_panel::<T>(window, cx);
     }
 
-    pub fn close_panel<T: Panel>(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: the window of the tool window closes.
+        if self.own_tool_window == Some(T::panel_key()) {
+            self.hide_own_tool_window(window, cx);
+            return;
+        }
         for dock in self.all_docks().iter() {
             dock.update(cx, |dock, cx| {
                 // Feather: the dock shows another panel when tabs show what this one holds.
@@ -5691,6 +5714,22 @@ impl Workspace {
         cx: &mut App,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
         let project_path: ProjectPath = path.into();
+        // Feather: a tool window in a window of its own opens files in the main window.
+        if self.own_tool_window.is_some() {
+            return self
+                .in_editor_window(focus_item, window, cx, |main, window, cx| {
+                    main.open_path_preview(
+                        project_path,
+                        None,
+                        focus_item,
+                        allow_preview,
+                        activate,
+                        window,
+                        cx,
+                    )
+                })
+                .unwrap_or_else(|| Task::ready(Err(anyhow!("The main window is closed."))));
+        }
         // Feather: a workspace that is not on the screen shows its files in the one that is.
         if pane.is_none()
             && let Some(opening) = self.open_in_presenter(&project_path, focus_item, window, cx)
@@ -5907,6 +5946,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+        // Feather: a tool window in a window of its own opens files in the main window.
+        if self.own_tool_window.is_some() {
+            let path = path.into();
+            return self
+                .in_editor_window(true, window, cx, |main, window, cx| {
+                    main.split_path_preview(path, allow_preview, split_direction, window, cx)
+                })
+                .unwrap_or_else(|| Task::ready(Err(anyhow!("The main window is closed."))));
+        }
         let pane = self.last_active_center_pane.clone().unwrap_or_else(|| {
             self.panes
                 .first()
@@ -6092,6 +6140,25 @@ impl Workspace {
     where
         T: ProjectItem,
     {
+        // Feather: a tool window in a window of its own opens files in the main window.
+        if self.own_tool_window.is_some() {
+            let project_item = project_item.clone();
+            let opened = self.in_editor_window(focus_item, window, cx, |main, window, cx| {
+                main.open_project_item::<T>(
+                    None,
+                    project_item,
+                    activate_pane,
+                    focus_item,
+                    keep_old_preview,
+                    allow_new_preview,
+                    window,
+                    cx,
+                )
+            });
+            if let Some(opened) = opened {
+                return opened;
+            }
+        }
         let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
         let requested_pane = pane.unwrap_or_else(|| self.active_pane.clone());
         let existing_item = self
@@ -6800,6 +6867,10 @@ impl Workspace {
                 cx.emit(Event::ItemAdded {
                     item: item.boxed_clone(),
                 });
+                // Feather: a window that has only a tool window shows no tabs.
+                if self.own_tool_window.is_some() {
+                    cx.defer_in(window, |this, window, cx| this.pass_tabs_on(window, cx));
+                }
             }
             pane::Event::Split { direction, mode } => {
                 match mode {
@@ -7413,6 +7484,12 @@ impl Workspace {
     }
 
     fn apply_window_title(&mut self, window: &mut Window, cx: &mut App) {
+        // Feather: a tool window in a window of its own.
+        if let Some(title) = self.own_tool_window_title(window, cx) {
+            let project = self.side_window_project_name(cx);
+            window.set_window_title(&format!("{title} – {project}"));
+            return;
+        }
         let project = self.project().read(cx);
         let active_project_path = self.active_item(cx).and_then(|item| item.project_path(cx));
         let settings = WorkspaceSettings::get_global(cx);
@@ -8268,6 +8345,7 @@ impl Workspace {
     }
 
     fn save_window_bounds(&self, window: &mut Window, cx: &mut App) -> Task<()> {
+        self.save_own_window_place(window, cx);
         // Feather: a side window without a row would become the place of the next new window.
         if self.is_side_window() && self.database_id.is_none() {
             return Task::ready(());
@@ -9403,10 +9481,8 @@ impl Workspace {
         for action in self.workspace_actions.iter() {
             div = (action)(div, self, window, cx)
         }
-        // Feather: these run in the main window.
-        if self.is_side_window() {
-            div = feather_side_windows::capture_passed_on(div, cx);
-        }
+        // Feather: these run in another window of the project.
+        div = feather_side_windows::capture_passed_on(div, self.is_side_window(), cx);
         div
     }
 
@@ -10720,6 +10796,10 @@ impl Render for Workspace {
         // Feather: no project and no tab.
         if let Some(welcome) = self.render_welcome_screen(window, cx) {
             return welcome;
+        }
+        // Feather: a tool window in a window of its own.
+        if let Some(tool_window) = self.render_own_tool_window(window, cx) {
+            return tool_window;
         }
 
         let pad_center_pane = self.centered_layout

@@ -115,6 +115,7 @@ use workspace::notifications::{NotificationId, dismiss_app_notification, show_ap
 use workspace::{
     AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, OpenPathPromptMode, Panel, Toast,
     Workspace, WorkspaceSettings, create_and_open_local_file,
+    feather_side_windows::offer_own_window,
     notifications::simple_message_notification::MessageNotification, open_new,
 };
 use workspace::{CloseProject, CloseWindow, RestoreBanner, with_active_or_new_workspace};
@@ -449,6 +450,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     init_app_appearance(cx);
     init_reduce_motion(cx);
     init_global_config_error_notifications(cx);
+    // Feather
+    offer_own_windows(cx);
 
     cx.observe_new(|multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -808,6 +811,19 @@ fn show_software_emulation_warning_if_needed(
         })
         .detach()
     }
+}
+
+/// Feather: the tool windows with the view mode "Window". The others hold what no second panel can
+/// take over, such as results, output, and programs that run.
+fn offer_own_windows(cx: &mut App) {
+    offer_own_window(ProjectPanel::load, cx);
+    offer_own_window(feather_todo::TodoPanel::load, cx);
+    offer_own_window(feather_bookmarks::BookmarksPanel::load, cx);
+    offer_own_window(feather_problems::ProblemsPanel::load, cx);
+    offer_own_window(git_ui::feather_git_window::GitWindow::load, cx);
+    offer_own_window(feather_vcs::CommitPanel::load, cx);
+    offer_own_window(feather_database_ui::DatabasePanel::load, cx);
+    offer_own_window(feather_notifications::NotificationsPanel::load, cx);
 }
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {

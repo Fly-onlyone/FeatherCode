@@ -3,7 +3,7 @@
 //! when an action needs nothing from the side window, and with
 //! [`show_in_main_window`](Workspace::show_in_main_window) when it does.
 
-use super::SideWindows;
+use super::{SideWindows, own_window::own_panel};
 use crate::{DebuggerProvider, MultiWorkspace, Panel, Workspace};
 use gpui::{AnyWindowHandle, App, Context, Entity, Window, WindowHandle};
 use project::{Project, debugger::session::ThreadStatus};
@@ -12,7 +12,7 @@ use util::ResultExt as _;
 
 /// The main window and its workspace, when this is a side window. `None` in the inner option when
 /// the main window is closed.
-fn main_of(
+pub(super) fn main_of(
     window: &Window,
     cx: &App,
 ) -> Option<Option<(WindowHandle<MultiWorkspace>, Entity<Workspace>)>> {
@@ -20,7 +20,7 @@ fn main_of(
     Some(side_window.main_window.zip(side_window.main.upgrade()))
 }
 
-fn bring_to_front(main: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+pub(super) fn bring_to_front(main: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     window.activate_window();
     if let Some(Some(root)) = window.root::<MultiWorkspace>()
         && root.read(cx).workspace() != main
@@ -65,7 +65,8 @@ impl Workspace {
     /// The panel of this project, also when it is in the main window. Only for what an action
     /// does: a panel that is read while a side window draws takes that window for its own.
     pub fn panel_of_project<T: Panel>(&self, cx: &App) -> Option<Entity<T>> {
-        self.panel::<T>(cx)
+        own_panel::<T>(self.main_id(), cx)
+            .or_else(|| self.panel::<T>(cx))
             .or_else(|| self.main_workspace()?.read(cx).panel::<T>(cx))
     }
 
@@ -129,6 +130,7 @@ impl Workspace {
         action: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> bool {
         let is_left = !matches!(main_of(window, cx), None | Some(None))
+            && self.own_tool_window() != Some(T::panel_key())
             && self.panel_of_project::<T>(cx).is_some();
         if is_left {
             self.show_in_main_window(window, cx, action);

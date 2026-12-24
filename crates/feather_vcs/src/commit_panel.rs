@@ -156,6 +156,23 @@ struct FixupTarget {
     subject: String,
 }
 
+/// What moves with the Commit window to another window of the project.
+struct HandedOver {
+    messages: CommitMessages,
+    messages_root: Option<PathBuf>,
+    message_list: String,
+    message: String,
+    tab: PanelTab,
+    suggestion: Option<SharedString>,
+    amend: Option<Amend>,
+    fixup_target: Option<FixupTarget>,
+    author: Option<(String, String)>,
+    skip_hooks: bool,
+    ticked_shelved: HashSet<(PathBuf, String)>,
+    collapsed: HashSet<String>,
+    expanded: HashSet<(Option<String>, String)>,
+}
+
 struct OpenMenu {
     menu: Entity<ContextMenu>,
     position: Point<Pixels>,
@@ -205,6 +222,12 @@ pub struct CommitPanel {
     menu: Option<OpenMenu>,
     pub(crate) stash: Entity<StashTab>,
     save_messages: Option<Task<()>>,
+    /// Another window shows the Commit window, and this panel is only in the dock.
+    is_stand_in: bool,
+    /// What the panel of another window leaves here when that closes.
+    handed_back: Option<HandedOver>,
+    /// The panel that this one took over from.
+    stand_in: Option<WeakEntity<Self>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -289,8 +312,70 @@ impl CommitPanel {
         mut cx: AsyncWindowContext,
     ) -> Result<Entity<Self>> {
         workspace.update_in(&mut cx, |workspace, window, cx| {
-            Self::new(workspace, window, cx)
+            // It moves to a window of its own, or back.
+            let before = workspace.panel_of_project::<Self>(cx);
+            let panel = Self::with_changes(
+                workspace,
+                before
+                    .as_ref()
+                    .map(|before| before.read(cx).changes.clone()),
+                window,
+                cx,
+            );
+            if let Some(before) = before {
+                let handed_over = before.update(cx, |before, cx| before.hand_over(cx));
+                panel.update(cx, |panel, cx| {
+                    panel.stand_in = Some(before.downgrade());
+                    if let Some(handed_over) = handed_over {
+                        panel.take_over(handed_over, window, cx);
+                    }
+                });
+            }
+            panel
         })
+    }
+
+    /// What the user did here and nothing saves. The ticks are in the changes, which both share.
+    /// After that this panel only stands for the one in another window.
+    fn hand_over(&mut self, cx: &App) -> Option<HandedOver> {
+        if self.is_stand_in {
+            return self.handed_back.take();
+        }
+        self.is_stand_in = true;
+        self.save_messages = None;
+        Some(HandedOver {
+            messages: std::mem::take(&mut self.messages),
+            messages_root: self.messages_root.take(),
+            message_list: std::mem::take(&mut self.message_list),
+            message: self.message(cx),
+            tab: self.tab,
+            suggestion: self.suggestion.take(),
+            amend: self.amend.take(),
+            fixup_target: self.fixup_target.take(),
+            author: self.author.take(),
+            skip_hooks: self.skip_hooks,
+            ticked_shelved: std::mem::take(&mut self.ticked_shelved),
+            collapsed: std::mem::take(&mut self.collapsed),
+            expanded: std::mem::take(&mut self.expanded),
+        })
+    }
+
+    fn take_over(&mut self, before: HandedOver, window: &mut Window, cx: &mut Context<Self>) {
+        self.messages = before.messages;
+        self.messages_root = before.messages_root;
+        self.message_list = before.message_list;
+        self.tab = before.tab;
+        self.suggestion = before.suggestion;
+        self.amend = before.amend;
+        self.fixup_target = before.fixup_target;
+        self.author = before.author;
+        self.skip_hooks = before.skip_hooks;
+        self.ticked_shelved = before.ticked_shelved;
+        self.collapsed = before.collapsed;
+        self.expanded = before.expanded;
+        self.set_message(&before.message, window, cx);
+        self.save_messages_later(cx);
+        self.rebuild_rows(cx);
     }
 
     pub fn new(
@@ -298,11 +383,20 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
+        Self::with_changes(workspace, None, window, cx)
+    }
+
+    fn with_changes(
+        workspace: &mut Workspace,
+        changes: Option<Entity<Changes>>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
         let project = workspace.project().clone();
         let fs = workspace.app_state().fs.clone();
         let workspace = workspace.weak_handle();
         cx.new(|cx| {
-            let changes = cx.new(|cx| Changes::new(project.clone(), cx));
+            let changes = changes.unwrap_or_else(|| cx.new(|cx| Changes::new(project.clone(), cx)));
             let editor = cx.new(|cx| {
                 let mut editor = Editor::auto_height(3, 8, window, cx);
                 editor.set_placeholder_text("Commit message", window, cx);
@@ -354,6 +448,23 @@ impl CommitPanel {
                         this.message_edited(cx);
                     }
                 }),
+                // A window of its own can close before the message is saved.
+                cx.on_release(|this: &mut Self, cx| {
+                    if this.is_stand_in {
+                        return;
+                    }
+                    if let Some(root) = this.messages_root.as_ref()
+                        && this.save_messages.is_some()
+                    {
+                        let save = this.messages.save(root, cx);
+                        cx.background_spawn(async move { save.await.log_err() })
+                            .detach();
+                    }
+                    if let Some(stand_in) = this.stand_in.take().and_then(|panel| panel.upgrade()) {
+                        let handed_back = this.hand_over(cx);
+                        stand_in.update(cx, |stand_in, _| stand_in.handed_back = handed_back);
+                    }
+                }),
                 // Another IDE may have written its changelists or its shelf in the meantime.
                 cx.observe_window_activation(window, |this, window, cx| {
                     if window.is_window_active() {
@@ -400,6 +511,9 @@ impl CommitPanel {
                 menu: None,
                 stash,
                 save_messages: None,
+                is_stand_in: false,
+                handed_back: None,
+                stand_in: None,
                 _subscriptions: subscriptions,
             };
             this.changes_changed(window, cx);
@@ -408,6 +522,9 @@ impl CommitPanel {
     }
 
     fn changes_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_stand_in {
+            return;
+        }
         let root = self.changes.read(cx).root().map(Path::to_path_buf);
         if root != self.messages_root
             && let Some(root) = &root

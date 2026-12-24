@@ -150,7 +150,7 @@ pub fn collect_garbage(cx: &mut App) -> Task<Result<()>> {
 }
 
 /// Moves a window that no screen shows any more into the first one.
-fn into_view(place: WindowBounds, screens: &[Bounds<Pixels>]) -> WindowBounds {
+pub(super) fn into_view(place: WindowBounds, screens: &[Bounds<Pixels>]) -> WindowBounds {
     let bounds = place.get_bounds();
     let is_reachable = screens.iter().any(|screen| {
         let visible = screen.intersect(&bounds);

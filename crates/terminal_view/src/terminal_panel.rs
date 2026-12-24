@@ -2994,6 +2994,78 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_terminal_tab_moves_between_windows_with_its_program(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (main_window, _) = init_workspace_with_panel(cx).await;
+        let main = main_window
+            .read_with(cx, |main_window, _| main_window.workspace().clone())
+            .expect("the window is open");
+        let terminal = cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                Default::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        main_window
+            .update(cx, |_, window, cx| {
+                main.update(cx, |main, cx| {
+                    let view = cx.new(|cx| {
+                        TerminalView::new(
+                            terminal.clone(),
+                            main.weak_handle(),
+                            None,
+                            main.project().downgrade(),
+                            window,
+                            cx,
+                        )
+                    });
+                    main.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+                })
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+
+        cx.dispatch_action(
+            main_window.into(),
+            workspace::feather_side_windows::OpenInNewWindow,
+        );
+        cx.run_until_parked();
+        let side_window = cx.update(|cx| {
+            workspace::feather_side_windows::side_windows_of(main_window, cx)
+                .first()
+                .copied()
+                .expect("the tab has a window")
+        });
+        let side = side_window
+            .read_with(cx, |side_window, _| side_window.workspace().clone())
+            .expect("the window is open");
+        let terminals = |workspace: &Entity<Workspace>, cx: &TestAppContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .items_of_type::<TerminalView>(cx)
+                    .map(|view| view.read(cx).terminal().entity_id())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(terminals(&side, cx), [terminal.entity_id()]);
+        assert!(terminals(&main, cx).is_empty());
+
+        // The only tab of the window goes back, and the window closes.
+        cx.dispatch_action(
+            side_window.into(),
+            workspace::feather_side_windows::DockTabs,
+        );
+        cx.run_until_parked();
+        assert_eq!(terminals(&main, cx), [terminal.entity_id()]);
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
     async fn test_panel_terminals_emit_workspace_item_events(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         init_test(cx);

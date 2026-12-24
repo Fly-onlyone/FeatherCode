@@ -1697,6 +1697,31 @@ impl Item for TerminalView {
         false
     }
 
+    // Feather: the program goes on, and the window gets a view of its own.
+    fn moves_between_windows(&self) -> bool {
+        true
+    }
+
+    fn view_for_window(
+        &self,
+        workspace: WeakEntity<Workspace>,
+        workspace_id: Option<WorkspaceId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Self>> {
+        let project = self.project.clone();
+        Some(cx.new(|cx| {
+            let terminal = self.terminal.clone();
+            let mut view = Self::new(terminal, workspace, workspace_id, project, window, cx);
+            view.custom_title = self.custom_title.clone();
+            view.read_only = self.read_only;
+            view.has_bell = self.has_bell;
+            view.show_breadcrumbs = self.show_breadcrumbs;
+            view.needs_serialize = true;
+            view
+        }))
+    }
+
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             let terminal = self.terminal().read(cx);
