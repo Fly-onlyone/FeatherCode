@@ -32,7 +32,7 @@ A notification shows the window again with that session in a tab. After 30 minut
 
 ## Commands that keep running
 
-If the agent is done but left a command running, such as a development server, a notification names it and has a **Stop** button. There is no time limit: Feather stays until the command ends or you stop it.
+If the agent is done but a command that it started still runs after 30 seconds, such as a development server, a notification names it and has a **Stop** button. There is no time limit: Feather stays until the command ends or you stop it.
 
 ## Scheduled jobs
 

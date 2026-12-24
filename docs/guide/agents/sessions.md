@@ -29,7 +29,7 @@ Right-click a session for more:
 | **Pin** | Keeps it at the top of the list. |
 | **Move to Group** | Puts it in a group of your own. |
 | **Mark as Unread** | Counts it as not read again. |
-| **Archive** | Takes it out of the list. **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
+| **Archive** | Takes it out of the list. Feather asks first when its agent still works or waits for a [scheduled job](closing.md#scheduled-jobs). **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
 | **Delete…** | Deletes the session. Feather asks first. A session that was started elsewhere is only hidden. |
 | **Copy Session ID** | Copies the ID under which the agent knows the conversation. |
 
@@ -103,7 +103,7 @@ By default the worktree is created next to your project, in `..\worktrees\<proje
 
 When the agent runs in a terminal, the task is put into its input. Press `Enter` to send it.
 
-![The New Session dialog with the fields Task, Agent, Starts From and Branch and the switch Take uncommitted changes along](../.gitbook/assets/new-session-dialog.png)
+![The New Session dialog with the fields Task, Agent, Starts From and Branch](../.gitbook/assets/new-session-dialog.png)
 
 ## Presets
 

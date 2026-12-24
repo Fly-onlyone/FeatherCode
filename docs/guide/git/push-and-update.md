@@ -30,7 +30,7 @@ If the remote has new commits, a push is rejected. Feather then offers to **Merg
 
 ## Update Project
 
-Press `Ctrl+T`. Choose **Merge** or **Rebase**, and whether your uncommitted changes wait in a **Stash** or on the **Shelf** of the Commit window. Feather remembers the choice. With **Do not ask again**, `Ctrl+T` updates at once. **Git**, **Update Project Options…** brings the questions back. Every repository of the project is updated, and the tab **Update Info** lists the new commits.
+Press `Ctrl+T`. Choose **Merge** or **Rebase**, and whether your uncommitted changes wait in a **Stash** or on the **Shelf** of the Commit window. Feather remembers the choice. With **Do not ask again**, `Ctrl+T` updates at once. **Git**, **Update Project Options…** brings the questions back. Every repository of the project is updated, and a tab **Update Info**, with the time in its title, lists the new commits.
 
 Your uncommitted changes come back afterwards. If the update stops at a conflict, resolve it and press **Continue** in the Git window, or **Abort**. Your changes then come back. If they cannot, Feather says which stash or which entry of the shelf holds them.
 

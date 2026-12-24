@@ -144,6 +144,7 @@ Choose **Diagrams**, **Show Diagram** in the menu of a schema or a table. A sche
 | Move a table | Drag it, or select it with `Tab` and press the arrows |
 | Move the picture | Drag the background, scroll, or press the arrows with no table selected |
 | Zoom | `Ctrl` with the mouse wheel, `Ctrl+=`, `Ctrl+-` |
+| Fit all tables into the tab | Click **Fit Content** |
 | Save as SVG | `Ctrl+S` |
 | Read the tables again and arrange them anew | `F5` |
 

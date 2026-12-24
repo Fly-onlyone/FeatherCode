@@ -4,7 +4,7 @@ description: Set breakpoints, step through code and inspect values.
 
 # Debugger
 
-The debugger works with Cargo, Python, Node.js, npm and Go.
+The debugger works with Cargo, Python, Node.js, npm and Go. To debug Node.js and npm configurations, Node.js must be on your computer. Without it, Feather says that Node.js was not found.
 
 ## Start
 

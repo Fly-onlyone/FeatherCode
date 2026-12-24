@@ -12,7 +12,7 @@ Press `Shift` twice. Type what you are looking for. The tabs are **All**, **Clas
 * The filter button leaves out file types.
 * The eye button shows a preview below the list. It stays on until you turn it off.
 * **Open in Find Window** shows the matches of the text you typed in the Find tool window.
-* **Actions** also lists the pages of Settings and every setting that is a switch, under its title. A title that several settings share has its section in front.
+* **Actions** shows each command with its group, such as **Toggle Line Numbers** of **Editor**. It also lists the pages of Settings and every setting that is a switch, under its title. A title that several settings share has its section in front.
 * **Git** finds branches, and commits by message or hash.
 
 Text search starts after two characters. **Classes** and **Symbols** need a language server that supports them.

@@ -39,7 +39,7 @@ Feather reads the output of these tools. You do not have to change your project:
 
 An npm or `bun run` script also has a tree when the script is one plain command of Jest, Vitest, Mocha, `node --test` or `bun test`. For `node --test` in a script, Feather sets `NODE_OPTIONS`.
 
-Any other test tool shows its plain output. The same is true for a command that sets its own output format, for a script with several commands, for `yarn` and `pnpm` scripts, and for projects on another machine.
+Any other test tool shows its plain output. The same is true for a command that sets its own output format, for a script with several commands, and for `yarn` and `pnpm` scripts.
 
 `cargo test` does not report the time of a single test, so the tree shows none.
 

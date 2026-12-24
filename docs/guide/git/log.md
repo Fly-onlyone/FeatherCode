@@ -38,11 +38,22 @@ Right-click a commit. You can:
 * check out the commit or one of its branches,
 * create a branch or a tag,
 * cherry-pick or revert,
-* reset the current branch to the commit (**Soft**, **Mixed**, **Keep** or **Hard**),
+* [reset](#reset-modes) the current branch to the commit (**Soft**, **Mixed**, **Keep** or **Hard**),
 * push up to the commit,
 * compare it with your files.
 
 With several commits selected you can cherry-pick or revert them. With two you can compare them.
+
+### Reset modes
+
+**Git**, **Reset HEAD…** in the main menu has the same modes.
+
+| Mode | Your files and changes |
+| --- | --- |
+| **Soft** | Your files stay as they are. The differences are staged for a commit. |
+| **Mixed** | Your files stay as they are. The differences are not staged. |
+| **Keep** | Files go back to the commit. Your uncommitted changes stay. |
+| **Hard** | Files go back to the commit. Your uncommitted changes are lost. |
 
 ## Change commits that are not pushed
 

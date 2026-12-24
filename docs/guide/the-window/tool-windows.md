@@ -73,7 +73,7 @@ Press `Ctrl+Shift+'` in a tool window to give it the largest size. Press it agai
 
 ## Tabs
 
-To give a tab a window of its own, press `Shift+F4`, right-click it and choose **Open in New Window**, or drag it out of the window. Such a window shows tabs of the same project. A file that is open in two windows has one text.
+To give a tab a window of its own, press `Shift+F4`, right-click it and choose **Open in New Window**, or drag it out of the window. Such a window shows tabs of the same project. It opens a little beside the main window, as large as the part of the editor that the tab was in. When that does not fit on the screen, or the main window is maximized, it takes about two thirds of the screen width. A file that is open in two windows has one text.
 
 * To bring the tabs back, click **Dock** in the title bar, or drag a tab over the main window.
 * Tool windows, runs and projects open in the main window.

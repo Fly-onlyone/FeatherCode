@@ -15,7 +15,7 @@ The status bar at the bottom shows where you are. Right-click it to show or hide
 
 In a list, type to filter it. `Enter` opens what is marked. With nothing typed, `Right` goes into a folder and `Left` out of it, and at the ends they go to the next part of the bar.
 
-A window without a project shows the welcome screen with your recent projects, those on other computers included.
+A window without a project shows the welcome screen with your recent projects.
 
 To put projects into groups, right-click a project and choose **Move to Group**. **New Project Group…** makes a group. Right-click a group to rename or remove it. Removing a group keeps its projects in the list.
 
