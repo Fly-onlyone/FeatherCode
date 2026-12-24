@@ -197,6 +197,22 @@ impl TestProject {
         cx.run_until_parked();
     }
 
+    /// The end of a turn after which these jobs wait.
+    fn report_jobs(
+        &self,
+        terminal_id: TerminalId,
+        jobs: Vec<ScheduledJob>,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            self.panel.update(cx, |panel, cx| {
+                panel.report_test_jobs(terminal_id, ReportedState::Done, Some(jobs), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
     fn close(&self, cx: &mut TestAppContext) {
         self.window
             .update(cx, |multi_workspace, window, cx| {
@@ -579,6 +595,110 @@ async fn test_commands_that_an_agent_left_keep_the_window(cx: &mut TestAppContex
     cx.run_until_parked();
     wait(Duration::from_secs(10), cx);
     assert!(!project.is_open(cx));
+}
+
+fn hourly_job() -> ScheduledJob {
+    ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+    }
+}
+
+#[gpui::test]
+async fn test_an_agent_that_waits_for_a_job_keeps_the_window(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!(
+        "feather-background-agents-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    project.report_jobs(terminal_id, vec![hourly_job()], cx);
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    let closing = toast("1 agent waits for its next scheduled run.", cx).unwrap();
+    assert_eq!(closing.body, "Feather stays until you stop it.");
+    let status = feather_background::read_status(&path).unwrap().unwrap();
+    assert_eq!(
+        status.agents[0].state,
+        BackgroundAgentState::CommandsLeft {
+            commands: Vec::new(),
+            jobs: vec!["Check the build, every hour at :23".into()],
+        }
+    );
+
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.is_open(cx));
+    let shown = cx
+        .shown_system_notifications()
+        .into_iter()
+        .filter(|toast| toast.title == "Waits for its next scheduled run")
+        .collect::<Vec<_>>();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].body,
+        "Check the build, every hour at :23. Feather stays until you stop it."
+    );
+
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: shown[0].tag.clone(),
+        action_id: Some(shown[0].actions[0].id.clone()),
+    });
+    cx.run_until_parked();
+    project
+        .panel
+        .read_with(cx, |panel, _| assert!(!panel.has_terminal(terminal_id)));
+    wait(Duration::from_secs(10), cx);
+    assert!(!project.is_open(cx));
+    assert_eq!(feather_background::read_status(&path).unwrap(), None);
+}
+
+#[gpui::test]
+async fn test_a_window_closes_when_no_job_waits_any_more(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    project.report_jobs(terminal_id, vec![hourly_job()], cx);
+    project.close(cx);
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+
+    let past = ScheduledJob {
+        recurring: false,
+        runs_at: Some(agent_ui::time_of_jobs() - chrono::TimeDelta::hours(1)),
+        ..hourly_job()
+    };
+    project.report_jobs(terminal_id, vec![past], cx);
+    wait(Duration::from_secs(70), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_an_exit_says_that_jobs_go_on(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    project.report_jobs(terminal_id, vec![hourly_job()], cx);
+
+    exit(project.window, cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent waits for its next scheduled run.");
+    assert!(
+        detail.contains("Scheduled: Check the build, every hour at :23"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("goes on until you stop the scheduled jobs"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_hidden(cx));
 }
 
 #[gpui::test]
