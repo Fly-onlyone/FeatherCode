@@ -746,6 +746,13 @@ pub(crate) async fn close(
     cx: &mut AsyncApp,
 ) -> Result<bool> {
     let (side, mut window_cx) = workspace_and_context(side_window, cx)?;
+    if side.read_with(cx, |side, _| side.own_tool_window().is_some()) {
+        // It is hidden then, and the main window closes it.
+        window_cx.update(|window, cx| {
+            side.update(cx, |side, cx| side.hide_own_tool_window(window, cx));
+        })?;
+        return Ok(false);
+    }
     if !may_close_side_window(&side, false, &mut window_cx).await? {
         return Ok(false);
     }

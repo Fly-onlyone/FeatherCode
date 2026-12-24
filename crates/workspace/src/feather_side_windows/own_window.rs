@@ -163,6 +163,17 @@ impl Workspace {
             return;
         }
         let main = cx.entity();
+        // An observer can get the window that read this workspace last.
+        if let Some(Some((main_window, _))) = main_of(window, cx) {
+            cx.defer(move |cx| {
+                AnyWindowHandle::from(main_window)
+                    .update(cx, |_, window, cx| {
+                        main.update(cx, |main, cx| main.sync_own_windows(window, cx));
+                    })
+                    .log_err();
+            });
+            return;
+        }
         let main_id = main.entity_id();
         let mut in_docks: Vec<&'static str> = SideWindows::windows(cx)
             .iter()

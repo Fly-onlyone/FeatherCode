@@ -231,13 +231,6 @@ async fn what_the_window_opens_goes_to_the_main_window(cx: &mut TestAppContext) 
     assert_eq!((tabs(&own, cx), tabs(&fixture.main, cx)), (0, 1));
     assert!(fixture.own_window(cx).is_some());
 
-    // The panel asks its workspace which tab is active, and that is one of the main window.
-    let active = fixture
-        .main
-        .read_with(cx, |main, cx| main.active_item(cx).unwrap().item_id());
-    own.read_with(cx, |own, cx| {
-        assert_eq!(own.active_item(cx).map(|item| item.item_id()), Some(active));
-    });
     let (window, workspace) = AnyWindowHandle::from(own_window)
         .update(cx, |_, window, cx| {
             with_editors(
@@ -251,7 +244,7 @@ async fn what_the_window_opens_goes_to_the_main_window(cx: &mut TestAppContext) 
         })
         .unwrap();
     assert_eq!(window, fixture.window.into());
-    assert_eq!(workspace, Some(fixture.main.clone()));
+    assert_eq!(workspace, Some(fixture.main));
 }
 
 #[derive(Default)]

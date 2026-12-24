@@ -4841,12 +4841,6 @@ impl Workspace {
     }
 
     pub fn active_item(&self, cx: &App) -> Option<Box<dyn ItemHandle>> {
-        // Feather: a window that has only a tool window is about the tabs of the main window.
-        if self.own_tool_window.is_some()
-            && let Some(main) = self.main_workspace()
-        {
-            return main.read(cx).active_item(cx);
-        }
         self.active_pane().read(cx).active_item()
     }
 
@@ -5380,6 +5374,8 @@ impl Workspace {
         if serialize {
             self.serialize_workspace(window, cx);
         }
+        // Feather: a dock that shows the panel already says nothing.
+        cx.defer_in(window, |this, window, cx| this.sync_own_windows(window, cx));
 
         cx.notify();
         result_panel

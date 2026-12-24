@@ -252,7 +252,11 @@ impl TodoPanel {
         let workspace_entity = cx.entity();
         // In a window of its own this follows the tabs of the main window.
         let editors = workspace.editor_workspace(cx);
-        let initial_buffer = active_buffer(workspace, cx);
+        let initial_buffer = if workspace.own_tool_window().is_some() {
+            active_buffer(editors.read(cx), cx)
+        } else {
+            active_buffer(workspace, cx)
+        };
 
         cx.new(|cx| {
             let filter_editor = cx.new(|cx| {
