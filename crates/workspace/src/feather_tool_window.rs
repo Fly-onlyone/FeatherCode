@@ -6,8 +6,8 @@ use std::sync::Arc;
 use collections::HashMap;
 use db::kvp::KeyValueStore;
 use gpui::{
-    Anchor, AnyView, App, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, Task,
-    Window,
+    Along as _, Anchor, AnyView, App, Bounds, Context, Entity, EntityId, FocusHandle,
+    Focusable as _, Global, Pixels, Size, Task, Window, actions, point, size,
 };
 use serde::{Deserialize, Serialize};
 use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
@@ -20,6 +20,23 @@ use crate::{
 
 const LAYOUT_KEY: &str = "feather_tool_windows";
 
+/// One step of the "Stretch to" entries.
+const STRETCH_STEP: Pixels = px(40.);
+
+const SMALLEST_CARD: Size<Pixels> = Size {
+    width: px(240.),
+    height: px(120.),
+};
+
+actions!(
+    workspace,
+    [
+        /// Gives the tool window with the focus the largest size that the window allows, or the size
+        /// that it had before.
+        MaximizeToolWindow
+    ]
+);
+
 /// Where a tool window can be, in the words and the order of JetBrains IDEs. The last value says
 /// whether it is the lower half of a side, or the right half of the bottom.
 pub const TOOL_WINDOW_PLACES: [(&str, DockPosition, bool); 6] = [
@@ -31,16 +48,190 @@ pub const TOOL_WINDOW_PLACES: [(&str, DockPosition, bool); 6] = [
     ("Bottom Right", DockPosition::Bottom, true),
 ];
 
+/// How a tool window shares the main window with the editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolWindowMode {
+    #[default]
+    DockPinned,
+    /// Hides when the focus moves to another part of the window.
+    DockUnpinned,
+    /// Lies over the editor at its side, and hides as an unpinned one does.
+    Undock,
+    /// Lies over the editor as a card with a place of its own, until it is hidden.
+    Float,
+    // A window of its own is a fifth value here, in `VIEW_MODES` and in `SavedPreferences`.
+}
+
+/// The entries of the menu "View Mode", in the words and the order of JetBrains IDEs. "Window"
+/// comes last once a tool window can have a window of its own.
+const VIEW_MODES: [(&str, ToolWindowMode); 4] = [
+    ("Dock Pinned", ToolWindowMode::DockPinned),
+    ("Dock Unpinned", ToolWindowMode::DockUnpinned),
+    ("Undock", ToolWindowMode::Undock),
+    ("Float", ToolWindowMode::Float),
+];
+
+impl ToolWindowMode {
+    pub fn is_docked(self) -> bool {
+        matches!(self, Self::DockPinned | Self::DockUnpinned)
+    }
+
+    fn hides_on_focus_loss(self) -> bool {
+        matches!(self, Self::DockUnpinned | Self::Undock)
+    }
+}
+
+/// Where a floating tool window is, as shares of the main window without its bars.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FloatingPlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for FloatingPlace {
+    fn default() -> Self {
+        Self {
+            x: 0.25,
+            y: 0.15,
+            width: 0.5,
+            height: 0.6,
+        }
+    }
+}
+
+impl FloatingPlace {
+    /// None while the main window has no size, because a share of nothing is not a number.
+    pub(crate) fn of(card: Bounds<Pixels>, area: Size<Pixels>) -> Option<Self> {
+        if area.width <= px(0.) || area.height <= px(0.) {
+            return None;
+        }
+        Some(Self {
+            x: card.origin.x / area.width,
+            y: card.origin.y / area.height,
+            width: card.size.width / area.width,
+            height: card.size.height / area.height,
+        })
+    }
+
+    /// The card in a main window of this size. It never leaves the window.
+    pub(crate) fn bounds_in(self, area: Size<Pixels>) -> Bounds<Pixels> {
+        let axis = |start: f32, length: f32, smallest: Pixels, whole: Pixels| {
+            let length = (whole * length).max(smallest).min(whole);
+            let start = (whole * start).min(whole - length).max(px(0.));
+            (start, length)
+        };
+        let (x, width) = axis(self.x, self.width, SMALLEST_CARD.width, area.width);
+        let (y, height) = axis(self.y, self.height, SMALLEST_CARD.height, area.height);
+        Bounds::new(point(x, y), size(width, height))
+    }
+}
+
+/// The edges of a card that follow the pointer. All four of them move the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CardEdges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl CardEdges {
+    pub const ALL: Self = Self {
+        left: true,
+        right: true,
+        top: true,
+        bottom: true,
+    };
+
+    /// The card after its edges were dragged this far. It stays inside the area.
+    pub fn drag(
+        self,
+        card: Bounds<Pixels>,
+        distance: gpui::Point<Pixels>,
+        area: Size<Pixels>,
+    ) -> Bounds<Pixels> {
+        let axis = |start: Pixels,
+                    length: Pixels,
+                    (moves_start, moves_end): (bool, bool),
+                    distance: Pixels,
+                    smallest: Pixels,
+                    whole: Pixels| match (moves_start, moves_end) {
+            (true, true) => ((start + distance).min(whole - length).max(px(0.)), length),
+            (true, false) => {
+                let end = start + length;
+                let start = (start + distance).min(end - smallest).max(px(0.));
+                (start, end - start)
+            }
+            (false, true) => (start, (length + distance).max(smallest).min(whole - start)),
+            (false, false) => (start, length),
+        };
+        let (x, width) = axis(
+            card.origin.x,
+            card.size.width,
+            (self.left, self.right),
+            distance.x,
+            SMALLEST_CARD.width,
+            area.width,
+        );
+        let (y, height) = axis(
+            card.origin.y,
+            card.size.height,
+            (self.top, self.bottom),
+            distance.y,
+            SMALLEST_CARD.height,
+            area.height,
+        );
+        Bounds::new(point(x, y), size(width, height))
+    }
+}
+
 /// What the user chose for one tool window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "SavedPreferences")]
 pub struct ToolWindowPreferences {
     pub is_in_lower_half: bool,
     pub is_hidden_from_stripe: bool,
-    /// An unpinned tool window hides when the focus moves to another part of the window.
-    pub is_unpinned: bool,
+    pub mode: ToolWindowMode,
+    /// Where it floats. None until the user moved it.
+    pub floating_place: Option<FloatingPlace>,
     /// The place among the buttons of its stripe.
     pub order: Option<u32>,
+}
+
+/// The preferences as this version and older ones write them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SavedPreferences {
+    is_in_lower_half: bool,
+    is_hidden_from_stripe: bool,
+    /// From the time before there was a `mode`.
+    is_unpinned: bool,
+    mode: Option<String>,
+    floating_place: Option<FloatingPlace>,
+    order: Option<u32>,
+}
+
+impl From<SavedPreferences> for ToolWindowPreferences {
+    fn from(saved: SavedPreferences) -> Self {
+        let mode = match saved.mode.as_deref() {
+            Some("dock_unpinned") => ToolWindowMode::DockUnpinned,
+            Some("undock") => ToolWindowMode::Undock,
+            Some("float") => ToolWindowMode::Float,
+            None if saved.is_unpinned => ToolWindowMode::DockUnpinned,
+            // The mode of a later version must not cost the choices for all other tool windows.
+            Some(_) | None => ToolWindowMode::DockPinned,
+        };
+        Self {
+            is_in_lower_half: saved.is_in_lower_half,
+            is_hidden_from_stripe: saved.is_hidden_from_stripe,
+            mode,
+            floating_place: saved.floating_place,
+            order: saved.order,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -144,7 +335,7 @@ impl Workspace {
             .cloned()
     }
 
-    fn tool_window(
+    pub(crate) fn tool_window(
         &self,
         panel_id: EntityId,
         cx: &App,
@@ -191,6 +382,11 @@ impl Workspace {
         if !panel.position_is_valid(position, cx) {
             return;
         }
+        // A maximized window would take its size to the other side.
+        dock.update(cx, |dock, cx| {
+            dock.feather_make_active(panel_id, cx);
+            dock.feather_end_maximize(panel_id, window, cx);
+        });
         ToolWindowLayout::set(panel.panel_key(), cx, |preferences| {
             preferences.is_in_lower_half = is_in_lower_half
         });
@@ -198,7 +394,7 @@ impl Workspace {
             dock.update(cx, |dock, cx| {
                 // The window that was moved is the one that stays on the screen.
                 dock.feather_make_active(panel_id, cx);
-                dock.feather_halves_changed(window, cx);
+                dock.feather_settle(window, cx);
             });
         } else {
             panel.set_position(position, window, cx);
@@ -214,21 +410,66 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dock) = self.tool_window_dock(panel_id, cx) else {
+        let Some((dock, panel)) = self.tool_window(panel_id, cx) else {
             return;
         };
-        let step = if grows { px(40.) } else { px(-40.) };
-        let dock = dock.read(cx);
-        let Some(size) = self.dock_size(dock, window, cx) else {
-            return;
-        };
-        let position = dock.position();
-        self.resize_dock(position, size + step, window, cx);
+        let step = if grows { STRETCH_STEP } else { -STRETCH_STEP };
+        let mode = ToolWindowLayout::preferences(panel.panel_key(), cx).mode;
+        // The size of a side is that of the window in use there.
+        dock.update(cx, |dock, cx| dock.feather_make_active(panel_id, cx));
+        let position = dock.read(cx).position();
+        if mode.is_docked() {
+            let Some(size) = self.dock_size(dock.read(cx), window, cx) else {
+                return;
+            };
+            self.resize_dock(position, size + step, window, cx);
+        } else {
+            let Some(size) = dock.read(cx).stored_panel_size(panel.as_ref(), window, cx) else {
+                return;
+            };
+            let largest = self.bounds.size.along(position.axis());
+            let size = (size.min(largest) + step).min(largest);
+            dock.update(cx, |dock, cx| {
+                dock.resize_panel_sizes(Some(size), None, window, cx)
+            });
+        }
         self.serialize_workspace(window, cx);
     }
 
-    /// Hides an unpinned tool window after the focus has moved to another part of the window. A
-    /// menu or a dialog only borrows the focus, so those do not count.
+    /// Moves the right and the lower edge of a floating tool window.
+    fn stretch_floating_tool_window(
+        &mut self,
+        panel_id: EntityId,
+        distance: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((dock, panel)) = self.tool_window(panel_id, cx) else {
+            return;
+        };
+        dock.update(cx, |dock, cx| {
+            dock.feather_end_maximize(panel_id, window, cx);
+        });
+        let area = self.bounds.size;
+        let edges = CardEdges {
+            right: true,
+            bottom: true,
+            ..CardEdges::default()
+        };
+        ToolWindowLayout::set(panel.panel_key(), cx, |preferences| {
+            let card = preferences
+                .floating_place
+                .unwrap_or_default()
+                .bounds_in(area);
+            if let Some(place) = FloatingPlace::of(edges.drag(card, distance, area), area) {
+                preferences.floating_place = Some(place);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Hides an unpinned or undocked tool window after the focus has moved to another part of the
+    /// window. A menu or a dialog only borrows the focus, so those do not count.
     pub(crate) fn hide_unpinned_tool_window(
         &mut self,
         panel_id: EntityId,
@@ -239,7 +480,9 @@ impl Workspace {
             return;
         };
         if !dock.read(cx).feather_is_shown(panel_id)
-            || !ToolWindowLayout::preferences(panel.panel_key(), cx).is_unpinned
+            || !ToolWindowLayout::preferences(panel.panel_key(), cx)
+                .mode
+                .hides_on_focus_loss()
             || panel.panel_focus_handle(cx).contains_focused(window, cx)
         {
             return;
@@ -378,7 +621,20 @@ fn find_tool_window(
         .tool_window(panel_id, cx)
 }
 
-/// The submenu that docks a tool window pinned or unpinned.
+/// Gives the focus to a tool window that is on the screen. The menu it is called from would give it
+/// back to the editor, and a tool window that hides on focus loss would be gone at once.
+fn focus_shown_tool_window(panel_id: EntityId, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        let Some((dock, panel)) = find_tool_window(panel_id, window, cx) else {
+            return;
+        };
+        if dock.read(cx).feather_is_shown(panel_id) {
+            window.focus(&panel.activation_focus_handle(cx), cx);
+        }
+    });
+}
+
+/// The submenu that docks a tool window or lays it over the editor.
 pub fn add_view_mode_submenu(
     menu: ContextMenu,
     panel_id: EntityId,
@@ -390,17 +646,16 @@ pub fn add_view_mode_submenu(
     };
     let panel_key = panel.panel_key();
     menu.submenu("View Mode", move |mut menu, _, cx| {
-        let is_unpinned = ToolWindowLayout::preferences(panel_key, cx).is_unpinned;
-        for (label, unpinned) in [("Dock Pinned", false), ("Dock Unpinned", true)] {
+        let current = ToolWindowLayout::preferences(panel_key, cx).mode;
+        for (label, mode) in VIEW_MODES {
             menu = menu.toggleable_entry(
                 label,
-                is_unpinned == unpinned,
+                mode == current,
                 IconPosition::Start,
                 None,
-                move |_, cx| {
-                    ToolWindowLayout::set(panel_key, cx, |preferences| {
-                        preferences.is_unpinned = unpinned
-                    })
+                move |window, cx| {
+                    ToolWindowLayout::set(panel_key, cx, |preferences| preferences.mode = mode);
+                    focus_shown_tool_window(panel_id, window, cx);
                 },
             );
         }
@@ -451,11 +706,46 @@ fn add_resize_submenu(
     window: &Window,
     cx: &App,
 ) -> ContextMenu {
-    let Some((dock, _)) = find_tool_window(panel_id, window, cx) else {
+    let Some((dock, panel)) = find_tool_window(panel_id, window, cx) else {
         return menu;
     };
+    let mode = ToolWindowLayout::preferences(panel.panel_key(), cx).mode;
+    let dock = dock.read(cx);
+    let maximize_label = if dock.feather_is_maximized(panel_id) {
+        "Restore Tool Window Size"
+    } else {
+        "Maximize Tool Window"
+    };
+    let add_maximize_entry = move |menu: ContextMenu| {
+        menu.separator().entry(
+            maximize_label,
+            Some(Box::new(MaximizeToolWindow)),
+            move |window, cx| {
+                update_workspace(window, cx, |workspace, window, cx| {
+                    workspace.toggle_maximized_tool_window(panel_id, window, cx)
+                })
+            },
+        )
+    };
+    if mode == ToolWindowMode::Float {
+        return menu.submenu("Resize", move |mut menu, _, _| {
+            for (label, x, y) in [
+                ("Stretch to Left", -STRETCH_STEP, px(0.)),
+                ("Stretch to Right", STRETCH_STEP, px(0.)),
+                ("Stretch to Top", px(0.), -STRETCH_STEP),
+                ("Stretch to Bottom", px(0.), STRETCH_STEP),
+            ] {
+                menu = menu.entry(label, None, move |window, cx| {
+                    update_workspace(window, cx, |workspace, window, cx| {
+                        workspace.stretch_floating_tool_window(panel_id, point(x, y), window, cx)
+                    })
+                });
+            }
+            add_maximize_entry(menu)
+        });
+    }
     // The label and whether that direction makes the tool window larger.
-    let entries = match dock.read(cx).position() {
+    let entries = match dock.position() {
         DockPosition::Left => [("Stretch to Left", false), ("Stretch to Right", true)],
         DockPosition::Right => [("Stretch to Left", true), ("Stretch to Right", false)],
         DockPosition::Bottom => [("Stretch to Top", true), ("Stretch to Bottom", false)],
@@ -468,7 +758,7 @@ fn add_resize_submenu(
                 })
             });
         }
-        menu
+        add_maximize_entry(menu)
     })
 }
 
