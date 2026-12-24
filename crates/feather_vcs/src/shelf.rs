@@ -552,15 +552,27 @@ impl Shelf {
         files
             .iter()
             .map(|file| {
-                self.plan(file)?.patch.with_context(|| {
-                    let name = file
-                        .after
-                        .as_ref()
-                        .or(file.before.as_ref())
-                        .map(|version| self.relative(&version.path))
-                        .unwrap_or_default();
-                    format!("{name} is not text, so a patch cannot hold it.")
-                })
+                if let Some(patch) = self.plan(file)?.patch {
+                    return Ok(patch);
+                }
+                let name = file
+                    .after
+                    .as_ref()
+                    .or(file.before.as_ref())
+                    .map(|version| self.relative(&version.path))
+                    .unwrap_or_default();
+                // The shelf must give back every byte. A patch need not: between two kinds of line
+                // break it still says what has changed in the text.
+                let patch = self
+                    .text_patch(file.before.as_ref(), file.after.as_ref())
+                    .with_context(|| format!("{name} is not text, so a patch cannot hold it."))?;
+                ensure!(
+                    patch.kind != PatchKind::Modified
+                        || patch.is_rename()
+                        || !patch.hunks.is_empty(),
+                    "Only the line breaks of {name} have changed, which a patch cannot hold."
+                );
+                Ok(patch)
             })
             .collect()
     }
