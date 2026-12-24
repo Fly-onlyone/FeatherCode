@@ -5,18 +5,18 @@ use std::rc::Rc;
 
 use collections::{HashMap, HashSet};
 use feather_idea::run_configuration::{
-    BeforeLaunchStep, ConfigurationReference, Field, FieldFormat, RunConfiguration,
+    BeforeLaunchStep, ConfigurationReference, Environment, Field, FieldFormat, RunConfiguration,
     RunConfigurationKind,
 };
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, ScrollHandle,
-    Subscription, WeakEntity, Window, point,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render,
+    ScrollHandle, Subscription, WeakEntity, Window, point,
 };
 use project::WorktreeId;
 use ui::{
     Banner, ContextMenu, Disclosure, DropdownMenu, DropdownStyle, KeyBinding, ListItem, Metrics,
-    Modal, ModalFooter, ModalHeader, SwitchField, ToggleState, Tooltip, WithScrollbar as _,
-    prelude::*,
+    Modal, ModalFooter, ModalHeader, PopoverMenu, PopoverMenuHandle, SwitchField, ToggleState,
+    Tooltip, WithScrollbar as _, prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
@@ -24,6 +24,7 @@ use workspace::{DismissDecision, ModalView, Workspace};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
+    ModifyOptions,
     configuration_list::kind_icon,
     runner::{Mode, named_tasks, run},
     store::{Change, ConfigurationId, Entry, Place, RunStore, Storage, can_debug, type_name},
@@ -74,12 +75,161 @@ enum ListRow {
 /// The name of a type, and of a folder in it.
 type GroupKey = (String, Option<String>);
 
+/// An entry of “Modify options”: something that a configuration can have and does not need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Modifier {
+    /// A field of the type, by its name.
+    Field(&'static str),
+    Environment,
+    ParallelRuns,
+    BeforeLaunch,
+    OpenToolWindow,
+    FocusToolWindow,
+}
+
+/// The fields of a type that are not there until the user asks for them.
+fn optional_fields(kind: RunConfigurationKind) -> &'static [&'static str] {
+    match kind {
+        RunConfigurationKind::Cargo => &["channel", "backtrace", "allFeatures"],
+        RunConfigurationKind::Python => &[
+            "INTERPRETER_OPTIONS",
+            "ADD_CONTENT_ROOTS",
+            "ADD_SOURCE_ROOTS",
+        ],
+        _ => &[],
+    }
+}
+
+fn field_of(kind: RunConfigurationKind, name: &str) -> Option<&'static Field> {
+    kind.fields().iter().find(|field| field.name == name)
+}
+
+/// The entries for a type with the titles of their sections. A compound has none, as each of its
+/// members has its own.
+fn modifiers(kind: RunConfigurationKind) -> Vec<(&'static str, Modifier)> {
+    if kind == RunConfigurationKind::Compound {
+        return Vec::new();
+    }
+    let title = kind.display_name();
+    optional_fields(kind)
+        .iter()
+        .map(|&name| (title, Modifier::Field(name)))
+        .chain([
+            (title, Modifier::Environment),
+            ("Common", Modifier::ParallelRuns),
+            ("Before launch", Modifier::BeforeLaunch),
+            ("Before launch", Modifier::OpenToolWindow),
+            ("Before launch", Modifier::FocusToolWindow),
+        ])
+        .collect()
+}
+
+impl Modifier {
+    fn label(self, kind: RunConfigurationKind) -> &'static str {
+        match self {
+            Self::Field(name) => field_of(kind, name).map_or(name, |field| field.label),
+            Self::Environment => "Environment variables",
+            Self::ParallelRuns => "Allow multiple instances",
+            Self::BeforeLaunch => "Add before launch task",
+            Self::OpenToolWindow => "Open run/debug tool window when started",
+            Self::FocusToolWindow => "Focus run/debug tool window when started",
+        }
+    }
+
+    /// Whether it is on, for an entry that is checked to switch something on. `None` for an entry
+    /// that is checked to show a part of the form.
+    fn switch(self, configuration: &RunConfiguration) -> Option<bool> {
+        match self {
+            Self::ParallelRuns => Some(configuration.allows_parallel_runs),
+            Self::OpenToolWindow => Some(configuration.shows_tool_window),
+            Self::FocusToolWindow => Some(configuration.focuses_tool_window),
+            Self::Field(name) => {
+                let field = field_of(configuration.kind?, name)?;
+                (field.format == FieldFormat::Toggle).then(|| configuration.is_on(name))
+            }
+            Self::Environment | Self::BeforeLaunch => None,
+        }
+    }
+
+    fn set_switch(self, configuration: &mut RunConfiguration, is_on: bool) {
+        match self {
+            Self::ParallelRuns => configuration.allows_parallel_runs = is_on,
+            Self::OpenToolWindow => configuration.shows_tool_window = is_on,
+            Self::FocusToolWindow => configuration.focuses_tool_window = is_on,
+            Self::Field(name) => configuration.set_value(name, is_on.to_string()),
+            Self::Environment | Self::BeforeLaunch => {}
+        }
+    }
+
+    /// Whether a part of the form holds something, which keeps it in view.
+    fn has_content(self, configuration: &RunConfiguration) -> bool {
+        match self {
+            Self::Field(name) => configuration
+                .kind
+                .and_then(|kind| field_of(kind, name))
+                .is_some_and(|field| configuration.value(name) != field.default),
+            Self::Environment => configuration.environment != Environment::default(),
+            Self::BeforeLaunch => !configuration.before_launch.is_empty(),
+            Self::ParallelRuns | Self::OpenToolWindow | Self::FocusToolWindow => false,
+        }
+    }
+
+    /// Takes the part away. Nothing is written before the user saves.
+    fn clear(self, configuration: &mut RunConfiguration) {
+        match self {
+            Self::Field(name) => {
+                if let Some(field) = configuration.kind.and_then(|kind| field_of(kind, name)) {
+                    configuration.set_value(name, field.default);
+                }
+            }
+            Self::Environment => configuration.environment = Environment::default(),
+            Self::BeforeLaunch => configuration.before_launch.clear(),
+            Self::ParallelRuns | Self::OpenToolWindow | Self::FocusToolWindow => {}
+        }
+    }
+
+    /// What taking the part away drops, as a sentence. `None` when it holds nothing.
+    fn what_it_drops(self, configuration: &RunConfiguration) -> Option<String> {
+        if !self.has_content(configuration) {
+            return None;
+        }
+        let dropped = match self {
+            Self::Environment => {
+                let names = configuration
+                    .environment
+                    .variables
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>();
+                if names.is_empty() {
+                    "The variables of the system are included again.".to_string()
+                } else {
+                    format!("This removes the variables {}.", names.join(", "))
+                }
+            }
+            Self::BeforeLaunch => format!(
+                "This removes the steps before the launch: {}.",
+                configuration
+                    .before_launch
+                    .iter()
+                    .map(|step| describe_step(step).0)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            _ => "It goes back to its default.".to_string(),
+        };
+        Some(format!("{dropped} Nothing is written until you save."))
+    }
+}
+
 /// One configuration with what the user changed in it.
 #[derive(Clone, Debug, PartialEq)]
 struct Draft {
     origin: Origin,
     /// The configuration of which this one is a copy, which `base` holds.
     copy_of: Option<ConfigurationId>,
+    /// A new one that started as the template of its type.
+    from_template: bool,
     /// As it was when the user came to it.
     base: RunConfiguration,
     edited: RunConfiguration,
@@ -92,6 +242,7 @@ impl Draft {
         Self {
             origin: Origin::Stored(entry.id.clone()),
             copy_of: None,
+            from_template: false,
             base: entry.configuration.clone(),
             edited: entry.configuration.clone(),
             base_storage: Storage::of(entry),
@@ -106,6 +257,7 @@ impl Draft {
                 kind: template.kind?,
             },
             copy_of: None,
+            from_template: false,
             base: template.clone(),
             edited: template,
             base_storage: Storage::Workspace,
@@ -140,6 +292,7 @@ impl Draft {
                     worktree_id: *worktree_id,
                     configuration: self.edited.clone(),
                     storage: self.storage,
+                    from_template: self.from_template,
                 },
             },
             Origin::Template { worktree_id, .. } => Change::Template {
@@ -225,6 +378,8 @@ struct Form {
     folder: TextInput,
     fields: Vec<(&'static Field, TextInput)>,
     variables: Vec<VariableInput>,
+    /// The parts of “Modify options” that are in view, also while they are empty.
+    shown: HashSet<Modifier>,
     /// The file has another content by now than when the user came to it.
     is_outdated: bool,
 }
@@ -255,6 +410,7 @@ pub struct RunConfigurationsDialog {
     task_labels: HashMap<WorktreeId, Vec<SharedString>>,
     /// The changes of which the user was told that closing drops them.
     warned_about: Option<UnsavedChanges>,
+    options_menu: PopoverMenuHandle<ContextMenu>,
     list_scroll_handle: ScrollHandle,
     form_scroll_handle: ScrollHandle,
     body_scroll_handle: ScrollHandle,
@@ -339,6 +495,7 @@ impl RunConfigurationsDialog {
             collapsed: HashSet::default(),
             task_labels: HashMap::default(),
             warned_about: None,
+            options_menu: PopoverMenuHandle::default(),
             list_scroll_handle: ScrollHandle::new(),
             form_scroll_handle: ScrollHandle::new(),
             body_scroll_handle: ScrollHandle::new(),
@@ -394,6 +551,7 @@ impl RunConfigurationsDialog {
                 number,
             },
             copy_of: None,
+            from_template: false,
             base: configuration.clone(),
             edited: configuration,
             base_storage: storage,
@@ -630,12 +788,23 @@ impl RunConfigurationsDialog {
             }
             Origin::New { .. } => false,
         };
+        let shown = draft
+            .edited
+            .kind
+            .into_iter()
+            .flat_map(modifiers)
+            .map(|(_, modifier)| modifier)
+            .filter(|modifier| {
+                *modifier == Modifier::Environment || modifier.has_content(&draft.edited)
+            })
+            .collect();
         Form {
             draft,
             name,
             folder,
             fields,
             variables,
+            shown,
             is_outdated,
         }
     }
@@ -789,7 +958,8 @@ impl RunConfigurationsDialog {
         };
         self.shows_templates = false;
         let configuration = self.store.read(cx).template(worktree_id, kind);
-        let draft = self.new_draft(worktree_id, configuration, Storage::Workspace);
+        let mut draft = self.new_draft(worktree_id, configuration, Storage::Workspace);
+        draft.from_template = true;
         self.show(draft, window, cx);
         self.focus_name(window, cx);
     }
@@ -829,6 +999,8 @@ impl RunConfigurationsDialog {
         };
         if draft.copy_of.is_some() {
             draft.base = shown.base;
+        } else {
+            draft.from_template = shown.from_template;
         }
         self.show(draft, window, cx);
         self.focus_name(window, cx);
@@ -1046,6 +1218,156 @@ impl RunConfigurationsDialog {
 
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
+    }
+
+    /// Checks or unchecks an entry of “Modify options”. It asks before it drops what is filled in.
+    fn choose_modifier(&mut self, modifier: Modifier, window: &mut Window, cx: &mut Context<Self>) {
+        self.collect(cx);
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let configuration = &form.draft.edited;
+        let Some(kind) = configuration.kind else {
+            return;
+        };
+        if let Some(is_on) = modifier.switch(configuration) {
+            modifier.set_switch(&mut form.draft.edited, !is_on);
+        } else if !form.shown.contains(&modifier) && !modifier.has_content(configuration) {
+            form.shown.insert(modifier);
+        } else if let Some(detail) = modifier.what_it_drops(configuration) {
+            let origin = form.draft.origin.clone();
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &format!("Remove “{}”?", modifier.label(kind)),
+                Some(&detail),
+                &["Remove", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await == Ok(0) {
+                    this.update_in(cx, |this, window, cx| {
+                        if this.current() == Some(&origin) {
+                            this.take_away(modifier, window, cx);
+                        }
+                    })
+                    .log_err();
+                }
+            })
+            .detach();
+        } else {
+            self.take_away(modifier, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn take_away(&mut self, modifier: Modifier, window: &mut Window, cx: &mut Context<Self>) {
+        // The fields are made anew from the draft, or their texts would come back into it.
+        if self.focus_handle.contains_focused(window, cx) {
+            window.focus(&self.list_focus_handle, cx);
+        }
+        self.collect(cx);
+        let Some(mut form) = self.form.take() else {
+            return;
+        };
+        modifier.clear(&mut form.draft.edited);
+        let mut shown = form.shown;
+        shown.remove(&modifier);
+        let mut rebuilt = self.new_form(form.draft, window, cx);
+        rebuilt.shown = shown;
+        self.form = Some(rebuilt);
+        cx.notify();
+    }
+
+    fn is_shown(&self, form: &Form, modifier: Modifier) -> bool {
+        form.shown.contains(&modifier) || modifier.has_content(&form.draft.edited)
+    }
+
+    /// The button “Modify options” with its menu.
+    fn render_modify_options(
+        &self,
+        form: &Form,
+        kind: RunConfigurationKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let configuration = &form.draft.edited;
+        let entries = modifiers(kind)
+            .into_iter()
+            .map(|(section, modifier)| {
+                let is_checked = modifier
+                    .switch(configuration)
+                    .unwrap_or_else(|| self.is_shown(form, modifier));
+                (section, modifier, modifier.label(kind), is_checked)
+            })
+            .collect::<Vec<_>>();
+        let dialog = cx.entity().downgrade();
+        PopoverMenu::new("modify-options")
+            .with_handle(self.options_menu.clone())
+            .trigger(
+                Button::new("modify-options-button", "Modify options")
+                    .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::Small))
+                    .label_size(LabelSize::Small)
+                    .color(Color::Accent)
+                    .tab_index(0isize)
+                    .key_binding(KeyBinding::for_action(&ModifyOptions, cx)),
+            )
+            .menu(move |window, cx| {
+                let entries = entries.clone();
+                let dialog = dialog.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    let mut current_section = "";
+                    for (section, modifier, label, is_checked) in entries {
+                        if section != current_section {
+                            menu = menu.header(section);
+                            current_section = section;
+                        }
+                        let dialog = dialog.clone();
+                        menu = menu.toggleable_entry(
+                            label,
+                            is_checked,
+                            IconPosition::Start,
+                            None,
+                            move |window, cx| {
+                                dialog
+                                    .update(cx, |this, cx| {
+                                        this.choose_modifier(modifier, window, cx)
+                                    })
+                                    .log_err();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+    }
+
+    /// What is switched on, each with a button that switches it off.
+    fn render_switches(
+        &self,
+        configuration: &RunConfiguration,
+        kind: RunConfigurationKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .flex_wrap()
+            .gap(Metrics::get(cx).dialog_button_gap.rems())
+            .children(
+                modifiers(kind)
+                    .into_iter()
+                    .filter(|(_, modifier)| modifier.switch(configuration) == Some(true))
+                    .enumerate()
+                    .map(|(index, (_, modifier))| {
+                        Button::new(("option-on", index), modifier.label(kind))
+                            .for_dialog()
+                            .style(ButtonStyle::Outlined)
+                            .label_size(LabelSize::Small)
+                            .end_icon(Icon::new(IconName::Close).size(IconSize::XSmall))
+                            .tab_index(0isize)
+                            .tooltip(Tooltip::text("Switch off"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_modifier(modifier, window, cx)
+                            }))
+                    }),
+            )
     }
 
     fn update_draft(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
@@ -1328,6 +1650,14 @@ impl RunConfigurationsDialog {
         if field.label.is_empty() || !is_relevant(configuration, field) {
             return None;
         }
+        let modifier = Modifier::Field(field.name);
+        if configuration
+            .kind
+            .is_some_and(|kind| optional_fields(kind).contains(&field.name))
+            && (field.format == FieldFormat::Toggle || !self.is_shown(form, modifier))
+        {
+            return None;
+        }
         Some(match field.format {
             FieldFormat::Text | FieldFormat::Path | FieldFormat::FileUrl => form
                 .fields
@@ -1576,9 +1906,17 @@ impl RunConfigurationsDialog {
         }
         let is_template = matches!(form.draft.origin, Origin::Template { .. });
         content = content.child(
-            Label::new(kind.display_name())
-                .size(LabelSize::Small)
-                .color(Color::Muted),
+            h_flex()
+                .flex_none()
+                .justify_between()
+                .child(
+                    Label::new(kind.display_name())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .when(kind != RunConfigurationKind::Compound, |this| {
+                    this.child(self.render_modify_options(form, kind, cx))
+                }),
         );
         content = if is_template {
             content.child(
@@ -1601,25 +1939,13 @@ impl RunConfigurationsDialog {
         if kind == RunConfigurationKind::Compound {
             content = content.child(self.render_members(&form.draft, cx));
         } else {
-            content = content.child(self.render_variables(form, cx)).child(
-                SwitchField::new(
-                    "allow-parallel-runs",
-                    Some("Allow Parallel Runs"),
-                    None,
-                    ToggleState::from(configuration.allows_parallel_runs),
-                    cx.listener(|this, state: &ToggleState, _, cx| {
-                        let is_allowed = *state == ToggleState::Selected;
-                        this.update_draft(
-                            |draft| draft.edited.allows_parallel_runs = is_allowed,
-                            cx,
-                        );
-                    }),
-                )
-                .tab_index(0),
-            );
-        }
-        if kind != RunConfigurationKind::Compound {
-            content = content.child(self.render_before_launch(&form.draft, window, cx));
+            if self.is_shown(form, Modifier::Environment) {
+                content = content.child(self.render_variables(form, cx));
+            }
+            content = content.child(self.render_switches(configuration, kind, cx));
+            if self.is_shown(form, Modifier::BeforeLaunch) {
+                content = content.child(self.render_before_launch(&form.draft, window, cx));
+            }
         }
         content.into_any_element()
     }
@@ -1818,8 +2144,8 @@ fn describe_step(step: &BeforeLaunchStep) -> (String, Color) {
         BeforeLaunchStep::DoneByTool => {
             ("Build (Cargo does this itself)".to_string(), Color::Muted)
         }
-        BeforeLaunchStep::Unknown(name) => (
-            format!("{name} (Feather cannot do this and skips it)"),
+        BeforeLaunchStep::Unknown(step) => (
+            format!("{} (Feather cannot do this and skips it)", step.name),
             Color::Warning,
         ),
     }
@@ -1910,6 +2236,9 @@ impl Render for RunConfigurationsDialog {
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(|this, _: &ModifyOptions, window, cx| {
+                this.options_menu.toggle(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
                 this.save(AfterSave::Close, window, cx);
             }))
@@ -2059,6 +2388,42 @@ impl RunConfigurationsDialog {
                 ),
             })
             .collect()
+    }
+
+    /// The entries of “Modify options” with their check marks.
+    pub fn options(&self) -> Vec<(&'static str, bool)> {
+        let Some(form) = &self.form else {
+            return Vec::new();
+        };
+        let configuration = &form.draft.edited;
+        configuration
+            .kind
+            .into_iter()
+            .flat_map(|kind| {
+                modifiers(kind).into_iter().map(move |(_, modifier)| {
+                    let is_checked = modifier
+                        .switch(configuration)
+                        .unwrap_or_else(|| self.is_shown(form, modifier));
+                    (modifier.label(kind), is_checked)
+                })
+            })
+            .collect()
+    }
+
+    pub fn choose_option(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let modifier = self
+            .form
+            .as_ref()
+            .and_then(|form| form.draft.edited.kind)
+            .and_then(|kind| {
+                modifiers(kind)
+                    .into_iter()
+                    .map(|(_, modifier)| modifier)
+                    .find(|modifier| modifier.label(kind) == label)
+            });
+        if let Some(modifier) = modifier {
+            self.choose_modifier(modifier, window, cx);
+        }
     }
 
     pub fn copy_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {

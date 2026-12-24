@@ -37,7 +37,7 @@ A Python, JavaScript, TypeScript, Go or shell script file can run as a whole. So
 
 ## The Run window
 
-Every run has a tab in the Run window. Press `Alt+4` to open it. The tab shows the state of the program, and its exit code when it has ended.
+Every run has a tab in the Run window. Press `Alt+4` to open it. The output starts with the command line and ends with the exit code, which is red when it is not 0. The mark on the tab shows the state. Feather does not write the command line for a run in `cmd` or Nushell.
 
 | Button | What it does |
 | --- | --- |
@@ -47,10 +47,14 @@ Every run has a tab in the Run window. Press `Alt+4` to open it. The tab shows t
 | **Soft-Wrap** | Wraps long lines, or shows them on one line. |
 | **Scroll to the End** | Goes to the newest output. |
 | **Clear All** | Empties the output. |
+| **Up the Stack Trace**, **Down the Stack Trace** (`Ctrl+Alt+Up`, `Ctrl+Alt+Down`) | Opens the previous or next file and line that the output names. |
+| **Pause Output** | Holds the output as it is while the program runs on. Press it again to see the rest. |
 
 A new run of the same configuration takes over its old tab. To keep the old output, right-click the tab and choose **Pin Tab**.
 
-If a configuration already runs and does not allow parallel runs, Feather asks before it stops the running one.
+If a configuration already runs and does not allow multiple instances, Feather asks before it stops the running one.
+
+To see two tabs side by side, right-click a tab and choose **Split Right** or **Split Down**. **Unsplit** puts them back into one group.
 
 For test runs, see [Tests](tests.md).
 
@@ -91,9 +95,25 @@ Press **Add** and choose a type, or select a configuration. **Copy Configuration
 {% step %}
 ### Save
 
-Change the fields and press **OK** or **Apply**. **Run** and **Debug** save the changes and start the configuration. Feather writes only the values that you changed.
+Change the fields and press **OK** or **Apply**. **Run** and **Debug** save the changes and start the configuration. Feather writes only the values that you changed. A new configuration also gets all that its template holds, including what Feather does not know.
 {% endstep %}
 {% endstepper %}
+
+## Modify options
+
+**Modify options** (`Alt+M`) lists what a configuration can have and does not need. A check mark shows what is there.
+
+| Option | What it does |
+| --- | --- |
+| **Channel**, **Backtrace**, **Use All Features in Tests and Benchmarks** | Cargo only. |
+| **Interpreter Options**, **Add Content Roots to PYTHONPATH**, **Add Source Roots to PYTHONPATH** | Python only. |
+| **Environment variables** | Shows the variables. |
+| **Allow multiple instances** | Lets the configuration run several times at once. |
+| **Add before launch task** | Shows the steps before the launch. |
+| **Open run/debug tool window when started** | On at first. |
+| **Focus run/debug tool window when started** | Also moves the keyboard there. |
+
+If you uncheck a part that holds something, Feather names what you lose and asks first. A compound has no options.
 
 **Store As** decides where the configuration lives:
 
@@ -104,7 +124,7 @@ Change the fields and press **OK** or **Apply**. **Run** and **Debug** save the 
 
 ## Before launch
 
-Feather can run other run configurations and tasks first. Add, remove and order these steps under **Before Launch** in the dialog. If a step fails, the configuration does not start.
+Feather can run other run configurations and tasks first. Check **Add before launch task** under **Modify options**, then add, remove and order these steps under **Before Launch**. If a step fails, the configuration does not start.
 
 With Cargo, the build is part of the run. Steps of any other kind are skipped, and Feather tells you which. They stay in the file. JetBrains IDEs do not know the steps that run a task.
 

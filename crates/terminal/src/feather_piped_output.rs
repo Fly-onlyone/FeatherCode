@@ -3,9 +3,13 @@
 //! which long lines are cut and old ones are gone.
 
 use crate::{
-    PtyEvent, SubprocessHandle, TaskState, TaskStatus, Terminal, TerminalBackendEvent,
-    TerminalBuilder, TerminalMode, TerminalModeKind,
-    alacritty::{AlacrittyTermLock, OutputParser, RegexSearches},
+    Event, InternalEvent, Point, PtyEvent, Range, Selection, SubprocessHandle, TaskState,
+    TaskStatus, Terminal, TerminalBackendEvent, TerminalBounds, TerminalBuilder, TerminalMode,
+    TerminalModeKind,
+    alacritty::{
+        AlacrittyTermLock, OutputParser, RegexSearches, copy_screen, cursor_column, grid_columns,
+        history_size, logical_lines, make_content,
+    },
     convert_lf_to_crlf,
 };
 use anyhow::{Context as _, Result};
@@ -13,6 +17,7 @@ use collections::HashMap;
 use gpui::{Context, Task};
 use std::{
     io::{ErrorKind, PipeReader, Read as _},
+    ops::Range as StdRange,
     path::PathBuf,
     process::{ExitStatus, Stdio},
     sync::Arc,
@@ -74,6 +79,97 @@ impl Terminal {
         self.reset_cwd_history();
         Ok(())
     }
+}
+
+/// A line of the output as the program wrote it, without the breaks of the screen width.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputLine {
+    /// Counted from the oldest line that the terminal keeps, so that more output does not move it.
+    pub row: usize,
+    pub text: String,
+}
+
+impl Terminal {
+    pub fn output_lines(&self) -> Vec<OutputLine> {
+        let term = self.term.lock_unfair();
+        let history = history_size(&term) as i32;
+        logical_lines(&term)
+            .into_iter()
+            .map(|(line, text)| OutputLine {
+                row: usize::try_from(line + history).unwrap_or_default(),
+                text,
+            })
+            .collect()
+    }
+
+    /// Selects the characters of a line of [`Self::output_lines`] and scrolls to them.
+    pub fn show_in_output(
+        &mut self,
+        row: usize,
+        characters: StdRange<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let (history, columns) = {
+            let term = self.term.lock_unfair();
+            (history_size(&term) as i32, grid_columns(&term))
+        };
+        if columns == 0 || characters.is_empty() {
+            return;
+        }
+        let first_line = row as i32 - history;
+        let point =
+            |index: usize| Point::new(first_line + (index / columns) as i32, index % columns);
+        let start = point(characters.start);
+        self.set_selection(Some(Selection::simple_range(Range::new(
+            start,
+            point(characters.end - 1),
+        ))));
+        self.events.push_back(InternalEvent::ScrollToPoint(start));
+        cx.notify();
+    }
+
+    /// Writes a line behind all that an ended program wrote, with an empty line before it.
+    pub fn write_closing_line(&mut self, text: &str, is_failure: bool, cx: &mut Context<Self>) {
+        let ends_a_line = cursor_column(&self.term.lock_unfair()) == 0;
+        let before = if ends_a_line { "\n" } else { "\n\n" };
+        let color = if is_failure { "\x1b[31m" } else { "" };
+        // The program can have left a color switched on.
+        let line = format!("\x1b[0m{before}{color}{text}\x1b[0m\n");
+        self.write_output(line.as_bytes(), cx);
+    }
+
+    /// A handle to what this terminal holds, for [`Self::show_screen`].
+    pub fn screen(&self) -> OutputScreen {
+        OutputScreen {
+            term: self.term.clone(),
+            bounds: self.last_content.terminal_bounds,
+        }
+    }
+
+    /// Shows in this display-only terminal what the other one holds at this moment, while that one
+    /// goes on. Relative paths in it start at `directory`.
+    pub fn show_screen(
+        &mut self,
+        screen: &OutputScreen,
+        directory: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_content.terminal_bounds = screen.bounds;
+        {
+            let source = screen.term.lock_unfair();
+            let mut term = self.term.lock_unfair();
+            copy_screen(&source, &mut term);
+            self.last_content = make_content(&term, &self.last_content);
+        }
+        self.output_directory = directory;
+        cx.emit(Event::Wakeup);
+    }
+}
+
+/// What a terminal holds, without the terminal.
+pub struct OutputScreen {
+    term: Arc<AlacrittyTermLock>,
+    bounds: TerminalBounds,
 }
 
 /// Starts the program with one pipe for both kinds of output, which keeps their order.

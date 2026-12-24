@@ -2,7 +2,7 @@
 
 use crate::{
     completion::HttpCompletions,
-    curl, generate, run,
+    curl, generate, openapi_marks, run,
     semantics::HttpSemantics,
     store::{HttpStore, SendRequest, StoreEvent},
 };
@@ -134,6 +134,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, _, cx| {
         attach(editor, cx);
         offer_requests(editor, cx);
+        openapi_marks::attach(editor, cx);
     })
     .detach();
 }

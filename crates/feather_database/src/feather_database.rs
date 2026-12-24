@@ -9,6 +9,7 @@ pub mod credentials;
 mod data_sources;
 mod ddl;
 mod delimited;
+mod diagram;
 mod edits;
 mod engine;
 mod error;
@@ -43,10 +44,14 @@ pub use data_sources::{
     dialect_of_file, set_dialect,
 };
 pub use ddl::{
-    ForeignKey, NewColumn, SchemaChange, foreign_keys, related_condition, row_count,
-    statement as change_statement,
+    ForeignKey, NewColumn, SchemaChange, copied_columns, copied_value, foreign_keys,
+    related_condition, row_count, schema_foreign_keys, statement as change_statement,
 };
 pub use delimited::{Field, parse_delimited};
+pub use diagram::{
+    DIAGRAM_HEADER_HEIGHT, DIAGRAM_ROW_HEIGHT, Diagram, DiagramColumn, DiagramRelation,
+    DiagramTable, read_diagram,
+};
 pub use edits::{
     ConflictKind, EditColumn, EditTarget, Editability, NewValue, RowChange, RowConflict,
     SubmitError, SubmittedRow, browse_statement, preview,
@@ -56,7 +61,9 @@ pub use error::{DatabaseError, ErrorKind};
 pub use export::{CsvOptions, CsvQuoting, ExportFormat, export_to_file, render_rows};
 pub use jdbc::{JdbcUrl, UnsupportedUrl};
 pub use parameters::{Bound, Placeholder, bind, placeholders, value_literal};
-pub use plan::{PlanNode, explain_statement, read_plan};
+pub use plan::{
+    PlanNode, analyze_refusal, analyze_statement, explain_statement, read_analysis, read_plan,
+};
 pub use schema::{SchemaCache, SchemaSnapshot};
 pub use settings::{
     ConnectionSettings, DEFAULT_CONNECT_TIMEOUT, DEFAULT_KEEP_ALIVE, HostAddress, Location,

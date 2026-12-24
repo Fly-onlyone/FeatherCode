@@ -551,3 +551,58 @@ fn the_schema_with_its_details() {
         assert!(text.contains("SELECT a * 2"));
     });
 }
+
+#[test]
+fn an_analysis_runs_the_statement_unless_the_source_is_read_only() {
+    with_schema(
+        "feather_analysis",
+        async |connection, settings, password| {
+            run(&connection, "CREATE TABLE t (id int PRIMARY KEY)")
+                .await
+                .unwrap();
+            run(&connection, "INSERT INTO t VALUES (1), (2)")
+                .await
+                .unwrap();
+            let statement = feather_database::analyze_statement(
+                connection.server(),
+                "DELETE FROM t WHERE id = 1",
+            )
+            .unwrap();
+            let mut read_only = settings;
+            read_only.read_only = true;
+            let read_only = open(read_only, password).await.unwrap();
+            assert!(run(&read_only, &statement).await.is_err());
+            let answer = result(&connection, &statement).await;
+            let plan = feather_database::read_analysis(Engine::PostgreSql, &answer.rows).unwrap();
+            assert!(
+                plan[0]
+                    .details
+                    .iter()
+                    .any(|(name, _)| name == "execution time (ms)"),
+                "{plan:?}"
+            );
+            assert_eq!(rows(&connection, "SELECT id FROM t").await, [["2"]]);
+        },
+    );
+}
+
+#[test]
+fn a_diagram_has_the_keys_of_the_whole_schema() {
+    with_schema("feather_diagram", async |connection, _, _| {
+        run(&connection, "CREATE TABLE a (id int PRIMARY KEY)")
+            .await
+            .unwrap();
+        run(
+            &connection,
+            "CREATE TABLE b (id int PRIMARY KEY, a int REFERENCES a)",
+        )
+        .await
+        .unwrap();
+        let cache = SchemaCache::new(Engine::PostgreSql);
+        let diagram = feather_database::read_diagram(&connection, &cache, "feather_diagram", None)
+            .await
+            .unwrap();
+        assert_eq!(diagram.tables.len(), 2);
+        assert_eq!(diagram.relations.len(), 1);
+    });
+}

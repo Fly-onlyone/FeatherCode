@@ -45,6 +45,8 @@ util.workspace = true
 urlencoding.workspace = true
 vte.workspace = true
 parking_lot.workspace = true
+# Feather: where the script for Git Bash is kept.
+paths.workspace = true
 percent-encoding.workspace = true
 # Feather: the types of the pseudoterminal trait that alacritty_terminal does not re-export.
 polling.workspace = true

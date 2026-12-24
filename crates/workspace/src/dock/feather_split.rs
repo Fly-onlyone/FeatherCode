@@ -2,7 +2,8 @@
 //! half, or one at the left and one at the right of the bottom.
 //!
 //! The dock's active panel stays the one that is in use, so the keys, the size, the zoom and the
-//! saved layout follow it. The other one is only drawn beside it.
+//! saved layout follow it. The other one is only drawn beside it. The windows of the side that lie
+//! over the editor are kept here too, and `feather_overlay` draws them.
 
 use super::*;
 use crate::feather_tool_window::{ToolWindowLayout, position_name, write_in_order};
@@ -19,10 +20,19 @@ impl Render for DraggedDockSplit {
 
 #[derive(Default)]
 pub(super) struct Split {
-    /// The window of the other half that shows beside the active one.
-    beside: Option<EntityId>,
+    /// The windows on the screen beside the active one, the one that was in use last at the end:
+    /// that of the other half, and those over the editor.
+    others: Vec<EntityId>,
     /// The share of the upper half while the line between the two is dragged.
     dragged_ratio: Option<f32>,
+}
+
+/// Two windows with one place cannot be on the screen at the same time.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Docked { is_in_lower_half: bool },
+    Undocked,
+    Floating(EntityId),
 }
 
 fn is_in_lower_half(panel: &Arc<dyn PanelHandle>, cx: &App) -> bool {
@@ -42,19 +52,67 @@ fn storage_key(workspace: &Workspace, position: DockPosition) -> Option<String> 
 
 impl Dock {
     pub fn feather_is_shown(&self, panel_id: EntityId) -> bool {
-        self.is_open && (self.is_active_panel(panel_id) || self.split.beside == Some(panel_id))
+        self.is_open && (self.is_active_panel(panel_id) || self.split.others.contains(&panel_id))
     }
 
-    /// The tool window that is drawn beside the active one.
+    /// A tool window that is on the screen together with the active one, in the other half or over
+    /// the editor.
     pub fn feather_beside_panel(&self) -> Option<&Arc<dyn PanelHandle>> {
         self.split
-            .beside
-            .and_then(|panel_id| self.panel_for_id(panel_id))
+            .others
+            .last()
+            .and_then(|panel_id| self.panel_for_id(*panel_id))
+    }
+
+    /// The active one is the last.
+    pub(super) fn feather_shown_entries(&self) -> impl DoubleEndedIterator<Item = &PanelEntry> {
+        self.split
+            .others
+            .iter()
+            .filter_map(|panel_id| self.feather_entry(*panel_id))
+            .chain(self.active_panel_entry())
+    }
+
+    pub(super) fn feather_entry(&self, panel_id: EntityId) -> Option<&PanelEntry> {
+        self.panel_entries
+            .iter()
+            .find(|entry| entry.panel.panel_id() == panel_id)
+    }
+
+    /// The window that takes room from the editor, and not one that lies over it.
+    pub(super) fn feather_docked_entry(&self) -> Option<&PanelEntry> {
+        self.feather_shown_entries()
+            .rfind(|entry| entry.mode.is_docked())
     }
 
     fn is_active_panel(&self, panel_id: EntityId) -> bool {
         self.active_panel()
             .is_some_and(|panel| panel.panel_id() == panel_id)
+    }
+
+    fn feather_place(&self, panel_id: EntityId, cx: &App) -> Option<Place> {
+        let entry = self.feather_entry(panel_id)?;
+        Some(match entry.mode {
+            ToolWindowMode::DockPinned | ToolWindowMode::DockUnpinned => Place::Docked {
+                is_in_lower_half: is_in_lower_half(&entry.panel, cx),
+            },
+            ToolWindowMode::Undock => Place::Undocked,
+            ToolWindowMode::Float => Place::Floating(panel_id),
+        })
+    }
+
+    fn feather_set_active(
+        &self,
+        panel_ids: &[EntityId],
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for panel_id in panel_ids {
+            if let Some(panel) = self.panel_for_id(*panel_id) {
+                panel.set_active(active, window, cx);
+            }
+        }
     }
 
     /// Called before the panel at `index` becomes the active one. Returns whether the one that
@@ -68,43 +126,51 @@ impl Dock {
         let Some(new) = self
             .panel_entries
             .get(index)
-            .map(|entry| entry.panel.clone())
+            .map(|entry| entry.panel.panel_id())
         else {
             return false;
         };
-        let Some(old) = self.active_panel().cloned() else {
+        let Some(old) = self.active_panel().map(|panel| panel.panel_id()) else {
             return false;
         };
+        let shown_before = std::mem::take(&mut self.split.others);
         if !self.is_open {
-            if self.split.beside.take().is_some() {
+            if !shown_before.is_empty() {
                 self.feather_save_beside(cx);
             }
             return false;
         }
-        if is_in_lower_half(&old, cx) == is_in_lower_half(&new, cx) {
-            if self.split.beside == Some(new.panel_id()) {
-                self.split.beside = None;
-                self.feather_save_beside(cx);
-            }
-            return false;
+        let new_place = self.feather_place(new, cx);
+        let (hidden, kept): (Vec<_>, Vec<_>) = shown_before
+            .iter()
+            .copied()
+            .chain([old])
+            .filter(|panel_id| *panel_id != new)
+            .partition(|panel_id| self.feather_place(*panel_id, cx) == new_place);
+        let is_old_kept = kept.contains(&old);
+        self.split.others = kept;
+        let hidden: Vec<_> = hidden
+            .into_iter()
+            .filter(|panel_id| *panel_id != old)
+            .collect();
+        self.feather_set_active(&hidden, false, window, cx);
+        self.feather_take_size_of_side(new, window, cx);
+        if self.split.others != shown_before {
+            self.feather_save_beside(cx);
         }
-        if let Some(previous) = self.split.beside.take()
-            && previous != new.panel_id()
-            && let Some(panel) = self.panel_for_id(previous).cloned()
-        {
-            panel.set_active(false, window, cx);
-        }
-        self.split.beside = Some(old.panel_id());
-        self.feather_share_size(old.panel_id(), new.panel_id(), window, cx);
-        self.feather_save_beside(cx);
-        true
+        is_old_kept
     }
 
-    /// Makes the window beside the active one the active one. Nothing moves on the screen.
+    /// Makes another window on the screen the active one. Nothing moves there.
     pub(crate) fn feather_make_active(&mut self, panel_id: EntityId, cx: &mut Context<Self>) {
-        if self.split.beside != Some(panel_id) {
+        let Some(slot) = self
+            .split
+            .others
+            .iter()
+            .position(|other| *other == panel_id)
+        else {
             return;
-        }
+        };
         let Some(index) = self
             .panel_entries
             .iter()
@@ -112,18 +178,21 @@ impl Dock {
         else {
             return;
         };
-        self.split.beside = self.active_panel().map(|panel| panel.panel_id());
+        self.split.others.remove(slot);
+        if let Some(active) = self.active_panel().map(|panel| panel.panel_id()) {
+            self.split.others.push(active);
+        }
         self.active_panel_index = Some(index);
         self.restoration.discard_pending();
         cx.notify();
     }
 
     pub(crate) fn feather_follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.feather_beside_panel() else {
-            return;
-        };
-        if panel.panel_focus_handle(cx).contains_focused(window, cx) {
-            let panel_id = panel.panel_id();
+        let focused = self.split.others.iter().copied().find(|panel_id| {
+            self.panel_for_id(*panel_id)
+                .is_some_and(|panel| panel.panel_focus_handle(cx).contains_focused(window, cx))
+        });
+        if let Some(panel_id) = focused {
             self.feather_make_active(panel_id, cx);
         }
     }
@@ -135,27 +204,28 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(beside) = self.split.beside else {
-            if self.is_active_panel(panel_id) {
+        if self.is_active_panel(panel_id) {
+            let Some(next) = self.split.others.last().copied() else {
                 self.set_open(false, window, cx);
-            }
+                return;
+            };
+            self.feather_make_active(next, cx);
+        }
+        let Some(slot) = self
+            .split
+            .others
+            .iter()
+            .position(|other| *other == panel_id)
+        else {
             return;
         };
-        if beside != panel_id {
-            if !self.is_active_panel(panel_id) {
-                return;
-            }
-            self.feather_make_active(beside, cx);
-        }
-        self.split.beside = None;
-        if let Some(panel) = self.panel_for_id(panel_id).cloned() {
-            panel.set_active(false, window, cx);
-        }
+        self.split.others.remove(slot);
+        self.feather_set_active(&[panel_id], false, window, cx);
         self.feather_save_beside(cx);
         cx.notify();
     }
 
-    /// Hides the tool window with the focus. The other one of a split side stays.
+    /// Hides the tool window with the focus. The other ones of the side stay.
     pub(crate) fn feather_hide_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.feather_follow_focus(window, cx);
         match self.active_panel().map(|panel| panel.panel_id()) {
@@ -164,16 +234,31 @@ impl Dock {
         }
     }
 
-    /// Two windows of one half cannot both be shown.
-    pub(crate) fn feather_halves_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(beside) = self.feather_beside_panel().cloned()
-            && let Some(active) = self.active_panel()
-            && is_in_lower_half(&beside, cx) == is_in_lower_half(active, cx)
+    /// Hides what has the place of another window after a half or a view mode has changed. The one
+    /// that was in use last stays.
+    pub(crate) fn feather_settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut places = Vec::new();
+        let mut hidden = Vec::new();
+        let active = self.active_panel().map(|panel| panel.panel_id());
+        for panel_id in active
+            .into_iter()
+            .chain(self.split.others.iter().rev().copied())
         {
-            self.split.beside = None;
-            beside.set_active(false, window, cx);
+            let place = self.feather_place(panel_id, cx);
+            if places.contains(&place) {
+                hidden.push(panel_id);
+            } else {
+                places.push(place);
+            }
+        }
+        if !hidden.is_empty() {
+            self.split
+                .others
+                .retain(|panel_id| !hidden.contains(panel_id));
+            self.feather_set_active(&hidden, false, window, cx);
             self.feather_save_beside(cx);
         }
+        self.feather_sync_sizes(window, cx);
         cx.notify();
     }
 
@@ -183,24 +268,33 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(panel) = self.feather_beside_panel() {
-            panel.set_active(active, window, cx);
-        }
+        self.feather_set_active(&self.split.others, active, window, cx);
     }
 
     pub(super) fn feather_before_remove(&mut self, panel_id: EntityId, cx: &mut Context<Self>) {
-        let Some(beside) = self.split.beside else {
-            return;
-        };
-        if beside == panel_id {
-            self.split.beside = None;
-        } else if self.is_active_panel(panel_id) {
-            self.feather_make_active(beside, cx);
-            self.split.beside = None;
-        } else {
-            return;
+        if self.is_active_panel(panel_id)
+            && let Some(next) = self.split.others.last().copied()
+        {
+            self.feather_make_active(next, cx);
         }
-        self.feather_save_beside(cx);
+        if let Some(slot) = self
+            .split
+            .others
+            .iter()
+            .position(|other| *other == panel_id)
+        {
+            self.split.others.remove(slot);
+            self.feather_save_beside(cx);
+        }
+    }
+
+    /// A closed dock opens with what it showed last. It must not when it only opens for a window
+    /// that comes from another side.
+    pub(super) fn feather_forget_shown(&mut self) {
+        if !self.is_open {
+            self.split.others.clear();
+            self.active_panel_index = None;
+        }
     }
 
     /// The width of a side and the height of the bottom do not depend on which half is in use.
@@ -211,18 +305,13 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(size_state) = self
-            .panel_entries
-            .iter()
-            .find(|entry| entry.panel.panel_id() == from)
-            .map(|entry| {
-                let mut size_state = entry.size_state;
-                if size_state.size.is_none() {
-                    size_state.size = Some(entry.panel.default_size(window, cx));
-                }
-                size_state
-            })
-        else {
+        let Some(size_state) = self.feather_entry(from).map(|entry| {
+            let mut size_state = entry.size_state;
+            if size_state.size.is_none() {
+                size_state.size = Some(entry.panel.default_size(window, cx));
+            }
+            size_state
+        }) else {
             return;
         };
         for entry in &mut self.panel_entries {
@@ -230,18 +319,50 @@ impl Dock {
                 entry.size_state = size_state;
             }
         }
+        self.overlay.share_maximized(from, to);
     }
 
-    pub(super) fn feather_sync_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(beside) = self.split.beside
-            && let Some(active) = self.active_panel().map(|panel| panel.panel_id())
-        {
-            self.feather_share_size(active, beside, window, cx);
+    /// Gives a docked window that is about to show the size of the one in the other half.
+    fn feather_take_size_of_side(
+        &mut self,
+        panel_id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_docked = |panel_id: EntityId| {
+            self.feather_entry(panel_id)
+                .is_some_and(|entry| entry.mode.is_docked())
+        };
+        if !is_docked(panel_id) {
+            return;
+        }
+        let from = self
+            .split
+            .others
+            .iter()
+            .copied()
+            .find(|other| *other != panel_id && is_docked(*other));
+        if let Some(from) = from {
+            self.feather_share_size(from, panel_id, window, cx);
         }
     }
 
-    /// Remembers for this project which two windows share the side. Both are kept, because the
-    /// focus decides which of them is the active one at the next start.
+    pub(super) fn feather_sync_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let docked: Vec<_> = self
+            .feather_shown_entries()
+            .rev()
+            .filter(|entry| entry.mode.is_docked())
+            .map(|entry| entry.panel.panel_id())
+            .collect();
+        if let [from, others @ ..] = docked.as_slice() {
+            for to in others {
+                self.feather_share_size(*from, *to, window, cx);
+            }
+        }
+    }
+
+    /// Remembers for this project what is on the screen at this side. The active one is among it,
+    /// because the focus decides which of them that is at the next start.
     fn feather_save_beside(&self, cx: &mut Context<Self>) {
         let dock = cx.entity().downgrade();
         // The workspace is being updated while the dock changes, and the window that takes over
@@ -251,11 +372,13 @@ impl Dock {
                 return;
             };
             let dock = dock.read(cx);
-            let panel_keys = match (dock.feather_beside_panel(), dock.active_panel()) {
-                (Some(beside), Some(active)) => {
-                    format!("{}\n{}", beside.panel_key(), active.panel_key())
-                }
-                _ => String::new(),
+            let panel_keys = if dock.split.others.is_empty() {
+                String::new()
+            } else {
+                dock.feather_shown_entries()
+                    .map(|entry| entry.panel.panel_key())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
             let Some(workspace) = dock.workspace.upgrade() else {
                 return;
@@ -270,7 +393,7 @@ impl Dock {
     /// Takes the split apart and reads it back, as the next start of the program does.
     #[cfg(any(test, feature = "test-support"))]
     pub fn feather_restore_split_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.split.beside = None;
+        self.split.others.clear();
         self.feather_restore_beside(window, cx);
     }
 
@@ -302,50 +425,49 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_open || self.split.beside.is_some() {
+        if !self.is_open || self.active_panel_index.is_none() {
             return;
         }
-        let Some(active) = self.active_panel().cloned() else {
-            return;
-        };
-        let Some(panel) = panel_keys
-            .lines()
-            .find_map(|panel_key| {
-                self.panels().find(|panel| {
-                    panel.panel_key() == panel_key
-                        && panel.panel_id() != active.panel_id()
-                        && !panel.shown_in_tabs(cx)
-                        && is_in_lower_half(panel, cx) != is_in_lower_half(&active, cx)
-                })
-            })
-            .cloned()
-        else {
-            return;
-        };
-        self.split.beside = Some(panel.panel_id());
-        self.feather_share_size(active.panel_id(), panel.panel_id(), window, cx);
-        panel.set_active(true, window, cx);
+        for panel_key in panel_keys.lines() {
+            let Some(panel) = self
+                .panels()
+                .find(|panel| panel.panel_key() == panel_key && !panel.shown_in_tabs(cx))
+                .cloned()
+            else {
+                continue;
+            };
+            let panel_id = panel.panel_id();
+            let place = self.feather_place(panel_id, cx);
+            let is_taken = self
+                .feather_shown_entries()
+                .any(|entry| self.feather_place(entry.panel.panel_id(), cx) == place);
+            if is_taken {
+                continue;
+            }
+            self.split.others.push(panel_id);
+            panel.set_active(true, window, cx);
+        }
+        self.feather_sync_sizes(window, cx);
         cx.notify();
     }
 
-    /// What the dock draws: the active panel, or both halves with the line between them.
-    pub(super) fn feather_content(
-        &self,
-        active: &Arc<dyn PanelHandle>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    /// What the dock draws: the docked window, or both halves with the line between them.
+    pub(super) fn feather_content(&self, cx: &Context<Self>) -> AnyElement {
         let view = |panel: &Arc<dyn PanelHandle>| {
             panel
                 .to_any()
                 .cached(StyleRefinement::default().v_flex().size_full())
         };
-        let Some(beside) = self.feather_beside_panel() else {
-            return view(active).into_any_element();
-        };
-        let (upper, lower) = if is_in_lower_half(active, cx) {
-            (beside, active)
-        } else {
-            (active, beside)
+        let mut docked: Vec<_> = self
+            .feather_shown_entries()
+            .filter(|entry| entry.mode.is_docked())
+            .map(|entry| &entry.panel)
+            .collect();
+        docked.sort_by_key(|panel| is_in_lower_half(panel, cx));
+        let (upper, lower) = match docked.as_slice() {
+            [upper, lower, ..] => (*upper, *lower),
+            [only] => return view(only).into_any_element(),
+            [] => return gpui::Empty.into_any_element(),
         };
         let position = self.position;
         let is_at_the_bottom = position == DockPosition::Bottom;
@@ -427,7 +549,7 @@ impl Dock {
             .into_any_element()
     }
 
-    /// Hides an unpinned tool window when the focus leaves it.
+    /// Hides an unpinned or undocked tool window when the focus leaves it.
     pub(super) fn feather_watch_focus(
         &self,
         focus_handle: &FocusHandle,

@@ -437,4 +437,21 @@
       "ctrl-shift-9": ["feather_bookmarks::ToggleMnemonic", "9"],
     },
   },
+  {
+    // Maximize Tool Window, and its size before on the second press.
+    "context": "Dock",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-'": "workspace::MaximizeToolWindow",
+    },
+  },
+  {
+    // The default keymap expands diff hunks with this chord in every editor, also in the fields of a
+    // tool window.
+    "context": "Dock > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-'": "workspace::MaximizeToolWindow",
+    },
+  },
 ]

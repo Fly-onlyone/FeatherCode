@@ -2,12 +2,12 @@
 //! transaction.
 
 use crate::{
-    CancelStatement, Execute, ExplainPlan, QueryHistory,
+    CancelStatement, Execute, ExplainAnalyse, ExplainPlan, QueryHistory, ViewParameters,
     console::{Console, attach, console_of},
     store::{Level, SourceId},
 };
 use editor::Editor;
-use feather_database::{TransactionMode, TransactionState};
+use feather_database::{TransactionMode, TransactionState, analyze_refusal};
 use gpui::{
     Action, Anchor, App, Context, Entity, EventEmitter, Render, Subscription, WeakEntity, Window,
 };
@@ -300,6 +300,48 @@ impl Render for ConsoleToolbar {
             Box::new(QueryHistory),
             true,
         );
+        // The server that answered knows better than the data source which engine it is.
+        let refusal = session.as_ref().and_then(|session| {
+            let session = session.read(cx);
+            let (engine, version) = match session.server() {
+                Some(server) => (server.engine, Some(server.version_number)),
+                None => (
+                    console.read(cx).store()?.read(cx).engine(&session.source)?,
+                    None,
+                ),
+            };
+            analyze_refusal(engine, version)
+        });
+        let analyse = match refusal {
+            Some(reason) => IconButton::new("analyse-statement", IconName::Flame)
+                .icon_size(IconSize::Small)
+                .aria_label("Explain Analyse")
+                .disabled(true)
+                .tooltip(Tooltip::text(reason)),
+            None => console_button(
+                "analyse-statement",
+                IconName::Flame,
+                "Explain Analyse",
+                Box::new(ExplainAnalyse),
+                !is_busy,
+            ),
+        };
+        let parameters = {
+            let editor = self.editor.clone();
+            Button::new("view-parameters", "Parameters")
+                .label_size(LabelSize::Small)
+                .tab_index(0isize)
+                .disabled(is_busy)
+                .tooltip(|_, cx| Tooltip::for_action("View Parameters", &ViewParameters, cx))
+                .on_click(move |_, window, cx| {
+                    // The action looks for the console in the active tab.
+                    if let Some(editor) = editor.as_ref().and_then(WeakEntity::upgrade) {
+                        let focus_handle = gpui::Focusable::focus_handle(&editor, cx);
+                        window.focus(&focus_handle, cx);
+                        window.dispatch_action(Box::new(ViewParameters), cx);
+                    }
+                })
+        };
         let in_editor = {
             let console = weak_console.clone();
             IconButton::new("in-editor-results", IconName::Split)
@@ -411,7 +453,9 @@ impl Render for ConsoleToolbar {
                         })),
                 )
                 .child(explain)
+                .child(analyse)
                 .child(history)
+                .child(parameters)
                 .child(in_editor)
                 .child(Divider::vertical())
                 .child(
