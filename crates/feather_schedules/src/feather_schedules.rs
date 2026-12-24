@@ -14,10 +14,14 @@ const LONGEST_SCHEDULE: usize = 100;
 const LONGEST_PROMPT: usize = 80;
 /// The agent looks every second, and starts a job when its last turn is over.
 const GRACE: TimeDelta = TimeDelta::minutes(2);
+/// Claude Code ends a recurring job this long after it was planned.
+const LONGEST_LIFE: TimeDelta = TimeDelta::days(30);
 /// What Claude Code runs for `/loop` without a text begins so. The user never wrote it.
 const LOOP_WITHOUT_PROMPT: &str = "<<autonomous-loop";
 
-/// All times are those of the clock on this computer, which is what the agent goes by.
+/// The clock on this computer, which is what the agent goes by.
+pub type Time = NaiveDateTime;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledJob {
     pub id: String,
@@ -29,6 +33,10 @@ pub struct ScheduledJob {
     /// When a job runs that runs only once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_at: Option<NaiveDateTime>,
+    /// When the agent planned the job, or when it was seen first. A recurring one ends some time
+    /// later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_at: Option<NaiveDateTime>,
 }
 
 pub fn now() -> NaiveDateTime {
@@ -73,6 +81,7 @@ impl ScheduledJob {
             recurring,
             prompt: shorten(prompt),
             runs_at,
+            planned_at: Some(listed_at),
         })
     }
 
@@ -84,12 +93,18 @@ impl ScheduledJob {
             recurring: false,
             prompt: shorten(prompt),
             runs_at: Some(runs_at),
+            planned_at: None,
         }
     }
 
-    /// Whether the agent has run it, or has missed it.
+    /// Whether the agent has run it, has missed it, or has ended it because of its age.
     pub fn is_over(&self, now: NaiveDateTime) -> bool {
-        self.runs_at.is_some_and(|runs_at| now > runs_at + GRACE)
+        match self.runs_at {
+            Some(runs_at) => now > runs_at + GRACE,
+            None => self
+                .planned_at
+                .is_some_and(|planned_at| now > planned_at + LONGEST_LIFE),
+        }
     }
 
     /// "every hour at :23", "today at 15:53", or the cron expression when it is not a simple one.
@@ -139,6 +154,19 @@ pub fn waiting_jobs(jobs: &[ScheduledJob], now: NaiveDateTime) -> Vec<ScheduledJ
         .take(MOST_JOBS)
         .cloned()
         .collect()
+}
+
+/// A new list says nothing about the age of its jobs, so those that are known keep theirs.
+pub fn keep_planning_times(jobs: &mut [ScheduledJob], known: &[ScheduledJob]) {
+    for job in jobs {
+        let known = known
+            .iter()
+            .find(|known| known.id == job.id)
+            .and_then(|known| known.planned_at);
+        if let Some(known) = known {
+            job.planned_at = Some(job.planned_at.map_or(known, |listed| listed.min(known)));
+        }
+    }
 }
 
 fn shorten(prompt: &str) -> String {
@@ -195,13 +223,29 @@ mod tests {
     }
 
     #[test]
-    fn a_recurring_job_is_never_over() {
+    fn a_recurring_job_is_over_after_thirty_days() {
         let job = job("23 * * * *", true, "2026-12-24 15:10").unwrap();
-        assert!(!job.is_over(at("2036-12-24 15:10")));
+        assert!(!job.is_over(at("2027-01-23 15:10")));
+        assert!(job.is_over(at("2027-01-23 15:11")));
         assert_eq!(
             job.label(at("2026-12-24 15:10")),
             "Scheduled: Check the build, every hour at :23"
         );
+    }
+
+    #[test]
+    fn a_job_that_is_listed_again_does_not_become_younger() {
+        let known = job("23 * * * *", true, "2026-12-01 15:10").unwrap();
+        let mut listed = vec![
+            job("23 * * * *", true, "2026-12-24 15:10").unwrap(),
+            ScheduledJob {
+                id: "another".into(),
+                ..job("23 * * * *", true, "2026-12-24 15:10").unwrap()
+            },
+        ];
+        keep_planning_times(&mut listed, &[known]);
+        assert_eq!(listed[0].planned_at, Some(at("2026-12-01 15:10")));
+        assert_eq!(listed[1].planned_at, Some(at("2026-12-24 15:10")));
     }
 
     #[test]

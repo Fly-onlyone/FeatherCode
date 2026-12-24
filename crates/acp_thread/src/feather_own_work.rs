@@ -7,7 +7,9 @@
 use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
 use anyhow::Result;
 use chrono::{Days, NaiveDateTime, TimeDelta};
-use feather_schedules::{MOST_JOBS, ScheduledJob, local_time, now, waiting_jobs};
+use feather_schedules::{
+    MOST_JOBS, ScheduledJob, keep_planning_times, local_time, now, waiting_jobs,
+};
 use gpui::Context;
 use serde_json::Value;
 
@@ -24,6 +26,8 @@ const DAYS_AHEAD: Days = Days::new(180);
 #[derive(Default)]
 pub(crate) struct OwnWork {
     jobs: Vec<PlannedJob>,
+    /// The jobs are others than when `take_changed_jobs` was called last.
+    has_changed_jobs: bool,
     /// What the agent said last about itself.
     agent_runs: bool,
     /// A turn runs that nobody sent a message for.
@@ -238,6 +242,9 @@ impl AcpThread {
                 Box::new(|known| known.job.id == WAKEUP),
             ),
         };
+        let mut jobs = jobs;
+        let known = self.own_work.jobs.iter().map(|known| known.job.clone());
+        keep_planning_times(&mut jobs, &known.collect::<Vec<_>>());
         self.own_work
             .jobs
             .retain(|known| !is_replaced(known) && !known.job.is_over(now));
@@ -248,6 +255,7 @@ impl AcpThread {
                 job,
             }));
         self.own_work.jobs.truncate(MOST_JOBS);
+        self.own_work.has_changed_jobs = true;
         cx.emit(AcpThreadEvent::StatusChanged);
         cx.notify();
     }
@@ -272,6 +280,30 @@ impl AcpThread {
             has_date && job.runs_at <= latest
         });
         cx.notify();
+    }
+
+    /// Says how old the jobs of a history can be, which does not tell it: as old as the ones that
+    /// are remembered, or else as the last use of the session.
+    pub fn set_age_of_history(
+        &mut self,
+        remembered: &[ScheduledJob],
+        last_used: Option<NaiveDateTime>,
+        cx: &mut Context<Self>,
+    ) {
+        for planned in &mut self.own_work.jobs {
+            let job = &mut planned.job;
+            if let Some(last_used) = last_used {
+                job.planned_at = job.planned_at.map(|planned_at| planned_at.min(last_used));
+            }
+            keep_planning_times(std::slice::from_mut(job), remembered);
+        }
+        self.own_work.has_changed_jobs = true;
+        cx.notify();
+    }
+
+    /// The jobs that wait, when they are others than at the last call.
+    pub fn take_changed_jobs(&mut self) -> Option<Vec<ScheduledJob>> {
+        std::mem::take(&mut self.own_work.has_changed_jobs).then(|| self.scheduled_jobs())
     }
 }
 
@@ -369,7 +401,7 @@ mod tests {
 
     use agent_client_protocol::v1::schema as acp_v1;
     use chrono::TimeDelta;
-    use feather_schedules::now;
+    use feather_schedules::{ScheduledJob, now};
     use gpui::{Entity, Subscription, TestAppContext};
     use project::{FakeFs, Project};
     use serde_json::{Value, json};
@@ -636,6 +668,48 @@ mod tests {
         );
         thread.update(cx, |thread, cx| thread.history_was_loaded(cx));
         assert_eq!(jobs(&thread, cx), ["aaaaaaaa", "cccccccc"]);
+    }
+
+    #[gpui::test]
+    async fn a_recurring_job_of_an_old_history_does_not_wait(cx: &mut TestAppContext) {
+        let day = |days: i64| Some(now() - TimeDelta::days(days));
+        for (last_used, remembered, waits) in [
+            (None, None, true),
+            (day(20), None, true),
+            (day(40), None, false),
+            // The session was used since, but the job is no younger for that.
+            (day(1), day(40), false),
+            (day(1), day(20), true),
+        ] {
+            let thread = new_thread(&StubAgentConnection::new(), cx).await;
+            use_tool(
+                &thread,
+                "CronCreate",
+                json!({ "cron": "23 * * * *", "prompt": "Check", "recurring": true }),
+                "Scheduled job aaaaaaaa",
+                None,
+                cx,
+            );
+            thread.update(cx, |thread, cx| {
+                thread.history_was_loaded(cx);
+                let remembered = thread
+                    .scheduled_jobs()
+                    .into_iter()
+                    .map(|job| ScheduledJob {
+                        planned_at: remembered,
+                        ..job
+                    })
+                    .collect::<Vec<_>>();
+                thread.set_age_of_history(&remembered, last_used, cx);
+                let changed = thread.take_changed_jobs().unwrap();
+                assert_eq!(
+                    changed.len(),
+                    usize::from(waits),
+                    "{last_used:?} {remembered:?}"
+                );
+                assert!(thread.take_changed_jobs().is_none());
+            });
+        }
     }
 
     fn count_ends(

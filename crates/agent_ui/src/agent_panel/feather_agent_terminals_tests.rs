@@ -231,6 +231,7 @@ async fn test_the_jobs_of_an_agent_are_known_until_it_ends_and_come_back_with_it
         recurring: true,
         prompt: "Check the build".into(),
         runs_at: None,
+        planned_at: None,
     };
     let past = ScheduledJob {
         recurring: false,
@@ -261,6 +262,83 @@ async fn test_the_jobs_of_an_agent_are_known_until_it_ends_and_come_back_with_it
     assert!(typed(&panel, terminal_id, cx).contains("--resume conversation-1"));
     report(&panel, terminal_id, ReportedState::Ready, cx);
     assert_eq!(prompts(&panel, cx), ["Check the build"]);
+}
+
+#[gpui::test]
+async fn test_the_jobs_of_a_conversation_from_elsewhere_are_not_known(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let report = |agent: &str, jobs: Option<Vec<ScheduledJob>>, cx: &mut VisualTestContext| {
+        let terminal_id = insert(&panel, agent, "Fix it", cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, jobs, window, cx);
+        });
+        cx.run_until_parked();
+        let may_have_jobs = panel.read_with(cx, |panel, cx| {
+            let sessions = panel.agent_sessions(cx);
+            let conversation = SessionConversation::Terminal(terminal_id);
+            let session = sessions
+                .iter()
+                .find(|session| session.conversation == conversation);
+            session.unwrap().may_have_jobs
+        });
+        may_have_jobs
+    };
+    assert!(!report("codex", None, cx));
+    assert!(report("claude", None, cx));
+    // The end of a turn says it, and the next start remembers it.
+    assert!(!report("claude", Some(Vec::new()), cx));
+    assert!(!report("claude", None, cx));
+}
+
+#[gpui::test]
+async fn test_a_remembered_job_ends_with_its_age(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let job = |days: i64| ScheduledJob {
+        id: format!("planned-{days}"),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: format!("Planned {days} days ago"),
+        runs_at: None,
+        planned_at: Some(now() - chrono::TimeDelta::days(days)),
+    };
+    cx.update(|_, cx| remember_jobs("conversation-1", &[job(40), job(20)], cx));
+    cx.run_until_parked();
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(prompts(&panel, cx), ["Planned 20 days ago"]);
+}
+
+#[gpui::test]
+async fn test_the_jobs_of_a_chat_are_remembered(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let connection = acp_thread::StubAgentConnection::new();
+    let planned = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "create",
+        "title": "CronCreate",
+        "status": "completed",
+        "rawInput": { "cron": "23 * * * *", "prompt": "Check the build" },
+        "_meta": { "claudeCode": {
+            "toolName": "CronCreate",
+            "toolResponse": { "id": "1a2b3c4d", "recurring": true },
+        } },
+    });
+    connection.set_next_prompt_updates(vec![serde_json::from_value(planned).unwrap()]);
+    crate::test_support::open_thread_with_connection(&panel, connection, cx);
+    crate::test_support::send_message(&panel, cx);
+    let session_id = crate::test_support::active_session_id(&panel, cx);
+    let jobs = cx
+        .update(|_, cx| remembered_jobs(&session_id.0, cx))
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].prompt, "Check the build");
+    assert!(jobs[0].planned_at.is_some());
 }
 
 #[gpui::test]
