@@ -506,15 +506,19 @@ function Wait-Step {
 }
 
 # ---------------------------------------------------------------- T8 and T5
+# -ClearScratches is for the group that checks a scratch file of its own. Another group must
+# not remove one that a window of that group still shows: opening it again logs an error.
 function Start-SampleProject {
-    param([string]$Project)
+    param([string]$Project, [switch]$ClearScratches)
     Install-IfMissing
     if (-not $script:gitProblem) { Install-GuestGit }
     Stop-App
     $script:openProject = ""
     $made = Invoke-GuestCode -Code (Get-ProjectFixture -Project $Project -GitFolder $script:guestGit) -TimeoutSec 120
     Set-GuestSettings
-    [void](Invoke-GuestCode -Code "Remove-Item `"`$env:APPDATA\FeatherCode\keymap.json`", `"`$env:LOCALAPPDATA\FeatherCode\scratches\*`" -Force -ErrorAction SilentlyContinue" -InProcess)
+    $old = "`"`$env:APPDATA\FeatherCode\keymap.json`""
+    if ($ClearScratches) { $old += ", `"`$env:LOCALAPPDATA\FeatherCode\scratches\*`"" }
+    [void](Invoke-GuestCode -Code "Remove-Item $old -Force -ErrorAction SilentlyContinue" -InProcess)
     Start-Feather $Project
     $script:stepProject = $Project
     $made
@@ -527,7 +531,7 @@ function Invoke-ToolsGroup {
     Start-GroupClock 5.5
 
     Invoke-Step -Id "T8.0" -Title "Sample project with .idea and Git" -Expect "the app opens it" -LimitSec 180 -Setup {
-        $made = Start-SampleProject $project
+        $made = Start-SampleProject $project -ClearScratches
         Add-Picture "tools-project"
         Set-Check ($made -match 'git=ready') "project opened; $(($made -split "`r?`n") -join '; ')"
     }
