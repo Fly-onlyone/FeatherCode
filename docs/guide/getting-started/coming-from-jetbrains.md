@@ -51,3 +51,5 @@ Run configurations of a type that Feather cannot run are listed but never change
 * There are no plugins.
 * Not every JetBrains action exists. To check a shortcut, see [Keyboard shortcuts](../the-window/shortcuts.md).
 * Code intelligence comes from language servers, not from a JetBrains engine. What works depends on the server of the language.
+
+See [Known limits](../reference/known-limits.md) for the full list.

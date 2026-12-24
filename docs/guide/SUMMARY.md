@@ -12,6 +12,7 @@
   * [Search Everywhere and actions](the-window/search.md)
   * [Themes, fonts and density](the-window/themes-and-density.md)
   * [Keyboard shortcuts](the-window/shortcuts.md)
+  * [Accessibility](the-window/accessibility.md)
 * [Editing](editing/README.md)
   * [Languages](editing/languages.md)
   * [File templates and scratch files](editing/templates-and-scratches.md)
@@ -37,4 +38,5 @@
   * [Settings and where files are kept](reference/settings-and-files.md)
   * [Backup and Sync](reference/backup-and-sync.md)
   * [Privacy](reference/privacy.md)
+  * [Known limits](reference/known-limits.md)
 * [Troubleshooting](troubleshooting.md)

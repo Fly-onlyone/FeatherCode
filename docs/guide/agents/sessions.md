@@ -14,7 +14,7 @@ The arrow beside the button lists the agents and your presets. It also has **In 
 
 ## The list
 
-Choose **View > Agent Sessions**. The list shows the sessions of all projects, also of projects that are not open. It is grouped by project. A project shows five sessions, then **Show more…**.
+Click **Agent Sessions** at the edge of the window, or choose **View**, **Tool Windows**, **Agent Sessions** in the main menu. The list shows the sessions of all projects, also of projects that are not open. It is grouped by project. A project shows five sessions, then **Show more…**.
 
 The three counters at the top count the sessions that need your input, that work, and that are done and not read. Click a counter to see only those.
 

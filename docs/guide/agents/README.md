@@ -12,7 +12,7 @@ Feather runs coding agents in tabs of the editor area. You can use:
 * installed command line agents **in a terminal**, such as **Claude Code in Terminal**,
 * a plain **Terminal** for any other command line tool.
 
-Press **New Session** in the main toolbar to start one. **View > Agent Sessions** lists the sessions of all projects.
+Press **New Session** in the main toolbar to start one. The **Agent Sessions** tool window lists the sessions of all projects. Open it with its button, or in the main menu with **View**, **Tool Windows**, **Agent Sessions**.
 
 * [Connect an agent](connect.md)
 * [Agent sessions](sessions.md): the list, the tabs, worktrees, review and cost.

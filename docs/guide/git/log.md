@@ -6,8 +6,6 @@ description: Browse the history and work with branches from one tool window.
 
 Press `Alt+9` to open the **Git** window. It shows your branches and tags on the left and the commit graph beside them.
 
-![The Git window below the editor, with the branch tree, the search field, the filters and the commit graph](../.gitbook/assets/git-log.png)
-
 ## Find commits
 
 Type a message or a hash in the search field. You can turn on **Match Case** and **Regular Expression**. The buttons **Branch**, **Author**, **Date** and **Path** filter the list. With some filters the list has no graph lines.
@@ -19,6 +17,8 @@ The buttons at the top right refresh the log, fetch, cherry-pick the selected co
 ## Several repositories in one project
 
 If a project has several repositories, the log lists the commits of all of them by their dates. The stripe at the left has one color for each repository. Point at it to see the name. The details of a commit name its repository too.
+
+![The log of three repositories, with a color stripe for each, the branches at the left and the filters Branch, Author, Date and Paths](../.gitbook/assets/git-log-repositories.png)
 
 * **Paths** has a list of the repositories under **Roots**. Click one to show or hide it. `Ctrl` with a click shows only that one. Feather remembers the choice for the project. A path in this filter begins with the folder of its repository, for example `backend/src/main.rs`.
 * A branch filter shows every repository that has a branch with this name.
@@ -59,6 +59,8 @@ These entries work for commits of the current branch that no remote branch has. 
 | **Interactively Rebase from Here…** | Opens a dialog for all commits from this one on. **Git**, **Interactively Rebase…** opens it for all commits that are not pushed. |
 
 In the dialog you can move commits with the mouse or with `Alt+Up` and `Alt+Down`, and pick, reword, squash, fix up or drop them, or stop to edit one. On the right you see the message and the branch as it will be. Nothing happens before you press **Start Rebasing**.
+
+![The dialog Rebasing Commits with one commit dropped and the branch as it will be at the right](../.gitbook/assets/interactive-rebase.png)
 
 After each change a message offers **Undo**. It works until the branch changes again.
 

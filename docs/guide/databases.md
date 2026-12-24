@@ -110,8 +110,6 @@ The menu of a cell also has **Filter By**, **Go To** (the rows that a foreign ke
 
 If somebody else changed a row in the meantime, nothing is written. Not every result or column can be edited.
 
-![The Database window with a SQLite data source and its tables, and the rows of a table in a result grid](.gitbook/assets/database-table.png)
-
 ## The database tree
 
 Type to search the tree. The arrows go from match to match and `Escape` ends the search. The badge such as **1 of 3** at a data source chooses which schemas are shown. **View Options** puts tables, views and the rest in folders or not, shows empty folders, and hides kinds of objects.
@@ -148,6 +146,8 @@ Choose **Diagrams**, **Show Diagram** in the menu of a schema or a table. A sche
 | Zoom | `Ctrl` with the mouse wheel, `Ctrl+=`, `Ctrl+-` |
 | Save as SVG | `Ctrl+S` |
 | Read the tables again and arrange them anew | `F5` |
+
+![A diagram tab with two tables and the line of their foreign key, beside the tree of the data source](.gitbook/assets/database-diagram.png)
 
 ## Export
 

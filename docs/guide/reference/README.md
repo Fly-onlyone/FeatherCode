@@ -8,3 +8,4 @@ icon: book
 * [Settings and where files are kept](settings-and-files.md)
 * [Backup and Sync](backup-and-sync.md)
 * [Privacy](privacy.md)
+* [Known limits](known-limits.md)
