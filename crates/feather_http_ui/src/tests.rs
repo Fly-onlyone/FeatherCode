@@ -8,16 +8,18 @@ use crate::{
     HttpClientPanel, OpenPrivateEnvironmentFile, PasteCurl, RunAllRequests, RunRequest,
     curl_dialog::CurlDialog,
     document::{HttpDocument, document_of},
+    openapi_marks::OpenApiAddon,
     response_view::{ResponseTab, ResponseView},
     store::{EntryState, HttpStore, RequestEntry},
     toolbar::HttpToolbar,
 };
 use collections::HashMap;
-use editor::{Editor, GotoDefinitionKind, MultiBufferOffset, RunMarkState};
+use editor::{Addon as _, Editor, GotoDefinitionKind, MultiBufferOffset, RunMarkState};
 use gpui::{
     AppContext as _, ClipboardItem, Entity, Focusable as _, TestAppContext, VisualTestContext,
 };
 use language::{DiagnosticSeverity, ToOffset as _};
+use multi_buffer::ToPoint as _;
 use project::{HoverBlockKind, Project, trusted_worktrees};
 use serde_json::json;
 use server::{Reply, Server, reply};
@@ -877,4 +879,62 @@ async fn test_a_response_has_a_status_line_and_folds(cx: &mut TestAppContext) {
     assert!(line.ends_with("Content length: 31 bytes (31 B)"), "{line}");
     let folded = view.update_in(cx, |view, window, cx| view.folded_text(window, cx));
     assert!(!folded.contains("inner"), "{folded}");
+}
+
+#[gpui::test]
+async fn test_the_icon_beside_an_operation_makes_its_request(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(cx).await;
+    let yaml = "openapi: 3.0.0\nservers:\n  - url: https://example.test\npaths:\n  /items:\n    get: {}\n    post: {}\n";
+    fixture.write("api.yaml", yaml).await;
+    fixture
+        .write("other.json", r#"{"paths": {"/items": {"get": {}}}}"#)
+        .await;
+    let marks = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let addon = editor
+                .addon::<OpenApiAddon>()
+                .expect("the file can have marks");
+            addon
+                .run_marks(cx)
+                .into_iter()
+                .map(|mark| {
+                    let row = mark.position.to_point(&snapshot).row;
+                    (row, mark.label.to_string(), mark.on_click)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let other = fixture.open_other("other.json", cx).await;
+    assert!(marks(&other, cx).is_empty(), "this is no API description");
+
+    let editor = fixture.open_other("api.yaml", cx).await;
+    wait_until(cx, "the marks are there", |cx| {
+        marks(&editor, cx).len() == 2
+    });
+    let found = marks(&editor, cx);
+    assert_eq!(
+        (found[1].0, found[1].1.as_str()),
+        (6, "Generate request in HTTP Client: POST /items")
+    );
+
+    // The marks follow the text.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.set_text(yaml.replace("    get: {}\n", ""), window, cx)
+    });
+    wait_until(cx, "one mark is left", |cx| marks(&editor, cx).len() == 1);
+    let (row, _, on_click) = marks(&editor, cx).remove(0);
+    assert_eq!(row, 5);
+    cx.update(|window, cx| on_click(window, cx));
+    wait_until(cx, "the request is written", |cx| {
+        let (name, text) = fixture.active_text(cx);
+        name == "generated-requests.http" && text.contains("POST https://example.test/items\n")
+    });
+    assert!(
+        fixture
+            .entries(cx, |entry| entry.name.to_string())
+            .is_empty(),
+        "nothing was sent"
+    );
 }

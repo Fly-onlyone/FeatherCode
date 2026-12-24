@@ -1,3 +1,6 @@
+mod feather_command_line;
+mod feather_command_suggestions;
+mod feather_completion_popup;
 mod feather_shells;
 mod feather_terminal;
 mod persistence;
@@ -166,6 +169,7 @@ pub struct TerminalView {
     self_handle: WeakEntity<Self>,
     // Feather: which entries the tab's menu has.
     tab_place: feather_terminal::TabPlace,
+    completion: feather_completion_popup::CommandCompletion,
     rename_editor: Option<Entity<Editor>>,
     rename_editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -307,6 +311,7 @@ impl TerminalView {
             ime_state: None,
             self_handle: cx.entity().downgrade(),
             tab_place: Default::default(),
+            completion: Default::default(),
             rename_editor: None,
             rename_editor_subscription: None,
             _subscriptions: subscriptions,
@@ -455,6 +460,7 @@ impl TerminalView {
     /// Commits (sends) the given text to the PTY. Called by InputHandler::replace_text_in_range.
     pub(crate) fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !self.read_only && !text.is_empty() {
+            self.note_typed_text(text, cx);
             self.terminal.update(cx, |term, _| {
                 term.input(text.to_string().into_bytes());
             });
@@ -590,7 +596,8 @@ impl TerminalView {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
             .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
-        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
+        let view = self.self_handle.clone();
+        let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
             menu.context(self.focus_handle.clone())
                 .when(self.shows_workspace_actions(), |menu| {
                     menu.action("New Terminal", Box::new(NewTerminal::default()))
@@ -621,7 +628,13 @@ impl TerminalView {
                 })
                 .when(
                     !self.read_only && !matches!(self.mode, TerminalMode::Embedded { .. }),
-                    |menu| menu.action("Clear Buffer", Box::new(Clear)),
+                    |menu| {
+                        TerminalView::completion_entry(
+                            menu.action("Clear Buffer", Box::new(Clear)),
+                            view,
+                            cx,
+                        )
+                    },
                 )
                 .when(
                     assistant_enabled && !matches!(self.mode, TerminalMode::Embedded { .. }),
@@ -665,6 +678,9 @@ impl TerminalView {
     }
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        if !TerminalSettings::get_global(cx).completion {
+            self.close_completions(cx);
+        }
         let settings = TerminalSettings::get_global(cx);
         let breadcrumb_visibility_changed = self.show_breadcrumbs != settings.toolbar.breadcrumbs;
         self.show_breadcrumbs = settings.toolbar.breadcrumbs;
@@ -1136,6 +1152,8 @@ impl TerminalView {
         if self.read_only {
             return;
         }
+        // Feather: the list of completions would belong to the line without this text.
+        self.close_completions(cx);
         self.clear_bell(cx);
         self.blink_manager.update(cx, BlinkManager::pause_blinking);
         self.terminal.update(cx, |term, _| {
@@ -1232,6 +1250,9 @@ impl TerminalView {
         if self.terminal.read(cx).last_content.selection.is_some() {
             dispatch_context.add("selection");
         }
+        if self.completion.is_shown() {
+            dispatch_context.add("completions");
+        }
 
         dispatch_context
     }
@@ -1244,6 +1265,7 @@ impl TerminalView {
     ) {
         self._terminal_subscriptions =
             subscribe_for_terminal_events(&terminal, self.workspace.clone(), window, cx);
+        self.close_completions(cx);
         self.terminal = terminal;
     }
 
@@ -1296,6 +1318,7 @@ fn subscribe_for_terminal_events(
 
             match event {
                 Event::Wakeup => {
+                    terminal_view.refresh_completions(cx);
                     cx.notify();
                     window.invalidate_character_coordinates();
                     cx.emit(Event::Wakeup);
@@ -1463,6 +1486,9 @@ impl TerminalView {
         if handled && vi_mode_enabled {
             cx.notify();
         }
+        if handled {
+            self.note_key(keystroke, cx);
+        }
 
         handled
     }
@@ -1506,6 +1532,7 @@ impl TerminalView {
     }
 
     fn focus_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_completions(cx);
         self.blink_manager.update(cx, BlinkManager::disable);
         self.terminal.update(cx, |terminal, _| {
             if !self.read_only {
@@ -1568,6 +1595,14 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::select_all))
             .on_action(cx.listener(TerminalView::rerun_task))
             .on_action(cx.listener(TerminalView::rename_terminal))
+            // Feather: the completion of commands.
+            .on_action(cx.listener(TerminalView::show_completions))
+            .on_action(cx.listener(TerminalView::confirm_completion))
+            .on_action(cx.listener(TerminalView::insert_completion))
+            .on_action(cx.listener(TerminalView::hide_completions))
+            .on_action(cx.listener(TerminalView::select_next_completion))
+            .on_action(cx.listener(TerminalView::select_previous_completion))
+            .on_action(cx.listener(TerminalView::toggle_command_completion))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1650,6 +1685,7 @@ impl Render for TerminalView {
                 )
                 .with_priority(1)
             }))
+            .children(self.render_completions(window, cx))
     }
 }
 

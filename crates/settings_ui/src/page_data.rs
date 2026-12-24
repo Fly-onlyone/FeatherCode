@@ -8963,9 +8963,25 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn behavior_settings_section() -> [SettingsPageItem; 6] {
+    fn behavior_settings_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Behavior Settings"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Command Completion",
+                description: "Show a completion popup as you type at the prompt of PowerShell or Git Bash. An open shell gets it when it is started again.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("terminal.completion"),
+                    pick: |settings_content| {
+                        settings_content.terminal.as_ref()?.completion.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.terminal.get_or_insert_default().completion = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Option As Meta",
                 description: "Whether the option key behaves as the meta key.",

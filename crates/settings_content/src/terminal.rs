@@ -236,6 +236,12 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: "off"
     pub bell: Option<TerminalBell>,
+    /// Whether to offer commands, options, files, branches and earlier commands while you type at
+    /// the prompt of PowerShell or Git Bash. A shell that is open already gets it when it is
+    /// started again.
+    ///
+    /// Default: true
+    pub completion: Option<bool>,
 }
 
 crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
@@ -245,7 +251,7 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
         cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
         keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
         default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
-        scrollbar, minimum_contrast, show_count_badge, bell,
+        scrollbar, minimum_contrast, show_count_badge, bell, completion,
     },
     defaults: {},
 });

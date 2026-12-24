@@ -5,6 +5,10 @@ mod feather_piped_output;
 pub use feather_piped_output::{OutputFilter, OutputLine, OutputScreen};
 mod feather_sessions;
 pub use feather_sessions::UserInput;
+mod feather_shell_integration;
+pub use feather_shell_integration::CommandShell;
+mod feather_shell_marks;
+pub use feather_shell_marks::{CommandLine, ShellSession, to_windows_path};
 mod pty_info;
 pub mod terminal_settings;
 
@@ -77,6 +81,8 @@ use crate::alacritty::{
     update_selection_to_vi_cursor, update_vi_cursor_for_scroll, used_lines, vi_goto_point,
     vi_motion,
 };
+use crate::feather_shell_integration::ShellIntegration;
+use crate::feather_shell_marks::ShellMark;
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
 
@@ -735,6 +741,9 @@ pub(crate) enum TerminalBackendEvent {
     Wakeup,
     Bell,
     Notification(String),
+    // Feather: these two tell where the command line is, see `feather_shell_marks`.
+    ShellMark { mark: ShellMark, number: u64 },
+    PromptPosition { mode: u16, point: Point },
     Exit,
     ChildExit(ExitStatus),
 }
@@ -754,6 +763,8 @@ impl fmt::Debug for TerminalBackendEvent {
             Self::Wakeup => f.write_str("Wakeup"),
             Self::Bell => f.write_str("Bell"),
             Self::Notification(message) => write!(f, "Notification({message})"),
+            Self::ShellMark { number, .. } => write!(f, "ShellMark({number})"),
+            Self::PromptPosition { mode, point } => write!(f, "PromptPosition({mode}, {point:?})"),
             Self::Exit => f.write_str("Exit"),
             Self::ChildExit(status) => write!(f, "ChildExit({status})"),
         }
@@ -1077,6 +1088,7 @@ impl TerminalBuilder {
             child_exited: None,
             keyboard_input_sent: false,
             user_input: UserInput::default(),
+            shell_session: None,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
@@ -1121,6 +1133,15 @@ impl TerminalBuilder {
         // allocation / acquiring a controlling terminal fails with `ENOTTY`.
         // When set, run the command as a plain subprocess instead.
         let no_pty = HeadlessTerminal::is_enabled(cx);
+        // Feather: a shell on this computer that a person types into tells where its prompt is.
+        let has_shell_marks = cfg!(windows)
+            && !no_pty
+            && !is_remote_terminal
+            && matches!(
+                mode.0,
+                TerminalModeKind::Interactive | TerminalModeKind::InteractiveWithCompletion(_)
+            )
+            && TerminalSettings::try_get(cx).is_some_and(|settings| settings.completion);
         #[cfg(not(windows))]
         let child_signal_mask = match current_child_signal_mask()
             .context("failed to capture terminal child signal mask")
@@ -1209,6 +1230,29 @@ impl TerminalBuilder {
                     .unwrap_or(params.program.clone())
             });
 
+            // Feather: without the marks the terminal works as before, so an error is no reason to
+            // have none.
+            let shell_integration =
+                shell_params
+                    .as_ref()
+                    .filter(|_| has_shell_marks)
+                    .and_then(|params| {
+                        #[cfg(windows)]
+                        let program = shell_program
+                            .as_deref()
+                            .filter(|program| !program.is_empty())
+                            .unwrap_or(&params.program);
+                        #[cfg(not(windows))]
+                        let program = params.program.as_str();
+                        ShellIntegration::new(
+                            Path::new(program),
+                            params.args.as_deref().unwrap_or_default(),
+                            &paths::data_dir().join("shell_integration"),
+                        )
+                        .log_err()
+                        .flatten()
+                    });
+
             // Note: when remoting, this shell_kind will scrutinize `ssh` or
             // `wsl.exe` as a shell and fall back to posix or powershell based on
             // the compilation target. This is fine right now due to the restricted
@@ -1286,16 +1330,29 @@ impl TerminalBuilder {
                 };
                 (TerminalType::DisplayOnly, Some(subprocess))
             } else {
-                let alacritty_shell = shell_params.as_ref().map(|params| {
-                    (
-                        params.program.clone(),
-                        params.args.clone().unwrap_or_default(),
-                    )
-                });
+                // Feather: the arguments and variables of the marks are for this start only, so a
+                // copy of the terminal gets its own.
+                let mut shell_arguments = shell_params
+                    .as_ref()
+                    .and_then(|params| params.args.clone())
+                    .unwrap_or_default();
+                let mut shell_environment = env.clone();
+                if let Some(integration) = &shell_integration {
+                    shell_arguments.clone_from(&integration.arguments);
+                    shell_environment.extend(
+                        integration
+                            .variables
+                            .iter()
+                            .map(|(name, value)| (name.to_string(), value.clone())),
+                    );
+                }
+                let alacritty_shell = shell_params
+                    .as_ref()
+                    .map(|params| (params.program.clone(), shell_arguments));
                 let pty_options = pty_options(
                     alacritty_shell,
                     working_directory.clone(),
-                    env.clone(),
+                    shell_environment,
                     // We pass in the foreground thread's signal mask to the child process via pty_options,
                     // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
                     // otherwise the terminal would inherit the background executor's signal mask which blocks
@@ -1323,8 +1380,15 @@ impl TerminalBuilder {
                 let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
                 //And connect them together
-                let pty_tx =
-                    spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
+                let pty_tx = spawn_event_loop(
+                    term.clone(),
+                    events_tx,
+                    pty,
+                    pty_options.drain_on_exit,
+                    shell_integration
+                        .as_ref()
+                        .map(|integration| integration.identifier.clone()),
+                )?;
 
                 (
                     TerminalType::Pty {
@@ -1383,6 +1447,8 @@ impl TerminalBuilder {
                 child_exited: None,
                 keyboard_input_sent: false,
                 user_input: UserInput::default(),
+                shell_session: shell_integration
+                    .map(|integration| ShellSession::new(integration.shell, integration.root)),
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 event_loop_task: Task::ready(Ok(())),
@@ -1583,6 +1649,8 @@ pub struct Terminal {
     keyboard_input_sent: bool,
     // Feather: tells that a question of an agent was answered.
     user_input: UserInput,
+    // Feather: where the prompt is and what ran, for the completion of commands.
+    shell_session: Option<ShellSession>,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
@@ -1722,6 +1790,12 @@ impl Terminal {
             }
             TerminalBackendEvent::Notification(message) => {
                 cx.emit(Event::Notification(message));
+            }
+            TerminalBackendEvent::ShellMark { mark, number } => {
+                self.take_shell_mark(mark, number, cx);
+            }
+            TerminalBackendEvent::PromptPosition { mode, point } => {
+                self.take_prompt_position(mode, point, cx);
             }
             TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
             TerminalBackendEvent::MouseCursorDirty => {
@@ -2527,6 +2601,10 @@ impl Terminal {
 
     ///Paste text into the terminal
     pub fn paste(&mut self, text: &str) {
+        // Feather: the completion of commands did not see what this adds to the line.
+        if let Some(session) = &mut self.shell_session {
+            session.note_paste();
+        }
         let paste_text = if self.last_content.mode.contains(Modes::BRACKETED_PASTE) {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {

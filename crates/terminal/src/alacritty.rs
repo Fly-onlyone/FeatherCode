@@ -41,10 +41,13 @@ use crate::{
     HyperlinkData, IndexedCell, Modes, Point, PtyEvent, Range, RenderableCells, Scroll, Search,
     Selection, SelectionRange, SelectionSide, SelectionType, TerminalBackendEvent, TerminalBounds,
     ViMotion,
+    feather_shell_marks::PromptAnswers,
     pty_info::ProcessIdGetter,
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use feather_notifications::OutputReader;
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
 pub(super) type AlacrittyPty = tty::Pty;
@@ -59,6 +62,8 @@ pub(super) type AlacrittyHyperlink = AlacHyperlink;
 pub(super) struct ZedListener {
     sender: UnboundedSender<PtyEvent>,
     generation: u64,
+    // Feather: the answers of the emulator that are not for the program.
+    prompt_answers: PromptAnswers,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +217,7 @@ pub(super) fn new_term(
         ZedListener {
             sender: events_tx,
             generation,
+            prompt_answers: PromptAnswers::default(),
         },
     );
 
@@ -227,13 +233,15 @@ pub(super) fn spawn_event_loop(
     events_tx: UnboundedSender<PtyEvent>,
     pty: AlacrittyPty,
     drain_on_exit: bool,
+    shell_identifier: Option<String>,
 ) -> Result<PtySender> {
     let listener = ZedListener {
         sender: events_tx,
         generation: 0,
+        prompt_answers: PromptAnswers::default(),
     };
-    // Feather: the wrapper reports the notifications that the emulator drops.
-    let pty = feather_notifications::NotifyingPty::new(pty, listener.clone());
+    // Feather: the wrapper reports the notifications and the marks that the emulator drops.
+    let pty = feather_notifications::NotifyingPty::new(pty, listener.clone(), shell_identifier);
     let event_loop = EventLoop::new(term, listener, pty, drain_on_exit, false)
         .context("failed to create event loop")?;
     let pty_tx = event_loop.channel();
@@ -387,8 +395,16 @@ impl From<AlacTermEvent> for TerminalBackendEvent {
 
 impl EventListener for ZedListener {
     fn send_event(&self, event: AlacTermEvent) {
+        // Feather: the place of the prompt is asked for on the way in, see `feather_shell_marks`.
+        let event = match event {
+            AlacTermEvent::PtyWrite(answer) => match self.prompt_answers.take(answer) {
+                Some(event) => event,
+                None => return,
+            },
+            event => event.into(),
+        };
         self.sender
-            .unbounded_send(PtyEvent::Event(event.into(), self.generation))
+            .unbounded_send(PtyEvent::Event(event, self.generation))
             .ok();
     }
 }
@@ -1306,6 +1322,7 @@ mod tests {
             ZedListener {
                 sender: events_tx,
                 generation: 0,
+                prompt_answers: PromptAnswers::default(),
             },
         );
         for character in "└─zms-demo.target".chars() {

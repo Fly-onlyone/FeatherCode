@@ -35,7 +35,7 @@ A new variable is typed into the environment file but not saved. Save the file b
 ## Make a request from something else
 
 * Put the cursor on an `http` or `https` address in any file of the project, press `Alt+Enter` and choose **Generate request in HTTP Client**.
-* In an OpenAPI or Swagger file (JSON or YAML), press `Alt+Enter` and choose the entry for the API description. Then choose an endpoint.
+* In an OpenAPI or Swagger file (JSON or YAML), press the mark beside an operation. Or press `Alt+Enter`, choose the entry for the API description, and choose an endpoint.
 
 Both write into the scratch file `generated-requests.http`. Read the request before you send it.
 
