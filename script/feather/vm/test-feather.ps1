@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T35 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T40 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -45,6 +45,16 @@
 #   T34  limit 10: Undock, Float, their sizes and places, Maximize Tool Window.
 #   T35  limit 14: several rows and the shelf, Commit and Rebase, simple conflicts,
 #        Update Project, worktree, remotes, patch, the log's view options.
+# T36 to T40, for the packages after them; each limit 10, not measured:
+#   T36  main toolbar and Customize Toolbar, navigation bar, project groups.
+#   T37  delete in the Switcher, a color scheme of your own, an abbreviation, Undo
+#        of a paste, a long file name.
+#   T38  bookmarks and their lists, TODO filters, Search Everywhere to Find, recent
+#        files over a restart, the usages before a delete.
+#   T39  one log of three repositories: rows, the filter Paths, checkout in one and
+#        in all.
+#   T40  sessions of Claude Code started elsewhere, from made-up session files; one
+#        is resumed with the made-up claude.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -72,7 +82,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14 to T35, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T40, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #
