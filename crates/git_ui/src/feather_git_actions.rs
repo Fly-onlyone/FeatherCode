@@ -1284,11 +1284,15 @@ impl GitActions {
         let is_running = self.running.is_some();
         let stopped = &waiting.operation;
         let id = waiting.repository.entity_id();
-        let finish = |operation: GitOperation, cx: &mut Context<Self>| {
-            let repository = waiting.repository.clone();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.finish_operation(operation.clone(), repository.clone(), window, cx);
-            })
+        let this = cx.weak_entity();
+        let finish = |operation: GitOperation| {
+            let (this, repository) = (this.clone(), waiting.repository.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.finish_operation(operation.clone(), repository.clone(), window, cx);
+                })
+                .ok();
+            }
         };
         let mut buttons = h_flex().gap_2().child(
             Button::new(("continue-operation", id), "Continue")
@@ -1296,11 +1300,11 @@ impl GitActions {
                 .label_size(LabelSize::Small)
                 .tab_index(0isize)
                 .disabled(is_running)
-                .on_click(finish(GitOperation::Continue, cx)),
+                .on_click(finish(GitOperation::Continue)),
         );
         if !stopped.conflicted_files.is_empty() {
             buttons = buttons.child(
-                Button::new(("resolve-conflicts", id), "Resolve Conflictsâ€¦")
+                Button::new(("resolve-conflicts", id), "Resolve Conflicts…")
                     .label_size(LabelSize::Small)
                     .tab_index(0isize)
                     .disabled(is_running)
@@ -1319,7 +1323,7 @@ impl GitActions {
                     .tab_index(0isize)
                     .disabled(is_running)
                     .tooltip(Tooltip::text("Leave this commit out and go on"))
-                    .on_click(finish(GitOperation::Skip, cx)),
+                    .on_click(finish(GitOperation::Skip)),
             );
         }
         buttons = buttons.child(
@@ -1328,7 +1332,7 @@ impl GitActions {
                 .tab_index(0isize)
                 .disabled(is_running)
                 .tooltip(Tooltip::text("Go back to the state before"))
-                .on_click(finish(GitOperation::Abort, cx)),
+                .on_click(finish(GitOperation::Abort)),
         );
         let mut description = describe_stopped(stopped);
         if self.has_several_repositories(cx) {
