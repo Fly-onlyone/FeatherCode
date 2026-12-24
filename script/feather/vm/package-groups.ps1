@@ -3810,7 +3810,7 @@ function Invoke-GitWaveGroup {
         $written = Wait-GuestFile $patch 'b for the patch' 12
         Add-Picture "patch-created"
         # What Git sees, for a run where the patch is refused.
-        $seen = if ($written.Ok) { "" } else { Get-GuestGit $project "diff HEAD --stat; git status --porcelain; git ls-files -s -u src; git cat-file -p HEAD:src/b.txt" }
+        $seen = if ($written.Ok) { "" } else { Get-GuestGit $project "diff HEAD --stat; git status --porcelain; git ls-files --eol src; git cat-file -s HEAD:src/b.txt" }
         Set-Checks @(
             (New-Check "a remote 'second'" $added.Ok $added.Value),
             (New-Check "a question, then no remote 'second'" ($question.Asked -and $removed.Ok) "$($question.Text); $($removed.Value)"),
@@ -4415,9 +4415,9 @@ function Invoke-OutsideGroup {
     $project = "$guestHome\Documents\my shop"
     $claude = "$guestHome\.claude"
     $folder = "$claude\projects\$($project -replace '[^a-zA-Z0-9]', '-')"
-    $first = "00000000-0000-4000-8000-000000000001"
-    $second = "00000000-0000-4000-8000-000000000002"
-    $third = "00000000-0000-4000-8000-000000000003"
+    $oldSession = "00000000-0000-4000-8000-000000000001"
+    $newSession = "00000000-0000-4000-8000-000000000002"
+    $thirdSession = "00000000-0000-4000-8000-000000000003"
     $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
     $keys = '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
     $make = { param($lines) [void](Invoke-GuestCode -Code ($script:madeUpSessions.Replace('__PROJECT__', $project) + "`n" + $lines) -InProcess) }
@@ -4430,7 +4430,7 @@ Set-Identity
 Invoke-Git add -A
 Invoke-Git commit -q -m 'vm outside'
 '@
-        & $make "New-Session '$first' 'Fix the cart' (Get-Date).AddDays(-20)`nNew-Session '$second' 'Write the tests' (Get-Date).AddHours(-3)"
+        & $make "New-Session '$oldSession' 'Fix the cart' (Get-Date).AddDays(-20)`nNew-Session '$newSession' 'Write the tests' (Get-Date).AddHours(-3)"
         Start-PackageProject $project $fixture -Keymap $keys
         Set-Check $true "project opened"
     }
@@ -4443,12 +4443,12 @@ Invoke-Git commit -q -m 'vm outside'
             $files = Invoke-GuestCode -Code "Get-ChildItem -LiteralPath '$folder' | ForEach-Object { '{0} {1} {2}' -f `$_.Name, `$_.Length, (Get-Content -LiteralPath `$_.FullName -TotalCount 1) }" -InProcess
             $rows = New-Check $rows.Expected $false "files: $($files -replace '"content":[^}]*', '') ; $($rows.Saw)"
         }
-        & $make "New-Session '$third' 'Third made up' (Get-Date)"
+        & $make "New-Session '$thirdSession' 'Third made up' (Get-Date)"
         $added = [bool](Get-ControlPoint "Third made up, *" 12)
-        [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$folder\$third.jsonl' -Force" -InProcess)
+        [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$folder\$thirdSession.jsonl' -Force" -InProcess)
         Hold-For 6 -Reason "T40.1: the list reads the folder"
         $removed = Test-SessionGone "Third made up, *"
-        [void](Invoke-GuestCode -Code "Add-Content -LiteralPath '$folder\$second.jsonl' '{`"type`":`"custom-title`",`"customTitle`":`"My tests`"}'" -InProcess)
+        [void](Invoke-GuestCode -Code "Add-Content -LiteralPath '$folder\$newSession.jsonl' '{`"type`":`"custom-title`",`"customTitle`":`"My tests`"}'" -InProcess)
         $titled = [bool](Get-ControlPoint "My tests, *" 12)
         Set-Checks @($rows,
             (New-Check "a row for the new file" $added "none"),
@@ -4466,7 +4466,7 @@ Invoke-Git commit -q -m 'vm outside'
         Add-Picture "outside-hide-question"
         if ($question.Asked) { Send-Answer "Hide" } else { Send-Keys "esc" }
         $gone = Test-SessionGone "Fix the cart, *"
-        $there = Test-GuestPath "$folder\$first.jsonl"
+        $there = Test-GuestPath "$folder\$oldSession.jsonl"
         Close-AllWindows
         $script:openProject = ""
         Start-Feather $project
@@ -4486,7 +4486,7 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 [IO.File]::WriteAllText("$env:USERPROFILE\.claude\sessions\$($process.Id).json",
     ('{{"pid":{0},"sessionId":"__ID__","startedAt":{1},"kind":"interactive","status":"busy"}}' -f $process.Id, $now))
 "pid=$($process.Id)"
-'@.Replace('__ID__', $second)
+'@.Replace('__ID__', $newSession)
         $said = Invoke-GuestCode -Code $code
         if ($said -notmatch 'pid=(\d+)') { throw "no second program was started: $said" }
         $other = $Matches[1]
@@ -4546,10 +4546,10 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             Start-Feather $project
             Show-SessionList
             Select-Named "My tests, *"
-            $log = Wait-GuestFile $script:claudeLog "--resume $second" 30
+            $log = Wait-GuestFile $script:claudeLog "--resume $newSession" 30
             Add-Picture "outside-resumed"
             Set-Checks @(
-                (New-Check "claude started with --resume $second" $log.Ok $log.Value),
+                (New-Check "claude started with --resume $newSession" $log.Ok $log.Value),
                 (New-Check "in the folder 'my shop'" ($log.Value -match 'folder=.*my shop') $log.Value)) -Look "the first tab says that Claude Code is not installed, without an error window; the list has the row once"
             Send-Text "exit"
             Send-Keys "enter"
