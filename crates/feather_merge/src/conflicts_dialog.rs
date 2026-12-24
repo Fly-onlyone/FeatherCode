@@ -4,7 +4,9 @@
 use crate::{
     ExtendSelectionDown, ExtendSelectionUp, ResolveAllSimpleConflicts, SelectAllFiles,
     merge_window::{self, MergeTarget, resolve},
-    simple_conflicts::{Proposal, count_files, name_of, offer_way_back, propose, resolve_all},
+    simple_conflicts::{
+        Proposal, Resolved, bring_back, count_files, name_of, offer_way_back, propose, resolve_all,
+    },
     versions::is_edited_by_hand,
 };
 use anyhow::Result;
@@ -34,7 +36,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
-use zed_actions::feather_merge::MergeConflictedFile;
+use zed_actions::{feather_merge::MergeConflictedFile, toast::RunAction};
 
 const MOST_NAMED_FILES: usize = 12;
 const STATUS_WIDTH: Rems = rems(9.);
@@ -67,6 +69,9 @@ pub struct ConflictsDialog {
     busy: Option<&'static str>,
     /// The files that can be resolved without a decision, while the user looks at them.
     pub(crate) proposal: Option<Proposal>,
+    /// The files that were resolved together. The message that offers the way back is behind this
+    /// dialog, where neither the mouse nor the keyboard gets to it.
+    way_back: Option<Rc<Resolved>>,
     pub(crate) notice: Option<(SharedString, Color)>,
     scroll_handle: UniformListScrollHandle,
     proposal_scroll_handle: ScrollHandle,
@@ -214,6 +219,7 @@ impl ConflictsDialog {
                 is_grouped_by_directory: false,
                 busy: None,
                 proposal: None,
+                way_back: None,
                 notice: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 proposal_scroll_handle: ScrollHandle::new(),
@@ -255,11 +261,14 @@ impl ConflictsDialog {
             })
             .collect();
         if self.sources.is_empty() {
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    show_toast(workspace, "All conflicts have been resolved.", cx);
-                })
-                .log_err();
+            // It would take the place of the message with the way back.
+            if self.way_back.is_none() {
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        show_toast(workspace, "All conflicts have been resolved.", cx);
+                    })
+                    .log_err();
+            }
             cx.emit(DismissEvent);
             return;
         }
@@ -615,13 +624,15 @@ impl ConflictsDialog {
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (resolved, result) = resolve_all(proposal.solved, cx).await;
-            if !resolved.is_empty() {
+            let way_back = (!resolved.is_empty()).then(|| Rc::new(resolved));
+            if let Some(resolved) = way_back.clone() {
                 workspace.update(cx, |workspace, cx| {
-                    offer_way_back(workspace, Rc::new(resolved), cx);
+                    offer_way_back(workspace, resolved, cx);
                 })?;
             }
             this.update(cx, |this, cx| {
                 this.busy = None;
+                this.way_back = way_back;
                 if let Err(error) = result {
                     this.show_problem(format!("{error:#}"), cx);
                 }
@@ -630,6 +641,20 @@ impl ConflictsDialog {
             })
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Does what the message about the resolved files offers.
+    fn bring_conflicts_back(&mut self, _: &RunAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(resolved) = self.way_back.take() else {
+            return;
+        };
+        self.workspace
+            .update(cx, |_, cx| bring_back(resolved, window, cx))
+            .log_err();
+        cx.notify();
     }
 
     /// The file at the cursor, when it is a file with text on both sides as far as the index says.
@@ -1189,6 +1214,7 @@ impl Render for ConflictsDialog {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::merge))
             .on_action(cx.listener(Self::find_simple_conflicts))
+            .on_action(cx.listener(Self::bring_conflicts_back))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -1246,6 +1272,27 @@ impl Render for ConflictsDialog {
                     .max_h(rems(8.))
                     .overflow_y_scroll()
                     .child(Label::new(text).size(LabelSize::Small).color(color))
+            }))
+            .children(self.way_back.as_ref().map(|resolved| {
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Label::new(format!(
+                            "Resolved the conflicts of {}",
+                            count_files(resolved.len())
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                    )
+                    .child(
+                        Button::new("undo-simple-conflicts", "Undo")
+                            .label_size(LabelSize::Small)
+                            .tab_index(0isize)
+                            .disabled(self.busy.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.bring_conflicts_back(&RunAction, window, cx);
+                            })),
+                    )
             }))
             .child(self.render_buttons(cx))
     }

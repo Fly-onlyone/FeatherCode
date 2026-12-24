@@ -16,7 +16,7 @@ Select one or more files with `Ctrl` or `Shift` and press **Accept Yours** or **
 
 **Resolve All Simple Conflicts…** looks for files where both sides changed different words only. It first lists the files that it can resolve completely, and those that stay as they are. Nothing is written before you press **Resolve**. A file with a conflict that needs a decision is never touched, and neither is one that you edited after the conflict.
 
-The message afterwards offers **Undo**, which brings the conflicts back. A file that you changed since then stays as it is.
+The dialog and the message afterwards offer **Undo**, which brings the conflicts back. A file that you changed since then stays as it is.
 
 ## Merge a file
 

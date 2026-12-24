@@ -17,7 +17,7 @@ fn repository_with_incoming(path: &str, content: &str) -> tempfile::TempDir {
 
 /// Git and the file watcher answer in real time, and the timers of the program do not.
 #[track_caller]
-fn finished<R: 'static>(mut task: Task<R>, cx: &mut VisualTestContext) -> R {
+fn finished<R: Unpin + 'static>(mut task: Task<R>, cx: &mut VisualTestContext) -> R {
     for _ in 0..POLL_COUNT {
         cx.run_until_parked();
         if let Some(result) = (&mut task).now_or_never() {

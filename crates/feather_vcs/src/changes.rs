@@ -20,7 +20,7 @@ use git::{
         AskPassDelegate, ChosenCommit, ChosenFile, CommitOptions, CommitOutcome, FileHunks,
         HunkPart, RepoPath, UnfinishedOperation, UnpushedCommit,
     },
-    status::{DiffStat, FileStatus, StatusCode},
+    status::{FileStatus, StatusCode},
 };
 use gpui::{App, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, TaskExt as _};
 use project::{
@@ -50,7 +50,6 @@ pub struct ChangedFile {
     pub path: String,
     pub status: FileStatus,
     pub kind: ChangeKind,
-    pub diff_stat: Option<DiffStat>,
 }
 
 impl ChangedFile {
@@ -385,7 +384,6 @@ impl Changes {
                         path,
                         status: entry.status,
                         kind,
-                        diff_stat: entry.diff_stat,
                     },
                 );
             }
