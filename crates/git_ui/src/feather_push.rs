@@ -865,7 +865,7 @@ impl Render for PushDialog {
             .child(
                 h_flex()
                     .h(rems(28.))
-                    .max_h(gpui::relative(0.7))
+                    .max_h(vh(0.65, window))
                     .items_start()
                     .border_y_1()
                     .border_color(cx.theme().colors().border_variant)

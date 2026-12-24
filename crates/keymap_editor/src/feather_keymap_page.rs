@@ -493,6 +493,8 @@ fn actions_of(cx: &App) -> Vec<ActionRow> {
         .all_action_names()
         .iter()
         .filter(|&&name| name != gpui::NoAction.name() && !name.ends_with("::Unbind"))
+        // They are for the development of Feather itself.
+        .filter(|&&name| !name.starts_with("dev::") && !name.starts_with("remote_debug::"))
         .map(|&name| {
             let (category, title) = names_of(name);
             ActionRow {

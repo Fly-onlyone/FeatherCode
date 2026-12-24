@@ -442,6 +442,8 @@ pub struct Pane {
     /// This is set to true if a user scroll has occurred more recently than a system scroll
     /// We want to suppress certain system scrolls when the user has intentionally scrolled
     suppress_scroll: bool,
+    /// Feather: whether the tab bar had the button that lists all tabs when it was drawn last.
+    lists_all_tabs: bool,
     /// Is None if navigation buttons are permanently turned off (and should not react to setting changes).
     /// Otherwise, when `display_nav_history_buttons` is Some, it determines whether nav buttons should be displayed.
     display_nav_history_buttons: Option<bool>,
@@ -600,6 +602,7 @@ impl Pane {
             toolbar: cx.new(|_| Toolbar::new()),
             tab_bar_scroll_handle: ScrollHandle::new(),
             suppress_scroll: false,
+            lists_all_tabs: false,
             drag_split_direction: None,
             workspace,
             project: project.downgrade(),
@@ -3645,6 +3648,14 @@ impl Pane {
         let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
         let pinned_tabs = tab_items;
 
+        // Feather: the button that lists all tabs takes room from them when it appears, and the
+        // active tab would be cut.
+        let lists_all_tabs = self.lists_all_tabs();
+        if lists_all_tabs && !self.lists_all_tabs && !self.suppress_scroll {
+            self.update_active_tab(self.active_item_index);
+        }
+        self.lists_all_tabs = lists_all_tabs;
+
         let tab_bar_settings = TabBarSettings::get_global(cx);
         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row;
 
@@ -3707,10 +3718,14 @@ impl Pane {
                 }
             })
             // Feather: the tabs that are scrolled out of sight are listed, as JetBrains IDEs do.
-            .when(
-                self.tab_bar_scroll_handle.max_offset().x > px(2.0),
-                |tab_bar| tab_bar.end_child(self.render_all_tabs_button(cx)),
-            )
+            .when(self.lists_all_tabs(), |tab_bar| {
+                tab_bar.end_child(self.render_all_tabs_button(cx))
+            })
+    }
+
+    /// Feather: whether tabs are scrolled out of sight.
+    fn lists_all_tabs(&self) -> bool {
+        self.tab_bar_scroll_handle.max_offset().x > px(2.0)
     }
 
     /// Feather: lists every tab of the pane.

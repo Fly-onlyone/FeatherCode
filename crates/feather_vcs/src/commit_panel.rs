@@ -2821,25 +2821,12 @@ impl CommitPanel {
         };
         let has_details = notice.details.is_some();
         let commit_anyway = notice.commit_anyway;
-        Some(
+        // Beside the text the buttons would leave it a few words in each line.
+        let buttons = (has_details || commit_anyway.is_some()).then(|| {
             h_flex()
-                .id("commit-notice")
-                .flex_none()
-                .items_start()
-                .px(Metrics::get(cx).header_inset.rems())
-                .py_1p5()
+                .flex_wrap()
+                .justify_end()
                 .gap_1p5()
-                .bg(tonal_fill(background, cx))
-                .child(Icon::new(icon).size(IconSize::Small).color(color))
-                .child(
-                    div()
-                        .id("commit-notice-text")
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(rems(10.))
-                        .overflow_y_scroll()
-                        .child(Label::new(notice.text.clone()).size(LabelSize::Small)),
-                )
                 .when_some(commit_anyway, |this, next| {
                     this.child(
                         Button::new("commit-anyway", "Commit Anyway")
@@ -2860,16 +2847,40 @@ impl CommitPanel {
                             })),
                     )
                 })
-                .child(
-                    IconButton::new("commit-notice-close", IconName::Close)
-                        .icon_size(IconSize::Small)
-                        .aria_label("Close")
-                        .tab_index(0isize)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        })),
-                )
+        });
+        let text = h_flex()
+            .items_start()
+            .gap_1p5()
+            .child(Icon::new(icon).size(IconSize::Small).color(color))
+            .child(
+                div()
+                    .id("commit-notice-text")
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(rems(10.))
+                    .overflow_y_scroll()
+                    .child(Label::new(notice.text.clone()).size(LabelSize::Small)),
+            )
+            .child(
+                IconButton::new("commit-notice-close", IconName::Close)
+                    .icon_size(IconSize::Small)
+                    .aria_label("Close")
+                    .tab_index(0isize)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    })),
+            );
+        Some(
+            v_flex()
+                .id("commit-notice")
+                .flex_none()
+                .px(Metrics::get(cx).header_inset.rems())
+                .py_1p5()
+                .gap_1()
+                .bg(tonal_fill(background, cx))
+                .child(text)
+                .children(buttons)
                 .into_any_element(),
         )
     }

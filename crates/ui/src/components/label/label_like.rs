@@ -81,7 +81,8 @@ pub struct LabelLike {
     weight: Option<FontWeight>,
     line_height_style: LineHeightStyle,
     pub(crate) color: Color,
-    strikethrough: bool,
+    // Feather: `HighlightedLabel` draws its text itself.
+    pub(super) strikethrough: bool,
     italic: bool,
     children: SmallVec<[AnyElement; 2]>,
     alpha: Option<f32>,

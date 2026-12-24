@@ -973,7 +973,7 @@ impl Render for RebaseDialog {
             .child(
                 h_flex()
                     .h(rems(30.))
-                    .max_h(relative(0.75))
+                    .max_h(vh(0.65, window))
                     .items_start()
                     .border_y_1()
                     .border_color(cx.theme().colors().border_variant)

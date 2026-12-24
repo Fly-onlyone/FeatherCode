@@ -10,7 +10,9 @@ use std::{
 };
 
 use editor::{Editor, MultibufferSelectionMode};
-use gpui::{AsyncWindowContext, Context, Entity, PromptLevel, SharedString, Window, actions};
+use gpui::{
+    AsyncWindowContext, Context, DismissEvent, Entity, PromptLevel, SharedString, Window, actions,
+};
 use language::{Bias, Buffer, Point, SymbolKind, ToPoint as _};
 use notifications::status_toast::StatusToast;
 use project::{
@@ -454,16 +456,17 @@ impl ProjectPanel {
         message: impl Into<SharedString>,
         icon: IconName,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<StatusToast> {
         let toast = StatusToast::new(message.into(), cx, move |this, _| {
             this.icon(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
                 .dismiss_button(true)
         });
         self.workspace
             .update(cx, |workspace, cx| {
-                workspace.toggle_status_toast(toast, cx);
+                workspace.toggle_status_toast(toast.clone(), cx);
             })
             .log_err();
+        toast
     }
 
     fn entry_name(&self, selected: &SelectedEntry, cx: &App) -> Option<String> {
@@ -873,7 +876,7 @@ impl ProjectPanel {
             "Searching for usages of {}…",
             self.describe_entries(&entries, cx)
         );
-        self.feather_toast(message, IconName::MagnifyingGlass, cx);
+        let toast = self.feather_toast(message, IconName::MagnifyingGlass, cx);
         let project = self.project.clone();
         self.feather.usage_search = Some(cx.spawn_in(window, async move |this, cx| {
             let mut usages = search_usages(project, files, deleted, cx).await;
@@ -882,6 +885,7 @@ impl ProjectPanel {
             }
             this.update_in(cx, |this, window, cx| {
                 this.feather.usage_search = None;
+                toast.update(cx, |_, cx| cx.emit(DismissEvent));
                 then(this, entries, usages, window, cx);
             })
             .log_err();

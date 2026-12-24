@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{FontWeight, HighlightStyle, StyleRefinement, StyledText};
+use gpui::{FontWeight, HighlightStyle, StrikethroughStyle, StyleRefinement, StyledText};
 use gpui_util::debug_panic;
 
 use crate::utils::replace_control_characters_remapping_offsets;
@@ -231,6 +231,13 @@ impl RenderOnce for HighlightedLabel {
 
         let mut text_style = window.text_style();
         text_style.color = self.base.color.color(cx);
+        // Feather: without this a highlighted label is never struck through.
+        if self.base.strikethrough {
+            text_style.strikethrough = Some(StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            });
+        }
 
         self.base
             .child(StyledText::new(self.label).with_default_highlights(&text_style, highlights))
