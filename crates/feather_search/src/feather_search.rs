@@ -341,6 +341,31 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_tool_window_keeps_its_number_wherever_the_focus_is(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.update(|_, cx| {
+            terminal_view::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "alt-7",
+                Toggle,
+                Some("SomewhereElse"),
+            )]);
+        });
+        open_file("one.txt", &workspace, cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(terminal_panel, window, cx);
+        });
+
+        cx.dispatch_action(ToggleSwitcher);
+        cx.run_until_parked();
+
+        active_modal::<Switcher>(&workspace, cx).read_with(cx, |switcher, _| {
+            assert!(switcher.columns.tool_windows.by_mnemonic('7').is_some());
+        });
+    }
+
+    #[gpui::test]
     async fn test_popups_list_a_panel_that_reads_the_workspace(cx: &mut TestAppContext) {
         let (workspace, cx) = open_project(json!({ "one.txt": "", "two.txt": "" }), cx).await;
         cx.update(|_, cx| terminal_view::init(cx));

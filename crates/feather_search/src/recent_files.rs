@@ -329,9 +329,13 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
             else {
                 continue;
             };
-            let digit = window
-                .bindings_for_action(&*panel.toggle_action(window, cx))
-                .iter()
+            let action = panel.toggle_action(window, cx);
+            // Alt+3 and others are bound in the editor only. The number is that of the shortcut
+            // wherever the focus is, so the whole keymap is asked. The last binding wins.
+            let keymap = cx.key_bindings();
+            let digit = keymap
+                .borrow()
+                .bindings_for_action(&*action)
                 .filter_map(|binding| match binding.keystrokes() {
                     [keystroke] if keystroke.modifiers().alt => {
                         let mut characters = keystroke.inner().key.chars();
@@ -341,7 +345,7 @@ pub(crate) fn tool_window_entries(workspace: &Workspace, window: &Window, cx: &A
                     }
                     _ => None,
                 })
-                .next();
+                .next_back();
             entries.push(Entry {
                 name: name.into(),
                 detail: SharedString::default(),
