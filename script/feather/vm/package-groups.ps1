@@ -2044,14 +2044,16 @@ function Invoke-SearchGroup {
         $recent = Wait-Title "main\.rs"
         Send-Keys "alt+f12"
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1500 -What "the terminal"
-        Send-Text "Set-Content C:\vmtest\ctrlh.txt abcX"
+        # In a Windows terminal Ctrl+H reaches PowerShell as Ctrl+Backspace, which may take a
+        # whole word: the X is a word of its own, and the command fails if it stays.
+        Send-Text "Set-Content C:\vmtest\ctrlh.txt abc X"
         Send-Keys "ctrl+h"
         Send-Keys "enter"
         $typed = Wait-GuestFile "C:\vmtest\ctrlh.txt" 'abc' 12
         Add-Picture "terminal-ctrl-h"
         Set-Checks @(
             (New-Check "main.rs from Recent Files" $recent.Ok $recent.Value),
-            (New-Check "a file that holds 'abc' without the X" ($typed.Value.Trim() -ceq "abc") $typed.Value))
+            (New-Check "a file that holds 'abc': Ctrl+H reached the shell and took the X" ($typed.Value.Trim() -ceq "abc") $typed.Value))
         Send-Keys "alt+f12"
     }
 

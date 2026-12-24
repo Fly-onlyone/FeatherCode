@@ -577,8 +577,9 @@ function Invoke-ToolsGroup {
         Send-Keys "enter"
         Send-Keys "ctrl+f11"
         Wait-ScreenSettled -TimeoutSec 3 -What "the digits and letters are offered"
-        # A mnemonic is one key and closes the popup: more text would go into the file.
-        Send-Text "m"
+        # A mnemonic is one key and closes the popup. The popup takes keys, not text that
+        # comes with no key.
+        Send-Keys "m"
         Wait-ScreenSettled -TimeoutSec 3 -What "the popup closes"
         Send-Keys "ctrl+g"
         Send-Text "1"
