@@ -3249,6 +3249,8 @@ impl Terminal {
                                     "".to_string()
                                 }
                             );
+                            // Feather: without arguments the name has no space after it.
+                            let process_name = process_name.trim_end().to_string();
                             let (process_file, process_name) = if truncate {
                                 (
                                     truncate_and_trailoff(&process_file, MAX_CHARS),

@@ -445,8 +445,12 @@ impl CopyDialog {
         );
         // A line break in a name must not end a comment of the preview.
         let comment = |text: String| format!("-- {}", text.replace(['\n', '\r'], " "));
+        let each = match rows {
+            1 => "for the 1 row".to_string(),
+            rows => format!("once for each of the {rows} rows"),
+        };
         let what = comment(format!(
-            "Then, in one transaction, once for each of the {rows} rows of {}.{} in {}, into {}:",
+            "Then, in one transaction, {each} of {}.{} in {}, into {}:",
             self.schema,
             self.table,
             source_name(&self.source),
@@ -543,7 +547,13 @@ impl CopyDialog {
                     update_in(&workspace, cx, |workspace, _, cx| {
                         show_notice(
                             workspace,
-                            format!("{count} rows were copied into {shown}."),
+                            format!(
+                                "{} copied into {shown}.",
+                                match count {
+                                    1 => "1 row was".to_string(),
+                                    count => format!("{count} rows were"),
+                                }
+                            ),
                             cx,
                         )
                     });

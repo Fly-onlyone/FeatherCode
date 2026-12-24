@@ -619,7 +619,14 @@ impl TrayPopup {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.send_to_ide(BackgroundRequest::Open(id), window, cx);
                     }))
-                    .child(row_text(name_label(session), [origin, state])),
+                    .child(
+                        row_text(name_label(session), [origin]).child(
+                            Label::new(state)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .line_clamp(2),
+                        ),
+                    ),
             )
             .child(
                 Button::new(("stop-agent", id), "Stop")

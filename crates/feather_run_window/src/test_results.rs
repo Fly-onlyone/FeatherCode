@@ -462,7 +462,8 @@ impl TestResults {
             )
             .child(Icon::new(icon).size(IconSize::Small).color(color))
             .child(
-                div().flex_1().min_w_0().child(
+                // About eight letters of a name stay. The time gives way first.
+                div().flex_1().min_w(rems_from_px(56_f32)).child(
                     Label::new(name)
                         .size(LabelSize::Small)
                         .single_line()
@@ -473,7 +474,7 @@ impl TestResults {
                 Label::new(describe_time(duration))
                     .size(LabelSize::Small)
                     .color(Color::Muted)
-                    .flex_none()
+                    .truncate()
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus_handle.clone(), cx);

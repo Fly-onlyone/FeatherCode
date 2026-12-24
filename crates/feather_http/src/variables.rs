@@ -236,8 +236,14 @@ impl<'a> Resolver<'a> {
         };
         for (other, other_length) in &self.collections {
             if other_length != length {
+                let values = |count: usize| match count {
+                    1 => "1 value".to_string(),
+                    count => format!("{count} values"),
+                };
                 return Err(HttpError::Request(format!(
-                    "{{{{{first}}}}} has {length} values and {{{{{other}}}}} has {other_length}. The lists of a request must have the same length, so nothing was sent."
+                    "{{{{{first}}}}} has {} and {{{{{other}}}}} has {}. The lists of a request must have the same length, so nothing was sent.",
+                    values(*length),
+                    values(*other_length)
                 )));
             }
         }

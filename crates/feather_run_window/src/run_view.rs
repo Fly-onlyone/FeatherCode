@@ -1154,20 +1154,26 @@ impl Item for RunView {
 
     fn tab_content(&self, params: TabContentParams, _: &Window, cx: &App) -> AnyElement {
         let (icon, color) = self.state_mark(cx);
+        // Results from a file have no configuration behind them: their one icon is the result.
+        let is_recorded = self.is_recorded();
         h_flex()
             .gap(Metrics::get(cx).tab_gap.rems())
-            .child(
+            .child(if is_recorded {
+                Icon::new(icon).size(IconSize::Small).color(color)
+            } else {
                 Icon::new(self.icon)
                     .size(IconSize::Small)
-                    .color(Color::Muted),
-            )
+                    .color(Color::Muted)
+            })
             .child(
                 Label::new(self.tab_content_text(0, cx))
                     .single_line()
                     .size(Metrics::get(cx).bar_label_size())
                     .color(params.text_color()),
             )
-            .child(Icon::new(icon).size(IconSize::XSmall).color(color))
+            .when(!is_recorded, |this| {
+                this.child(Icon::new(icon).size(IconSize::XSmall).color(color))
+            })
             .into_any_element()
     }
 

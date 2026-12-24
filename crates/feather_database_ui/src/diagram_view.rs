@@ -33,6 +33,16 @@ const TABLE_STEP: f32 = 16.;
 /// How far an arrow key moves the picture.
 const PICTURE_STEP: f32 = 64.;
 const TEXT_SIZE: f32 = 12.;
+/// How much of the picture moving it leaves on the screen.
+const KEPT_IN_VIEW: f32 = 64.;
+
+/// The offset along one axis that leaves a part of a picture, which reaches from `start` to `end`,
+/// in a window of this length.
+pub(crate) fn offset_in_view(offset: f32, start: f32, end: f32, length: f32) -> f32 {
+    let lowest = KEPT_IN_VIEW - end;
+    let highest = (length - KEPT_IN_VIEW - start).max(lowest);
+    offset.clamp(lowest, highest)
+}
 
 /// What the pointer drags.
 #[derive(Clone, Copy)]
@@ -194,9 +204,12 @@ impl DiagramView {
                 .iter()
                 .map(|table| table.y + table.height())
                 .fold(0., f32::max);
-            let across = f32::from(bounds.size.width) / (right + left.max(0.));
-            let down = f32::from(bounds.size.height) / (bottom + top.max(0.));
+            // A box can be moved above or left of the corner.
+            let (first_x, first_y) = (left.min(0.), top.min(0.));
+            let across = f32::from(bounds.size.width) / (right - first_x + left.max(0.));
+            let down = f32::from(bounds.size.height) / (bottom - first_y + top.max(0.));
             self.zoom = across.min(down).clamp(SMALLEST_ZOOM, 1.);
+            self.offset = point(px(-first_x * self.zoom), px(-first_y * self.zoom));
         }
         cx.notify();
     }
@@ -311,11 +324,46 @@ impl DiagramView {
         let bounds = self.viewport.get();
         let middle = point(bounds.size.width / 2., bounds.size.height / 2.);
         let ratio = zoom / self.zoom;
-        self.offset = point(
+        let offset = point(
             middle.x - (middle.x - self.offset.x) * ratio,
             middle.y - (middle.y - self.offset.y) * ratio,
         );
         self.zoom = zoom;
+        self.move_picture(offset, cx);
+    }
+
+    /// Puts the corner of the picture there, as far as that leaves something of it on the screen.
+    fn move_picture(&mut self, offset: Point<Pixels>, cx: &mut Context<Self>) {
+        let bounds = self.viewport.get();
+        let tables = &self.diagram.tables;
+        self.offset = offset;
+        if !tables.is_empty() && bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            let zoom = self.zoom;
+            let left = tables.iter().map(|table| table.x).fold(f32::MAX, f32::min);
+            let top = tables.iter().map(|table| table.y).fold(f32::MAX, f32::min);
+            let right = tables
+                .iter()
+                .map(|table| table.x + table.width())
+                .fold(f32::MIN, f32::max);
+            let bottom = tables
+                .iter()
+                .map(|table| table.y + table.height())
+                .fold(f32::MIN, f32::max);
+            self.offset = point(
+                px(offset_in_view(
+                    f32::from(offset.x),
+                    left * zoom,
+                    right * zoom,
+                    f32::from(bounds.size.width),
+                )),
+                px(offset_in_view(
+                    f32::from(offset.y),
+                    top * zoom,
+                    bottom * zoom,
+                    f32::from(bounds.size.height),
+                )),
+            );
+        }
         cx.notify();
     }
 
@@ -375,11 +423,11 @@ impl DiagramView {
                 self.move_table(index, x, y, cx);
             }
             None => {
-                self.offset = point(
+                let offset = point(
                     self.offset.x - px(across * PICTURE_STEP),
                     self.offset.y - px(down * PICTURE_STEP),
                 );
-                cx.notify();
+                self.move_picture(offset, cx);
             }
         }
     }
@@ -396,11 +444,11 @@ impl DiagramView {
                 self.move_table(index, from.0 + across, from.1 + down, cx);
             }
             Some(Drag::Picture { start, from }) => {
-                self.offset = point(
+                let offset = point(
                     from.x + event.position.x - start.x,
                     from.y + event.position.y - start.y,
                 );
-                cx.notify();
+                self.move_picture(offset, cx);
             }
             None => {}
         }
@@ -415,8 +463,8 @@ impl DiagramView {
                 self.set_zoom(self.zoom / ZOOM_STEP, cx);
             }
         } else {
-            self.offset = point(self.offset.x + delta.x, self.offset.y + delta.y);
-            cx.notify();
+            let offset = point(self.offset.x + delta.x, self.offset.y + delta.y);
+            self.move_picture(offset, cx);
         }
         cx.stop_propagation();
     }
@@ -614,6 +662,14 @@ impl DiagramView {
                     .on_click(
                         cx.listener(|this, _, _, cx| this.set_zoom(this.zoom * ZOOM_STEP, cx)),
                     ),
+            )
+            .child(
+                IconButton::new("diagram-fit", IconName::Maximize)
+                    .aria_label("Fit Content")
+                    .tab_index(0isize)
+                    .disabled(is_empty)
+                    .tooltip(Tooltip::text("Fit Content"))
+                    .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
             )
             .child(
                 Button::new("diagram-export", "Export to SVG…")

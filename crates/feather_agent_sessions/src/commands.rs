@@ -1060,7 +1060,7 @@ impl AgentSessionsPanel {
                 menu = menu
                     .separator()
                     .item(
-                        ContextMenuEntry::new("Copy Session Id")
+                        ContextMenuEntry::new("Copy Session ID")
                             .disabled(!has_id)
                             .action(Box::new(CopySessionId))
                             .handler(handler(&this, move |this, _, cx| {

@@ -170,6 +170,8 @@ pub enum HighlightKey {
     Editor,
     /// Feather: the words that differ in the merge window.
     FeatherMergeWords,
+    /// Feather: a variable of an HTTP file that has no value.
+    FeatherUnresolvedVariable,
     HighlightOnYank,
     HighlightsTreeView(usize),
     HoverState,
