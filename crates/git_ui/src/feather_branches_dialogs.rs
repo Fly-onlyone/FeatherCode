@@ -4,8 +4,8 @@
 use crate::{
     feather_fields_modal::{FieldsModal, ModalField},
     feather_git_actions::{
-        Finished, GitActions, NOT_TRUSTED, ask_git, current_branch_name, is_restricted,
-        run_operation, save_unsaved_files,
+        Finished, GitActions, NOT_TRUSTED, UpdateGitActions as _, ask_git, current_branch_name,
+        is_restricted, run_operation, save_unsaved_files,
     },
     feather_git_window::git_actions,
 };
@@ -721,7 +721,7 @@ async fn fetch_and_combine(
     options: Vec<MergeOption>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Finished> {
-    let askpass = actions.update_in(cx, |this, window, cx| {
+    let askpass = actions.update_where_begun(cx, |this, window, cx| {
         this.askpass_delegate(format!("git fetch {remote}").into(), window, cx)
     })?;
     repository
@@ -885,7 +885,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let request = GitRequest::ResolveRevision { revision };
             let commit = async {
@@ -897,7 +897,7 @@ impl GitActions {
             .await;
             match commit {
                 Ok(commit) => {
-                    this.update_in(cx, |this, window, cx| {
+                    this.update_where_begun(cx, |this, window, cx| {
                         this.reset(commit, mode, repository, window, cx);
                     })
                     .log_err();

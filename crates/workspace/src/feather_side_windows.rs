@@ -285,6 +285,11 @@ pub fn main_window_of(window: WindowId, cx: &App) -> Option<WindowHandle<MultiWo
     SideWindows::find(window, cx)?.main_window
 }
 
+/// The workspace of a side window. `None` for every other window.
+pub fn side_workspace_in(window: WindowId, cx: &App) -> Option<Entity<Workspace>> {
+    SideWindows::workspace_in(window, cx)
+}
+
 /// Every window that holds projects, also a hidden one.
 pub fn main_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
     cx.windows()

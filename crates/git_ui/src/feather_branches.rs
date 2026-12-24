@@ -6,8 +6,8 @@ use crate::{
     feather_branch_tree::{Group, Row, build_rows, default_favorites},
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_actions::{
-        Finished, GitActions, ask, ask_git, choose_remote, current_branch_name, is_restricted,
-        push, run_operation, save_unsaved_files,
+        Finished, GitActions, UpdateGitActions as _, ask, ask_git, choose_remote,
+        current_branch_name, is_restricted, push, run_operation, save_unsaved_files,
     },
     feather_git_window::{GitWindow, git_actions},
     git_graph::handler,
@@ -359,7 +359,7 @@ impl GitActions {
             window,
             cx,
             async move |repository, cx| {
-                let askpass = actions.update_in(cx, |this, window, cx| {
+                let askpass = actions.update_where_begun(cx, |this, window, cx| {
                     this.askpass_delegate("git fetch --all".into(), window, cx)
                 })?;
                 repository
@@ -433,7 +433,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         self.perform(
             "comparison",
             repository,
@@ -578,7 +578,7 @@ impl GitActions {
         };
         let actions = cx.weak_entity();
         open_after_menu(
-            self.workspace.clone(),
+            self.workspace_for(window, cx),
             move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
                     FieldsModal::new(
@@ -663,7 +663,7 @@ impl GitActions {
         if self.is_running() {
             bail!("Another Git operation is running. Wait until it has ended.");
         }
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         self.perform(
             "worktree",
             repository,
@@ -698,7 +698,7 @@ impl GitActions {
         }
         let actions = cx.weak_entity();
         open_after_menu(
-            self.workspace.clone(),
+            self.workspace_for(window, cx),
             move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
                     FieldsModal::new(

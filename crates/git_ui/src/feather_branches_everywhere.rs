@@ -5,7 +5,8 @@ use crate::{
     feather_branch_tree::Group,
     feather_branches::BranchCommand,
     feather_git_actions::{
-        Finished, GitActions, ask, ask_git, commits_are, name_files, run_operation,
+        Finished, GitActions, UpdateGitActions as _, ask, ask_git, commits_are, name_files,
+        run_operation,
     },
     feather_log_repositories::LogRepository,
     feather_update::{remembered_method, remembered_place},
@@ -321,7 +322,7 @@ impl GitActions {
         self.perform("fetch", first, window, cx, async move |_, cx| {
             let mut problems = Vec::new();
             for repository in repositories {
-                let askpass = actions.update_in(cx, |this, window, cx| {
+                let askpass = actions.update_where_begun(cx, |this, window, cx| {
                     let operation = format!("git fetch --all in {}", repository.name);
                     this.askpass_delegate(operation.into(), window, cx)
                 })?;
@@ -338,7 +339,7 @@ impl GitActions {
             if problems.is_empty() {
                 return Finished::message("Fetched all remotes");
             }
-            actions.update_in(cx, |this, window, cx| {
+            actions.update_where_begun(cx, |this, window, cx| {
                 this.explain(
                     PromptLevel::Warning,
                     "Not every repository could be fetched",
@@ -390,7 +391,7 @@ async fn run_steps(
                 finished.join(", ")
             )
         };
-        actions.update_in(cx, |this, window, cx| {
+        actions.update_where_begun(cx, |this, window, cx| {
             this.explain(
                 PromptLevel::Warning,
                 &format!("The {name} did not work in {place}"),

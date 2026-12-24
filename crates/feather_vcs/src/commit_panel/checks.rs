@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::Result;
 use collections::HashSet;
-use gpui::{AsyncApp, Context, Entity, Window};
+use gpui::{AsyncApp, Context, Entity};
 use language::Buffer;
 use lsp::CodeActionKind;
 use project::{
@@ -67,18 +67,18 @@ impl CommitPanel {
         &mut self,
         chosen: Vec<ChosenChanges>,
         next: AfterCommit,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let project = self.project.clone();
         let changes = self.changes.clone();
         let checks = self.messages.checks();
+        let live = self.live.clone();
         self.busy = Some("Running commit checks…");
         self.notice = None;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let report = run_checks(chosen, checks, project, changes, cx).await;
-            this.update_in(cx, |this, window, cx| {
+            live.update_in(cx, |this, window, cx| {
                 this.busy = None;
                 match report {
                     Ok(report) if report.stops_the_commit() => {

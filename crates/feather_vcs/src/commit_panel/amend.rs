@@ -67,9 +67,10 @@ impl CommitPanel {
         let files = self.changes.update(cx, |changes, cx| {
             changes.files_of_commit(commit.clone(), cx)
         });
-        cx.spawn(async move |this, cx| {
+        let live = self.live.clone();
+        cx.spawn(async move |_, cx| {
             let files = files.await;
-            this.update(cx, |this, cx| {
+            live.update(cx, |this, cx| {
                 // Another commit may have been chosen since.
                 let Some(amend) = this.amend.as_mut().filter(|amend| {
                     amend.target.as_ref().map(|target| &target.sha) == commit.as_ref()
@@ -91,9 +92,10 @@ impl CommitPanel {
         let commits = self
             .changes
             .update(cx, |changes, cx| changes.unpushed_commits(cx));
-        cx.spawn(async move |this, cx| {
+        let live = self.live.clone();
+        cx.spawn(async move |_, cx| {
             let commits = commits.await;
-            this.update(cx, |this, cx| {
+            live.update(cx, |this, cx| {
                 if let (Some(amend), Some(commits)) = (&mut this.amend, commits.log_err()) {
                     amend.commits = commits;
                     cx.notify();

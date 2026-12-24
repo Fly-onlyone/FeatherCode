@@ -125,10 +125,10 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// The one object that runs Git operations for a workspace, so that they outlive the popups and
-/// dialogs that start them.
+/// The one object that runs Git operations for a project, so that they outlive the popups, the
+/// dialogs and the windows that start them. The Git windows of the project keep it.
 pub(crate) fn git_actions(workspace: &Workspace, cx: &App) -> Option<Entity<GitActions>> {
-    Some(workspace.panel::<GitWindow>(cx)?.read(cx).actions.clone())
+    GitActions::of_project(workspace, cx)
 }
 
 /// Shows a log in the tool window. `false` when the workspace has no such window.
@@ -174,6 +174,7 @@ impl GitWindow {
 
     pub(crate) fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project = workspace.project().clone();
+        let actions = GitActions::of_project_or_new(workspace, cx);
         let workspace = workspace.weak_handle();
         let git_store = project.read(cx).git_store().clone();
         let subscription =
@@ -204,11 +205,7 @@ impl GitWindow {
                     _ => {}
                 },
             );
-        let actions = cx.new(|cx| {
-            let mut actions = GitActions::new(project.clone(), workspace.clone(), cx);
-            actions.look_for_waiting_changes(cx);
-            actions
-        });
+        actions.update(cx, |actions, cx| actions.look_for_waiting_changes(cx));
         Self {
             focus_handle: cx.focus_handle(),
             project,
