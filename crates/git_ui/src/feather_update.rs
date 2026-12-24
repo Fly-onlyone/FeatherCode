@@ -872,8 +872,7 @@ impl GitActions {
                         Some(note),
                         Vec::new(),
                     ));
-                    // The bar of the Git window belongs to the active repository.
-                    repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+                    self.reload_waiting_operation(repository, cx);
                 }
                 Err(error) => {
                     if is_only_one {

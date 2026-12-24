@@ -4,12 +4,14 @@
 use crate::{
     feather_branch_tree::{BranchTree, BranchTreeEvent, default_favorites},
     feather_git_actions::GitActions,
-    feather_log_filters::{LogFilterBar, LogFilterChanged},
-    git_graph::{FocusSearch, GitGraph, open_or_reuse_graph_in_editor},
+    feather_log_filters::{LogFilterBar, LogFilterChanged, RepositoryFilter},
+    feather_log_repositories::{LogRepository, log_repositories},
+    git_graph::{FocusSearch, GitGraph, LogCommit, open_or_reuse_graph_in_editor},
 };
 use anyhow::Result;
 use db::kvp::KeyValueStore;
 use git::{
+    Oid,
     feather_log::LogFilter,
     repository::{LogSource, RepoPath},
 };
@@ -22,7 +24,7 @@ use project::{
     git_store::{GitStoreEvent, Repository, RepositoryEvent, RepositoryId},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use ui::{Metrics, ToolWindowHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -55,7 +57,8 @@ pub(crate) use toolbar::LogViewOptions;
 const PANEL_KEY: &str = "GitWindow";
 const STATE_NAMESPACE: &str = "feather_git_log";
 
-/// What the window remembers for each repository.
+/// What the window remembers for each repository, and for each project with several of them. Of such a
+/// project only the favorites belong to the single repositories.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct SavedState {
@@ -66,6 +69,10 @@ struct SavedState {
     flat_branches: bool,
     hides_tags: bool,
     shows_only_my_branches: bool,
+    /// The folders of the repositories that the log leaves out.
+    hidden_repositories: BTreeSet<String>,
+    /// The folder of the repository that the path of the filter is in.
+    path_repository: Option<String>,
 }
 
 pub struct GitWindow {
@@ -84,7 +91,8 @@ pub struct GitWindow {
 }
 
 struct Log {
-    repository: Entity<Repository>,
+    /// All of the project, also those that the filter leaves out.
+    repositories: Vec<LogRepository>,
     tree: Entity<BranchTree>,
     filters: Entity<LogFilterBar>,
     graph: Entity<GitGraph>,
@@ -136,12 +144,17 @@ pub(crate) fn show_log(
         return false;
     };
     let log_source = log_source.clone();
-    let commit = commit.map(String::from);
+    let commit = commit
+        .and_then(|sha| Oid::try_from(sha).log_err())
+        .map(|sha| LogCommit {
+            repository: repository_id,
+            sha,
+        });
     workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
         workspace.focus_panel::<GitWindow>(window, cx);
         git_window.update(cx, |this, cx| match log_source {
             LogSource::Path(path) => this.show_history(repository_id, path, window, cx),
-            _ => this.show_commit(repository_id, commit, window, cx),
+            _ => this.show_log_of(repository_id, commit, window, cx),
         });
     });
     true
@@ -175,6 +188,17 @@ impl GitWindow {
                         this.forget_repository(*repository_id, cx);
                         this.open_log(window, cx);
                     }
+                    GitStoreEvent::RepositoryUpdated(
+                        repository_id,
+                        RepositoryEvent::BranchListChanged,
+                        _,
+                    ) => {
+                        if let Some(log) = &this.log
+                            && log.lists(*repository_id)
+                        {
+                            remove_missing_branches(&log.filters, &log.repositories, cx);
+                        }
+                    }
                     _ => {}
                 },
             );
@@ -204,7 +228,9 @@ impl GitWindow {
         cx: &App,
     ) -> collections::HashSet<String> {
         let saved = match &self.log {
-            Some(log) if log.repository == *repository => log.tree.read(cx).favorites(),
+            Some(log) if log.lists(repository.read(cx).id) => {
+                log.tree.read(cx).favorites(repository.read(cx).id)
+            }
             _ => read_state(repository, cx).favorites,
         };
         saved.map_or_else(default_favorites, |favorites| {
@@ -218,11 +244,12 @@ impl GitWindow {
         reference: &str,
         cx: &mut Context<Self>,
     ) {
+        let id = repository.read(cx).id;
         if let Some(log) = &self.log
-            && log.repository == *repository
+            && log.lists(id)
         {
             log.tree
-                .update(cx, |tree, cx| tree.toggle_favorite(reference, cx));
+                .update(cx, |tree, cx| tree.toggle_favorite(reference, id, cx));
             return;
         }
         let mut favorites = self.favorites(repository, cx);
@@ -242,55 +269,97 @@ impl GitWindow {
             .and_then(|index| self.histories.get(index))
             .cloned();
         self.histories
-            .retain(|graph| graph.read(cx).repository_id() != repository_id);
+            .retain(|graph| !graph.read(cx).has_repository(repository_id));
         self.active_history =
             active.and_then(|active| self.histories.iter().position(|graph| *graph == active));
         cx.notify();
     }
 
-    /// Makes the log belong to the active repository.
+    /// Makes the log belong to the repositories of the project.
     fn open_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_active {
             // It is opened with the window. What it showed before may be out of date by then.
             self.log = None;
             return;
         }
-        let repository = self.project.read(cx).active_repository(cx);
-        if self.log.as_ref().map(|log| &log.repository) == repository.as_ref() {
+        let repositories = log_repositories(&self.project, cx);
+        let is_open = match (&self.log, repositories.as_slice()) {
+            (None, []) => true,
+            (Some(log), [repository]) => log.repositories == [repository.clone()],
+            (Some(log), [_, _, ..]) => log.repositories.len() > 1,
+            _ => false,
+        };
+        if is_open {
+            self.update_repositories(repositories, cx);
             return;
         }
-        self.log = repository.map(|repository| self.build_log(repository, window, cx));
+
+        // One repository and several have saved filters of their own, so this is another log.
+        let old_graph = self.log.take().map(|log| log.graph);
+        self.log = (!repositories.is_empty()).then(|| self.build_log(repositories, window, cx));
+        if let (Some(old_graph), Some(log)) = (old_graph, &self.log) {
+            let had_focus = old_graph.focus_handle(cx).contains_focused(window, cx);
+            if let Some(commit) = old_graph.read(cx).selected_commit()
+                && log.lists(commit.repository)
+            {
+                log.graph
+                    .update(cx, |graph, cx| graph.select_commit(commit, cx));
+            }
+            if had_focus {
+                window.focus(&log.graph.focus_handle(cx), cx);
+            }
+        }
         cx.notify();
+    }
+
+    /// Repositories that come or go leave the rows of the others alone.
+    fn update_repositories(&mut self, repositories: Vec<LogRepository>, cx: &mut Context<Self>) {
+        let Some(log) = &mut self.log else {
+            return;
+        };
+        if log.repositories == repositories {
+            return;
+        }
+        log.repositories = repositories.clone();
+        let with_favorites = with_favorites(&repositories, cx);
+        log.tree
+            .update(cx, |tree, cx| tree.set_repositories(with_favorites, cx));
+        log.filters.update(cx, |filters, cx| {
+            filters.set_repositories(repositories, cx);
+        });
+        self.apply_filter(cx);
     }
 
     fn build_log(
         &mut self,
-        repository: Entity<Repository>,
+        repositories: Vec<LogRepository>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Log {
-        let state = read_state(&repository, cx);
+        let state = read_saved_state(&log_state_key(&self.project, &repositories, cx), cx);
         self.hides_branches = state.hides_branches;
 
-        let repository_id = repository.read(cx).id;
         let git_store = self.project.read(cx).git_store().clone();
         let workspace = self.workspace.clone();
         let filters = cx.new(|cx| {
             LogFilterBar::new(
                 state.filter,
-                repository.clone(),
+                RepositoryFilter {
+                    hidden: state.hidden_repositories,
+                    path_repository: state.path_repository,
+                },
+                repositories.clone(),
                 workspace.clone(),
                 window,
                 cx,
             )
         });
-        remove_missing_branches(&filters, &repository, cx);
+        remove_missing_branches(&filters, &repositories, cx);
         let filter = filters.read(cx).filter().clone();
         let tree = cx.new(|cx| {
             let mut tree = BranchTree::new(
-                repository.clone(),
+                with_favorites(&repositories, cx),
                 self.actions.clone(),
-                state.favorites,
                 window,
                 cx,
             );
@@ -299,18 +368,20 @@ impl GitWindow {
             tree.set_shows_only_mine(state.shows_only_my_branches, cx);
             tree
         });
+        let logs = filters.read(cx).logs();
         let graph = cx.new(|cx| {
-            let mut graph = GitGraph::new(
-                repository_id,
+            let view = LogViewOptions::load(cx);
+            GitGraph::for_tool_window(
+                log_source_of(&filter),
+                logs,
+                repositories.len() > 1,
+                self.actions.clone(),
+                view,
                 git_store,
                 workspace,
-                Some(log_source_of(&filter)),
                 window,
                 cx,
-            );
-            graph.set_git_actions(self.actions.clone(), true, cx);
-            graph.set_view_options(LogViewOptions::load(cx), cx);
-            graph
+            )
         });
 
         let subscriptions = vec![
@@ -335,16 +406,9 @@ impl GitWindow {
                 }
                 BranchTreeEvent::StateChanged => this.save_state(cx),
             }),
-            cx.subscribe(&repository, |this, repository, event, cx| {
-                if matches!(event, RepositoryEvent::BranchListChanged)
-                    && let Some(log) = &this.log
-                {
-                    remove_missing_branches(&log.filters, &repository, cx);
-                }
-            }),
         ];
         Log {
-            repository,
+            repositories,
             tree,
             filters,
             graph,
@@ -356,9 +420,11 @@ impl GitWindow {
         let Some(log) = &self.log else {
             return;
         };
-        let filter = log.filters.read(cx).filter().clone();
+        let filters = log.filters.read(cx);
+        let (filter, logs) = (filters.filter().clone(), filters.logs());
+        let has_several = log.repositories.len() > 1;
         log.graph.update(cx, |graph, cx| {
-            graph.set_log_source(log_source_of(&filter), cx);
+            graph.set_logs(log_source_of(&filter), logs, has_several, cx);
         });
         log.tree.update(cx, |tree, cx| {
             tree.set_shown_references(filter.references, cx);
@@ -373,21 +439,46 @@ impl GitWindow {
         };
         let tree = log.tree.read(cx);
         let (flat_branches, hides_tags) = tree.view_options();
-        let state = SavedState {
-            filter: log.filters.read(cx).filter().clone(),
-            favorites: tree.favorites(),
+        let filters = log.filters.read(cx);
+        let RepositoryFilter {
+            hidden,
+            path_repository,
+        } = filters.repository_filter().clone();
+        let mut state = SavedState {
+            filter: filters.filter().clone(),
+            favorites: None,
             hides_branches: self.hides_branches,
             flat_branches,
             hides_tags,
             shows_only_my_branches: tree.shows_only_mine(),
+            hidden_repositories: hidden,
+            path_repository,
         };
-        write_state(state_key(&log.repository, cx), state, cx);
+        if let [only] = log.repositories.as_slice() {
+            state.favorites = tree.favorites(only.id);
+        } else {
+            // The popup of the branch widget shows them too, and it is about one repository.
+            for repository in &log.repositories {
+                let favorites = tree.favorites(repository.id);
+                let mut own_state = read_state(&repository.entity, cx);
+                if own_state.favorites != favorites {
+                    own_state.favorites = favorites;
+                    write_state(state_key(&repository.entity, cx), own_state, cx);
+                }
+            }
+        }
+        write_state(
+            log_state_key(&self.project, &log.repositories, cx),
+            state,
+            cx,
+        );
     }
 
-    fn show_commit(
+    /// Goes to the log, and there to a commit.
+    fn show_log_of(
         &mut self,
         repository_id: RepositoryId,
-        commit: Option<String>,
+        commit: Option<LogCommit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -399,7 +490,9 @@ impl GitWindow {
             .repositories(cx)
             .get(&repository_id)
             .cloned();
+        // A log with all repositories shows this one already.
         if let Some(repository) = repository
+            && self.project.read(cx).repositories(cx).len() == 1
             && self.project.read(cx).active_repository(cx).as_ref() != Some(&repository)
         {
             repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
@@ -415,9 +508,8 @@ impl GitWindow {
                 // The commit may not be among the filtered ones.
                 log.filters
                     .update(cx, |filters, cx| filters.clear(window, cx));
-                log.graph.update(cx, |graph, cx| {
-                    graph.select_commit_by_sha(commit.as_str(), cx);
-                });
+                log.graph
+                    .update(cx, |graph, cx| graph.select_commit(commit, cx));
             }
             window.focus(&log.graph.focus_handle(cx), cx);
         });
@@ -582,20 +674,6 @@ impl GitWindow {
             );
         }
         let shows_log = self.active_history.is_none();
-        let other_repository_name = (self.project.read(cx).repositories(cx).len() > 1)
-            .then(|| {
-                let path = self
-                    .log
-                    .as_ref()?
-                    .repository
-                    .read(cx)
-                    .work_directory_abs_path
-                    .clone();
-                Some(SharedString::from(
-                    path.file_name()?.to_string_lossy().into_owned(),
-                ))
-            })
-            .flatten();
         // Not a `ToolWindowHeader`: these tabs scroll and close with the middle button. The height
         // is the same.
         h_flex()
@@ -618,21 +696,6 @@ impl GitWindow {
                     .flex_none()
                     .pr_2()
                     .gap_1()
-                    .when_some(other_repository_name, |this, name| {
-                        this.child(
-                            Button::new("git-window-repository", name)
-                                .label_size(LabelSize::Small)
-                                .tab_index(0isize)
-                                .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))
-                                .tooltip(Tooltip::text("Show Another Repository"))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(
-                                        zed_actions::git::SelectRepo.boxed_clone(),
-                                        cx,
-                                    );
-                                }),
-                        )
-                    })
                     .when(shows_log, |this| {
                         this.children(
                             self.log
@@ -719,27 +782,63 @@ fn log_source_of(filter: &LogFilter) -> LogSource {
 /// A deleted branch would leave the log with an error instead of commits.
 fn remove_missing_branches(
     filters: &Entity<LogFilterBar>,
-    repository: &Entity<Repository>,
+    repositories: &[LogRepository],
     cx: &mut App,
 ) {
-    let branches = repository.read(cx).branch_list.clone();
-    if branches.is_empty() {
-        // The branches are not read yet.
-        return;
+    let mut known = collections::HashSet::default();
+    for repository in repositories {
+        let branches = &repository.entity.read(cx).branch_list;
+        if branches.is_empty() {
+            // The branches are not read yet.
+            return;
+        }
+        known.extend(branches.iter().map(|branch| branch.ref_name.to_string()));
     }
     filters.update(cx, |filters, cx| {
         filters.update_filter(
             |filter| {
                 filter.references.retain(|reference| {
-                    reference.starts_with("refs/tags/")
-                        || branches
-                            .iter()
-                            .any(|branch| branch.ref_name.as_str() == reference)
+                    reference.starts_with("refs/tags/") || known.contains(reference)
                 });
             },
             cx,
         );
     });
+}
+
+impl Log {
+    fn lists(&self, repository_id: RepositoryId) -> bool {
+        self.repositories
+            .iter()
+            .any(|repository| repository.id == repository_id)
+    }
+}
+
+fn with_favorites(
+    repositories: &[LogRepository],
+    cx: &App,
+) -> Vec<(LogRepository, Option<Vec<String>>)> {
+    repositories
+        .iter()
+        .map(|repository| {
+            let favorites = read_state(&repository.entity, cx).favorites;
+            (repository.clone(), favorites)
+        })
+        .collect()
+}
+
+/// Several repositories have one log, so what is set there is remembered for the project.
+fn log_state_key(project: &Entity<Project>, repositories: &[LogRepository], cx: &App) -> String {
+    if let [repository] = repositories {
+        return state_key(&repository.entity, cx);
+    }
+    let mut folders = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    folders.sort();
+    format!("project\n{}", folders.join("\n"))
 }
 
 fn write_state(key: String, state: SavedState, cx: &App) {
@@ -759,9 +858,13 @@ fn state_key(repository: &Entity<Repository>, cx: &App) -> String {
 }
 
 fn read_state(repository: &Entity<Repository>, cx: &App) -> SavedState {
+    read_saved_state(&state_key(repository, cx), cx)
+}
+
+fn read_saved_state(key: &str, cx: &App) -> SavedState {
     KeyValueStore::global(cx)
         .scoped(STATE_NAMESPACE)
-        .read(&state_key(repository, cx))
+        .read(key)
         .log_err()
         .flatten()
         .and_then(|state| serde_json::from_str(&state).log_err())
@@ -872,5 +975,7 @@ impl Render for GitWindow {
     }
 }
 
+#[cfg(test)]
+mod several_repositories_tests;
 #[cfg(test)]
 mod tests;

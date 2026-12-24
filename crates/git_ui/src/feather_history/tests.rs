@@ -107,6 +107,19 @@ pub(crate) fn wait_for(
     panic!("waited too long for {what}");
 }
 
+/// For the end of a test. A Git process that outlives the test wakes a task on the thread of the
+/// system that saw it end, and that aborts the whole test program without a word.
+pub(crate) fn let_git_end(cx: &mut VisualTestContext) {
+    const QUIET_POLLS: usize = 50;
+
+    for _ in 0..QUIET_POLLS {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    cx.run_until_parked();
+}
+
 pub(crate) struct OpenProject {
     pub project: Entity<Project>,
     pub workspace: Entity<Workspace>,
@@ -158,6 +171,13 @@ pub(crate) async fn open<'a>(
     root: &Path,
     cx: &'a mut TestAppContext,
 ) -> (OpenProject, &'a mut VisualTestContext) {
+    open_folders(&[root], cx).await
+}
+
+pub(crate) async fn open_folders<'a>(
+    roots: &[&Path],
+    cx: &'a mut TestAppContext,
+) -> (OpenProject, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         let app_state = AppState::test(cx);
@@ -181,8 +201,12 @@ pub(crate) async fn open<'a>(
             .expect("every key of the dialogs loads"),
         );
     });
-    let project =
-        Project::test_with_worktree_trust(RealFs::new(None, cx.executor()), [root], cx).await;
+    let project = Project::test_with_worktree_trust(
+        RealFs::new(None, cx.executor()),
+        roots.iter().copied(),
+        cx,
+    )
+    .await;
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;

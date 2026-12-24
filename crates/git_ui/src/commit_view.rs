@@ -48,7 +48,6 @@ use workspace::{
 };
 
 use crate::commit_tooltip::CommitAvatar;
-use crate::git_panel::GitPanel;
 
 mod feather_compare;
 
@@ -274,17 +273,22 @@ impl CommitView {
                         });
 
                         let pane = workspace.active_pane();
+                        // Feather: two copies of a repository have the same commits.
+                        let repository = commit_view.read(cx).repository.clone();
+                        let shows_commit = move |view: &Entity<CommitView>, cx: &App| {
+                            let view = view.read(cx);
+                            view.commit.sha == commit_sha && view.repository == repository
+                        };
                         pane.update(cx, |pane, cx| {
                             let ix = pane.items().position(|item| {
                                 let commit_view = item.downcast::<CommitView>();
-                                commit_view
-                                    .is_some_and(|view| view.read(cx).commit.sha == commit_sha)
+                                commit_view.is_some_and(|view| shows_commit(&view, cx))
                             });
                             if let Some(ix) = ix {
                                 let existing = pane
                                     .items()
                                     .filter_map(|item| item.downcast::<CommitView>())
-                                    .find(|view| view.read(cx).commit.sha == commit_sha)
+                                    .find(|view| shows_commit(view, cx))
                                     .unwrap();
 
                                 pane.remove_item(existing.item_id(), false, false, window, cx);
@@ -1164,6 +1168,8 @@ impl CommitView {
             return;
         };
         let sha = commit_view.read(cx).commit.sha.clone();
+        // Feather: the stash is in this repository, whichever is the active one.
+        let repo = commit_view.read(cx).repository.clone();
         let answer = window.prompt(
             PromptLevel::Info,
             &format!("{} stash@{{{}}}?", str_action, stash),
@@ -1180,20 +1186,6 @@ impl CommitView {
                 if answer.await != Ok(0) {
                     return anyhow::Ok(());
                 }
-
-                let Some(workspace) = workspace_weak.upgrade() else {
-                    return Ok(());
-                };
-
-                let repo = workspace.update(cx, |workspace, cx| {
-                    workspace
-                        .panel::<GitPanel>(cx)
-                        .and_then(|p| p.read(cx).active_repository.clone())
-                });
-
-                let Some(repo) = repo else {
-                    return Ok(());
-                };
 
                 callback(repo, &sha, stash, commit_view_entity, workspace_weak, cx).await?;
                 anyhow::Ok(())
@@ -1602,6 +1594,8 @@ impl Render for CommitViewToolbar {
         });
 
         let sha_for_graph = commit_sha.to_string();
+        // Feather: the log can show several repositories.
+        let repository_id = commit_view_ref.repository.read(cx).id.to_proto();
 
         h_flex()
             .gap_1()
@@ -1643,6 +1637,7 @@ impl Render for CommitViewToolbar {
                             window.dispatch_action(
                                 Box::new(crate::git_graph::OpenAtCommit {
                                     sha: sha_for_graph.clone(),
+                                    repository_id: Some(repository_id),
                                 }),
                                 cx,
                             );

@@ -524,6 +524,34 @@ fn import_commits(repository: &TestRepository, count: usize) {
 }
 
 #[gpui::test]
+async fn test_a_branch_of_another_repository_is_no_error(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    import_commits(&repository, 3);
+    let count = async |references: &[&str], path: Option<&str>, may_be_missing: bool| {
+        let filter = LogFilter {
+            references: references.iter().map(ToString::to_string).collect(),
+            references_may_be_missing: may_be_missing,
+            path: path.map(String::from),
+            ..LogFilter::default()
+        };
+        let commits = repository.log_commits(filter).await;
+        commits
+            .map(|commits| {
+                // The dates order the commits of several repositories.
+                assert!(commits.iter().all(|commit| commit.commit_time > 0));
+                commits.len()
+            })
+            .ok()
+    };
+    let (main, elsewhere) = ("refs/heads/main", "refs/heads/elsewhere");
+    assert_eq!(count(&[main, elsewhere], None, true).await, Some(3));
+    // Without any of its branches a repository has nothing to show, and not everything.
+    assert_eq!(count(&[elsewhere], None, true).await, Some(0));
+    assert_eq!(count(&[elsewhere], Some("a.txt"), true).await, Some(0));
+    assert_eq!(count(&[elsewhere], None, false).await, None);
+}
+
+#[gpui::test]
 async fn test_long_log_arrives_in_pages(cx: &mut TestAppContext) {
     let repository = TestRepository::new(cx);
     import_commits(&repository, 2 * GRAPH_CHUNK_SIZE + 500);

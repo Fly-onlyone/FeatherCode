@@ -11912,6 +11912,7 @@ mod tests {
                 sha,
                 parents: SmallVec::new(),
                 ref_names: Vec::new(),
+                commit_time: 0,
             })];
         })
         .unwrap();
@@ -11947,6 +11948,7 @@ mod tests {
                 sha,
                 parents: SmallVec::new(),
                 ref_names: Vec::new(),
+                commit_time: 0,
             })];
         })
         .unwrap();
@@ -12022,6 +12024,7 @@ mod tests {
                         sha,
                         parents: SmallVec::new(),
                         ref_names: Vec::new(),
+                        commit_time: 0,
                     })
                 })
                 .collect();

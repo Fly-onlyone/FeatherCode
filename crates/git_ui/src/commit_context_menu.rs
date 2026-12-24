@@ -151,10 +151,16 @@ pub(crate) fn commit_context_menu(
                 }
             })
             .when(source == CommitContextMenuSource::GitPanel, |menu| {
+                let repository = repository.clone();
                 menu.entry("Show in Git Graph", None, move |window, cx| {
+                    let repository_id = repository
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade)
+                        .map(|repository| repository.read(cx).id.to_proto());
                     window.dispatch_action(
                         Box::new(crate::git_graph::OpenAtCommit {
                             sha: sha.to_string(),
+                            repository_id,
                         }),
                         cx,
                     );
