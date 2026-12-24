@@ -26,8 +26,8 @@ use git::{
 };
 use git_ui_core::{askpass_modal::AskPassModal, notifications::show_error_toast};
 use gpui::{
-    App, AsyncWindowContext, ClickEvent, Context, ElementId, Entity, PromptLevel, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window,
+    AnyWindowHandle, App, AsyncWindowContext, ClickEvent, Context, ElementId, Entity, EntityId,
+    Global, PromptLevel, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use notifications::status_toast::StatusToast;
 use project::{
@@ -38,7 +38,10 @@ use project::{
 use std::time::Duration;
 use ui::{Banner, CommonAnimationExt as _, Metrics, Tooltip, WithScrollbar as _, prelude::*};
 use util::ResultExt as _;
-use workspace::Workspace;
+use workspace::{
+    Workspace,
+    feather_side_windows::{main_window_of, side_workspace_in},
+};
 
 const MOST_NAMED_FILES: usize = 12;
 pub(crate) const NOT_TRUSTED: &str =
@@ -49,9 +52,21 @@ pub(crate) fn is_restricted(project: &Entity<Project>, cx: &App) -> bool {
     TrustedWorktrees::has_restricted_worktrees(&project.read(cx).worktree_store(), cx)
 }
 
+/// The Git operations of each project, by its main workspace. Every window of the project shares
+/// them, so an operation that began in one window can end in another.
+#[derive(Default)]
+struct ActionsOfProjects(HashMap<EntityId, WeakEntity<GitActions>>);
+
+impl Global for ActionsOfProjects {}
+
 pub struct GitActions {
     pub(crate) project: Entity<Project>,
+    /// The one of the main window. See `workspace_for`.
     pub(crate) workspace: WeakEntity<Workspace>,
+    /// Where the last operation began, for what is said without a window at hand.
+    last_workspace: WeakEntity<Workspace>,
+    /// The main window, where an operation ends whose own window was closed.
+    main_window: Option<AnyWindowHandle>,
     /// What Update Project put into a stash or on the shelf before an operation that stopped.
     pub(crate) saved_changes: HashMap<RepositoryId, WaitingChanges>,
     /// The repositories that were asked about an update that did not end.
@@ -65,6 +80,13 @@ pub struct GitActions {
     reload_waiting: HashMap<RepositoryId, Task<()>>,
     _subscription: Subscription,
     _history_subscription: Subscription,
+}
+
+fn main_workspace_of(workspace: &Workspace) -> WeakEntity<Workspace> {
+    workspace.main_workspace().map_or_else(
+        || workspace.weak_handle(),
+        |workspace| workspace.downgrade(),
+    )
 }
 
 /// An operation that Git has stopped in the middle, and the repository where it waits for the user.
@@ -105,7 +127,59 @@ impl Finished {
     }
 }
 
+pub(crate) trait UpdateGitActions {
+    /// Like `update_in`, with the window that the operation began in. These actions are shared, so
+    /// the window that drew them last can be another one.
+    fn update_where_begun<R>(
+        &self,
+        cx: &mut AsyncWindowContext,
+        update: impl FnOnce(&mut GitActions, &mut Window, &mut Context<GitActions>) -> R,
+    ) -> Result<R>;
+}
+
+impl UpdateGitActions for WeakEntity<GitActions> {
+    fn update_where_begun<R>(
+        &self,
+        cx: &mut AsyncWindowContext,
+        update: impl FnOnce(&mut GitActions, &mut Window, &mut Context<GitActions>) -> R,
+    ) -> Result<R> {
+        let actions = self.upgrade().context("The project is closed.")?;
+        let window = if cx.update(|_, _| ()).is_ok() {
+            cx.window_handle()
+        } else {
+            actions
+                .read_with(cx, |actions, _| actions.main_window)
+                .context("The window is closed.")?
+        };
+        window.update(cx, |_, window, cx| {
+            actions.update(cx, |actions, cx| update(actions, window, cx))
+        })
+    }
+}
+
 impl GitActions {
+    /// Those of the project that this workspace or one of its other windows shows.
+    pub(crate) fn of_project(workspace: &Workspace, cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<ActionsOfProjects>()?
+            .0
+            .get(&main_workspace_of(workspace).entity_id())?
+            .upgrade()
+    }
+
+    pub(crate) fn of_project_or_new(workspace: &Workspace, cx: &mut App) -> Entity<Self> {
+        if let Some(actions) = Self::of_project(workspace, cx) {
+            return actions;
+        }
+        let project = workspace.project().clone();
+        let main_workspace = main_workspace_of(workspace);
+        let key = main_workspace.entity_id();
+        let actions = cx.new(|cx| Self::new(project, main_workspace, cx));
+        let all_actions = &mut cx.default_global::<ActionsOfProjects>().0;
+        all_actions.retain(|_, actions| actions.is_upgradable());
+        all_actions.insert(key, actions.downgrade());
+        actions
+    }
+
     pub(crate) fn new(
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
@@ -142,7 +216,9 @@ impl GitActions {
         });
         let mut this = Self {
             project,
+            last_workspace: workspace.clone(),
             workspace,
+            main_window: None,
             history,
             running: None,
             saved_changes: HashMap::default(),
@@ -154,6 +230,21 @@ impl GitActions {
         };
         this.look_for_waiting_operations(cx);
         this
+    }
+
+    /// The workspace that shows its dialogs and toasts in `window`.
+    pub(crate) fn workspace_for(&self, window: &Window, cx: &App) -> WeakEntity<Workspace> {
+        side_workspace_in(window.window_handle().window_id(), cx)
+            .map_or_else(|| self.workspace.clone(), |workspace| workspace.downgrade())
+    }
+
+    /// For what is said without a window at hand. The one that the operation began in can be closed.
+    pub(crate) fn last_workspace(&self) -> &WeakEntity<Workspace> {
+        if self.last_workspace.is_upgradable() {
+            &self.last_workspace
+        } else {
+            &self.workspace
+        }
     }
 
     /// The server of a shared project does not know these requests, so nothing is offered there.
@@ -276,12 +367,16 @@ impl GitActions {
         self.running = Some(name);
         cx.notify();
 
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
+        self.last_workspace = workspace.clone();
+        let handle = window.window_handle();
+        self.main_window =
+            Some(main_window_of(handle.window_id(), cx).map_or(handle, AnyWindowHandle::from));
         cx.spawn_in(window, async move |this, cx| {
             // Feather: Git reads and replaces files, so what is saved by itself is saved first.
             Workspace::save_automatically_first(&workspace, cx).await;
             let result = flow(repository.clone(), cx).await;
-            this.update_in(cx, |this, window, cx| {
+            this.update_where_begun(cx, |this, window, cx| {
                 this.running = None;
                 this.report(name, result, &repository, window, cx);
                 this.reload_waiting_operation(repository, cx);
@@ -369,7 +464,7 @@ impl GitActions {
 
     /// Its bar lists the conflicted files and continues or aborts the operation.
     pub(crate) fn open_git_window(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         // The window reads these actions when it opens.
         window.defer(cx, move |window, cx| {
             workspace
@@ -398,7 +493,7 @@ impl GitActions {
             );
         } else if let Some(files) = files_git_would_overwrite(&format!("{error:#}")) {
             self.explain_refusal(name, &files, window, cx);
-        } else if let Some(workspace) = self.workspace.upgrade() {
+        } else if let Some(workspace) = self.workspace_for(window, cx).upgrade() {
             show_error_toast(workspace, name, error, cx);
         }
     }
@@ -438,7 +533,8 @@ impl GitActions {
     }
 
     pub(crate) fn show_toast(&self, message: SharedString, cx: &mut Context<Self>) {
-        self.workspace
+        self.last_workspace()
+            .clone()
             .update(cx, |workspace, cx| {
                 let toast = StatusToast::new(message, cx, |this, _| {
                     this.icon(
@@ -624,7 +720,7 @@ impl GitActions {
         cx: &mut Context<Self>,
     ) {
         open_after_menu(
-            self.workspace.clone(),
+            self.workspace_for(window, cx),
             move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
                     FieldsModal::new(
@@ -975,7 +1071,7 @@ impl GitActions {
         }
         if self.project.read(cx).is_local() {
             crate::feather_push::open_after_menu_for_branch(
-                self.workspace.clone(),
+                self.workspace_for(window, cx),
                 repository,
                 branch.name().to_string(),
                 window,
@@ -1056,7 +1152,7 @@ impl GitActions {
                     return Ok(Finished::Nothing);
                 };
                 let operation_name = SharedString::from(format!("git pull {}", remote.name));
-                let askpass = actions.update_in(cx, |this, window, cx| {
+                let askpass = actions.update_where_begun(cx, |this, window, cx| {
                     this.askpass_delegate(operation_name, window, cx)
                 })?;
 
@@ -1102,7 +1198,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AskPassDelegate {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         let window = window.window_handle();
         AskPassDelegate::new_with_cancellation(
             &mut cx.to_async(),
@@ -1172,7 +1268,7 @@ impl GitActions {
             };
             match crate::feather_update::restore_changes(&repository, saved, cx).await {
                 Some(problem) => {
-                    actions.update_in(cx, |this, window, cx| {
+                    actions.update_where_begun(cx, |this, window, cx| {
                         this.explain(
                             PromptLevel::Warning,
                             "Your uncommitted changes need attention",
@@ -1263,7 +1359,7 @@ impl GitActions {
         let Some(project_path) = project_path else {
             return;
         };
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
@@ -1283,7 +1379,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace_for(window, cx);
         self.perform(
             "comparison",
             repository,
@@ -1591,9 +1687,9 @@ pub(crate) async fn choose_remote(
         .iter()
         .map(|remote| remote.name.clone())
         .collect::<Vec<_>>();
-    let workspace = actions.read_with(cx, |this, _| this.workspace.clone())?;
-    let choice = cx
-        .update(|window, cx| {
+    let choice = actions
+        .update_where_begun(cx, |this, window, cx| {
+            let workspace = this.workspace_for(window, cx);
             picker_prompt::prompt("Choose the remote", names, workspace, window, cx)
         })?
         .await;
@@ -1610,7 +1706,7 @@ pub(crate) async fn push(
     cx: &mut AsyncWindowContext,
 ) -> Result<RemoteCommandOutput> {
     let operation = SharedString::from(format!("git push {remote}"));
-    let askpass = actions.update_in(cx, |this, window, cx| {
+    let askpass = actions.update_where_begun(cx, |this, window, cx| {
         this.askpass_delegate(operation, window, cx)
     })?;
     repository

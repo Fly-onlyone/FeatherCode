@@ -91,6 +91,7 @@ async fn a_tab_moves_to_a_window_of_its_own_with_its_changes(cx: &mut TestAppCon
             main_window_of(window.window_id(), cx),
             Some(family.main_window)
         );
+        assert_eq!(cx.active_window(), Some(window.into()));
     });
     assert_eq!(count_tabs(&workspace, cx), 1);
     assert_eq!(family.tabs(Main, cx), ["old"]);

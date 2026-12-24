@@ -20,6 +20,7 @@ use crate::{
     MultiWorkspace, Open, Pane, ToggleAllDocks, ToggleBottomDock, ToggleLeftDock, ToggleRightDock,
     Workspace, project_window_title,
 };
+use anyhow::Result;
 pub use closing::close_hidden_side_windows;
 use closing::{AskingWindow, WindowPane};
 pub(crate) use closing::{
@@ -30,8 +31,8 @@ use collections::{HashMap, HashSet};
 pub use dragging::{FindPlaceUnderPointer, PlaceUnderPointer};
 pub(crate) use dragging::{drag_end_listener, tab_was_grabbed};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, SharedString,
-    WeakEntity, Window, WindowHandle, WindowId,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global,
+    SharedString, WeakEntity, Window, WindowBounds, WindowHandle, WindowId, WindowOptions,
 };
 pub(crate) use opening::reason_to_stay;
 pub use opening::{DockTabs, OpenInNewWindow};
@@ -44,6 +45,7 @@ pub use saved::collect_garbage;
 pub(crate) use saved::save_tabs;
 pub(crate) use tool_windows::thread_status_of_project;
 pub use tool_windows::{leave_side_window, update_in_main_window};
+use util::ResultExt as _;
 
 /// The actions of this crate that a side window leaves to its main window: those about projects,
 /// and those about the docks, which it does not have.
@@ -285,6 +287,11 @@ pub fn main_window_of(window: WindowId, cx: &App) -> Option<WindowHandle<MultiWo
     SideWindows::find(window, cx)?.main_window
 }
 
+/// The workspace of a side window. `None` for every other window.
+pub fn side_workspace_in(window: WindowId, cx: &App) -> Option<Entity<Workspace>> {
+    SideWindows::workspace_in(window, cx)
+}
+
 /// Every window that holds projects, also a hidden one.
 pub fn main_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
     cx.windows()
@@ -340,6 +347,56 @@ pub fn window_for_projects(
 /// The window with the project that the user works in, also while one of its side windows is active.
 pub fn active_main_window(cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
     window_for_projects(cx.active_window()?.downcast(), cx)
+}
+
+/// Opens a side window, with tabs or with a tool window. Every one opens here: the app builds its
+/// windows hidden, and Windows shows such a window only once it is activated. One that comes back by
+/// itself, and so must not take the focus, would never be on the screen.
+async fn open_side_window(
+    main: &Entity<Workspace>,
+    main_window: WindowHandle<MultiWorkspace>,
+    tool_window: Option<OwnToolWindow>,
+    options: WindowOptions,
+    comes_to_front: bool,
+    cx: &mut AsyncApp,
+) -> Result<WindowHandle<MultiWorkspace>> {
+    let is_large = matches!(
+        options.window_bounds,
+        Some(WindowBounds::Maximized(_) | WindowBounds::Fullscreen(_))
+    );
+    let (options, had_focus) = cx.update(|cx| {
+        let is_hidden = crate::feather_hidden_windows::is_hidden(main_window.window_id(), cx);
+        (
+            shown_options(options, comes_to_front, is_hidden),
+            cx.active_window() == Some(main_window.into()),
+        )
+    });
+    let main = main.clone();
+    let side_window = cx
+        .open_window(options, move |window, cx| {
+            build_side_window(&main, main_window, tool_window, window, cx)
+        })
+        .await?;
+    // Windows has no way to show a maximized window without activating it.
+    if is_large && had_focus && !comes_to_front {
+        main_window
+            .update(cx, |_, window, _| window.activate_window())
+            .log_err();
+    }
+    Ok(side_window)
+}
+
+/// A side window is on the screen whenever its main window is.
+fn shown_options(
+    options: WindowOptions,
+    comes_to_front: bool,
+    is_main_window_hidden: bool,
+) -> WindowOptions {
+    WindowOptions {
+        show: !is_main_window_hidden,
+        focus: comes_to_front && !is_main_window_hidden,
+        ..options
+    }
 }
 
 fn build_side_window(

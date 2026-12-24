@@ -233,3 +233,25 @@ async fn a_file_that_comes_back_whole_does_not_undo_an_incoming_change(cx: &mut 
         assert!(!panel.changes.read(cx).shelved()[0].is_unshelved);
     });
 }
+
+#[gpui::test]
+async fn a_window_without_the_commit_window_uses_the_shelf_too(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = repository_with_incoming("c.txt", "theirs\n");
+    let root = directory.path();
+    write(root, "a.txt", "edited\n");
+    let (_workspace, panel, cx) = open_panel(root, cx).await;
+    wait_for(&panel, cx, "the change", |panel, _| {
+        file_names(panel) == ["a.txt"]
+    });
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+    let (_, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    let shelved = shelve(&side, cx).unwrap().unwrap();
+    assert_eq!(read(root, "a.txt"), "one\n");
+    run_git(root, &["merge", "--quiet", "incoming"]);
+    assert_eq!(bring_back(shelved, cx), None);
+    assert_eq!(read(root, "a.txt"), "edited\n");
+}

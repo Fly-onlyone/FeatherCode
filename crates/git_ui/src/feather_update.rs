@@ -5,7 +5,8 @@
 use crate::{
     commit_view::{CommitView, CommitViewOptions},
     feather_git_actions::{
-        Finished, GitActions, NOT_TRUSTED, is_restricted, save_unsaved_files, stopped_operation,
+        Finished, GitActions, NOT_TRUSTED, UpdateGitActions as _, is_restricted,
+        save_unsaved_files, stopped_operation,
     },
     feather_git_window::git_actions,
     git_panel::{GitPanel, feather_commit_window::uses_commit_window},
@@ -325,9 +326,11 @@ fn open_update(
     }
     // The repositories of a project on another computer are updated by its server.
     if !workspace.project().read(cx).is_local() {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
-            panel.update(cx, |panel, cx| panel.pull(false, window, cx));
-        }
+        workspace.show_in_main_window(window, cx, |workspace, window, cx| {
+            if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+                panel.update(cx, |panel, cx| panel.pull(false, window, cx));
+            }
+        });
         return;
     }
     let repositories = project_repositories(workspace, cx);
@@ -557,7 +560,7 @@ async fn update_with_stash(
     method: UpdateMethod,
     cx: &mut AsyncWindowContext,
 ) -> Result<RepositoryUpdate> {
-    let askpass = actions.update_in(cx, |this, window, cx| {
+    let askpass = actions.update_where_begun(cx, |this, window, cx| {
         this.askpass_delegate("git fetch".into(), window, cx)
     })?;
     let update = repository.update(cx, |repository, _| {
@@ -580,10 +583,10 @@ async fn update_with_shelf(
     method: UpdateMethod,
     cx: &mut AsyncWindowContext,
 ) -> Result<RepositoryUpdate> {
-    let (askpass, workspace) = actions.update_in(cx, |this, window, cx| {
+    let (askpass, workspace) = actions.update_where_begun(cx, |this, window, cx| {
         (
             this.askpass_delegate("git fetch".into(), window, cx),
-            this.workspace.clone(),
+            this.workspace_for(window, cx),
         )
     })?;
     let prepared = repository.update(cx, |repository, _| {
@@ -774,7 +777,7 @@ impl GitActions {
                 let outcome = update_repository(&actions, &repository, method, place, cx).await;
                 results.push((repository, outcome));
             }
-            actions.update_in(cx, |this, window, cx| {
+            actions.update_where_begun(cx, |this, window, cx| {
                 this.report_update(method, results, window, cx)
             })??;
             Ok(Finished::Nothing)
@@ -904,10 +907,10 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let weak_workspace = self.workspace.clone();
-        self.workspace.update(cx, |workspace, cx| {
-            let view = cx.new(|cx| CommitListView::new(title, sections, weak_workspace, cx));
-            workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+        let workspace = self.workspace_for(window, cx);
+        workspace.clone().update(cx, |this, cx| {
+            let view = cx.new(|cx| CommitListView::new(title, sections, workspace, cx));
+            this.add_item_to_active_pane(Box::new(view), None, true, window, cx);
         })
     }
 
@@ -961,7 +964,7 @@ impl GitActions {
                     section(format!("In {other} and not in {current}"), theirs),
                     section(format!("In {current} and not in {other}"), ours),
                 ];
-                actions.update_in(cx, |this, window, cx| {
+                actions.update_where_begun(cx, |this, window, cx| {
                     let title = format!("Compare {other} with {current}");
                     this.show_commit_list(title.into(), sections, window, cx)
                 })??;

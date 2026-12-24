@@ -597,3 +597,30 @@ async fn test_remotes_are_listed_and_only_removed_after_a_question(cx: &mut Test
         git(root, &["remote"]).is_empty()
     });
 }
+
+#[gpui::test]
+async fn test_a_side_window_puts_a_new_commit_into_its_target(cx: &mut TestAppContext) {
+    let directory = repository_with(&COMMITS);
+    let root = directory.path();
+    write(root, "one.txt", "one\nfixed\n");
+    commit(root, "fixup! one");
+    let (project, cx) = open(root, cx).await;
+    let main_window = cx
+        .update(|window, _| window.window_handle())
+        .downcast::<MultiWorkspace>()
+        .unwrap();
+    let (side_window, side) = workspace::feather_side_windows::open_for_test(main_window, cx);
+    let target = git(root, &["rev-parse", "HEAD~3"]);
+    let commit = git(root, &["rev-parse", "HEAD"]);
+    let repository = project.repository(cx);
+    let side_cx = &mut VisualTestContext::from_window(side_window.into(), cx);
+    side.update_in(side_cx, |side, window, cx| {
+        rebase_into_target(side, repository, target, commit, window, cx);
+    });
+    wait_for(cx, "the rebased branch", |_| {
+        subjects(root) == ["three", "two", "one", "base"]
+    });
+    project.wait_until_idle(cx);
+    assert_eq!(git(root, &["show", "HEAD~2:one.txt"]), "one\nfixed");
+    let_git_end(cx);
+}

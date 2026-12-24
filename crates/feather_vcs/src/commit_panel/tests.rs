@@ -8,6 +8,7 @@ use std::fs as std_fs;
 use workspace::{AppState, MultiWorkspace};
 
 mod history;
+mod own_window;
 mod selection;
 mod update_shelf;
 

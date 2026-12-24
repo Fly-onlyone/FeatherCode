@@ -148,16 +148,17 @@ impl Workspace {
             item,
         };
         cx.spawn(async move |workspace, cx| {
-            let side_window = cx
-                .open_window(options, move |window, cx| {
-                    super::build_side_window(&main, main_window, None, window, cx)
-                })
-                .await;
+            let side_window =
+                super::open_side_window(&main, main_window, None, options, true, cx).await;
             let moved = match side_window {
                 Ok(side_window) => {
                     keep_place(side_window, cx).await.log_err();
                     let moved = move_into(tab, side_window, cx).await;
-                    if moved.is_err() {
+                    if moved.is_ok() {
+                        side_window
+                            .update(cx, |_, window, _| window.activate_window())
+                            .log_err();
+                    } else {
                         remove_when_empty(side_window, cx);
                     }
                     moved
