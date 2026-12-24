@@ -8988,6 +8988,16 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        // Feather: the keymap has this on Escape for the whole window, to leave a tool window. A
+        // tab of the editor area that is no editor, such as a table, keeps the focus: otherwise
+        // the key would bring a text tab to the front.
+        let is_in_editor_area = workspace
+            .panes()
+            .iter()
+            .any(|pane| pane.focus_handle(cx).contains_focused(window, cx));
+        if is_in_editor_area {
+            return;
+        }
         let Some(item) = workspace.recent_active_item_by_type::<Self>(cx) else {
             return;
         };

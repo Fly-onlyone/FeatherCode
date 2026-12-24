@@ -388,6 +388,7 @@ impl SearchEverywhere {
         PopoverMenu::new("feather-search-filter")
             .trigger_with_tooltip(
                 IconButton::new("feather-search-filter-button", IconName::Filter)
+                    .aria_label("Filter by File Type")
                     .icon_size(IconSize::Small)
                     .toggle_state(filtered),
                 Tooltip::text("Filter by File Type"),
@@ -474,6 +475,7 @@ impl Render for SearchEverywhere {
                     .child(self.render_filter(cx))
                     .child(
                         IconButton::new("feather-search-preview", IconName::Eye)
+                            .aria_label("Preview")
                             .icon_size(IconSize::Small)
                             .toggle_state(preview.is_some())
                             .tooltip(Tooltip::text("Preview"))
@@ -484,6 +486,7 @@ impl Render for SearchEverywhere {
                     .when(matches!(selected_tab, Tab::All | Tab::Text), |this| {
                         this.child(
                             IconButton::new("feather-search-to-find", IconName::ArrowUpRight)
+                                .aria_label("Open in Find Window")
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text("Open in Find Window"))
                                 .on_click(cx.listener(|this, _, window, cx| {

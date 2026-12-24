@@ -71,10 +71,6 @@ impl Render for DataEditor {
         div()
             .size_full()
             .bg(cx.theme().colors().editor_background)
-            // Escape in a tool window goes to the editor, and the keymap has that for the whole
-            // window. A table is in the editor area: there the key stays with it, and does not
-            // bring a text tab to the front.
-            .on_action(|_: &editor::actions::ToggleFocus, _, _| {})
             .child(self.view.clone())
     }
 }

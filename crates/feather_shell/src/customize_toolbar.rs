@@ -201,8 +201,14 @@ impl ModalView for CustomizeToolbarDialog {}
 impl EventEmitter<DismissEvent> for CustomizeToolbarDialog {}
 
 impl Focusable for CustomizeToolbarDialog {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        // The window focuses this once the dialog is built, and what is typed in the chooser of
+        // actions must reach its search field.
+        if self.adding.is_some() {
+            self.search.focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
+        }
     }
 }
 
@@ -763,6 +769,31 @@ mod tests {
         assert!(text.contains("zed_actions::OpenSettings"), "{text}");
         assert!(text.contains(r#""show_branch_name": false"#), "{text}");
         assert!(!text.contains("show_project_items"), "{text}");
+    }
+
+    #[gpui::test]
+    async fn test_typing_right_after_adding_opens_filters_the_actions(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_dialog(cx).await;
+        let workspace = cx.update(|window, cx| {
+            let multi_workspace = window.root::<MultiWorkspace>().flatten();
+            multi_workspace.map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
+        });
+        let workspace = workspace.expect("the window has a workspace");
+        workspace.update_in(cx, |workspace, window, cx| {
+            CustomizeToolbarDialog::open(workspace, true, window, cx);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_input("separator");
+
+        let dialog = workspace
+            .update(cx, |workspace, cx| {
+                workspace.active_modal::<CustomizeToolbarDialog>(cx)
+            })
+            .expect("the dialog is open");
+        dialog.read_with(cx, |dialog, cx| {
+            assert_eq!(dialog.search.read(cx).text(cx), "separator");
+        });
     }
 
     #[gpui::test]

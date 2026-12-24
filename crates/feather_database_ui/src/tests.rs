@@ -495,8 +495,9 @@ async fn test_the_speed_search_ends_with_the_focus_and_with_enter(cx: &mut TestA
             .read_with(cx, |panel, _| panel.speed_search().map(str::to_string))
     };
     let type_in_panel = |cx: &mut VisualTestContext| {
-        fixture.panel.update_in(cx, |panel, window, cx| {
-            window.focus(&panel.focus_handle(cx), cx);
+        // Only a shown panel is drawn, and only what is drawn is told that it lost the focus.
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<DatabasePanel>(window, cx);
         });
         cx.run_until_parked();
         fixture

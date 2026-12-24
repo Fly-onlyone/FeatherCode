@@ -6,9 +6,9 @@ use crate::{
 };
 use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, AnyView, App, Bounds, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, HoverListenerMode, KeyContext, MouseButton,
+    EventEmitter, FocusHandle, Focusable, Global, HoverListenerMode, KeyContext, MouseButton,
     MouseDownEvent, MouseUpEvent, Pixels, Point, Role, Size, Subscription, TaskExt, WeakEntity,
-    anchored, canvas, deferred, point, prelude::*, px, relative,
+    WeakFocusHandle, anchored, canvas, deferred, point, prelude::*, px, relative,
 };
 use gpui_util::ResultExt as _;
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
@@ -347,6 +347,29 @@ impl EventEmitter<DismissEvent> for ContextMenu {}
 
 impl FluentBuilder for ContextMenu {}
 
+/// Feather: the focus handles of the context menus, so that a tooltip knows of an open menu.
+#[derive(Default)]
+struct MenuFocusHandles(Vec<WeakFocusHandle>);
+
+impl Global for MenuFocusHandles {}
+
+fn remember_menu_focus(focus_handle: &FocusHandle, cx: &mut App) {
+    let handles = cx.default_global::<MenuFocusHandles>();
+    handles.0.retain(|handle| handle.upgrade().is_some());
+    handles.0.push(focus_handle.downgrade());
+}
+
+/// Feather: whether a context menu of this window is open and has the focus.
+pub(crate) fn a_menu_has_focus(window: &Window, cx: &App) -> bool {
+    cx.try_global::<MenuFocusHandles>().is_some_and(|handles| {
+        handles
+            .0
+            .iter()
+            .filter_map(|handle| handle.upgrade())
+            .any(|handle| handle.is_focused(window))
+    })
+}
+
 impl ContextMenu {
     #[inline(always)]
     pub fn new(
@@ -379,6 +402,7 @@ impl ContextMenu {
             let builder = Rc::new(builder);
 
             let focus_handle = cx.retained_focus_handle();
+            remember_menu_focus(&focus_handle, cx);
             let _on_blur_subscription = cx.on_blur(
                 &focus_handle,
                 window,
@@ -2263,6 +2287,7 @@ impl ContextMenu {
     #[inline(never)]
     fn new_inner(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.retained_focus_handle();
+        remember_menu_focus(&focus_handle, cx);
         let _on_blur_subscription = cx.on_blur(
             &focus_handle,
             window,
@@ -3727,6 +3752,11 @@ mod tests {
 
         focus_menu(&menu, cx);
         assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), None);
+        // No tooltip is shown while the menu is open.
+        assert!(cx.update(|window, cx| a_menu_has_focus(window, cx)));
+        cx.update(|window, cx| window.blur(cx));
+        assert!(!cx.update(|window, cx| a_menu_has_focus(window, cx)));
+        focus_menu(&menu, cx);
 
         cx.dispatch_action(SelectNext);
         assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index), Some(0));
