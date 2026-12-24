@@ -5,7 +5,7 @@ use crate::{new_request, openapi};
 use anyhow::Result;
 use editor::{CodeActionProvider, Editor};
 use gpui::{App, Entity, Task, WeakEntity, Window};
-use language::{Anchor, Buffer, LanguageServerId, Point, ToPoint as _};
+use language::{Anchor, Buffer, LanguageServerId, Point, TextBufferSnapshot, ToPoint as _};
 use project::{CodeAction, LspAction, ProjectTransaction};
 use std::{ops::Range, rc::Rc, sync::Arc};
 use util::ResultExt as _;
@@ -13,7 +13,7 @@ use workspace::Workspace;
 
 const URL_COMMAND: &str = "feather_http.generate_request";
 const OPENAPI_COMMAND: &str = "feather_http.generate_from_openapi";
-const TITLE: &str = "Generate request in HTTP Client";
+pub const TITLE: &str = "Generate request in HTTP Client";
 /// An actions server of no language server.
 const ACTIONS_SERVER: LanguageServerId = LanguageServerId(usize::MAX - 13);
 /// A longer line is data, not code with an address at the cursor.
@@ -23,6 +23,28 @@ const PROBED_LINES: u32 = 400;
 
 pub fn offer_in(editor: &mut Editor, workspace: WeakEntity<Workspace>) {
     editor.add_code_action_provider(Rc::new(GenerateRequests { workspace }));
+}
+
+/// Whether the name of a file is one that an API description can have.
+pub fn can_be_description(buffer: &Buffer) -> bool {
+    let extension = extension_of(buffer);
+    matches!(extension.as_str(), "json" | "yaml" | "yml")
+}
+
+fn extension_of(buffer: &Buffer) -> String {
+    buffer
+        .file()
+        .and_then(|file| file.path().extension().map(str::to_ascii_lowercase))
+        .unwrap_or_default()
+}
+
+/// The part of a file that says whether it describes an API.
+pub fn start_of(buffer: &TextBufferSnapshot) -> String {
+    let last = buffer.max_point().row.min(PROBED_LINES);
+    buffer
+        .text_for_range(Point::new(0, 0)..Point::new(last, buffer.line_len(last)))
+        .take(64)
+        .collect()
 }
 
 struct GenerateRequests {
@@ -94,10 +116,7 @@ impl CodeActionProvider for GenerateRequests {
         cx: &mut App,
     ) -> Task<Result<Vec<CodeAction>>> {
         let buffer = buffer.read(cx);
-        let extension = buffer
-            .file()
-            .and_then(|file| file.path().extension().map(str::to_ascii_lowercase))
-            .unwrap_or_default();
+        let extension = extension_of(buffer);
         let mut actions = Vec::new();
         let mut add = |command: &str, title: &str, arguments: Vec<serde_json::Value>| {
             actions.push(CodeAction {
@@ -123,19 +142,12 @@ impl CodeActionProvider for GenerateRequests {
                     add(URL_COMMAND, TITLE, vec![url.into()]);
                 }
             }
-            if matches!(extension.as_str(), "json" | "yaml" | "yml") {
-                let last = buffer.max_point().row.min(PROBED_LINES);
-                let start: String = buffer
-                    .text_for_range(Point::new(0, 0)..Point::new(last, buffer.line_len(last)))
-                    .take(64)
-                    .collect();
-                if openapi::is_description(&start) {
-                    add(
-                        OPENAPI_COMMAND,
-                        "Generate request in HTTP Client from this API description…",
-                        vec![point.row.into()],
-                    );
-                }
+            if can_be_description(buffer) && openapi::is_description(&start_of(buffer)) {
+                add(
+                    OPENAPI_COMMAND,
+                    "Generate request in HTTP Client from this API description…",
+                    vec![point.row.into()],
+                );
             }
         }
         Task::ready(Ok(actions))
@@ -156,14 +168,15 @@ impl CodeActionProvider for GenerateRequests {
         let argument = command
             .arguments
             .and_then(|arguments| arguments.into_iter().next());
-        let text = (command.command == OPENAPI_COMMAND).then(|| buffer.read(cx).text());
+        let description =
+            (command.command == OPENAPI_COMMAND).then(|| buffer.read(cx).text_snapshot());
         // The editor is being updated, and so may its workspace be.
         window.defer(cx, move |window, cx| {
             workspace
-                .update(cx, |workspace, cx| match text {
-                    Some(text) => {
+                .update(cx, |workspace, cx| match description {
+                    Some(description) => {
                         let row = argument.and_then(|row| row.as_u64()).unwrap_or_default();
-                        openapi::choose_endpoint(workspace, &text, row as u32, window, cx);
+                        openapi::choose_endpoint(workspace, description, row as u32, window, cx);
                     }
                     None => {
                         if let Some(url) = argument.as_ref().and_then(|url| url.as_str()) {

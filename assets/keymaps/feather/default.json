@@ -40,6 +40,25 @@
     },
   },
   {
+    // The list of the terminal, which opens by itself while a command is typed.
+    "context": "Terminal",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-space": "terminal::ShowCompletions",
+    },
+  },
+  {
+    "context": "Terminal && completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "terminal::ConfirmCompletion",
+      "tab": "terminal::InsertCompletion",
+      "escape": "terminal::HideCompletions",
+      "down": "terminal::SelectNextCompletion",
+      "up": "terminal::SelectPreviousCompletion",
+    },
+  },
+  {
     // The versions, and the changed files of a folder. Escape leads back from the difference.
     "context": "LocalHistoryList",
     "use_key_equivalents": true,

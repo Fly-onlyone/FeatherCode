@@ -58,8 +58,9 @@ pub use feather_notification_log::{
     NotificationSeverity,
 };
 pub use feather_tool_window::{
-    TOOL_WINDOW_PLACES, ToolWindowLayout, ToolWindowPreferences, add_move_to_submenu,
-    add_tool_window_entries, add_view_mode_submenu, hide_tool_window_button, tool_window_actions,
+    FloatingPlace, MaximizeToolWindow, TOOL_WINDOW_PLACES, ToolWindowLayout, ToolWindowMode,
+    ToolWindowPreferences, add_move_to_submenu, add_tool_window_entries, add_view_mode_submenu,
+    hide_tool_window_button, tool_window_actions,
 };
 
 use agent_settings::AgentSettings;
@@ -11071,6 +11072,8 @@ impl Render for Workspace {
                                     }
                                 })
                             }))
+                            // Feather: the tool windows over the editor.
+                            .children(self.render_tool_window_overlays(window, cx))
                             .children(self.render_notifications(window, cx))
                             // Feather: put the tool window stripes left and right of this div.
                             .map(|workspace_area| self.beside_stripes(workspace_area)),

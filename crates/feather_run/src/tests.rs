@@ -765,6 +765,7 @@ async fn test_a_new_configuration_goes_into_a_new_file(cx: &mut TestAppContext) 
                     worktree_id,
                     configuration,
                     storage,
+                    from_template: false,
                 },
                 cx,
             )
@@ -1341,6 +1342,105 @@ async fn test_the_dialog_changes_the_steps_and_runs(cx: &mut TestAppContext) {
     assert_eq!(fixture.terminals.running(), ["prepare"]);
     fixture.terminals.finish("prepare", true, cx);
     assert_eq!(fixture.terminals.running(), ["app"]);
+}
+
+#[gpui::test]
+async fn test_modify_options_adds_and_asks_before_it_drops(cx: &mut TestAppContext) {
+    let (fixture, cx) = open(json!({ ".idea": { "workspace.xml": WORKSPACE } }), cx).await;
+    open_dialog(cx);
+    let dialog = dialog(&fixture, cx).expect("the dialog is open");
+    let options = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |dialog, _| {
+            dialog
+                .options()
+                .into_iter()
+                .filter(|(_, is_checked)| *is_checked)
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        })
+    };
+    let choose = |label: &str, cx: &mut VisualTestContext| {
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.choose_option(label, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    assert_eq!(
+        options(cx),
+        [
+            "Environment variables",
+            "Open run/debug tool window when started"
+        ]
+    );
+    choose("Channel", cx);
+    choose("Allow multiple instances", cx);
+    choose("Open run/debug tool window when started", cx);
+    assert_eq!(
+        options(cx),
+        [
+            "Channel",
+            "Environment variables",
+            "Allow multiple instances"
+        ]
+    );
+
+    // Variables are work of the user.
+    choose("Environment variables", cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(options(cx).contains(&"Environment variables"));
+    choose("Environment variables", cx);
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    assert!(!options(cx).contains(&"Environment variables"));
+    // Nothing is written yet.
+    assert_eq!(
+        fixture.text(".idea/workspace.xml").await.as_deref(),
+        Some(WORKSPACE)
+    );
+
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    let text = fixture.text(".idea/workspace.xml").await.unwrap();
+    assert!(text.contains("singleton=\"false\""), "{text}");
+    assert!(
+        text.contains("activateToolWindowBeforeRun=\"false\""),
+        "{text}"
+    );
+    assert!(!text.contains("s3cret"), "{text}");
+    assert!(text.contains("<deployment><artifact  name = \"a\"/></deployment>"));
+}
+
+#[gpui::test]
+async fn test_a_configuration_from_a_template_keeps_the_unknown(cx: &mut TestAppContext) {
+    let unknown = "<option name=\"ToolBeforeRunTask\" enabled=\"true\" actionId=\"X\" />";
+    let workspace = WORKSPACE.replace(
+        "  <component name=\"RunManager\" selected=\"Cargo.serve\">\n",
+        &format!(
+            "  <component name=\"RunManager\" selected=\"Cargo.serve\">\n    <configuration \
+             default=\"true\" type=\"CargoCommandRunConfiguration\" factoryName=\"Cargo Command\">\n\
+             \x20     <later />\n      <method v=\"2\">{unknown}</method>\n    </configuration>\n"
+        ),
+    );
+    let (fixture, cx) = open(json!({ ".idea": { "workspace.xml": workspace } }), cx).await;
+    open_dialog(cx);
+    dialog(&fixture, cx)
+        .expect("the dialog is open")
+        .update_in(cx, |dialog, window, cx| {
+            dialog.add_of_kind(RunConfigurationKind::Cargo, window, cx)
+        });
+    cx.run_until_parked();
+    type_into("Name", "fresh", &fixture, cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    let text = fixture.text(".idea/workspace.xml").await.unwrap();
+    let added = text
+        .get(text.find("name=\"fresh\"").expect("it was added")..)
+        .expect("it was added");
+    assert!(
+        added.contains("<later />") && added.contains(unknown),
+        "{added}"
+    );
 }
 
 /// The editor inside a field, which the dialog only knows as a text field.

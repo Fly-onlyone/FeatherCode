@@ -333,7 +333,9 @@ async fn test_an_unpinned_window_hides_when_the_editor_takes_the_focus(cx: &mut 
     let (workspace, cx) = init_workspace(cx).await;
     add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
     cx.update(|_, cx| {
-        ToolWindowLayout::set("Project", cx, |preferences| preferences.is_unpinned = true)
+        ToolWindowLayout::set("Project", cx, |preferences| {
+            preferences.mode = workspace::ToolWindowMode::DockUnpinned
+        })
     });
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.focus_panel::<TestToolWindow<PROJECT>>(window, cx);
