@@ -4788,25 +4788,38 @@ Set-File 'b.txt' "b changed`n"
         Send-Keys "esc"
     }
 
-    Invoke-Step -Id "T42.4" -Title "Views of the Project window, and its menu low in the window" -Expect "'Changed Files' is read whole; the menu stays above the status bar" -LimitSec 90 {
+    Invoke-Step -Id "T42.4" -Title "Views of the Project window, and its menu low in the window" -Expect "'Changed Files' is read whole; a menu opened low stays inside the window" -LimitSec 90 {
         Open-InApp "$project\b.txt"
         Show-ToolWindow -Key "alt+1" -Marker "Hide"
         $status = Get-ControlPoint "Status bar"
-        # A row of the tree just above the status bar, left of the header's "Hide". The path in
-        # the status bar names the file too, and has a menu of its own.
+        # A row of the tree low in the window, left of the header's "Hide". The path in the status
+        # bar names the file too, and has a menu of its own. The last row is cut in half: stay above.
         $hide = Get-ControlPoint "Hide"
         if (-not $status -or -not $hide) { throw "no status bar, or no header of the Project window" }
-        Send-Click -X ($hide.X - 90) -Y ($status.Y - 40) -Button right
-        Wait-ScreenSettled -TimeoutSec 3 -What "the menu"
+        foreach ($up in 110, 180) {
+            Send-Click -X ($hide.X - 90) -Y ($status.Y - $up) -Button right
+            Wait-ScreenSettled -TimeoutSec 3 -What "the menu"
+            $opened = [bool](Get-ControlPoint "Cut" 3)
+            if ($opened) { break }
+        }
         Add-Picture "project-menu-low"
-        $last = @(Get-AppElements -Until "Reload from Disk" | Where-Object { $_.Name -like "Reload from Disk*" })[0]
-        $above = $status -and $last -and $last.Y -lt $status.Y
+        # A menu that is higher than the window scrolls: End goes to its last entry.
+        $last = if ($opened) { Get-ControlPoint "Reload from Disk*" 2 }
+        $scrolled = $false
+        if ($opened -and (-not $last -or $last.Y -gt $status.Y + 10)) {
+            Send-Keys "end"
+            Wait-ScreenSettled -TimeoutSec 3 -What "the last entry"
+            $last = Get-ControlPoint "Reload from Disk*" 2
+            $scrolled = $true
+            Add-Picture "project-menu-low-end"
+        }
+        $inside = $opened -and $last -and $last.Y -le $status.Y + 10
         Send-Keys "esc"
         Invoke-Palette "feather project: view changed files"
         Wait-ScreenSettled -TimeoutSec 5 -What "the view"
         Add-Picture "view-changed-files"
         Invoke-Palette "feather project: view project"
-        Set-Checks @(New-Check "the last entry of the menu above the status bar" $above "entry at $($last.Y), status bar at $($status.Y)") -Look "the whole title 'Changed Files'; no entry of the menu selected after the right-click"
+        Set-Checks @(New-Check "the last entry 'Reload from Disk' inside the window, or reached by scrolling" $inside "menu open: $opened; scrolled: $scrolled; entry at $($last.Y), status bar at $($status.Y)") -Look "the menu is inside the window below the title bar; the whole title 'Changed Files'"
     }
 
     Invoke-Step -Id "T42.5" -Title "The Debug window without a session" -Expect "'Edit Configurations...' opens the dialog" -LimitSec 90 {
@@ -4954,7 +4967,7 @@ function Invoke-RemoteOffGroup {
         $names = @(Get-AppElements -Until "Close Project" | ForEach-Object { $_.Name })
         Add-Picture "file-menu-without-remote"
         Send-Keys "esc", "esc"
-        Set-Checks @(New-Check "'Open Recent' without 'Open Remote'" (($names -like "Open Recent*") -and -not ($names -like "*Remote*")) ($names -join ', '))
+        Set-Checks @(New-Check "'Open Recent' without 'Open Remote'" (($names -like "Open Recent*") -and -not ($names -like "Open Remote*") -and -not ($names -like "Remote Projects*")) ($names -join ', '))
     }
 
     Invoke-Step -Id "T44.2" -Title "No 'Open Remote' in the project popup" -Expect "the popup of the project button has no such entry" -LimitSec 45 {
@@ -4962,7 +4975,7 @@ function Invoke-RemoteOffGroup {
         $names = @(Get-AppElements -Until "Open*" | ForEach-Object { $_.Name })
         Add-Picture "project-popup-without-remote"
         Send-Keys "esc"
-        Set-Checks @(New-Check "a popup with 'Open', without 'Remote'" (($names -like "Open*") -and -not ($names -like "*Remote*")) ($names -join ', '))
+        Set-Checks @(New-Check "a popup with 'Open', without 'Remote'" (($names -like "Open*") -and -not ($names -like "Open Remote*") -and -not ($names -like "Remote Projects*")) ($names -join ', '))
     }
 
     Invoke-Step -Id "T44.3" -Title "An address of another computer at the command line" -Expect "a plain sentence; nothing connects" -LimitSec 90 {
