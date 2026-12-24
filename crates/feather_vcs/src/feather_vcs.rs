@@ -146,7 +146,7 @@ pub fn init(cx: &mut App) {
     pass_on_to::<CommitPanel, git_ui::feather_stash::StashChanges>(cx);
     pass_on_to::<CommitPanel, WriteCommitMessage>(cx);
     pass_on_to::<CommitPanel, KeepUndoneCommit>(cx);
-    pass_on::<zed_actions::git::OnCommittedFile>(cx);
+    pass_on::<zed_actions::feather_vcs::OnCommittedFile>(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| commit_panel::register(workspace))
         .detach();
     update_shelf::init(cx);

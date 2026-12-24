@@ -2,9 +2,9 @@
 
 use super::{closing::close_window_by_user, moving::dispatch, tool_windows::active_window, *};
 use crate::{
-    DockTabs, Panel as _, ToolWindowLayout, ToolWindowMode,
+    Panel as _, ToolWindowLayout, ToolWindowMode,
     dock::{DockPosition, PanelHandle as _, test::TestPanel},
-    feather_side_windows::{offer_own_window, pass_on_to, side_windows_of, with_editors},
+    feather_side_windows::{DockTabs, offer_own_window, pass_on_to, side_windows_of, with_editors},
     item::test::TestItem,
 };
 use gpui::{AnyWindowHandle, AppContext as _, Global, WeakEntity, actions, px, size};

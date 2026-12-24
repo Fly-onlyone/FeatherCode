@@ -1478,12 +1478,12 @@ async fn run_and_debug_in_a_side_window_are_about_its_file(cx: &mut TestAppConte
         opened.await.unwrap();
     }
     let mut side_cx = VisualTestContext::from_window(side_window.into(), cx);
-    side_cx.dispatch_action(RunContext);
+    side_cx.dispatch_action(crate::RunContext);
     side_cx.run_until_parked();
     let task = fixture.terminals.finish("side.js", true, cx);
     assert_eq!(task.label, "side.js");
 
-    side_cx.dispatch_action(DebugContext);
+    side_cx.dispatch_action(crate::DebugContext);
     side_cx.run_until_parked();
     let debugged = fixture.debuggers.0.borrow();
     assert_eq!(debugged.len(), 1);
