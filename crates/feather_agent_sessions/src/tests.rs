@@ -435,7 +435,7 @@ fn save_thread(
 #[gpui::test]
 async fn a_terminal_session_has_the_age_of_its_last_activity(cx: &mut TestAppContext) {
     let (window, cx) = open_window(cx).await;
-    let terminal_id = TerminalId::new();
+    let terminal_id = TerminalId::test_new();
     let conversation = SessionConversation::Terminal(terminal_id);
     let created_at = Utc::now() - TimeDelta::minutes(60);
     let folders = PathList::new(&[Path::new(path!("/alpha"))]);
