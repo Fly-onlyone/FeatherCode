@@ -367,7 +367,7 @@ fn without_leading_signs(title: &str) -> &str {
         )
     };
     let rest =
-        title.trim_start_matches(|character| character.is_whitespace() || is_sign(character));
+        title.trim_start_matches(|character: char| character.is_whitespace() || is_sign(character));
     // Without a space after it, a sign is part of a word, as in "*.rs".
     let cut = title.strip_suffix(rest).unwrap_or_default();
     if rest.is_empty() || cut.ends_with(char::is_whitespace) {
