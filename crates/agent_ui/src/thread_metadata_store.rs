@@ -39,6 +39,11 @@ impl ThreadId {
         Self(uuid::Uuid::new_v4())
     }
 
+    /// Feather: for a session whose id comes from the agent's own id.
+    pub(crate) fn from_uuid(id: uuid::Uuid) -> Self {
+        Self(id)
+    }
+
     /// Stable, hyphenated string form suitable for use as a key.
     pub fn to_key_string(&self) -> String {
         self.0.hyphenated().to_string()
