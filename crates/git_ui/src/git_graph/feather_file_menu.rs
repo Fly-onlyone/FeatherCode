@@ -1,17 +1,16 @@
 //! Feather: the menu of a changed file in the details of a commit. The crate `feather_vcs` handles
 //! its actions, except the first one.
 
-use super::{ChangedFileEntry, GitGraph};
+use super::{ChangedFileEntry, GitGraph, LogCommit};
 use crate::feather_history::HistoryEntries;
-use git::Oid;
-use gpui::{App, Context, Pixels, Point, SharedString, WeakEntity, Window};
+use gpui::{App, Context, Pixels, Point, WeakEntity, Window};
 use ui::ContextMenu;
 use zed_actions::feather_vcs::{CommittedFileCommand, OnCommittedFile};
 
 pub(super) fn open_file_menu(
     git_graph: &WeakEntity<GitGraph>,
     entry: ChangedFileEntry,
-    commit: SharedString,
+    commit: LogCommit,
     position: Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -27,12 +26,12 @@ impl GitGraph {
     fn open_file_menu(
         &mut self,
         entry: ChangedFileEntry,
-        commit: SharedString,
+        commit: LogCommit,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repository) = self.get_repository(cx) else {
+        let Some(repository) = self.repository(commit.repository, cx) else {
             return;
         };
         let workspace = self.workspace.clone();
@@ -46,11 +45,10 @@ impl GitGraph {
             .feather
             .actions
             .as_ref()
-            .zip(commit.parse::<Oid>().ok())
-            .map(|(actions, commit)| HistoryEntries::new(vec![commit], actions, &repository, cx));
+            .map(|actions| HistoryEntries::new(vec![commit.sha], actions, &repository, cx));
         let action = {
             let repository_id = repository.read(cx).id.to_proto();
-            let commit = commit.to_string();
+            let commit = commit.sha.to_string();
             let path = entry.repo_path.as_unix_str().to_string();
             move |command| {
                 Box::new(OnCommittedFile {
@@ -66,11 +64,12 @@ impl GitGraph {
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
             use CommittedFileCommand::*;
             // With several selected commits, the user has to see which one this is about.
+            let hash = commit.sha.to_string();
             let menu = menu
                 .context(focus_handle)
-                .header(format!("In {}", commit.get(..8).unwrap_or(&commit)))
+                .header(format!("In {}", hash.get(..8).unwrap_or(&hash)))
                 .entry("Show Diff", None, move |window, cx| {
-                    entry.open_in_commit_view(&commit, &repository, &workspace, window, cx);
+                    entry.open_in_commit_view(commit, &repository, &workspace, window, cx);
                 });
             if !is_local {
                 return menu;

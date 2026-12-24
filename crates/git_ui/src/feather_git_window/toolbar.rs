@@ -3,7 +3,7 @@
 use super::{GitWindow, Log};
 use crate::{
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
-    git_graph::CherryPickCommits,
+    git_graph::{CherryPickCommits, LogCommit},
 };
 use db::kvp::KeyValueStore;
 use git::{Oid, feather_log::LogFilter};
@@ -144,17 +144,19 @@ impl GitWindow {
             )
         });
         cx.spawn_in(window, async move |this, cx| {
-            let commit = commit.await;
+            let commit = commit.await.and_then(|sha| {
+                Ok(LogCommit {
+                    repository: repository_id,
+                    sha: Oid::from_str(&sha)?,
+                })
+            });
             this.update_in(cx, |this, window, cx| match commit {
                 Ok(commit) => {
-                    let listed = Oid::from_str(&commit)
-                        .log_err()
-                        .filter(|commit| graph.read(cx).lists(*commit));
-                    if let Some(listed) = listed {
-                        graph.update(cx, |graph, cx| graph.select_commit_by_sha(listed, cx));
+                    if graph.read(cx).lists(commit) {
+                        graph.update(cx, |graph, cx| graph.select_commit(commit, cx));
                         window.focus(&graph.focus_handle(cx), cx);
                     } else {
-                        this.show_commit(repository_id, Some(commit), window, cx);
+                        this.show_log_of(commit.repository, Some(commit), window, cx);
                     }
                 }
                 Err(error) => this.actions.update(cx, |actions, cx| {

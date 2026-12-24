@@ -5,11 +5,12 @@ use crate::{
     feather_branch_tree::{BranchTree, BranchTreeEvent, default_favorites},
     feather_git_actions::GitActions,
     feather_log_filters::{LogFilterBar, LogFilterChanged},
-    git_graph::{FocusSearch, GitGraph, open_or_reuse_graph_in_editor},
+    git_graph::{FocusSearch, GitGraph, LogCommit, open_or_reuse_graph_in_editor},
 };
 use anyhow::Result;
 use db::kvp::KeyValueStore;
 use git::{
+    Oid,
     feather_log::LogFilter,
     repository::{LogSource, RepoPath},
 };
@@ -137,7 +138,15 @@ pub(crate) fn show_log(
     };
     git_window.update(cx, |this, cx| match log_source {
         LogSource::Path(path) => this.show_history(repository_id, path.clone(), window, cx),
-        _ => this.show_commit(repository_id, commit.map(String::from), window, cx),
+        _ => {
+            let commit = commit
+                .and_then(|sha| Oid::try_from(sha).log_err())
+                .map(|sha| LogCommit {
+                    repository: repository_id,
+                    sha,
+                });
+            this.show_log_of(repository_id, commit, window, cx);
+        }
     });
     true
 }
@@ -237,7 +246,7 @@ impl GitWindow {
             .and_then(|index| self.histories.get(index))
             .cloned();
         self.histories
-            .retain(|graph| graph.read(cx).repository_id() != repository_id);
+            .retain(|graph| !graph.read(cx).has_repository(repository_id));
         self.active_history =
             active.and_then(|active| self.histories.iter().position(|graph| *graph == active));
         cx.notify();
@@ -379,10 +388,11 @@ impl GitWindow {
         write_state(state_key(&log.repository, cx), state, cx);
     }
 
-    fn show_commit(
+    /// Goes to the log, and there to a commit.
+    fn show_log_of(
         &mut self,
         repository_id: RepositoryId,
-        commit: Option<String>,
+        commit: Option<LogCommit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -410,9 +420,8 @@ impl GitWindow {
                 // The commit may not be among the filtered ones.
                 log.filters
                     .update(cx, |filters, cx| filters.clear(window, cx));
-                log.graph.update(cx, |graph, cx| {
-                    graph.select_commit_by_sha(commit.as_str(), cx);
-                });
+                log.graph
+                    .update(cx, |graph, cx| graph.select_commit(commit, cx));
             }
             window.focus(&log.graph.focus_handle(cx), cx);
         });

@@ -18,8 +18,8 @@ use util::{ResultExt as _, command::Stdio};
 
 /// The parents are left out on purpose: the commits between two matches are missing, so a line
 /// from a commit to its parent would point at nothing or at the wrong row.
-const SIMPLIFIED_COMMIT_FORMAT: &str = "--format=%H%x00%x00%D";
-const COMPLETE_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D";
+const SIMPLIFIED_COMMIT_FORMAT: &str = "--format=%H%x00%x00%D%x00%ct";
+const COMPLETE_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D%x00%ct";
 
 /// How long found commits wait for more of them. A rare match in a big repository is shown soon,
 /// and a filter that matches much is still sent in big pages.
@@ -375,6 +375,7 @@ fn keep_first_parents(commits: &mut [Arc<InitialGraphCommitData>]) {
                 sha: commit.sha,
                 parents: commit.parents.iter().take(1).copied().collect(),
                 ref_names: commit.ref_names.clone(),
+                commit_time: commit.commit_time,
             });
         }
     }

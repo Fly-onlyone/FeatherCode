@@ -1043,6 +1043,24 @@ async fn run_edit(
     }
 }
 
+/// Makes an entry gray and lets it say why.
+fn refuse(entry: ContextMenuEntry, refusal: SharedString) -> ContextMenuEntry {
+    entry
+        .disabled(true)
+        .documentation_aside(DocumentationSide::Left, move |_| {
+            Label::new(refusal.clone()).into_any_element()
+        })
+}
+
+/// An entry that does nothing for what is selected now.
+pub(crate) fn refused_entry(
+    label: impl Into<SharedString>,
+    action: Box<dyn Action>,
+    refusal: SharedString,
+) -> ContextMenuEntry {
+    refuse(ContextMenuEntry::new(label).action(action), refusal)
+}
+
 /// The entries of the log's menu that edit commits. Those that cannot be used say why.
 pub(crate) struct HistoryEntries {
     actions: Entity<GitActions>,
@@ -1064,7 +1082,7 @@ impl HistoryEntries {
         let state = actions.read(cx);
         let history = state.history.read(cx);
         let repository_id = repository.read(cx).id;
-        let refusal = match state.waiting_operation_name() {
+        let refusal = match state.waiting_operation_name(repository) {
             Some(name) => Some(SharedString::from(format!("Finish the {name} first."))),
             None => history.refusal(repository_id, &commits),
         };
@@ -1103,13 +1121,7 @@ impl HistoryEntries {
         ContextMenuEntry::new(label)
             .action(action)
             .handler(handler(&self.actions, &self.repository, run))
-            .when_some(refusal.clone(), |entry, refusal| {
-                entry
-                    .disabled(true)
-                    .documentation_aside(DocumentationSide::Left, move |_| {
-                        Label::new(refusal.clone()).into_any_element()
-                    })
-            })
+            .when_some(refusal.clone(), refuse)
     }
 
     pub(crate) fn add_undo(&self, menu: ContextMenu) -> ContextMenu {

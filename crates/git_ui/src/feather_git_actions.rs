@@ -26,8 +26,8 @@ use git::{
 };
 use git_ui_core::{askpass_modal::AskPassModal, notifications::show_error_toast};
 use gpui::{
-    App, AsyncWindowContext, Context, Entity, PromptLevel, ScrollHandle, SharedString,
-    Subscription, Task, WeakEntity, Window,
+    App, AsyncWindowContext, ClickEvent, Context, ElementId, Entity, PromptLevel, ScrollHandle,
+    SharedString, Subscription, Task, WeakEntity, Window,
 };
 use notifications::status_toast::StatusToast;
 use project::{
@@ -60,11 +60,19 @@ pub struct GitActions {
     pub(crate) history: Entity<HistoryEdits>,
     /// Set from the first question to the last message, so that a second click does nothing.
     running: Option<&'static str>,
-    stopped: Option<StoppedOperation>,
-    conflicts_scroll_handle: ScrollHandle,
-    reload_stopped_operation: Task<()>,
+    waiting: Vec<WaitingOperation>,
+    /// A repository is in here as soon as it was asked for the first time.
+    reload_waiting: HashMap<RepositoryId, Task<()>>,
     _subscription: Subscription,
     _history_subscription: Subscription,
+}
+
+/// An operation that Git has stopped in the middle, and the repository where it waits for the user.
+struct WaitingOperation {
+    repository: Entity<Repository>,
+    operation: StoppedOperation,
+    /// The scroll position in the list of its files.
+    scroll_handle: ScrollHandle,
 }
 
 pub(crate) enum Finished {
@@ -105,18 +113,27 @@ impl GitActions {
     ) -> Self {
         let git_store = project.read(cx).git_store().clone();
         let subscription = cx.subscribe(&git_store, |this, _, event, cx| match event {
-            GitStoreEvent::ActiveRepositoryChanged(_) => {
-                this.stopped = None;
-                this.reload_stopped_operation(cx);
+            GitStoreEvent::ActiveRepositoryChanged(_) | GitStoreEvent::RepositoryAdded => {
+                this.look_for_waiting_operations(cx);
+            }
+            GitStoreEvent::RepositoryRemoved(repository_id) => {
+                this.reload_waiting.remove(repository_id);
+                this.waiting
+                    .retain(|waiting| waiting.repository.read(cx).id != *repository_id);
                 cx.notify();
             }
             GitStoreEvent::RepositoryUpdated(
-                _,
+                repository_id,
                 RepositoryEvent::StatusesChanged
                 | RepositoryEvent::HeadChanged
                 | RepositoryEvent::BranchListChanged,
-                true,
-            ) => this.reload_stopped_operation(cx),
+                _,
+            ) => {
+                let project = this.project.read(cx);
+                if let Some(repository) = project.repositories(cx).get(repository_id).cloned() {
+                    this.reload_waiting_operation(repository, cx);
+                }
+            }
             _ => {}
         });
         let history = cx.new(|cx| HistoryEdits::new(git_store, cx));
@@ -130,13 +147,12 @@ impl GitActions {
             running: None,
             saved_changes: HashMap::default(),
             searched_for_waiting: HashSet::default(),
-            stopped: None,
-            conflicts_scroll_handle: ScrollHandle::new(),
-            reload_stopped_operation: Task::ready(()),
+            waiting: Vec::new(),
+            reload_waiting: HashMap::default(),
             _subscription: subscription,
             _history_subscription: history_subscription,
         };
-        this.reload_stopped_operation(cx);
+        this.look_for_waiting_operations(cx);
         this
     }
 
@@ -150,11 +166,15 @@ impl GitActions {
         self.running.is_some()
     }
 
-    /// Set while a rebase or the like waits for the user.
-    pub(crate) fn waiting_operation_name(&self) -> Option<&'static str> {
-        self.stopped
-            .as_ref()
-            .map(|stopped| operation_name(stopped.kind))
+    /// Set while a rebase or the like waits for the user in this repository.
+    pub(crate) fn waiting_operation_name(
+        &self,
+        repository: &Entity<Repository>,
+    ) -> Option<&'static str> {
+        self.waiting
+            .iter()
+            .find(|waiting| waiting.repository == *repository)
+            .map(|waiting| operation_name(waiting.operation.kind))
     }
 
     pub(crate) fn running(&self) -> Option<&'static str> {
@@ -163,34 +183,76 @@ impl GitActions {
 
     #[cfg(test)]
     pub(crate) fn stopped_operation(&self) -> Option<&StoppedOperation> {
-        self.stopped.as_ref()
+        Some(&self.waiting.first()?.operation)
     }
 
-    pub(crate) fn active_repository(&self, cx: &App) -> Option<Entity<Repository>> {
-        self.project.read(cx).active_repository(cx)
+    fn set_waiting(
+        &mut self,
+        repository: Entity<Repository>,
+        operation: Option<StoppedOperation>,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self
+            .waiting
+            .iter()
+            .position(|waiting| waiting.repository == repository);
+        match (index, operation) {
+            (None, None) => return,
+            (Some(index), None) => {
+                self.waiting.remove(index);
+            }
+            (Some(index), Some(operation)) => {
+                if let Some(waiting) = self.waiting.get_mut(index) {
+                    if waiting.operation == operation {
+                        return;
+                    }
+                    waiting.operation = operation;
+                }
+            }
+            (None, Some(operation)) => {
+                self.waiting.push(WaitingOperation {
+                    repository,
+                    operation,
+                    scroll_handle: ScrollHandle::new(),
+                });
+                self.waiting.sort_by_key(|waiting| {
+                    waiting.repository.read(cx).work_directory_abs_path.clone()
+                });
+            }
+        }
+        cx.notify();
     }
 
-    fn reload_stopped_operation(&mut self, cx: &mut Context<Self>) {
+    /// Asks the repositories that were not asked yet.
+    fn look_for_waiting_operations(&mut self, cx: &mut Context<Self>) {
+        let repositories = self
+            .project
+            .read(cx)
+            .repositories(cx)
+            .iter()
+            .filter(|(id, _)| !self.reload_waiting.contains_key(id))
+            .map(|(_, repository)| repository.clone())
+            .collect::<Vec<_>>();
+        for repository in repositories {
+            self.reload_waiting_operation(repository, cx);
+        }
+    }
+
+    fn reload_waiting_operation(&mut self, repository: Entity<Repository>, cx: &mut Context<Self>) {
         const DELAY: Duration = Duration::from_millis(100);
 
         if !self.are_available(cx) {
             return;
         }
-        let Some(repository) = self.active_repository(cx) else {
-            return;
-        };
+        let id = repository.read(cx).id;
         // One change of the repository comes as several events.
-        self.reload_stopped_operation = cx.spawn(async move |this, cx| {
+        let reload = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DELAY).await;
-            let stopped = stopped_operation(&repository, cx).await.log_err().flatten();
-            this.update(cx, |this, cx| {
-                if this.stopped != stopped {
-                    this.stopped = stopped;
-                    cx.notify();
-                }
-            })
-            .ok();
+            let operation = stopped_operation(&repository, cx).await.log_err().flatten();
+            this.update(cx, |this, cx| this.set_waiting(repository, operation, cx))
+                .ok();
         });
+        self.reload_waiting.insert(id, reload);
     }
 
     pub(crate) fn perform<Flow>(
@@ -214,11 +276,11 @@ impl GitActions {
         cx.spawn_in(window, async move |this, cx| {
             // Feather: Git reads and replaces files, so what is saved by itself is saved first.
             Workspace::save_automatically_first(&workspace, cx).await;
-            let result = flow(repository, cx).await;
+            let result = flow(repository.clone(), cx).await;
             this.update_in(cx, |this, window, cx| {
                 this.running = None;
-                this.report(name, result, window, cx);
-                this.reload_stopped_operation(cx);
+                this.report(name, result, &repository, window, cx);
+                this.reload_waiting_operation(repository, cx);
                 cx.notify();
             })
             .ok();
@@ -230,6 +292,7 @@ impl GitActions {
         &mut self,
         name: &'static str,
         result: Result<Finished>,
+        repository: &Entity<Repository>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -243,7 +306,7 @@ impl GitActions {
         };
         match outcome {
             OperationOutcome::Done { .. } => {
-                self.stopped = None;
+                self.set_waiting(repository.clone(), None, cx);
                 if !done.is_empty() {
                     self.show_toast(done, cx);
                 }
@@ -267,7 +330,7 @@ impl GitActions {
                 if !operation.conflicted_files.is_empty() {
                     self.open_git_window(window, cx);
                 }
-                self.stopped = Some(operation);
+                self.set_waiting(repository.clone(), Some(operation), cx);
             }
             OperationOutcome::WouldOverwrite { files, .. } => {
                 self.explain_refusal(name, &files, window, cx);
@@ -1053,22 +1116,20 @@ impl GitActions {
         )
     }
 
-    fn continue_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_operation(GitOperation::Continue, window, cx);
-    }
-
+    /// Continues, skips or aborts what waits in this repository.
     fn finish_operation(
         &mut self,
         operation: GitOperation,
+        repository: Entity<Repository>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(stopped), Some(repository)) = (&self.stopped, self.active_repository(cx)) else {
+        let Some(name) = self.waiting_operation_name(&repository) else {
             return;
         };
-        let name = operation_name(stopped.kind);
         let actions = cx.weak_entity();
         let repository_id = repository.read(cx).id;
+        let place = self.place_of(&repository, cx);
         let done = match operation {
             GitOperation::Abort => format!("Aborted the {name}. Everything is as it was before."),
             _ => format!("Finished the {name}"),
@@ -1076,7 +1137,7 @@ impl GitActions {
         self.perform(name, repository, window, cx, async move |repository, cx| {
             if operation == GitOperation::Abort
                 && !ask(
-                    &format!("Abort the {name}?"),
+                    &format!("Abort the {name}{place}?"),
                     "Everything goes back to the state before it. Conflicts that you have resolved since then are lost.",
                     "Abort",
                     cx,
@@ -1121,13 +1182,32 @@ impl GitActions {
 
     #[cfg(test)]
     pub(crate) fn abort_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_operation(GitOperation::Abort, window, cx);
+        if let Some(waiting) = self.waiting.first() {
+            let repository = waiting.repository.clone();
+            self.finish_operation(GitOperation::Abort, repository, window, cx);
+        }
     }
 
-    fn mark_resolved(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.active_repository(cx) else {
-            return;
-        };
+    fn has_several_repositories(&self, cx: &App) -> bool {
+        self.project.read(cx).repositories(cx).len() > 1
+    }
+
+    /// Where something happens, for a project with several repositories.
+    fn place_of(&self, repository: &Entity<Repository>, cx: &App) -> String {
+        if self.has_several_repositories(cx) {
+            format!(" in {}", repository.read(cx).display_name())
+        } else {
+            String::new()
+        }
+    }
+
+    fn mark_resolved(
+        &mut self,
+        path: String,
+        repository: Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.perform(
             "resolve",
             repository,
@@ -1145,11 +1225,16 @@ impl GitActions {
         );
     }
 
-    fn open_conflicted_file(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let project_path = self.active_repository(cx).and_then(|repository| {
-            let path = RepoPath::new(path).log_err()?;
-            repository.read(cx).repo_path_to_project_path(&path, cx)
-        });
+    fn open_conflicted_file(
+        &self,
+        path: &str,
+        repository: &Entity<Repository>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_path = RepoPath::new(path)
+            .log_err()
+            .and_then(|path| repository.read(cx).repo_path_to_project_path(&path, cx));
         let Some(project_path) = project_path else {
             return;
         };
@@ -1189,20 +1274,99 @@ impl GitActions {
         );
     }
 
-    fn render_conflicts(
+    /// The bar about an operation that waits in the middle.
+    fn render_waiting(
         &self,
-        files: &[String],
+        waiting: &WaitingOperation,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let is_running = self.running.is_some();
+        let stopped = &waiting.operation;
+        let id = waiting.repository.entity_id();
+        let finish = |operation: GitOperation, cx: &mut Context<Self>| {
+            let repository = waiting.repository.clone();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.finish_operation(operation.clone(), repository.clone(), window, cx);
+            })
+        };
+        let mut buttons = h_flex().gap_2().child(
+            Button::new(("continue-operation", id), "Continue")
+                .style(ButtonStyle::Filled)
+                .label_size(LabelSize::Small)
+                .tab_index(0isize)
+                .disabled(is_running)
+                .on_click(finish(GitOperation::Continue, cx)),
+        );
+        if !stopped.conflicted_files.is_empty() {
+            buttons = buttons.child(
+                Button::new(("resolve-conflicts", id), "Resolve Conflictsâ€¦")
+                    .label_size(LabelSize::Small)
+                    .tab_index(0isize)
+                    .disabled(is_running)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(
+                            Box::new(zed_actions::feather_merge::ShowConflicts),
+                            cx,
+                        );
+                    }),
+            );
+        }
+        if stopped.can_skip {
+            buttons = buttons.child(
+                Button::new(("skip-commit", id), "Skip")
+                    .label_size(LabelSize::Small)
+                    .tab_index(0isize)
+                    .disabled(is_running)
+                    .tooltip(Tooltip::text("Leave this commit out and go on"))
+                    .on_click(finish(GitOperation::Skip, cx)),
+            );
+        }
+        buttons = buttons.child(
+            Button::new(("abort-operation", id), "Abort")
+                .label_size(LabelSize::Small)
+                .tab_index(0isize)
+                .disabled(is_running)
+                .tooltip(Tooltip::text("Go back to the state before"))
+                .on_click(finish(GitOperation::Abort, cx)),
+        );
+        let mut description = describe_stopped(stopped);
+        if self.has_several_repositories(cx) {
+            let name = waiting.repository.read(cx).display_name();
+            description = format!("{name}: {description}");
+        }
+        v_flex()
+            .gap(Metrics::get(cx).panel_toolbar_inset_y.rems())
+            .px(Metrics::get(cx).panel_toolbar_inset_x.rems())
+            .py(Metrics::get(cx).panel_toolbar_inset_y.rems())
+            .child(
+                Banner::new()
+                    .severity(Severity::Warning)
+                    .child(Label::new(description).size(LabelSize::Small))
+                    .action_slot(buttons),
+            )
+            .when(!stopped.conflicted_files.is_empty(), |this| {
+                this.child(self.render_conflicts(waiting, window, cx))
+            })
+    }
+
+    fn render_conflicts(
+        &self,
+        waiting: &WaitingOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_running = self.running.is_some();
+        let files = &waiting.operation.conflicted_files;
+        let repository = &waiting.repository;
+        let id = repository.entity_id();
         div()
             .child(
                 v_flex()
-                    .id("conflicted-files")
+                    .id(("conflicted-files", id))
                     .max_h(rems(8.))
                     .overflow_y_scroll()
-                    .track_scroll(&self.conflicts_scroll_handle)
+                    .track_scroll(&waiting.scroll_handle)
                     .children(files.iter().enumerate().map(|(index, path)| {
                         h_flex()
                             .w_full()
@@ -1211,41 +1375,58 @@ impl GitActions {
                             .gap_1p5()
                             .justify_between()
                             .child(
-                                Button::new(("conflicted-file", index), path.clone())
-                                    .label_size(LabelSize::Small)
-                                    .truncate(true)
-                                    .start_icon(
-                                        Icon::new(IconName::GitMergeConflict)
-                                            .size(IconSize::Small)
-                                            .color(Color::Conflict),
-                                    )
-                                    .tab_index(0isize)
-                                    .tooltip(Tooltip::text("Open and Resolve"))
-                                    .on_click(cx.listener({
-                                        let path = path.clone();
-                                        move |this, _, window, cx| {
-                                            this.open_conflicted_file(&path, window, cx);
-                                        }
-                                    })),
+                                Button::new(
+                                    ElementId::from((
+                                        ElementId::from(("conflicted-file", id)),
+                                        index.to_string(),
+                                    )),
+                                    path.clone(),
+                                )
+                                .label_size(LabelSize::Small)
+                                .truncate(true)
+                                .start_icon(
+                                    Icon::new(IconName::GitMergeConflict)
+                                        .size(IconSize::Small)
+                                        .color(Color::Conflict),
+                                )
+                                .tab_index(0isize)
+                                .tooltip(Tooltip::text("Open and Resolve"))
+                                .on_click(cx.listener({
+                                    let (path, repository) = (path.clone(), repository.clone());
+                                    move |this, _, window, cx| {
+                                        this.open_conflicted_file(&path, &repository, window, cx);
+                                    }
+                                })),
                             )
                             .child(
-                                Button::new(("mark-resolved", index), "Mark as Resolved")
-                                    .label_size(LabelSize::Small)
-                                    .tab_index(0isize)
-                                    .disabled(is_running)
-                                    .tooltip(Tooltip::text(
-                                        "Take the file as it is now, or its deletion when it is gone",
-                                    ))
-                                    .on_click(cx.listener({
-                                        let path = path.clone();
-                                        move |this, _, window, cx| {
-                                            this.mark_resolved(path.clone(), window, cx);
-                                        }
-                                    })),
+                                Button::new(
+                                    ElementId::from((
+                                        ElementId::from(("mark-resolved", id)),
+                                        index.to_string(),
+                                    )),
+                                    "Mark as Resolved",
+                                )
+                                .label_size(LabelSize::Small)
+                                .tab_index(0isize)
+                                .disabled(is_running)
+                                .tooltip(Tooltip::text(
+                                    "Take the file as it is now, or its deletion when it is gone",
+                                ))
+                                .on_click(cx.listener({
+                                    let (path, repository) = (path.clone(), repository.clone());
+                                    move |this, _, window, cx| {
+                                        this.mark_resolved(
+                                            path.clone(),
+                                            repository.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })),
                             )
                     })),
             )
-            .vertical_scrollbar_for(&self.conflicts_scroll_handle, window, cx)
+            .vertical_scrollbar_for(&waiting.scroll_handle, window, cx)
     }
 }
 
@@ -1269,69 +1450,12 @@ impl Render for GitActions {
                         .color(Color::Muted),
                 )
         });
-        let is_running = self.running.is_some();
-        let stopped = self.stopped.clone().map(|stopped| {
-            let mut buttons = h_flex().gap_2().child(
-                Button::new("continue-operation", "Continue")
-                    .style(ButtonStyle::Filled)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .disabled(is_running)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.continue_operation(window, cx);
-                    })),
-            );
-            if !stopped.conflicted_files.is_empty() {
-                buttons = buttons.child(
-                    Button::new("resolve-conflicts", "Resolve Conflicts…")
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize)
-                        .disabled(is_running)
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(
-                                Box::new(zed_actions::feather_merge::ShowConflicts),
-                                cx,
-                            );
-                        }),
-                );
-            }
-            if stopped.can_skip {
-                buttons = buttons.child(
-                    Button::new("skip-commit", "Skip")
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize)
-                        .disabled(is_running)
-                        .tooltip(Tooltip::text("Leave this commit out and go on"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.finish_operation(GitOperation::Skip, window, cx);
-                        })),
-                );
-            }
-            buttons = buttons.child(
-                Button::new("abort-operation", "Abort")
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .disabled(is_running)
-                    .tooltip(Tooltip::text("Go back to the state before"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.finish_operation(GitOperation::Abort, window, cx);
-                    })),
-            );
-            v_flex()
-                .gap(Metrics::get(cx).panel_toolbar_inset_y.rems())
-                .px(Metrics::get(cx).panel_toolbar_inset_x.rems())
-                .py(Metrics::get(cx).panel_toolbar_inset_y.rems())
-                .child(
-                    Banner::new()
-                        .severity(Severity::Warning)
-                        .child(Label::new(describe_stopped(&stopped)).size(LabelSize::Small))
-                        .action_slot(buttons),
-                )
-                .when(!stopped.conflicted_files.is_empty(), |this| {
-                    this.child(self.render_conflicts(&stopped.conflicted_files, window, cx))
-                })
-        });
-        v_flex().w_full().children(running).children(stopped)
+        let waiting = self
+            .waiting
+            .iter()
+            .map(|waiting| self.render_waiting(waiting, window, cx).into_any_element())
+            .collect::<Vec<_>>();
+        v_flex().w_full().children(running).children(waiting)
     }
 }
 

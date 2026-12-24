@@ -35,7 +35,7 @@ use project::{
     ProjectPath, TaskSourceKind,
     git_store::{
         CommitDataState, CommitDiff, CommitFile, GitGraphEvent, GitStore, GitStoreEvent,
-        GraphDataResponse, Repository, RepositoryEvent, RepositoryId,
+        Repository, RepositoryEvent, RepositoryId,
     },
 };
 use settings::{GitDateStyle, RegisterSetting, Settings};
@@ -74,8 +74,12 @@ use workspace::{
 mod feather_file_menu;
 // Feather: collapsed linear branches.
 mod feather_linear;
+// Feather: the rows of one or of several repositories.
+mod feather_logs;
 mod feather_selection;
 
+pub(crate) use feather_logs::LogCommit;
+use feather_logs::{Logs, RepositoryLog, VisibleGraph};
 #[cfg(test)]
 pub(crate) use feather_selection::{
     CheckOutCommit, CreateBranchHere, OpenContextMenu, ResetHard, RevertCommits,
@@ -315,14 +319,14 @@ impl ChangedFileEntry {
 
     fn open_in_commit_view(
         &self,
-        commit_sha: &SharedString,
+        commit: LogCommit,
         repository: &WeakEntity<Repository>,
         workspace: &WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut App,
     ) {
         CommitView::open(
-            commit_sha.to_string(),
+            commit.sha.to_string(),
             repository.clone(),
             workspace.clone(),
             CommitViewOptions {
@@ -339,7 +343,7 @@ impl ChangedFileEntry {
         ix: usize,
         depth: usize,
         directory_label: Option<SharedString>,
-        commit_sha: SharedString,
+        commit: LogCommit,
         repository: WeakEntity<Repository>,
         workspace: WeakEntity<Workspace>,
         git_graph: WeakEntity<GitGraph>,
@@ -377,12 +381,11 @@ impl ChangedFileEntry {
             // Feather: the menu of a changed file.
             .on_secondary_mouse_down({
                 let entry = self.clone();
-                let commit_sha = commit_sha.clone();
                 move |event, window, cx| {
                     feather_file_menu::open_file_menu(
                         &git_graph,
                         entry.clone(),
-                        commit_sha.clone(),
+                        commit,
                         event.position,
                         window,
                         cx,
@@ -392,7 +395,7 @@ impl ChangedFileEntry {
             .on_click({
                 let entry = self.clone();
                 move |_, window, cx| {
-                    entry.open_in_commit_view(&commit_sha, &repository, &workspace, window, cx);
+                    entry.open_in_commit_view(commit, &repository, &workspace, window, cx);
                 }
             })
             .into_any_element()
@@ -610,7 +613,7 @@ struct SearchState {
     case_sensitive: bool,
     editor: Entity<Editor>,
     state: QueryState,
-    matches: IndexSet<Oid>,
+    matches: IndexSet<LogCommit>,
     selected_index: Option<usize>,
 }
 
@@ -676,6 +679,9 @@ actions!(
 #[action(namespace = git_graph)]
 pub struct OpenAtCommit {
     pub sha: String,
+    /// Feather: the repository of the commit. Without it, the active one.
+    #[serde(default)]
+    pub repository_id: Option<u64>,
 }
 
 fn timestamp_format() -> &'static [BorrowedFormatItem<'static>] {
@@ -900,17 +906,17 @@ type ActiveLaneIdx = usize;
 
 enum AllCommitCount {
     NotLoaded,
-    Loading(usize),
-    FullyLoaded(usize),
+    Loading,
+    FullyLoaded,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum CurveKind {
     Merge,
     Checkout,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum CommitLineSegment {
     Straight {
         to_row: usize,
@@ -922,7 +928,7 @@ enum CommitLineSegment {
     },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct CommitLine {
     #[cfg(test)]
     child: Oid,
@@ -1144,7 +1150,7 @@ impl GraphData {
             }));
         }
 
-        self.max_commit_count = AllCommitCount::Loading(self.commits.len());
+        self.max_commit_count = AllCommitCount::Loading;
     }
 }
 
@@ -1211,10 +1217,15 @@ pub fn init(cx: &mut App) {
                     })
                     .on_action(move |action: &OpenAtCommit, window, cx| {
                         let sha = action.sha.clone();
+                        let repository_id = action.repository_id.map(RepositoryId::from_proto);
                         workspace
                             .update(cx, |workspace, cx| {
-                                let Some(repo) = workspace.project().read(cx).active_repository(cx)
-                                else {
+                                let project = workspace.project().read(cx);
+                                let repo = match repository_id {
+                                    Some(id) => project.repositories(cx).get(&id).cloned(),
+                                    None => project.active_repository(cx),
+                                };
+                                let Some(repo) = repo else {
                                     return;
                                 };
                                 let selected_repo_id = repo.read(cx).id;
@@ -1321,10 +1332,9 @@ pub fn open_or_reuse_graph_in_editor(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let existing = workspace.items_of_type::<GitGraph>(cx).find(|graph| {
-        let graph = graph.read(cx);
-        graph.repo_id == repo_id && graph.log_source == log_source
-    });
+    let existing = workspace
+        .items_of_type::<GitGraph>(cx)
+        .find(|graph| graph.read(cx).shows(repo_id, &log_source));
 
     let git_graph = if let Some(existing) = existing {
         workspace.activate_item(&existing, true, true, window, cx);
@@ -1348,7 +1358,15 @@ pub fn open_or_reuse_graph_in_editor(
     if let Some(sha) = sha {
         cx.defer(move |cx| {
             git_graph.update(cx, |graph, cx| {
-                graph.select_commit_by_sha(sha.as_str(), cx);
+                if let Ok(sha) = Oid::try_from(sha.as_str()) {
+                    graph.select_commit(
+                        LogCommit {
+                            repository: repo_id,
+                            sha,
+                        },
+                        cx,
+                    );
+                }
             });
         });
     }
@@ -1547,7 +1565,7 @@ impl RefMenuEntry {
 }
 
 struct DetailPanelCommitMessage {
-    sha: Oid,
+    commit: LogCommit,
     message: Entity<Markdown>,
     scroll_handle: ScrollHandle,
 }
@@ -1555,7 +1573,8 @@ struct DetailPanelCommitMessage {
 pub struct GitGraph {
     focus_handle: FocusHandle,
     search_state: SearchState,
-    graph_data: GraphData,
+    // Feather: the rows, each with its repository.
+    logs: Logs,
     git_store: Entity<GitStore>,
     workspace: WeakEntity<Workspace>,
     context_menu: Option<GitGraphContextMenu>,
@@ -1565,7 +1584,7 @@ pub struct GitGraph {
     /// hidden regardless of whether the table is resizable. `true` means the column is hidden.
     column_visibility: TableRow<bool>,
     selected_entry_idx: Option<usize>,
-    selected_commit_sha: Option<Oid>,
+    selected_commit: Option<LogCommit>,
     hovered_entry_idx: Option<usize>,
     graph_canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     ref_labels_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1577,39 +1596,40 @@ pub struct GitGraph {
     selected_commit_message: Option<DetailPanelCommitMessage>,
     _selected_commit_message_task: Option<Task<()>>,
     commit_details_split_state: Entity<SplitState>,
-    repo_id: RepositoryId,
     changed_files_scroll_handle: UniformListScrollHandle,
     changed_files_view_mode: ChangedFilesViewMode,
     commit_details_metadata_collapsed: bool,
     commit_details_message_collapsed: bool,
     changed_files_expanded_dirs: HashMap<RepoPath, bool>,
-    pending_select_sha: Option<Oid>,
+    pending_select: Option<LogCommit>,
     nav_history: Option<ItemNavHistory>,
     feather: FeatherGraph,
 }
 
 impl GitGraph {
     fn invalidate_state(&mut self, cx: &mut Context<Self>) {
-        if self.pending_select_sha.is_none() {
-            self.pending_select_sha = self.selected_commit_sha;
+        if self.pending_select.is_none() {
+            self.pending_select = self.selected_commit;
         }
         self.selected_entry_idx = None;
         self.hovered_entry_idx = None;
-        self.graph_data.clear();
+        for repository in self.logs.repositories() {
+            self.logs.clear(repository);
+        }
         self.search_state.matches.clear();
         self.search_state.selected_index = None;
         self.search_state.state.next_state();
         self.context_menu = None;
-        self.feather.forget_rows();
+        self.feather.clear_selection();
         cx.emit(ItemEvent::Edit);
         cx.notify();
     }
 
     fn clear_selection(&mut self) {
         self.feather.clear_selection();
-        self.pending_select_sha = None;
+        self.pending_select = None;
         self.selected_entry_idx = None;
-        self.selected_commit_sha = None;
+        self.selected_commit = None;
         self.selected_commit_diff = None;
         self.selected_commit_diff_stats = None;
         self._commit_diff_task = None;
@@ -1619,7 +1639,7 @@ impl GitGraph {
     }
 
     fn pending_selection_not_found(&mut self) {
-        self.pending_select_sha = None;
+        self.pending_select = None;
         if self.selected_entry_idx.is_none() {
             self.clear_selection();
         }
@@ -1653,13 +1673,13 @@ impl GitGraph {
             .last_item_size
             .map_or(window.viewport_size().height, |size| size.item.height);
 
-        ((viewport_height / row_height).ceil() as usize).min(self.graph_data.commits.len())
+        ((viewport_height / row_height).ceil() as usize).min(self.logs.row_count())
     }
 
     fn graph_canvas_content_width(&self) -> Pixels {
         // Feather: a narrow log fits the graph to its lanes.
         self.fitted_graph_width().unwrap_or_else(|| {
-            (LANE_WIDTH * self.graph_data.max_lanes.max(6) as f32) + LEFT_PADDING * 2.0
+            (LANE_WIDTH * self.logs.lane_count().max(6) as f32) + LEFT_PADDING * 2.0
         })
     }
 
@@ -1758,16 +1778,25 @@ impl GitGraph {
             .detach();
 
         let accent_colors = cx.theme().accents();
-        let graph = GraphData::new(accent_colors_count(accent_colors));
+        let accent_colors_count = accent_colors_count(accent_colors);
         let log_source = log_source.unwrap_or_default();
+        let logs = Logs::new(
+            vec![RepositoryLog::new(
+                repo_id,
+                log_source.clone(),
+                0,
+                accent_colors_count,
+            )],
+            accent_colors_count,
+        );
         let log_order = LogOrder::default();
 
         cx.subscribe(&git_store, |this, _, event, cx| match event {
             GitStoreEvent::RepositoryUpdated(updated_repo_id, repo_event, _) => {
-                if this.repo_id == *updated_repo_id {
-                    if let Some(repository) = this.get_repository(cx) {
-                        this.on_repository_event(repository, repo_event, cx);
-                    }
+                if this.logs.get(*updated_repo_id).is_some()
+                    && let Some(repository) = this.repository(*updated_repo_id, cx)
+                {
+                    this.on_repository_event(repository, repo_event, cx);
                 }
             }
             _ => {}
@@ -1863,14 +1892,14 @@ impl GitGraph {
                 state: QueryState::Empty,
             },
             workspace,
-            graph_data: graph,
+            logs,
             _commit_diff_task: None,
             context_menu: None,
             table_interaction_state,
             column_widths,
             column_visibility,
             selected_entry_idx: None,
-            selected_commit_sha: None,
+            selected_commit: None,
             hovered_entry_idx: None,
             graph_canvas_bounds: Rc::new(Cell::new(None)),
             ref_labels_bounds: Rc::new(Cell::new(None)),
@@ -1881,13 +1910,12 @@ impl GitGraph {
             log_source,
             log_order,
             commit_details_split_state: cx.new(|_cx| SplitState::new()),
-            repo_id,
             changed_files_scroll_handle: UniformListScrollHandle::new(),
             changed_files_view_mode: ChangedFilesViewMode::default(),
             commit_details_metadata_collapsed: false,
             commit_details_message_collapsed: false,
             changed_files_expanded_dirs: HashMap::default(),
-            pending_select_sha: None,
+            pending_select: None,
             nav_history: None,
             feather: FeatherGraph::default(),
         };
@@ -1902,35 +1930,21 @@ impl GitGraph {
         event: &RepositoryEvent,
         cx: &mut Context<Self>,
     ) {
+        let repository_id = repository.read(cx).id;
+        let Some(log_source) = self.logs.get(repository_id).map(|log| log.source.clone()) else {
+            return;
+        };
         match event {
             RepositoryEvent::GraphEvent((source, order), event)
-                if source == &self.log_source && order == &self.log_order =>
+                if *source == log_source && order == &self.log_order =>
             {
                 match event {
                     GitGraphEvent::FullyLoaded => {
                         // Feather: the rows of a collapsed log are not the commits of Git.
-                        if self.update_collapsed_rows(&repository, None, cx) {
+                        if self.update_collapsed_rows(repository_id, None, cx) {
                             return;
                         }
-                        if let Some(oid) = self.pending_select_sha {
-                            let pending_sha_index = repository
-                                .read(cx)
-                                .get_graph_data(source.clone(), *order)
-                                .and_then(|data| data.commit_oid_to_index.get(&oid).copied());
-                            match pending_sha_index {
-                                Some(index) => {
-                                    self.select_entry(index, ScrollStrategy::Nearest, cx)
-                                }
-                                None => self.pending_selection_not_found(),
-                            }
-                        }
-                        let count = match self.graph_data.max_commit_count {
-                            AllCommitCount::FullyLoaded(count) | AllCommitCount::Loading(count) => {
-                                count
-                            }
-                            AllCommitCount::NotLoaded => 0,
-                        };
-                        self.graph_data.max_commit_count = AllCommitCount::FullyLoaded(count);
+                        self.take_commits(repository_id, true, cx);
                         cx.notify();
                     }
                     GitGraphEvent::LoadingError => {
@@ -1938,41 +1952,10 @@ impl GitGraph {
                     }
                     GitGraphEvent::CountUpdated(commit_count) => {
                         // Feather: see above.
-                        if self.update_collapsed_rows(&repository, Some(*commit_count), cx) {
+                        if self.update_collapsed_rows(repository_id, Some(*commit_count), cx) {
                             return;
                         }
-                        let old_count = self.graph_data.commits.len();
-
-                        if let Some(pending_selection_index) =
-                            repository.update(cx, |repository, cx| {
-                                let GraphDataResponse {
-                                    commits,
-                                    is_loading,
-                                    error: _,
-                                } = repository.graph_data(
-                                    source.clone(),
-                                    *order,
-                                    old_count..*commit_count,
-                                    cx,
-                                );
-                                self.graph_data.add_commits(commits);
-
-                                let pending_sha_index = self.pending_select_sha.and_then(|oid| {
-                                    repository.get_graph_data(source.clone(), *order).and_then(
-                                        |data| data.commit_oid_to_index.get(&oid).copied(),
-                                    )
-                                });
-
-                                if !is_loading && pending_sha_index.is_none() {
-                                    self.pending_selection_not_found();
-                                }
-
-                                pending_sha_index
-                            })
-                        {
-                            self.select_entry(pending_selection_index, ScrollStrategy::Nearest, cx);
-                        }
-
+                        self.take_commits(repository_id, false, cx);
                         cx.notify();
                     }
                 }
@@ -1988,7 +1971,7 @@ impl GitGraph {
                     self.invalidate_state(cx);
                 }
             }
-            RepositoryEvent::StashEntriesChanged if self.log_source == LogSource::All => {
+            RepositoryEvent::StashEntriesChanged if log_source == LogSource::All => {
                 // Stash entries initial's scan id is 2, so we don't want to invalidate the graph before that
                 if repository.read(cx).scan_id > 2 {
                     self.invalidate_state(cx);
@@ -1999,20 +1982,19 @@ impl GitGraph {
         }
     }
 
-    fn fetch_initial_graph_data(&mut self, cx: &mut App) {
-        if let Some(repository) = self.get_repository(cx) {
-            repository.update(cx, |repository, cx| {
-                let commits = repository
-                    .graph_data(self.log_source.clone(), self.log_order, 0..usize::MAX, cx)
-                    .commits;
-                self.add_loaded_commits(commits);
-            });
+    fn fetch_initial_graph_data(&mut self, cx: &mut Context<Self>) {
+        for repository in self.logs.repositories() {
+            self.start_loading(repository, cx);
         }
     }
 
-    fn get_repository(&self, cx: &App) -> Option<Entity<Repository>> {
-        let git_store = self.git_store.read(cx);
-        git_store.repositories().get(&self.repo_id).cloned()
+    // Feather: there is no "the" repository of a log, so whoever needs one names it.
+    fn repository(&self, repository: RepositoryId, cx: &App) -> Option<Entity<Repository>> {
+        self.git_store
+            .read(cx)
+            .repositories()
+            .get(&repository)
+            .cloned()
     }
 
     /// Checks whether a ref name from git's `%D` decoration
@@ -2271,40 +2253,48 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Vec<AnyElement>> {
-        let repository = self.get_repository(cx);
-
         let row_height = Self::row_height(window, cx);
 
-        let remote = repository.as_ref().and_then(|repository| {
-            let remote_url = repository.read(cx).default_remote_url()?;
-            let provider_registry = GitHostingProviderRegistry::default_global(cx);
-            let (provider, parsed) = parse_git_remote_url(provider_registry, &remote_url)?;
-            Some(GitRemote {
-                host: provider,
-                owner: parsed.owner.into(),
-                repo: parsed.repo.into(),
-            })
-        });
+        // Feather: each row asks its own repository.
+        let mut repositories = HashMap::default();
+        for id in self.logs.repositories() {
+            let Some(repository) = self.repository(id, cx) else {
+                continue;
+            };
+            let remote = repository
+                .read(cx)
+                .default_remote_url()
+                .and_then(|remote_url| {
+                    let provider_registry = GitHostingProviderRegistry::default_global(cx);
+                    let (provider, parsed) = parse_git_remote_url(provider_registry, &remote_url)?;
+                    Some(GitRemote {
+                        host: provider,
+                        owner: parsed.owner.into(),
+                        repo: parsed.repo.into(),
+                    })
+                });
+            repositories.insert(id, (repository, remote));
+        }
 
         // We fetch data outside the visible viewport to avoid loading entries when
         // users scroll through the git graph
-        if let Some(repository) = repository.as_ref() {
-            const FETCH_RANGE: usize = 100;
-            repository.update(cx, |repository, cx| {
-                self.graph_data.commits[range.start.saturating_sub(FETCH_RANGE)
-                    ..(range.end + FETCH_RANGE)
-                        .min(self.graph_data.commits.len().saturating_sub(1))]
-                    .iter()
-                    .for_each(|commit| {
-                        repository.fetch_commit_data(commit.data.sha, false, cx);
-                    });
-            });
+        const FETCH_RANGE: usize = 100;
+        for commit in (range.start.saturating_sub(FETCH_RANGE)..range.end + FETCH_RANGE)
+            .map_while(|row| self.logs.commit_at(row))
+        {
+            if let Some((repository, _)) = repositories.get(&commit.repository) {
+                repository.update(cx, |repository, cx| {
+                    repository.fetch_commit_data(commit.sha, false, cx);
+                });
+            }
         }
 
         range
             .map(|idx| {
-                let Some((commit, repository)) =
-                    self.graph_data.commits.get(idx).zip(repository.as_ref())
+                let Some((commit, (repository, remote))) = self
+                    .logs
+                    .row(idx)
+                    .and_then(|commit| Some((commit, repositories.get(&commit.repository)?)))
                 else {
                     return (0..4)
                         .map(|_| div().h(row_height).into_any_element())
@@ -2344,9 +2334,9 @@ impl GitGraph {
 
                 let is_selected =
                     self.selected_entry_idx == Some(idx) || self.feather.is_selected(idx);
-                let is_matched = self.search_state.matches.contains(&commit.data.sha);
+                let is_matched = self.search_state.matches.contains(&commit.commit());
                 // Feather: the view options highlight commits.
-                let highlight = self.feather.highlight(&data);
+                let highlight = self.feather.highlight(commit.repository, &data);
                 let column_label = |label: SharedString| {
                     let label = Label::new(label).when(!is_selected, |c| c.color(Color::Muted));
                     highlight
@@ -2461,7 +2451,7 @@ impl GitGraph {
             self.select_entry(
                 selected_entry_idx
                     .saturating_add(1)
-                    .min(self.graph_data.commits.len().saturating_sub(1)),
+                    .min(self.logs.row_count().saturating_sub(1)),
                 ScrollStrategy::Nearest,
                 cx,
             );
@@ -2472,7 +2462,7 @@ impl GitGraph {
 
     fn select_last(&mut self, _: &SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
         self.select_entry(
-            self.graph_data.commits.len().saturating_sub(1),
+            self.logs.row_count().saturating_sub(1),
             ScrollStrategy::Nearest,
             cx,
         );
@@ -2486,7 +2476,7 @@ impl GitGraph {
     }
 
     fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(last_entry_idx) = self.graph_data.commits.len().checked_sub(1) else {
+        let Some(last_entry_idx) = self.logs.row_count().checked_sub(1) else {
             return;
         };
 
@@ -2517,10 +2507,6 @@ impl GitGraph {
     }
 
     fn search(&mut self, query: SharedString, cx: &mut Context<Self>) {
-        let Some(repo) = self.get_repository(cx) else {
-            return;
-        };
-
         self.search_state.matches.clear();
         self.search_state.selected_index = None;
         self.search_state.editor.update(cx, |editor, _cx| {
@@ -2533,37 +2519,52 @@ impl GitGraph {
             return;
         }
 
-        let (request_tx, request_rx) = async_channel::unbounded::<Oid>();
-
-        repo.update(cx, |repo, cx| {
-            repo.search_commits(
-                self.log_source.clone(),
-                SearchCommitArgs {
-                    query: query.clone(),
-                    case_sensitive: self.search_state.case_sensitive,
-                },
-                request_tx,
-                cx,
-            );
-        });
+        // Feather: every repository is searched, and a match belongs to the one that it is from.
+        let mut searches = Vec::new();
+        for log in self.logs.iter() {
+            let Some(repo) = self.repository(log.repository, cx) else {
+                continue;
+            };
+            let (request_tx, request_rx) = async_channel::unbounded::<Oid>();
+            repo.update(cx, |repo, cx| {
+                repo.search_commits(
+                    log.source.clone(),
+                    SearchCommitArgs {
+                        query: query.clone(),
+                        case_sensitive: self.search_state.case_sensitive,
+                    },
+                    request_tx,
+                    cx,
+                );
+            });
+            searches.push((log.repository, request_rx));
+        }
 
         let search_task = cx.spawn(async move |this, cx| {
-            while let Ok(first_oid) = request_rx.recv().await {
-                let mut pending_oids = vec![first_oid];
-                while let Ok(oid) = request_rx.try_recv() {
-                    pending_oids.push(oid);
-                }
-
-                this.update(cx, |this, cx| {
-                    if this.search_state.selected_index.is_none() {
-                        this.search_state.selected_index = Some(0);
-                        this.select_commit_by_sha(first_oid, cx);
+            for (repository, request_rx) in searches {
+                while let Ok(first_oid) = request_rx.recv().await {
+                    let mut pending_oids = vec![first_oid];
+                    while let Ok(oid) = request_rx.try_recv() {
+                        pending_oids.push(oid);
                     }
+                    let commits = pending_oids
+                        .into_iter()
+                        .map(|sha| LogCommit { repository, sha })
+                        .collect::<Vec<_>>();
 
-                    this.search_state.matches.extend(pending_oids);
-                    cx.notify();
-                })
-                .ok();
+                    this.update(cx, |this, cx| {
+                        if this.search_state.selected_index.is_none()
+                            && let Some(first_commit) = commits.first()
+                        {
+                            this.search_state.selected_index = Some(0);
+                            this.select_commit(*first_commit, cx);
+                        }
+
+                        this.search_state.matches.extend(commits);
+                        cx.notify();
+                    })
+                    .ok();
+                }
             }
 
             this.update(cx, |this, cx| {
@@ -2627,16 +2628,16 @@ impl GitGraph {
         scroll_strategy: ScrollStrategy,
         cx: &mut Context<Self>,
     ) {
-        if idx >= self.graph_data.commits.len() {
+        if idx >= self.logs.row_count() {
             debug_assert!(
-                idx < self.graph_data.commits.len(),
+                idx < self.logs.row_count(),
                 "attempted to select out of bounds index: {idx}, commits.len: {}",
-                self.graph_data.commits.len()
+                self.logs.row_count()
             );
             return;
         }
 
-        self.pending_select_sha = None;
+        self.pending_select = None;
         if self.feather.clear_selection() {
             cx.notify();
         }
@@ -2644,10 +2645,9 @@ impl GitGraph {
             return;
         }
 
-        let Some(commit) = self.graph_data.commits.get(idx) else {
+        let Some(commit) = self.logs.commit_at(idx) else {
             return;
         };
-        let sha = commit.data.sha;
 
         self.selected_entry_idx = Some(idx);
         self.table_interaction_state.update(cx, |state, cx| {
@@ -2655,26 +2655,27 @@ impl GitGraph {
             cx.notify();
         });
 
-        if self.selected_commit_sha == Some(sha) {
+        if self.selected_commit == Some(commit) {
             cx.emit(ItemEvent::Edit);
             cx.notify();
             return;
         }
 
-        self.selected_commit_sha = Some(sha);
+        self.selected_commit = Some(commit);
+        self._commit_diff_task = None;
         self.selected_commit_diff = None;
         self.selected_commit_diff_stats = None;
         self.changed_files_expanded_dirs.clear();
         self.changed_files_scroll_handle
             .scroll_to_item(0, ScrollStrategy::Top);
 
-        let Some(repository) = self.get_repository(cx) else {
+        let Some(repository) = self.repository(commit.repository, cx) else {
             return;
         };
 
-        let diff_handle = sha.to_string();
+        let diff_handle = commit.sha.to_string();
 
-        self.load_selected_commit_message(cx, &sha, &repository);
+        self.load_selected_commit_message(cx, commit, &repository);
 
         let diff_task =
             repository.update(cx, |repo, cx| repo.load_commit_diff(diff_handle, false, cx));
@@ -2698,23 +2699,23 @@ impl GitGraph {
     fn load_selected_commit_message(
         &mut self,
         cx: &mut Context<'_, Self>,
-        sha: &Oid,
+        commit: LogCommit,
         repository: &Entity<Repository>,
     ) {
         if self
             .selected_commit_message
             .as_ref()
-            .is_some_and(|old| old.sha == *sha)
+            .is_some_and(|old| old.commit == commit)
         {
             return;
         }
 
         self._selected_commit_message_task = None;
         match repository.update(cx, |repo, cx| {
-            repo.fetch_commit_data(*sha, true, cx).clone()
+            repo.fetch_commit_data(commit.sha, true, cx).clone()
         }) {
             CommitDataState::Loaded(commit_data) => {
-                self.set_selected_commit_message(cx, commit_data.sha, commit_data.message.clone());
+                self.set_selected_commit_message(cx, commit, commit_data.message.clone());
             }
             CommitDataState::Loading(Some(receiver)) => {
                 self._selected_commit_message_task = Some(cx.spawn(async move |this, cx| {
@@ -2722,7 +2723,7 @@ impl GitGraph {
                         this.update(cx, |this, cx| {
                             this.set_selected_commit_message(
                                 cx,
-                                commit_data.sha,
+                                commit,
                                 commit_data.message.clone(),
                             );
                         })
@@ -2741,7 +2742,7 @@ impl GitGraph {
     fn set_selected_commit_message(
         &mut self,
         cx: &mut Context<'_, GitGraph>,
-        sha: Oid,
+        commit: LogCommit,
         message: SharedString,
     ) {
         let languages = self
@@ -2751,7 +2752,7 @@ impl GitGraph {
             })
             .log_err();
         self.selected_commit_message = Some(DetailPanelCommitMessage {
-            sha,
+            commit,
             message: cx.new(|cx| Markdown::new(message, languages, None, cx)),
             scroll_handle: ScrollHandle::new(),
         });
@@ -2772,12 +2773,12 @@ impl GitGraph {
             prev_selection -= 1;
         }
 
-        let Some(&oid) = self.search_state.matches.get_index(prev_selection) else {
+        let Some(&commit) = self.search_state.matches.get_index(prev_selection) else {
             return;
         };
 
         self.search_state.selected_index = Some(prev_selection);
-        self.select_commit_by_sha(oid, cx);
+        self.select_commit(commit, cx);
     }
 
     fn select_next_match(&mut self, cx: &mut Context<Self>) {
@@ -2795,54 +2796,25 @@ impl GitGraph {
             next_selection = 0;
         }
 
-        let Some(&oid) = self.search_state.matches.get_index(next_selection) else {
+        let Some(&commit) = self.search_state.matches.get_index(next_selection) else {
             return;
         };
 
         self.search_state.selected_index = Some(next_selection);
-        self.select_commit_by_sha(oid, cx);
+        self.select_commit(commit, cx);
     }
 
-    pub fn set_repo_id(&mut self, repo_id: RepositoryId, cx: &mut Context<Self>) {
-        if repo_id != self.repo_id
-            && self
-                .git_store
-                .read(cx)
-                .repositories()
-                .contains_key(&repo_id)
-        {
-            self.repo_id = repo_id;
-            self.clear_selection();
-            self.invalidate_state(cx);
+    pub(crate) fn select_commit(&mut self, commit: LogCommit, cx: &mut Context<Self>) {
+        // Feather: a collapsed log has other rows.
+        if self.select_in_collapsed_rows(commit, cx) {
+            return;
         }
-    }
-
-    pub fn select_commit_by_sha(&mut self, sha: impl TryInto<Oid>, cx: &mut Context<Self>) {
-        fn inner(this: &mut GitGraph, oid: Oid, cx: &mut Context<GitGraph>) {
-            // Feather: a collapsed log has other rows.
-            if this.select_in_collapsed_rows(oid, cx) {
-                return;
+        match self.row_of(commit) {
+            Some(row) => {
+                self.pending_select = None;
+                self.select_entry(row, ScrollStrategy::Center, cx);
             }
-            let Some(selected_repository) = this.get_repository(cx) else {
-                return;
-            };
-
-            let Some(index) = selected_repository
-                .read(cx)
-                .get_graph_data(this.log_source.clone(), this.log_order)
-                .and_then(|data| data.commit_oid_to_index.get(&oid))
-                .copied()
-            else {
-                this.pending_select_sha = Some(oid);
-                return;
-            };
-
-            this.pending_select_sha = None;
-            this.select_entry(index, ScrollStrategy::Center, cx);
-        }
-
-        if let Ok(oid) = sha.try_into() {
-            inner(self, oid, cx);
+            None => self.pending_select = Some(commit),
         }
     }
 
@@ -2860,11 +2832,11 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commit_entry) = self.graph_data.commits.get(entry_index) else {
+        let Some(commit) = self.logs.commit_at(entry_index) else {
             return;
         };
 
-        let Some(repository) = self.get_repository(cx) else {
+        let Some(repository) = self.repository(commit.repository, cx) else {
             return;
         };
 
@@ -2877,7 +2849,7 @@ impl GitGraph {
         };
 
         CommitView::open(
-            commit_entry.data.sha.to_string(),
+            commit.sha.to_string(),
             repository.downgrade(),
             self.workspace.clone(),
             commit_view_options,
@@ -2887,10 +2859,10 @@ impl GitGraph {
     }
 
     fn copy_commit_sha(&mut self, entry_index: usize, cx: &mut Context<Self>) {
-        let Some(commit) = self.graph_data.commits.get(entry_index) else {
+        let Some(commit) = self.logs.commit_at(entry_index) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(commit.data.sha.to_string()));
+        cx.write_to_clipboard(ClipboardItem::new_string(commit.sha.to_string()));
     }
 
     fn copy_selected_commit_sha(
@@ -2906,7 +2878,7 @@ impl GitGraph {
     }
 
     fn copy_commit_tag(&mut self, entry_index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(commit) = self.graph_data.commits.get(entry_index) else {
+        let Some(commit) = self.logs.row(entry_index) else {
             return;
         };
 
@@ -2972,11 +2944,11 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commit) = self.graph_data.commits.get(index) else {
+        let Some(commit) = self.logs.commit_at(index) else {
             return;
         };
 
-        let ref_entry = self.ref_menu_entry(commit.data.sha, &name, cx);
+        let ref_entry = self.ref_menu_entry(commit, &name, cx);
         let git_graph = cx.entity();
         let context_menu = ContextMenu::build(window, cx, move |menu, window, _| {
             menu.header(format!("Ref {name}"))
@@ -2997,13 +2969,13 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commit) = self.graph_data.commits.get(index) else {
+        let Some(commit) = self.logs.commit_at(index) else {
             return;
         };
 
         let ref_entries = hidden_refs
             .into_iter()
-            .map(|name| (self.ref_menu_entry(commit.data.sha, &name, cx), name))
+            .map(|name| (self.ref_menu_entry(commit, &name, cx), name))
             .collect::<Vec<_>>();
 
         let git_graph = cx.entity();
@@ -3024,13 +2996,13 @@ impl GitGraph {
     /// Resolves the data needed to populate a single ref's context-menu entries
     /// (its short name and any custom git command tasks). Kept separate so the
     /// same entries can be rendered both as a standalone menu and as a submenu.
-    fn ref_menu_entry(&self, sha: Oid, name: &SharedString, cx: &App) -> RefMenuEntry {
+    fn ref_menu_entry(&self, commit: LogCommit, name: &SharedString, cx: &App) -> RefMenuEntry {
         let ref_name = Self::ref_name_from_decoration(name);
         let repository = self
-            .get_repository(cx)
+            .repository(commit.repository, cx)
             .map(|repository| repository.downgrade());
         let git_tasks = git_context_menu_tasks(
-            git_task_context(&repository, sha, ref_name.as_deref(), cx),
+            git_task_context(&repository, commit.sha, ref_name.as_deref(), cx),
             &self.workspace,
             cx,
         );
@@ -3048,7 +3020,7 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commit) = self.graph_data.commits.get(index) else {
+        let Some(commit) = self.logs.row(index) else {
             return;
         };
         if let Some(context_menu) = self.build_feather_context_menu(index, window, cx) {
@@ -3056,7 +3028,7 @@ impl GitGraph {
             return;
         }
         let repository = self
-            .get_repository(cx)
+            .repository(commit.repository, cx)
             .map(|repository| repository.downgrade());
         let context_menu = commit_context_menu(
             CommitContextMenuData {
@@ -3335,21 +3307,20 @@ impl GitGraph {
             return Empty.into_any_element();
         };
 
-        let Some(commit_entry) = self.graph_data.commits.get(selected_idx) else {
+        let Some(commit_entry) = self.logs.row(selected_idx) else {
             return Empty.into_any_element();
         };
+        let commit = commit_entry.commit();
 
-        let Some(repository) = self.get_repository(cx) else {
+        let Some(repository) = self.repository(commit.repository, cx) else {
             return Empty.into_any_element();
         };
 
         let data = repository.update(cx, |repository, cx| {
-            repository
-                .fetch_commit_data(commit_entry.data.sha, false, cx)
-                .clone()
+            repository.fetch_commit_data(commit.sha, false, cx).clone()
         });
 
-        let full_sha: SharedString = commit_entry.data.sha.to_string().into();
+        let full_sha: SharedString = commit.sha.to_string().into();
         let short_sha: SharedString = full_sha.chars().take(7).collect::<String>().into();
         let ref_names = commit_entry.data.ref_names.clone();
 
@@ -3764,7 +3735,6 @@ impl GitGraph {
                                 } else {
                                     flat_entries.len()
                                 };
-                                let commit_sha = full_sha.clone();
                                 let repository = repository.downgrade();
                                 let workspace = self.workspace.clone();
                                 let git_graph = cx.weak_entity();
@@ -3786,7 +3756,7 @@ impl GitGraph {
                                                                 ix,
                                                                 entry.depth,
                                                                 None,
-                                                                commit_sha.clone(),
+                                                                commit,
                                                                 repository.clone(),
                                                                 workspace.clone(),
                                                                 git_graph.clone(),
@@ -3803,7 +3773,7 @@ impl GitGraph {
                                                         ix,
                                                         0,
                                                         directory_label,
-                                                        commit_sha.clone(),
+                                                        commit,
                                                         repository.clone(),
                                                         workspace.clone(),
                                                         git_graph.clone(),
@@ -3877,7 +3847,7 @@ impl GitGraph {
             .last_item_size
             .map(|size| size.item.height)
             .unwrap_or(window.viewport_size().height);
-        let loaded_commit_count = self.graph_data.commits.len();
+        let loaded_commit_count = self.logs.row_count();
 
         let content_height = row_height * loaded_commit_count;
         let max_scroll = (content_height - viewport_height).max(px(0.));
@@ -3891,21 +3861,15 @@ impl GitGraph {
 
         let viewport_range = first_visible_row.min(loaded_commit_count.saturating_sub(1))
             ..(last_visible_row).min(loaded_commit_count);
-        let rows = self.graph_data.commits[viewport_range.clone()].to_vec();
-        let commit_lines: Vec<_> = self
-            .graph_data
-            .lines
-            .iter()
-            .filter(|line| {
-                line.full_interval.start <= viewport_range.end
-                    && line.full_interval.end >= viewport_range.start
-                    // Feather: a view option hides the long lines.
-                    && self
-                        .feather
-                        .draws_line(&line.full_interval, &viewport_range)
-            })
-            .cloned()
-            .collect();
+        // Feather: a view option hides the long lines.
+        let VisibleGraph {
+            rows,
+            lines: commit_lines,
+        } = self
+            .logs
+            .visible_graph(viewport_range.clone(), |line, viewport| {
+                self.feather.draws_line(line, viewport)
+            });
 
         let mut lines: BTreeMap<usize, Vec<_>> = BTreeMap::new();
 
@@ -3913,7 +3877,7 @@ impl GitGraph {
         let selected_entry_idx = self.selected_entry_idx;
         let feather_selection = self.feather.selected_rows();
         // Feather: a view option highlights the current branch.
-        let current_branch_rows = self.feather.current_branch_rows();
+        let current_branch_rows = self.current_branch_rows_in(viewport_range);
         let context_menu_target_index = self
             .context_menu
             .as_ref()
@@ -4207,7 +4171,7 @@ impl GitGraph {
             .last_item_size
             .map(|size| size.item.height)
             .unwrap_or(window.viewport_size().height);
-        let loaded_commit_count = self.graph_data.commits.len();
+        let loaded_commit_count = self.logs.row_count();
 
         let content_height = row_height * loaded_commit_count;
         let max_scroll = (content_height - viewport_height).max(px(0.));
@@ -4219,12 +4183,8 @@ impl GitGraph {
         let viewport_range = first_visible_row.min(loaded_commit_count.saturating_sub(1))
             ..last_visible_row.min(loaded_commit_count);
 
-        let head_branch_name: Option<SharedString> = self.get_repository(cx).and_then(|repo| {
-            repo.read(cx)
-                .branch
-                .as_ref()
-                .map(|branch| SharedString::from(branch.name().to_string()))
-        });
+        // Feather: each repository has its own current branch.
+        let head_branch_names = self.head_branch_names(cx);
 
         let show_connector = self.is_graph_column_visible();
         let theme = cx.theme();
@@ -4254,7 +4214,7 @@ impl GitGraph {
         // the labels render on top of them.
         let mut elements = Vec::with_capacity(viewport_range.len());
         // Feather: a view option highlights the current branch.
-        let current_branch_rows = self.feather.current_branch_rows();
+        let current_branch_rows = self.current_branch_rows_in(viewport_range.clone());
         for absolute_idx in viewport_range.clone() {
             let is_selected = selected_entry_idx == Some(absolute_idx)
                 || self.feather.is_selected(absolute_idx)
@@ -4287,7 +4247,7 @@ impl GitGraph {
         }
 
         for absolute_idx in viewport_range {
-            let Some(commit) = self.graph_data.commits.get(absolute_idx) else {
+            let Some(commit) = self.logs.row(absolute_idx) else {
                 continue;
             };
             if commit.data.ref_names.is_empty() {
@@ -4298,9 +4258,9 @@ impl GitGraph {
             let top = visible_row_idx as f32 * row_height - vertical_scroll_offset;
             let accent_color = accent_colors.color_for_index(commit.color_idx as u32);
             let mut ref_names = commit.data.ref_names.clone();
+            let head_branch_name = head_branch_names.get(&commit.repository).cloned();
             Self::prioritize_head_ref(&mut ref_names, &head_branch_name);
             self.feather.arrange_references(&mut ref_names);
-            let head_branch_name = head_branch_name.clone();
             let graph = cx.entity().downgrade();
 
             elements.push(
@@ -4369,7 +4329,7 @@ impl GitGraph {
             let row_height = Self::row_height(window, cx);
             let absolute_row = (absolute_y / row_height).floor() as usize;
 
-            if absolute_row < self.graph_data.commits.len() {
+            if absolute_row < self.logs.row_count() {
                 return Some(absolute_row);
             }
         }
@@ -4493,12 +4453,7 @@ impl GitGraph {
 
         let viewport_height = table_state.scroll_handle.viewport().size.height;
 
-        let commit_count = match self.graph_data.max_commit_count {
-            AllCommitCount::Loading(count) => count,
-            AllCommitCount::FullyLoaded(count) => count,
-            AllCommitCount::NotLoaded => self.graph_data.commits.len(),
-        };
-        let content_height = Self::row_height(window, cx) * commit_count;
+        let content_height = Self::row_height(window, cx) * self.logs.row_count();
         let max_vertical_scroll = (viewport_height - content_height).min(px(0.));
 
         let new_y = (current_offset.y + delta.y).clamp(max_vertical_scroll, px(0.));
@@ -4511,47 +4466,12 @@ impl GitGraph {
     }
 
     fn commit_count_and_loading_state(&mut self, cx: &mut Context<Self>) -> (usize, bool) {
-        match self.graph_data.max_commit_count {
-            AllCommitCount::FullyLoaded(count) => (count, false),
-            AllCommitCount::Loading(count) => {
-                let is_loading = self
-                    .get_repository(cx)
-                    .map(|repository| {
-                        repository.update(cx, |repository, cx| {
-                            repository
-                                .graph_data(self.log_source.clone(), self.log_order, 0..0, cx)
-                                .is_loading
-                        })
-                    })
-                    .unwrap_or(false);
-
-                (count, is_loading)
-            }
-            AllCommitCount::NotLoaded => {
-                let (commit_count, is_loading) = if let Some(repository) = self.get_repository(cx) {
-                    repository.update(cx, |repository, cx| {
-                        // Start loading the graph data if we haven't started already
-                        let GraphDataResponse {
-                            commits,
-                            is_loading,
-                            error: _,
-                        } = repository.graph_data(
-                            self.log_source.clone(),
-                            self.log_order,
-                            0..usize::MAX,
-                            cx,
-                        );
-                        // Feather: this can leave some of them out.
-                        self.add_loaded_commits(commits);
-                        (self.graph_data.commits.len(), is_loading)
-                    })
-                } else {
-                    (0, false)
-                };
-
-                (commit_count, is_loading)
-            }
+        // Feather: this starts to load what is not there yet, for each repository.
+        let mut is_loading = false;
+        for repository in self.logs.repositories() {
+            is_loading |= self.start_loading(repository, cx);
         }
+        (self.logs.row_count(), is_loading)
     }
 
     fn render_commit_view_resize_handle(
@@ -4696,10 +4616,12 @@ impl GitGraph {
         // Feather: a view option highlights the current branch.
         self.update_current_branch(cx);
 
-        let error = self.get_repository(cx).and_then(|repo| {
-            repo.read(cx)
-                .get_graph_data(self.log_source.clone(), self.log_order)
-                .and_then(|data| data.error.clone())
+        let error = self.logs.iter().find_map(|log| {
+            self.repository(log.repository, cx)?
+                .read(cx)
+                .get_graph_data(log.source.clone(), self.log_order)?
+                .error
+                .clone()
         });
 
         let content = if commit_count == 0 {
@@ -4848,8 +4770,6 @@ impl GitGraph {
                             let row_height = Self::row_height(window, cx);
                             let selected_entry_idx = self.selected_entry_idx;
                             let feather_selection = self.feather.selected_rows();
-                            // Feather: a view option highlights the current branch.
-                            let current_branch_rows = self.feather.current_branch_rows();
                             let hovered_entry_idx = self.hovered_entry_idx;
                             let context_menu_target_index = self
                                 .context_menu
@@ -4915,7 +4835,11 @@ impl GitGraph {
                                             !is_hovered
                                                 && !is_selected
                                                 && !is_context_menu_target
-                                                && current_branch_rows.contains(&index),
+                                                // Feather: a view option highlights the
+                                                // current branch.
+                                                && weak_self.upgrade().is_some_and(|graph| {
+                                                    graph.read(cx).is_in_current_branch(index)
+                                                }),
                                             |row| row.bg(current_branch_tint(cx)),
                                         )
                                         .on_hover(move |&is_hovered, _, cx| {
@@ -5180,7 +5104,7 @@ impl Item for GitGraph {
     }
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
-        let repo_name = self.get_repository(cx).and_then(|repo| {
+        let repo_name = self.only_repository(cx).and_then(|repo| {
             repo.read(cx)
                 .work_directory_abs_path
                 .file_name()
@@ -5226,7 +5150,7 @@ impl Item for GitGraph {
                 .unwrap_or_else(|| SharedString::from(path.as_unix_str().to_string()));
         }
 
-        self.get_repository(cx)
+        self.only_repository(cx)
             .and_then(|repo| {
                 repo.read(cx)
                     .work_directory_abs_path
@@ -5345,8 +5269,16 @@ impl workspace::SerializableItem for GitGraph {
                         GitGraph::new(repo_id, git_store, workspace, Some(log_source), window, cx);
                     graph.log_order = log_order;
 
-                    if let Some(sha) = &state.selected_sha {
-                        graph.select_commit_by_sha(sha.as_str(), cx);
+                    if let Some(sha) = &state.selected_sha
+                        && let Ok(sha) = Oid::try_from(sha.as_str())
+                    {
+                        graph.select_commit(
+                            LogCommit {
+                                repository: repo_id,
+                                sha,
+                            },
+                            cx,
+                        );
                     }
 
                     graph
@@ -5393,7 +5325,7 @@ impl workspace::SerializableItem for GitGraph {
         cx: &mut Context<Self>,
     ) -> Option<Task<gpui::Result<()>>> {
         let workspace_id = workspace.database_id()?;
-        let repo = self.get_repository(cx)?;
+        let repo = self.only_repository(cx)?;
         let repo_working_path = repo
             .read(cx)
             .snapshot()
@@ -5403,8 +5335,8 @@ impl workspace::SerializableItem for GitGraph {
 
         let selected_sha = self
             .selected_entry_idx
-            .and_then(|idx| self.graph_data.commits.get(idx))
-            .map(|commit| commit.data.sha.to_string());
+            .and_then(|idx| self.logs.commit_at(idx))
+            .map(|commit| commit.sha.to_string());
 
         let search_query = self.search_state.editor.read(cx).text(cx);
         let search_query = if search_query.is_empty() {
@@ -5673,14 +5605,16 @@ impl GitGraph {
     }
 
     pub fn search_matches_for_test(&self) -> Vec<Oid> {
-        self.search_state.matches.iter().copied().collect()
+        self.search_state
+            .matches
+            .iter()
+            .map(|commit| commit.sha)
+            .collect()
     }
 
     pub fn initial_commit_data_for_test(&self) -> Vec<Arc<InitialGraphCommitData>> {
-        self.graph_data
-            .commits
-            .iter()
-            .map(|commit| commit.data.clone())
+        (0..self.logs.row_count())
+            .filter_map(|row| Some(self.logs.row(row)?.data.clone()))
             .collect()
     }
 
@@ -5742,6 +5676,7 @@ pub fn generate_random_commit_dag(
             sha,
             parents,
             ref_names,
+            commit_time: 0,
         }));
     }
 
@@ -5944,6 +5879,7 @@ mod tests {
                 sha: Oid::random(&mut rng),
                 parents: smallvec![],
                 ref_names: refs.to_vec(),
+                commit_time: 0,
             })],
         );
         let project = Project::test(fs, [Path::new("/project")], cx).await;
@@ -5968,8 +5904,8 @@ mod tests {
         cx.run_until_parked();
 
         graph.read_with(&*cx, |graph, _| {
-            assert_eq!(graph.graph_data.commits.len(), 1);
-            assert_eq!(graph.graph_data.commits[0].data.ref_names, refs);
+            assert_eq!(graph.logs.row_count(), 1);
+            assert_eq!(graph.logs.row(0).unwrap().data.ref_names, refs);
         });
         for (rem_size, scale_factor, gap, padding) in [
             (16., 2., 4., 6.),
@@ -6565,21 +6501,25 @@ mod tests {
                 sha: oid1,
                 parents: smallvec![oid2, oid3],
                 ref_names: vec!["HEAD".into()],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: oid2,
                 parents: smallvec![oid4],
                 ref_names: vec![],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: oid3,
                 parents: smallvec![oid4],
                 ref_names: vec![],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: oid4,
                 parents: smallvec![],
                 ref_names: vec![],
+                commit_time: 0,
             }),
         ];
 
@@ -6604,16 +6544,19 @@ mod tests {
                 sha: oid1,
                 parents: smallvec![oid2],
                 ref_names: vec!["HEAD".into()],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: oid2,
                 parents: smallvec![oid3],
                 ref_names: vec![],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: oid3,
                 parents: smallvec![],
                 ref_names: vec![],
+                commit_time: 0,
             }),
         ];
 
@@ -6872,6 +6815,7 @@ mod tests {
                         } else {
                             Vec::new()
                         },
+                        commit_time: 0,
                     })
                 })
                 .collect(),
@@ -6966,7 +6910,7 @@ mod tests {
 
     fn selected_row_sha(graph: &GitGraph) -> Option<Oid> {
         let index = graph.selected_entry_idx?;
-        Some(graph.graph_data.commits.get(index)?.data.sha)
+        Some(graph.logs.row(index)?.data.sha)
     }
 
     #[gpui::test]
@@ -6994,7 +6938,7 @@ mod tests {
                 graph
                     .selected_commit_message
                     .as_ref()
-                    .map(|message| message.sha),
+                    .map(|message| message.commit.sha),
                 Some(second)
             );
         });
@@ -7061,10 +7005,10 @@ mod tests {
         reload_git_graph(&project, &git_graph, cx).await;
 
         git_graph.read_with(&*cx, |graph, _| {
-            assert_eq!(graph.graph_data.commits.len(), 2);
+            assert_eq!(graph.logs.row_count(), 2);
             assert_eq!(graph.selected_entry_idx, None);
-            assert_eq!(graph.selected_commit_sha, None);
-            assert_eq!(graph.pending_select_sha, None);
+            assert_eq!(graph.selected_commit, None);
+            assert_eq!(graph.pending_select, None);
             assert!(graph.selected_commit_message.is_none());
         });
     }
@@ -7097,7 +7041,7 @@ mod tests {
         reload_git_graph(&project, &git_graph, cx).await;
 
         git_graph.read_with(&*cx, |graph, _| {
-            assert_eq!(graph.graph_data.commits.len(), 3);
+            assert_eq!(graph.logs.row_count(), 3);
             assert_eq!(selected_row_sha(graph), Some(second));
         });
     }
@@ -7113,7 +7057,7 @@ mod tests {
         git_graph.update(cx, |graph, cx| {
             graph.select_entry(1, ScrollStrategy::Nearest, cx);
             graph.select_commit_by_sha(fourth, cx);
-            assert_eq!(graph.pending_select_sha, Some(fourth));
+            assert_eq!(graph.pending_select.map(|commit| commit.sha), Some(fourth));
         });
         cx.run_until_parked();
 
@@ -7122,7 +7066,7 @@ mod tests {
 
         git_graph.read_with(&*cx, |graph, _| {
             assert_eq!(selected_row_sha(graph), Some(fourth));
-            assert_eq!(graph.pending_select_sha, None);
+            assert_eq!(graph.pending_select, None);
         });
     }
 
@@ -7136,15 +7080,15 @@ mod tests {
 
         git_graph.update(cx, |graph, cx| {
             graph.select_entry(1, ScrollStrategy::Nearest, cx);
-            graph.pending_select_sha = Some(first);
+            graph.pending_select = Some(graph.commit_for_test(first));
             graph.select_entry(1, ScrollStrategy::Nearest, cx);
-            assert_eq!(graph.pending_select_sha, None);
+            assert_eq!(graph.pending_select, None);
         });
 
         git_graph.update_in(cx, |graph, window, cx| {
-            graph.pending_select_sha = Some(first);
+            graph.pending_select = Some(graph.commit_for_test(first));
             graph.cancel(&Cancel, window, cx);
-            assert_eq!(graph.pending_select_sha, None);
+            assert_eq!(graph.pending_select, None);
             assert_eq!(graph.selected_entry_idx, None);
         });
     }
@@ -7273,8 +7217,7 @@ mod tests {
         cx.run_until_parked();
 
         // Verify initial graph data is loaded
-        let initial_commit_count =
-            git_graph.read_with(&*cx, |graph, _| graph.graph_data.commits.len());
+        let initial_commit_count = git_graph.read_with(&*cx, |graph, _| graph.logs.row_count());
         assert!(
             initial_commit_count > 0,
             "graph data should have been loaded, got 0 commits"
@@ -7285,8 +7228,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let commit_count_after_clear =
-            git_graph.read_with(&*cx, |graph, _| graph.graph_data.commits.len());
+        let commit_count_after_clear = git_graph.read_with(&*cx, |graph, _| graph.logs.row_count());
         assert_eq!(
             commit_count_after_clear, 0,
             "graph_data should be cleared after switching away"
@@ -7305,8 +7247,7 @@ mod tests {
         cx.run_until_parked();
 
         // Verify graph data is reloaded from repository cache on switch back
-        let reloaded_commit_count =
-            git_graph.read_with(&*cx, |graph, _| graph.graph_data.commits.len());
+        let reloaded_commit_count = git_graph.read_with(&*cx, |graph, _| graph.logs.row_count());
         assert_eq!(
             reloaded_commit_count,
             commits.len(),
@@ -7340,6 +7281,7 @@ mod tests {
             sha: Oid::from_bytes(&[1; 20]).unwrap(),
             parents: smallvec![],
             ref_names: vec!["HEAD".into(), "refs/heads/main".into()],
+            commit_time: 0,
         })];
         fs.set_graph_commits(Path::new(util::path!("/project/.git")), commits);
 
@@ -7766,7 +7708,7 @@ mod tests {
         );
         cx.run_until_parked();
 
-        let commit_count = git_graph.read_with(&*cx, |graph, _| graph.graph_data.commits.len());
+        let commit_count = git_graph.read_with(&*cx, |graph, _| graph.logs.row_count());
         assert!(commit_count > 0, "graph should have loaded commits, got 0");
 
         let target_sha = commits[5].sha;
@@ -7777,7 +7719,7 @@ mod tests {
         let selected_sha = git_graph.read_with(&*cx, |graph, _| {
             graph
                 .selected_entry_idx
-                .and_then(|idx| graph.graph_data.commits.get(idx))
+                .and_then(|idx| graph.logs.row(idx))
                 .map(|c| c.data.sha.to_string())
         });
         assert_eq!(selected_sha, Some(target_sha.to_string()));
@@ -7832,7 +7774,7 @@ mod tests {
         cx.run_until_parked();
 
         let restored_commit_count =
-            restored_graph.read_with(&*cx, |graph, _| graph.graph_data.commits.len());
+            restored_graph.read_with(&*cx, |graph, _| graph.logs.row_count());
         assert_eq!(
             restored_commit_count, commit_count,
             "restored graph should have the same number of commits"
@@ -7847,7 +7789,7 @@ mod tests {
 
             let restored_selected_sha = graph
                 .selected_entry_idx
-                .and_then(|idx| graph.graph_data.commits.get(idx))
+                .and_then(|idx| graph.logs.row(idx))
                 .map(|c| c.data.sha.to_string());
             assert_eq!(
                 restored_selected_sha, selected_sha,
@@ -7897,16 +7839,19 @@ mod tests {
                 sha: first_sha,
                 parents: smallvec![target_sha],
                 ref_names: vec!["HEAD".into(), "refs/heads/main".into()],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: target_sha,
                 parents: smallvec![third_sha],
                 ref_names: vec![],
+                commit_time: 0,
             }),
             Arc::new(InitialGraphCommitData {
                 sha: third_sha,
                 parents: smallvec![],
                 ref_names: vec![],
+                commit_time: 0,
             }),
         ];
         fs.set_graph_commits(Path::new("/project/.git"), commits);
@@ -7986,7 +7931,7 @@ mod tests {
             assert_eq!(graph.search_matches_for_test(), vec![target_sha]);
             let selected_sha = graph
                 .selected_entry_idx
-                .and_then(|idx| graph.graph_data.commits.get(idx))
+                .and_then(|idx| graph.logs.row(idx))
                 .map(|commit| commit.data.sha);
             assert_eq!(selected_sha, Some(target_sha));
         });
@@ -8027,11 +7972,13 @@ mod tests {
                     sha: initial_head,
                     parents: smallvec![initial_stash],
                     ref_names: vec!["HEAD".into(), "refs/heads/main".into()],
+                    commit_time: 0,
                 }),
                 Arc::new(InitialGraphCommitData {
                     sha: initial_stash,
                     parents: smallvec![],
                     ref_names: vec!["refs/stash".into()],
+                    commit_time: 0,
                 }),
             ],
         );
@@ -8077,10 +8024,9 @@ mod tests {
 
         let initial_shas = git_graph.read_with(&*cx, |graph, _| {
             graph
-                .graph_data
-                .commits
+                .initial_commit_data_for_test()
                 .iter()
-                .map(|commit| commit.data.sha)
+                .map(|commit| commit.sha)
                 .collect::<Vec<_>>()
         });
         assert_eq!(initial_shas, vec![initial_head, initial_stash]);
@@ -8092,11 +8038,13 @@ mod tests {
                     sha: updated_head,
                     parents: smallvec![updated_stash],
                     ref_names: vec!["HEAD".into(), "refs/heads/main".into()],
+                    commit_time: 0,
                 }),
                 Arc::new(InitialGraphCommitData {
                     sha: updated_stash,
                     parents: smallvec![],
                     ref_names: vec!["refs/stash".into()],
+                    commit_time: 0,
                 }),
             ],
         );
@@ -8128,10 +8076,9 @@ mod tests {
 
         let reloaded_shas = git_graph.read_with(&*cx, |graph, _| {
             graph
-                .graph_data
-                .commits
+                .initial_commit_data_for_test()
                 .iter()
-                .map(|commit| commit.data.sha)
+                .map(|commit| commit.sha)
                 .collect::<Vec<_>>()
         });
         assert_eq!(reloaded_shas, vec![updated_head, updated_stash]);
@@ -8158,6 +8105,7 @@ mod tests {
                 sha: head,
                 parents: smallvec![],
                 ref_names: vec!["HEAD -> main".into()],
+                commit_time: 0,
             })],
         );
 
@@ -8190,10 +8138,9 @@ mod tests {
         let ref_names_of_head = |cx: &mut gpui::VisualTestContext| {
             git_graph.read_with(&*cx, |graph, _| {
                 graph
-                    .graph_data
-                    .commits
+                    .initial_commit_data_for_test()
                     .iter()
-                    .map(|commit| commit.data.ref_names.clone())
+                    .map(|commit| commit.ref_names.clone())
                     .collect::<Vec<_>>()
             })
         };
@@ -8208,6 +8155,7 @@ mod tests {
                 sha: head,
                 parents: smallvec![],
                 ref_names: vec!["HEAD -> main".into(), "tag: v1.0.0".into()],
+                commit_time: 0,
             })],
         );
         repository
@@ -8283,7 +8231,7 @@ mod tests {
 
         git_graph.update_in(cx, |graph, window, cx| {
             assert!(
-                graph.graph_data.commits.len() >= 10,
+                graph.logs.row_count() >= 10,
                 "graph should load dummy commits"
             );
 
@@ -8500,7 +8448,7 @@ mod tests {
         cx.run_until_parked();
 
         git_graph.update_in(cx, |graph, window, cx| {
-            let commit_count = graph.graph_data.commits.len();
+            let commit_count = graph.logs.row_count();
             assert!(
                 commit_count > 0,
                 "need at least one commit to measure item height"
@@ -8638,6 +8586,7 @@ mod tests {
                 SharedString::from("origin/main"),
                 SharedString::from("tag: v1.0.0"),
             ],
+            commit_time: 0,
         })];
         fs.set_graph_commits(Path::new("/project/.git"), commits);
 
@@ -8669,7 +8618,7 @@ mod tests {
         cx.run_until_parked();
 
         git_graph.update_in(cx, |graph, window, cx| {
-            assert_eq!(graph.graph_data.commits.len(), 1);
+            assert_eq!(graph.logs.row_count(), 1);
             graph.selected_entry_idx = Some(0);
             graph.copy_selected_commit_tag(&CopyCommitTag, window, cx);
         });
@@ -8706,6 +8655,7 @@ mod tests {
                 SharedString::from("tag: v1.0.0"),
                 SharedString::from("tag: v1.1.0"),
             ],
+            commit_time: 0,
         })];
         fs.set_graph_commits(Path::new("/project/.git"), commits);
 
@@ -8737,7 +8687,7 @@ mod tests {
         cx.run_until_parked();
 
         git_graph.update_in(cx, |graph, window, cx| {
-            assert_eq!(graph.graph_data.commits.len(), 1);
+            assert_eq!(graph.logs.row_count(), 1);
             graph.selected_entry_idx = Some(0);
             graph.copy_selected_commit_tag(&CopyCommitTag, window, cx);
         });
@@ -8791,11 +8741,13 @@ mod tests {
                     sha: second_sha,
                     parents: smallvec![first_sha],
                     ref_names: vec!["HEAD -> main".into()],
+                    commit_time: 0,
                 }),
                 Arc::new(InitialGraphCommitData {
                     sha: first_sha,
                     parents: smallvec![],
                     ref_names: Vec::new(),
+                    commit_time: 0,
                 }),
             ],
         );
@@ -8889,6 +8841,7 @@ mod tests {
                 sha: first_sha,
                 parents: smallvec![],
                 ref_names: vec!["HEAD -> main".into()],
+                commit_time: 0,
             })],
         );
         fs.set_commit_data(
@@ -9064,7 +9017,7 @@ mod tests {
         cx.run_until_parked();
 
         git_graph.read_with(&*cx, |graph, _| {
-            assert_eq!(graph.graph_data.commits.len(), 10);
+            assert_eq!(graph.logs.row_count(), 10);
         });
         git_graph.read_with(&*cx, |graph, _| {
             assert_eq!(graph.selected_entry_idx, None);
@@ -9189,6 +9142,7 @@ mod tests {
                 sha: commit_sha,
                 parents: SmallVec::new(),
                 ref_names: Vec::new(),
+                commit_time: 0,
             })],
         );
 
@@ -9271,7 +9225,7 @@ mod tests {
         cx.run_until_parked();
 
         git_graph.update_in(cx, |git_graph, window, cx| {
-            assert_eq!(git_graph.graph_data.commits.len(), 1);
+            assert_eq!(git_graph.logs.row_count(), 1);
             git_graph.deploy_entry_context_menu(point(px(20.), px(20.)), 0, None, window, cx);
         });
         cx.run_until_parked();
@@ -9343,6 +9297,7 @@ mod tests {
                 sha: commit_sha,
                 parents: SmallVec::new(),
                 ref_names: vec!["HEAD -> feature-x".into()],
+                commit_time: 0,
             })],
         );
 
@@ -9407,7 +9362,7 @@ mod tests {
         cx.run_until_parked();
 
         git_graph.update_in(cx, |git_graph, window, cx| {
-            assert_eq!(git_graph.graph_data.commits.len(), 1);
+            assert_eq!(git_graph.logs.row_count(), 1);
             git_graph.deploy_entry_context_menu(
                 point(px(20.), px(20.)),
                 0,
@@ -9484,6 +9439,7 @@ mod tests {
             sha: commit_sha,
             parents: smallvec![],
             ref_names: vec!["HEAD -> main".into()],
+            commit_time: 0,
         })];
         fs.set_graph_commits(Path::new("/project/.git"), commits);
         fs.set_commit_data(
@@ -9564,6 +9520,7 @@ mod tests {
             sha: commit_sha,
             parents: smallvec![],
             ref_names: vec!["HEAD -> main".into()],
+            commit_time: 0,
         })];
         fs.set_graph_commits(Path::new("/project/.git"), commits);
 
@@ -9695,6 +9652,7 @@ mod tests {
             sha: commit_sha,
             parents: smallvec![],
             ref_names: vec!["HEAD -> main".into()],
+            commit_time: 0,
         })];
         fs.set_graph_commits(Path::new("/project/.git"), commits);
         fs.set_commit_data(

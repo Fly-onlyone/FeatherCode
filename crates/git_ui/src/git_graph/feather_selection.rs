@@ -1,9 +1,9 @@
 //! Several selected commits and the actions of the log window, on top of the upstream graph.
 
 use super::{
-    ChangedFileEntry, GRAPH_COLUMN_INDEX, GitGraph, LANE_WIDTH, LEFT_PADDING, REFS_COLUMN_INDEX,
-    ScrollStrategy,
-    feather_linear::{CollapseLinearBranches, ExpandLinearBranches, LinearBranches},
+    ChangedFileEntry, GRAPH_COLUMN_INDEX, GitGraph, LANE_WIDTH, LEFT_PADDING, LogCommit,
+    REFS_COLUMN_INDEX, ScrollStrategy,
+    feather_linear::{CollapseLinearBranches, ExpandLinearBranches},
 };
 use crate::{
     commit_context_menu::{git_context_menu_tasks, git_task_context},
@@ -11,10 +11,10 @@ use crate::{
     feather_fields_modal::open_after_menu,
     feather_git_actions::{GitActions, current_branch_name},
     feather_git_window::LogViewOptions,
-    feather_history::HistoryEntries,
+    feather_history::{HistoryEntries, refused_entry},
 };
 use anyhow::Result;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, Oid, ParsedGitRemote,
     feather_operations::{ChangeKind, ChangedFile, GitRequest, GitResetMode, GitResponse},
@@ -24,13 +24,13 @@ use git::{
 };
 use gpui::{
     Action as _, AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, Hsla,
-    Modifiers, Pixels, SharedString, Task, UniformListScrollHandle, Window, actions, point, px,
-    uniform_list,
+    Modifiers, Pixels, PromptLevel, SharedString, Task, UniformListScrollHandle, Window, actions,
+    point, px, uniform_list,
 };
 use project::git_store::{CommitDataState, Repository, RepositoryId};
 use std::{collections::BTreeSet, ops::Range, rc::Rc, str::FromStr as _, time::Duration};
 use time::{OffsetDateTime, UtcOffset};
-use ui::{ContextMenu, Metrics, WithScrollbar as _, prelude::*, table_row::TableRow};
+use ui::{ContextMenu, Metrics, Tooltip, WithScrollbar as _, prelude::*, table_row::TableRow};
 use util::ResultExt as _;
 
 actions!(
@@ -154,29 +154,29 @@ pub(super) struct FeatherGraph {
     /// The width of the commits and the size of a rem, when the graph is fitted to its lanes.
     fitted_graph: Option<(Pixels, Pixels)>,
     view: LogViewOptions,
-    current_branch: CurrentBranch,
-    branch_history: BranchHistory,
-    pub(super) linear: LinearBranches,
-    /// The address in the commits of the user, once it is needed.
-    own_email: Option<SharedString>,
-    load_own_email: Option<Task<()>>,
+    /// Whether only the ends of the linear branches are listed.
+    pub(super) is_collapsed: bool,
+    /// The address in the commits of the user, once it is needed. Each repository can have another.
+    own_emails: HashMap<RepositoryId, SharedString>,
+    load_own_emails: HashMap<RepositoryId, Task<()>>,
 }
 
-/// The rows of the commits that the current branch has. Commits are added as the log loads.
+/// The rows of a repository with the commits that its current branch has. Commits are added as the
+/// log loads.
 #[derive(Default)]
-struct CurrentBranch {
+pub(super) struct CurrentBranch {
     head: Option<Oid>,
     /// How many commits of the log were looked at.
     row_count: usize,
     /// The parents of the commits so far, which come later in the log.
     expected: HashSet<Oid>,
-    rows: Rc<HashSet<usize>>,
+    pub(super) rows: HashSet<usize>,
 }
 
 /// All commits of the current branch. A log with a filter leaves some out, and then the parents of the
 /// others do not lead to all rows of the branch.
 #[derive(Default)]
-struct BranchHistory {
+pub(super) struct BranchHistory {
     head: Option<Oid>,
     /// `None` until Git has answered.
     commits: Option<Rc<HashSet<Oid>>>,
@@ -224,12 +224,26 @@ enum SelectionFiles {
 }
 
 struct SelectionFile {
+    repository: RepositoryId,
     entry: ChangedFileEntry,
-    commits: Vec<String>,
+    commits: Vec<Oid>,
 }
 
+/// The commits that an action works on.
+pub(super) enum ChosenCommits {
+    Nothing,
+    /// The newest comes first.
+    InRepository(RepositoryId, Vec<Oid>),
+    /// An action runs in one repository, so there is none for these.
+    InSeveralRepositories,
+}
+
+/// Why an action is not there for some selected commits.
+pub(super) const DIFFERENT_REPOSITORIES: &str =
+    "The selected commits are from different repositories.";
+
 impl SelectionFile {
-    fn new(file: ChangedFile) -> Result<Self> {
+    fn new(repository: RepositoryId, file: ChangedFile) -> Result<Self> {
         let path = RepoPath::new(&file.path)?;
         let status = match file.kind {
             ChangeKind::Added => StatusCode::Added,
@@ -237,6 +251,7 @@ impl SelectionFile {
             ChangeKind::Deleted => StatusCode::Deleted,
         };
         Ok(Self {
+            repository,
             entry: ChangedFileEntry {
                 status: FileStatus::Tracked(TrackedStatus {
                     index_status: status,
@@ -250,7 +265,11 @@ impl SelectionFile {
                     .into(),
                 repo_path: path,
             },
-            commits: file.commits,
+            commits: file
+                .commits
+                .iter()
+                .map(|commit| Oid::from_str(commit))
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -270,18 +289,6 @@ impl FeatherGraph {
 
     pub(super) fn selected_rows(&self) -> Rc<BTreeSet<usize>> {
         self.rows.clone()
-    }
-
-    /// The commits are read again, so the rows are other ones.
-    pub(super) fn forget_rows(&mut self) {
-        self.current_branch = CurrentBranch::default();
-        self.linear.forget_rows();
-        self.clear_selection();
-    }
-
-    /// Empty unless the current branch is highlighted.
-    pub(super) fn current_branch_rows(&self) -> Rc<HashSet<usize>> {
-        self.current_branch.rows.clone()
     }
 
     /// Whether a line between two commits is drawn, although neither of them may be in view.
@@ -314,15 +321,19 @@ impl FeatherGraph {
         }
     }
 
-    pub(super) fn highlight(&self, commit: &CommitDataState) -> CommitHighlight {
+    pub(super) fn highlight(
+        &self,
+        repository: RepositoryId,
+        commit: &CommitDataState,
+    ) -> CommitHighlight {
         let CommitDataState::Loaded(commit) = commit else {
             return CommitHighlight::default();
         };
         CommitHighlight {
             is_mine: self.view.highlights_mine
                 && self
-                    .own_email
-                    .as_ref()
+                    .own_emails
+                    .get(&repository)
                     .is_some_and(|email| email.eq_ignore_ascii_case(&commit.author_email)),
             is_merge: self.view.highlights_merges && commit.parents.len() > 1,
         }
@@ -346,14 +357,16 @@ impl GitGraph {
     ) {
         // The menu says at once which commits can be edited.
         let history = actions.read(cx).history.clone();
-        let repository_id = self.repo_id;
-        history.update(cx, |history, cx| history.watch(repository_id, cx));
+        for repository in self.logs.repositories() {
+            history.update(cx, |history, cx| history.watch(repository, cx));
+        }
         self.feather.actions = Some(actions);
         self.feather.is_in_tool_window = is_in_tool_window;
     }
 
+    /// Whether this is the log of only this repository.
     pub(crate) fn shows(&self, repository_id: RepositoryId, log_source: &LogSource) -> bool {
-        self.repo_id == repository_id && self.log_source == *log_source
+        self.logs.repositories() == [repository_id] && self.log_source == *log_source
     }
 
     pub(crate) fn view_options(&self) -> LogViewOptions {
@@ -362,9 +375,12 @@ impl GitGraph {
 
     pub(crate) fn set_view_options(&mut self, view: LogViewOptions, cx: &mut Context<Self>) {
         self.feather.view = view;
-        self.feather.current_branch = CurrentBranch::default();
-        if view.highlights_mine && self.feather.load_own_email.is_none() {
-            self.load_own_email(cx);
+        let repositories = self.logs.repositories();
+        for id in repositories.iter().copied() {
+            if let Some(log) = self.logs.get_mut(id) {
+                log.current_branch = CurrentBranch::default();
+            }
+            self.load_own_email(id, cx);
         }
         let log_order = if view.is_topological {
             LogOrder::TopoOrder
@@ -372,20 +388,30 @@ impl GitGraph {
             LogOrder::DateOrder
         };
         if log_order != self.log_order {
-            let old_order = std::mem::replace(&mut self.log_order, log_order);
-            if let Some(repository) = self.get_repository(cx) {
-                let log_source = self.log_source.clone();
-                repository.update(cx, |repository, _| {
-                    repository.release_filtered_log(&log_source, old_order);
-                });
+            for id in repositories {
+                self.release_log(id, cx);
             }
+            self.log_order = log_order;
             self.invalidate_state(cx);
         }
         cx.notify();
     }
 
-    fn load_own_email(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.get_repository(cx) else {
+    /// A filtered log that is not shown any more stops loading.
+    fn release_log(&self, id: RepositoryId, cx: &mut Context<Self>) {
+        let log_order = self.log_order;
+        if let (Some(repository), Some(log)) = (self.repository(id, cx), self.logs.get(id)) {
+            repository.update(cx, |repository, _| {
+                repository.release_filtered_log(&log.source, log_order);
+            });
+        }
+    }
+
+    fn load_own_email(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
+        if !self.feather.view.highlights_mine || self.feather.load_own_emails.contains_key(&id) {
+            return;
+        }
+        let Some(repository) = self.repository(id, cx) else {
             return;
         };
         let email = repository.update(cx, |repository, cx| {
@@ -394,46 +420,59 @@ impl GitGraph {
                 cx,
             )
         });
-        self.feather.load_own_email = Some(cx.spawn(async move |this, cx| {
-            let email = email.await.log_err().flatten();
+        let load = cx.spawn(async move |this, cx| {
+            let Some(email) = email.await.log_err().flatten() else {
+                return;
+            };
             this.update(cx, |this, cx| {
-                this.feather.own_email = email.map(Into::into);
+                this.feather.own_emails.insert(id, email.into());
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.feather.load_own_emails.insert(id, load);
     }
 
-    /// Finds the rows of the current branch among the commits that were loaded since the last time.
+    /// Finds the rows of the current branches among the commits that were loaded since the last time.
     pub(super) fn update_current_branch(&mut self, cx: &mut Context<Self>) {
         if !self.feather.view.highlights_current_branch {
             return;
         }
-        let head = self.get_repository(cx).and_then(|repository| {
+        for id in self.logs.repositories() {
+            self.update_current_branch_of(id, cx);
+        }
+    }
+
+    fn update_current_branch_of(&mut self, id: RepositoryId, cx: &mut Context<Self>) {
+        let head = self.repository(id, cx).and_then(|repository| {
             let head = repository.read(cx).head_commit.as_ref()?.sha.clone();
             Oid::from_str(&head).ok()
         });
-        let history = if self.log_source == LogSource::All {
+        if self
+            .logs
+            .get(id)
+            .is_some_and(|log| log.source != LogSource::All && log.branch_history.head != head)
+        {
+            self.load_branch_history(id, head, cx);
+        }
+        let Some(log) = self.logs.get_mut(id) else {
+            return;
+        };
+        let history = if log.source == LogSource::All {
             None
         } else {
-            if self.feather.branch_history.head != head {
-                self.load_branch_history(head, cx);
-            }
-            self.feather.branch_history.commits.clone()
+            log.branch_history.commits.clone()
         };
-        let branch = &mut self.feather.current_branch;
-        if branch.head != head || branch.row_count > self.graph_data.commits.len() {
+        let row_count = log.row_count();
+        let branch = &mut log.current_branch;
+        if branch.head != head || branch.row_count > row_count {
             *branch = CurrentBranch {
                 head,
                 expected: head.into_iter().collect(),
                 ..CurrentBranch::default()
             };
         }
-        if branch.row_count == self.graph_data.commits.len() {
-            return;
-        }
-        let rows = Rc::make_mut(&mut branch.rows);
-        for (row, commit) in self
+        for (row, commit) in log
             .graph_data
             .commits
             .iter()
@@ -446,39 +485,54 @@ impl GitGraph {
                 None => is_expected,
             };
             if is_in_branch {
-                rows.insert(row);
+                branch.rows.insert(row);
                 branch.expected.extend(commit.data.parents.iter().copied());
             }
         }
-        branch.row_count = self.graph_data.commits.len();
+        branch.row_count = row_count;
+    }
+
+    /// `false` unless the current branch is highlighted.
+    pub(super) fn is_in_current_branch(&self, row: usize) -> bool {
+        self.feather.view.highlights_current_branch && self.logs.is_in_current_branch(row)
+    }
+
+    pub(super) fn current_branch_rows_in(&self, rows: Range<usize>) -> HashSet<usize> {
+        rows.filter(|row| self.is_in_current_branch(*row)).collect()
     }
 
     /// In a project on another computer nobody answers, and there the parents have to do.
-    fn load_branch_history(&mut self, head: Option<Oid>, cx: &mut Context<Self>) {
-        self.feather.branch_history = BranchHistory {
-            head,
-            ..BranchHistory::default()
-        };
-        let Some(repository) = self.get_repository(cx) else {
-            return;
-        };
-        let commits = repository.update(cx, |repository, cx| {
-            repository.feather_question(
-                |git, environment| async move { git.commits_of_head(&environment).await },
-                cx,
-            )
-        });
-        self.feather.branch_history.load = Some(cx.spawn(async move |this, cx| {
-            let Some(commits) = commits.await.log_err() else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                this.feather.branch_history.commits = Some(Rc::new(commits));
-                this.feather.current_branch = CurrentBranch::default();
-                cx.notify();
+    fn load_branch_history(&mut self, id: RepositoryId, head: Option<Oid>, cx: &mut Context<Self>) {
+        let question = self.repository(id, cx).map(|repository| {
+            repository.update(cx, |repository, cx| {
+                repository.feather_question(
+                    |git, environment| async move { git.commits_of_head(&environment).await },
+                    cx,
+                )
             })
-            .ok();
-        }));
+        });
+        let load = question.map(|commits| {
+            cx.spawn(async move |this, cx| {
+                let Some(commits) = commits.await.log_err() else {
+                    return;
+                };
+                this.update(cx, |this, cx| {
+                    if let Some(log) = this.logs.get_mut(id) {
+                        log.branch_history.commits = Some(Rc::new(commits));
+                        log.current_branch = CurrentBranch::default();
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        if let Some(log) = self.logs.get_mut(id) {
+            log.branch_history = BranchHistory {
+                head,
+                commits: None,
+                load,
+            };
+        }
     }
 
     pub(crate) fn has_selection(&self) -> bool {
@@ -486,13 +540,8 @@ impl GitGraph {
     }
 
     /// Whether the commit is in the log as it is filtered now.
-    pub(crate) fn lists(&self, commit: Oid) -> bool {
-        self.feather.linear.hides(commit)
-            || self
-                .graph_data
-                .commits
-                .iter()
-                .any(|listed| listed.data.sha == commit)
+    pub(crate) fn lists(&self, commit: LogCommit) -> bool {
+        self.is_hidden(commit) || self.row_of(commit).is_some()
     }
 
     pub(crate) fn columns_to_choose(&self) -> Vec<ColumnChoice> {
@@ -521,8 +570,8 @@ impl GitGraph {
         cx.notify();
     }
 
-    pub(crate) fn repository_id(&self) -> RepositoryId {
-        self.repo_id
+    pub(crate) fn has_repository(&self, repository_id: RepositoryId) -> bool {
+        self.logs.get(repository_id).is_some()
     }
 
     pub(crate) fn log_source(&self) -> &LogSource {
@@ -534,13 +583,13 @@ impl GitGraph {
         if self.log_source == log_source {
             return;
         }
-        let old_log_source = std::mem::replace(&mut self.log_source, log_source);
-        if let Some(repository) = self.get_repository(cx) {
-            let log_order = self.log_order;
-            repository.update(cx, |repository, _| {
-                repository.release_filtered_log(&old_log_source, log_order);
-            });
+        for id in self.logs.repositories() {
+            self.release_log(id, cx);
+            if let Some(log) = self.logs.get_mut(id) {
+                log.source = log_source.clone();
+            }
         }
+        self.log_source = log_source;
         self.invalidate_state(cx);
     }
 
@@ -553,10 +602,33 @@ impl GitGraph {
         }
     }
 
-    pub(super) fn commits_of(&self, rows: &[usize]) -> Vec<Oid> {
+    pub(super) fn commits_of(&self, rows: &[usize]) -> Vec<LogCommit> {
         rows.iter()
-            .filter_map(|row| Some(self.graph_data.commits.get(*row)?.data.sha))
+            .filter_map(|row| self.logs.commit_at(*row))
             .collect()
+    }
+
+    pub(super) fn chosen_commits(&self) -> ChosenCommits {
+        let mut commits = self.commits_of(&self.rows_to_act_on()).into_iter();
+        let Some(first) = commits.next() else {
+            return ChosenCommits::Nothing;
+        };
+        let mut hashes = vec![first.sha];
+        for commit in commits {
+            if commit.repository != first.repository {
+                return ChosenCommits::InSeveralRepositories;
+            }
+            hashes.push(commit.sha);
+        }
+        ChosenCommits::InRepository(first.repository, hashes)
+    }
+
+    /// The one selected commit, or `None` with several.
+    fn chosen_commit(&self) -> Option<LogCommit> {
+        match self.commits_of(&self.rows_to_act_on()).as_slice() {
+            [commit] => Some(*commit),
+            _ => None,
+        }
     }
 
     pub(super) fn set_selected_rows(&mut self, rows: BTreeSet<usize>, cx: &mut Context<Self>) {
@@ -583,25 +655,41 @@ impl GitGraph {
             );
             return;
         }
-        let Some(repository) = self.get_repository(cx) else {
-            return;
-        };
-        let request = GitRequest::ChangedFiles {
-            commits: commits.iter().map(Oid::to_string).collect(),
-        };
+        let mut commits_of_repositories: Vec<(RepositoryId, Vec<String>)> = Vec::new();
+        for commit in commits {
+            let hash = commit.sha.to_string();
+            match commits_of_repositories
+                .iter_mut()
+                .find(|(repository, _)| *repository == commit.repository)
+            {
+                Some((_, hashes)) => hashes.push(hash),
+                None => commits_of_repositories.push((commit.repository, vec![hash])),
+            }
+        }
+        let questions = commits_of_repositories
+            .into_iter()
+            .filter_map(|(id, commits)| Some((id, self.repository(id, cx)?, commits)))
+            .collect::<Vec<_>>();
         self.feather.load_files = Some(cx.spawn(async move |this, cx| {
             // The selection grows step by step while a key is held down.
             cx.background_executor().timer(DELAY).await;
-            let response = repository
-                .update(cx, |repository, cx| repository.ask_git(request, cx))
-                .await;
-            let files = response.and_then(|response| match response {
-                GitResponse::ChangedFiles(files) => files
-                    .into_iter()
-                    .map(SelectionFile::new)
-                    .collect::<Result<Vec<_>>>(),
-                _ => anyhow::bail!("Git answered another question"),
-            });
+            let files = async {
+                let mut all_files = Vec::new();
+                for (id, repository, commits) in questions {
+                    let request = GitRequest::ChangedFiles { commits };
+                    let response = repository
+                        .update(cx, |repository, cx| repository.ask_git(request, cx))
+                        .await?;
+                    let GitResponse::ChangedFiles(files) = response else {
+                        anyhow::bail!("Git answered another question");
+                    };
+                    for file in files {
+                        all_files.push(SelectionFile::new(id, file)?);
+                    }
+                }
+                anyhow::Ok(all_files)
+            }
+            .await;
             this.update(cx, |this, cx| {
                 this.feather.files = match files {
                     Ok(files) => SelectionFiles::Loaded(Rc::new(files)),
@@ -654,7 +742,7 @@ impl GitGraph {
     fn select_range_to(&mut self, row: usize, cx: &mut Context<Self>) {
         let (Some(first_row), Some(last_row)) = (
             self.selected_entry_idx,
-            self.graph_data.commits.len().checked_sub(1),
+            self.logs.row_count().checked_sub(1),
         ) else {
             return;
         };
@@ -695,19 +783,33 @@ impl GitGraph {
             &mut Context<GitActions>,
         ),
     ) {
-        let commits = self.commits_of(&self.rows_to_act_on());
-        let (Some(actions), Some(repository)) =
-            (self.feather.actions.clone(), self.get_repository(cx))
-        else {
+        let Some(actions) = self.feather.actions.clone() else {
             cx.propagate();
             return;
         };
-        if commits.is_empty() {
-            return;
+        match self.chosen_commits() {
+            ChosenCommits::Nothing => {}
+            ChosenCommits::InRepository(id, commits) => {
+                let Some(repository) = self.repository(id, cx) else {
+                    cx.propagate();
+                    return;
+                };
+                actions.update(cx, |actions, cx| {
+                    run(actions, commits, repository, window, cx);
+                });
+            }
+            ChosenCommits::InSeveralRepositories => {
+                actions.update(cx, |actions, cx| {
+                    actions.explain(
+                        PromptLevel::Info,
+                        DIFFERENT_REPOSITORIES,
+                        "Select commits of one repository. Nothing was changed.",
+                        window,
+                        cx,
+                    );
+                });
+            }
         }
-        actions.update(cx, |actions, cx| {
-            run(actions, commits, repository, window, cx);
-        });
     }
 
     pub(super) fn register_feather_actions(&self, element: Div, cx: &mut Context<Self>) -> Div {
@@ -730,8 +832,8 @@ impl GitGraph {
                 });
             }))
             .on_action(cx.listener(|this, _: &CreateTagHere, window, cx| {
-                if let [commit] = this.commits_of(&this.rows_to_act_on()).as_slice() {
-                    this.create_tag(*commit, window, cx);
+                if let Some(commit) = this.chosen_commit() {
+                    this.create_tag(commit, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CherryPickCommits, window, cx| {
@@ -783,8 +885,8 @@ impl GitGraph {
                 });
             }))
             .on_action(cx.listener(|this, _: &OpenCommitOnHost, _, cx| {
-                if let [commit] = this.commits_of(&this.rows_to_act_on()).as_slice()
-                    && let Some((_, url)) = this.commit_on_host(*commit, cx)
+                if let Some(commit) = this.chosen_commit()
+                    && let Some((_, url)) = this.commit_on_host(commit, cx)
                 {
                     cx.open_url(&url);
                 }
@@ -814,25 +916,28 @@ impl GitGraph {
         });
     }
 
-    fn create_tag(&self, commit: Oid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.get_repository(cx) else {
+    fn create_tag(&self, commit: LogCommit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository(commit.repository, cx) else {
             return;
         };
         open_after_menu(
             self.workspace.clone(),
             move |workspace, window, cx| {
-                create_tag_at_commit(commit, false, repository, workspace, window, cx);
+                create_tag_at_commit(commit.sha, false, repository, workspace, window, cx);
             },
             window,
             cx,
         );
     }
 
-    fn commit_on_host(&self, commit: Oid, cx: &App) -> Option<(String, String)> {
-        let remote_url = self.get_repository(cx)?.read(cx).default_remote_url()?;
+    fn commit_on_host(&self, commit: LogCommit, cx: &App) -> Option<(String, String)> {
+        let remote_url = self
+            .repository(commit.repository, cx)?
+            .read(cx)
+            .default_remote_url()?;
         let registry = GitHostingProviderRegistry::try_global(cx)?;
         let (provider, remote) = parse_git_remote_url(registry, &remote_url)?;
-        let sha = commit.to_string();
+        let sha = commit.sha.to_string();
         let url = provider.build_commit_permalink(
             &ParsedGitRemote {
                 owner: remote.owner,
@@ -883,14 +988,23 @@ impl GitGraph {
         if !actions.read(cx).are_available(cx) {
             return None;
         }
-        let repository = self.get_repository(cx)?;
         if self.feather.is_selected(row) {
-            let commits = self.commits_of(&self.rows_to_act_on());
-            return Some(self.build_menu_of_commits(commits, actions, repository, window, cx));
+            return match self.chosen_commits() {
+                ChosenCommits::Nothing => None,
+                ChosenCommits::InRepository(id, commits) => {
+                    let repository = self.repository(id, cx)?;
+                    Some(self.build_menu_of_commits(commits, actions, repository, window, cx))
+                }
+                ChosenCommits::InSeveralRepositories => {
+                    Some(self.build_menu_of_different_repositories(window, cx))
+                }
+            };
         }
 
-        let graph_commit = self.graph_data.commits.get(row)?;
-        let commit = graph_commit.data.sha;
+        let graph_commit = self.logs.row(row)?;
+        let log_commit = graph_commit.commit();
+        let commit = log_commit.sha;
+        let repository = self.repository(log_commit.repository, cx)?;
         let label = SharedString::from(commit.display_short());
         let tags = graph_commit
             .data
@@ -900,7 +1014,7 @@ impl GitGraph {
             .collect::<Vec<_>>();
         let branches = self.branches_at(row, &repository, cx);
         let current_branch = current_branch_name(&repository, cx);
-        let host = self.commit_on_host(commit, cx);
+        let host = self.commit_on_host(log_commit, cx);
         let git_tasks = git_context_menu_tasks(
             git_task_context(&Some(repository.downgrade()), commit, None, cx),
             &self.workspace,
@@ -920,7 +1034,7 @@ impl GitGraph {
                     move |window, cx| {
                         graph.update(cx, |graph, cx| {
                             // The rows can be other ones since the menu was opened.
-                            if let Some(row) = graph.row_of(commit) {
+                            if let Some(row) = graph.row_of(log_commit) {
                                 graph.open_commit_view(row, window, cx);
                             }
                         });
@@ -988,7 +1102,7 @@ impl GitGraph {
                     "New Tag…",
                     Some(CreateTagHere.boxed_clone()),
                     move |window, cx| {
-                        graph.update(cx, |graph, cx| graph.create_tag(commit, window, cx));
+                        graph.update(cx, |graph, cx| graph.create_tag(log_commit, window, cx));
                     },
                 )
                 .separator()
@@ -1162,9 +1276,58 @@ impl GitGraph {
         })
     }
 
+    /// Of commits of different repositories only the hashes are of use. The other entries stay, so that
+    /// nobody has to look for them, and say why they are gray.
+    fn build_menu_of_different_repositories(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let focus_handle = self.focus_handle(cx);
+        let commits = self.commits_of(&self.rows_to_act_on());
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let hashes = commits
+                .iter()
+                .map(|commit| commit.sha.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let refused =
+                |menu: ContextMenu, label: &'static str, action: Box<dyn gpui::Action>| {
+                    menu.item(refused_entry(label, action, DIFFERENT_REPOSITORIES.into()))
+                };
+            let menu = menu
+                .context(focus_handle)
+                .header(format!("{} Commits", commits.len()))
+                .entry("Copy Hashes", None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(hashes.clone()));
+                });
+            let menu = if commits.len() == 2 {
+                refused(menu, "Compare Versions", CompareVersions.boxed_clone())
+            } else {
+                menu
+            };
+            let menu = refused(
+                menu.separator(),
+                "Cherry-Pick",
+                CherryPickCommits.boxed_clone(),
+            );
+            let menu = refused(menu, "Revert", RevertCommits.boxed_clone()).separator();
+            let menu = refused(
+                menu,
+                "Drop Commits",
+                crate::feather_history::DropCommits.boxed_clone(),
+            );
+            refused(
+                menu,
+                "Squash Commitsâ€¦",
+                crate::feather_history::SquashCommits.boxed_clone(),
+            )
+        })
+    }
+
     /// The branches that point to the commit of `row` and are not checked out.
     fn branches_at(&self, row: usize, repository: &Entity<Repository>, cx: &App) -> Vec<Branch> {
-        let Some(commit) = self.graph_data.commits.get(row) else {
+        let Some(commit) = self.logs.row(row) else {
             return Vec::new();
         };
         repository
@@ -1203,7 +1366,7 @@ impl GitGraph {
     pub(super) fn fitted_graph_width(&self) -> Option<Pixels> {
         let (commits_width, rem_size) = self.feather.fitted_graph?;
         Some(graph_width_of_lanes(
-            self.graph_data.max_lanes,
+            self.logs.lane_count(),
             commits_width,
             rem_size,
         ))
@@ -1302,14 +1465,16 @@ impl GitGraph {
         {
             return None;
         }
-        let commit = self.graph_data.commits.get(row)?;
+        let commit = self.logs.row(row)?;
         let mut names = commit.data.ref_names.clone();
-        let head_branch = self.get_repository(cx).and_then(|repository| {
-            let repository = repository.read(cx);
-            Some(SharedString::from(
-                repository.branch.as_ref()?.name().to_string(),
-            ))
-        });
+        let head_branch = self
+            .repository(commit.repository, cx)
+            .and_then(|repository| {
+                let repository = repository.read(cx);
+                Some(SharedString::from(
+                    repository.branch.as_ref()?.name().to_string(),
+                ))
+            });
         Self::prioritize_head_ref(&mut names, &head_branch);
         self.feather.arrange_references(&mut names);
         let first = names.first()?.clone();
@@ -1379,6 +1544,8 @@ impl GitGraph {
             return None;
         }
         let commit_count = self.feather.rows.len();
+        let is_in_one_repository =
+            !matches!(self.chosen_commits(), ChosenCommits::InSeveralRepositories);
         let content = match &self.feather.files {
             SelectionFiles::Loading => v_flex()
                 .px(Metrics::get(cx).header_inset.rems())
@@ -1401,7 +1568,12 @@ impl GitGraph {
             SelectionFiles::Loaded(files) => {
                 let count = files.len();
                 let files = files.clone();
-                let repository = self.get_repository(cx)?.downgrade();
+                let repositories: HashMap<_, _> = self
+                    .logs
+                    .repositories()
+                    .into_iter()
+                    .filter_map(|id| Some((id, self.repository(id, cx)?.downgrade())))
+                    .collect();
                 let workspace = self.workspace.clone();
                 let git_graph = cx.weak_entity();
                 let list = uniform_list("selection-files", count, move |range, _, cx| {
@@ -1409,7 +1581,10 @@ impl GitGraph {
                         .filter_map(|index| {
                             let file = files.get(index)?;
                             // The newest commit that changed the file is the one to look at first.
-                            let newest = SharedString::from(file.commits.first()?.clone());
+                            let newest = LogCommit {
+                                repository: file.repository,
+                                sha: *file.commits.first()?,
+                            };
                             let details = match file.commits.len() {
                                 1 => file.entry.dir_path.clone(),
                                 commits => {
@@ -1421,7 +1596,7 @@ impl GitGraph {
                                 0,
                                 Some(details),
                                 newest,
-                                repository.clone(),
+                                repositories.get(&file.repository)?.clone(),
                                 workspace.clone(),
                                 git_graph.clone(),
                                 cx,
@@ -1472,6 +1647,10 @@ impl GitGraph {
                                 Button::new("compare-versions", "Compare Versions")
                                     .label_size(LabelSize::Small)
                                     .tab_index(0isize)
+                                    .disabled(!is_in_one_repository)
+                                    .when(!is_in_one_repository, |button| {
+                                        button.tooltip(Tooltip::text(DIFFERENT_REPOSITORIES))
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.act(
                                             window,
@@ -1500,6 +1679,9 @@ impl GitGraph {
     #[cfg(test)]
     pub(crate) fn selected_commits_for_test(&self) -> Vec<Oid> {
         self.commits_of(&self.rows_to_act_on())
+            .into_iter()
+            .map(|commit| commit.sha)
+            .collect()
     }
 
     #[cfg(test)]

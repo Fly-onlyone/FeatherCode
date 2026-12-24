@@ -67,6 +67,7 @@ async fn open_window(cx: &mut TestAppContext) -> (TestWindow, &mut VisualTestCon
                     sha: *sha,
                     parents: parents(index),
                     ref_names: Vec::new(),
+                    commit_time: 0,
                 })
             })
             .collect(),

@@ -784,6 +784,8 @@ message InitialGraphCommit {
   string sha = 1;
   repeated string parents = 2;
   repeated string ref_names = 3;
+  // Feather: orders the commits of several repositories.
+  int64 commit_time = 4;
 }
 
 message GetInitialGraphDataResponse {
