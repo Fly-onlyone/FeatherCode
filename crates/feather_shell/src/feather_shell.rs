@@ -161,7 +161,7 @@ mod tests {
         // F10 names the menu that it opens, which has to be the first one of the program.
         let menus = include_str!("../../zed/src/zed/app_menus.rs").replace("\r\n", "\n");
         let (first_menu, _) = menus
-            .split_once("\n    vec![\n        Menu {\n            name: \"")
+            .split_once("\n    let mut menus = vec![\n        Menu {\n            name: \"")
             .and_then(|(_, rest)| rest.split_once('"'))
             .unwrap();
 
