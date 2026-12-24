@@ -465,6 +465,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let place = self.place_of(&repository, cx);
         self.perform(
             "delete",
             repository,
@@ -472,7 +473,7 @@ impl GitActions {
             cx,
             async move |repository, cx| {
                 let is_confirmed = ask(
-                    &format!("Delete the tag {name}?"),
+                    &format!("Delete the tag {name}{place}?"),
                     "It is deleted here only. A remote that has it keeps it.",
                     "Delete",
                     cx,

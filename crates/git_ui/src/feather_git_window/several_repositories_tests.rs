@@ -303,6 +303,8 @@ async fn test_an_action_reaches_the_repository_of_its_commit(cx: &mut TestAppCon
         log.select(&folder, name, "HEAD", cx);
         cx.dispatch_action(DropCommits);
         wait_for(cx, "the question", |cx| cx.has_pending_prompt());
+        let (title, _) = cx.pending_prompt().unwrap();
+        assert_eq!(title, format!("Drop 1 commit from main in {name}?"));
         cx.simulate_prompt_answer("Drop");
         wait_for(cx, "the end of the commit", |_| {
             git(&root, &["rev-parse", "HEAD"]) == head

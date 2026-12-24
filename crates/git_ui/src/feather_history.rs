@@ -432,8 +432,9 @@ impl GitActions {
                 }
                 let count = count_commits(shas.len());
                 let title = format!(
-                    "Drop {count} from {}?",
-                    current_branch_name(&repository, cx)
+                    "Drop {count} from {}{}?",
+                    current_branch_name(&repository, cx),
+                    this.place_of(&repository, cx)
                 );
                 let project = this.project.clone();
                 let actions = cx.weak_entity();

@@ -238,7 +238,11 @@ impl GitActions {
         }
     }
 
-    fn reload_waiting_operation(&mut self, repository: Entity<Repository>, cx: &mut Context<Self>) {
+    pub(crate) fn reload_waiting_operation(
+        &mut self,
+        repository: Entity<Repository>,
+        cx: &mut Context<Self>,
+    ) {
         const DELAY: Duration = Duration::from_millis(100);
 
         if !self.are_available(cx) {
@@ -509,9 +513,10 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let place = self.place_of(&repository, cx);
         self.perform("checkout", repository, window, cx, async move |repository, cx| {
             let is_confirmed = ask(
-                &format!("Check out {label} without a branch?"),
+                &format!("Check out {label}{place} without a branch?"),
                 "You are then on no branch (a \"detached HEAD\"). New commits belong to no branch and are easily lost when you check out something else. To work from here, create a branch instead.",
                 "Check Out",
                 cx,
@@ -540,8 +545,9 @@ impl GitActions {
             return;
         }
         let actions = cx.weak_entity();
+        let place = self.place_of(&repository, cx);
         self.show_name_form(
-            format!("New Branch from {label}"),
+            format!("New Branch from {label}{place}"),
             "Branch name",
             String::new(),
             vec!["Create and Check Out", "Create"],
@@ -578,8 +584,9 @@ impl GitActions {
             return;
         }
         let actions = cx.weak_entity();
+        let place = self.place_of(&repository, cx);
         self.show_name_form(
-            format!("Rename {name}"),
+            format!("Rename {name}{place}"),
             "New name",
             name.clone(),
             vec!["Rename"],
@@ -651,6 +658,7 @@ impl GitActions {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let place = self.place_of(&repository, cx);
         self.perform("delete", repository, window, cx, async move |repository, cx| {
             let request = GitRequest::BranchDeletionPreview { name: name.clone() };
             let GitResponse::BranchDeletionPreview(preview) =
@@ -666,7 +674,7 @@ impl GitActions {
                         commits_are(count)
                     ),
                 };
-                if !ask(&format!("Delete {name}?"), &detail, "Delete", cx).await? {
+                if !ask(&format!("Delete {name}{place}?"), &detail, "Delete", cx).await? {
                     return Ok(Finished::Nothing);
                 }
             }
@@ -691,6 +699,7 @@ impl GitActions {
             return;
         }
         let actions = cx.weak_entity();
+        let place = self.place_of(&repository, cx);
         self.perform(
             "push",
             repository,
@@ -712,7 +721,7 @@ impl GitActions {
                     .min_by_key(|(_, branch)| branch.len())
                     .with_context(|| format!("{short_name} belongs to no remote"))?;
                 let is_confirmed = ask(
-                    &format!("Delete {branch} on {remote}?"),
+                    &format!("Delete {branch} on {remote}{place}?"),
                     "It is deleted for everybody who uses this remote.",
                     "Delete",
                     cx,
@@ -824,6 +833,7 @@ impl GitActions {
         cx: &mut Context<Self>,
     ) {
         let branch = current_branch_name(&repository, cx);
+        let place = self.place_of(&repository, cx);
         self.perform("reset", repository, window, cx, async move |repository, cx| {
             let label = commit.display_short();
             if mode == GitResetMode::Hard {
@@ -857,7 +867,7 @@ impl GitActions {
                             commits_are(*removed_commits)
                         ));
                     }
-                    let title = format!("Reset {branch} to {label} and discard all changes?");
+                    let title = format!("Reset {branch}{place} to {label} and discard all changes?");
                     if !ask(&title, &detail, "Reset", cx).await? {
                         return Ok(Finished::Nothing);
                     }
@@ -886,6 +896,7 @@ impl GitActions {
             return;
         }
         let actions = cx.weak_entity();
+        let place = self.place_of(&repository, cx);
         self.perform(
             "push",
             repository,
@@ -923,7 +934,7 @@ impl GitActions {
                 };
                 let is_confirmed = ask(
                     &format!(
-                        "Push {} to {remote}/{remote_branch}?",
+                        "Push {} to {remote}/{remote_branch}{place}?",
                         count_commits(commits)
                     ),
                     &format!("The commits up to {label} are pushed. Newer commits stay here."),
@@ -1188,17 +1199,31 @@ impl GitActions {
         }
     }
 
-    fn has_several_repositories(&self, cx: &App) -> bool {
-        self.project.read(cx).repositories(cx).len() > 1
+    /// Where something happens, for a project with several repositories.
+    pub(crate) fn place_of(&self, repository: &Entity<Repository>, cx: &App) -> String {
+        self.name_among_several(repository, cx)
+            .map(|name| format!(" in {name}"))
+            .unwrap_or_default()
     }
 
-    /// Where something happens, for a project with several repositories.
-    fn place_of(&self, repository: &Entity<Repository>, cx: &App) -> String {
-        if self.has_several_repositories(cx) {
-            format!(" in {}", repository.read(cx).display_name())
-        } else {
-            String::new()
+    /// The name that tells a repository apart from the others. `None` when there are no others.
+    fn name_among_several(
+        &self,
+        repository: &Entity<Repository>,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let project = self.project.read(cx);
+        if project.repositories(cx).len() < 2 {
+            return None;
         }
+        let repository = repository.read(cx);
+        let names = project.git_store().read(cx).display_names(cx);
+        Some(
+            names
+                .get(&repository.id)
+                .cloned()
+                .unwrap_or_else(|| repository.display_name()),
+        )
     }
 
     fn mark_resolved(
@@ -1335,8 +1360,7 @@ impl GitActions {
                 .on_click(finish(GitOperation::Abort)),
         );
         let mut description = describe_stopped(stopped);
-        if self.has_several_repositories(cx) {
-            let name = waiting.repository.read(cx).display_name();
+        if let Some(name) = self.name_among_several(&waiting.repository, cx) {
             description = format!("{name}: {description}");
         }
         v_flex()
