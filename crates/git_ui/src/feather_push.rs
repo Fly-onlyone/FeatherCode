@@ -647,14 +647,19 @@ impl PushDialog {
                     })
                     .child(Label::new(format!("{branch} →")).color(Color::Muted))
                     .children(remote.map(|remote| {
+                        // A disabled button cannot be read on this row, so the only remote is
+                        // plain text.
+                        if !has_remotes_to_choose {
+                            return Label::new(remote).into_any_element();
+                        }
                         Button::new(("push-remote", index), remote)
                             .label_size(LabelSize::Small)
                             .tab_index(0isize)
-                            .disabled(!has_remotes_to_choose)
                             .tooltip(Tooltip::text("Push to the Next Remote"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.choose_next_remote(index, window, cx);
                             }))
+                            .into_any_element()
                     }))
                     .child(Label::new(":").color(Color::Muted))
                     .child(

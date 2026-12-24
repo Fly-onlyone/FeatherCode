@@ -24,6 +24,7 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::{Project, git_store::Repository};
+use time::{OffsetDateTime, UtcOffset};
 use ui::{
     Checkbox, ListItem, ListItemSpacing, Metrics, ToggleState, WithScrollbar as _, prelude::*,
 };
@@ -401,19 +402,26 @@ impl UpdateDialog {
         choose: fn(&mut Self),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let colors = cx.theme().colors();
+        let (accent, outline) = (colors.text_accent, colors.text_muted);
+        // A radio button: a ring, with a dot in the chosen one.
+        let ring = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(rems(0.875))
+            .rounded_full()
+            .border_1()
+            .border_color(if is_chosen { accent } else { outline })
+            .when(is_chosen, |this| {
+                this.child(div().size(rems(0.4375)).rounded_full().bg(accent))
+            });
         ListItem::new(label)
             .aria_label(label)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(is_chosen)
-            .start_slot(
-                Icon::new(IconName::Check)
-                    .size(IconSize::Small)
-                    .color(if is_chosen {
-                        Color::Accent
-                    } else {
-                        Color::Hidden
-                    }),
-            )
+            .start_slot(ring)
             .child(Label::new(label))
             .on_click(cx.listener(move |this, _, _, cx| {
                 choose(this);
@@ -491,7 +499,7 @@ impl Render for UpdateDialog {
             )
             .when(self.is_silent, |this| {
                 this.child(
-                    Label::new("Git, Update Project Options… asks again.")
+                    Label::new("To see this dialog again, choose Git | Update Project Options…")
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -897,7 +905,11 @@ impl GitActions {
         if has_stopped {
             self.open_git_window(window, cx);
         }
-        self.show_commit_list("Update Info".into(), sections, window, cx)
+        // The time tells the tabs of several updates apart.
+        let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+        let now = OffsetDateTime::now_utc().to_offset(offset);
+        let title = format!("Update Info {:02}:{:02}", now.hour(), now.minute());
+        self.show_commit_list(title.into(), sections, window, cx)
     }
 
     pub(crate) fn show_commit_list(

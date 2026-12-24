@@ -388,6 +388,10 @@ impl GitWindow {
             cx.observe(&graph, |_, _, cx| cx.notify()),
             cx.subscribe(&filters, |this, _, _: &LogFilterChanged, cx| {
                 this.apply_filter(cx);
+                // Another list starts at its top.
+                if let Some(log) = &this.log {
+                    log.graph.read(cx).show_from_the_top(cx);
+                }
             }),
             cx.subscribe(&tree, |this, _, event, cx| match event {
                 BranchTreeEvent::Selected(reference) => {

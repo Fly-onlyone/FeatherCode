@@ -573,6 +573,8 @@ impl Delegate {
             .child(div().flex_1())
             .children(self.file_mask.clone().map(|file_mask| {
                 h_flex()
+                    // Feather: the field gives way, so that the buttons after it stay whole.
+                    .min_w_0()
                     .gap_1p5()
                     .child(
                         Label::new("File mask")
@@ -582,6 +584,7 @@ impl Delegate {
                     .child(
                         div()
                             .w_48()
+                            .min_w_0()
                             .px_1()
                             .border_1()
                             .rounded_sm()

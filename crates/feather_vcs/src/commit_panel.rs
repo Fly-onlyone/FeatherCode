@@ -749,8 +749,13 @@ impl CommitPanel {
             }
             rows.push(0, Row::Group(group));
             if !self.collapsed.contains(group) {
+                let first_of_group = rows.levels.len();
                 for list in lists {
                     self.push_shelved(&mut rows, list, cx);
+                }
+                // The lists of a group stand one step inside of it.
+                for level in rows.levels.iter_mut().skip(first_of_group) {
+                    *level += 1;
                 }
             }
         }
@@ -2393,7 +2398,7 @@ impl CommitPanel {
             .track_focus(&self.list_focus_handle)
             .flex_1()
             // Some rows stay in a short window, where the message gives way.
-            .min_h(rems(Metrics::get(cx).row_height.rems().0 * 3.))
+            .min_h(rems(Metrics::get(cx).row_height.rems().0 * 2.))
             .w_full()
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::select_next))
@@ -3081,7 +3086,8 @@ impl CommitPanel {
                 Button::new("unshelve", "Unshelve…")
                     .for_dialog()
                     .style(ButtonStyle::Filled)
-                    .disabled(self.busy.is_some())
+                    // Without rows the shelf holds nothing to put back.
+                    .disabled(self.busy.is_some() || self.rows.is_empty())
                     .tab_index(0isize)
                     .tooltip(|_, cx| {
                         Tooltip::for_action(

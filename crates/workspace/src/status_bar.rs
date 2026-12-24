@@ -130,6 +130,8 @@ impl Render for StatusBar {
 
         let bar = h_flex()
             .id("status-bar")
+            // Feather: a test measures that it is inside the window.
+            .debug_selector(|| "status-bar".into())
             .track_focus(&self.focus_handle)
             .key_context("StatusBar")
             // Expose the status bar as an ARIA toolbar so assistive technology

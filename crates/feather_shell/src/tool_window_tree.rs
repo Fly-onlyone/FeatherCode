@@ -268,11 +268,11 @@ pub fn file_row(
                         .single_line()
                         .truncate(),
                 )
-                .child(
+                .children((count > 0).then(|| {
                     Label::new(count.to_string())
                         .size(LabelSize::Small)
-                        .color(Color::Placeholder),
-                ),
+                        .color(Color::Placeholder)
+                })),
         )
 }
 
