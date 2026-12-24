@@ -1362,7 +1362,8 @@ var
   NewPath: string;
   i: Integer;
 begin
-  if not CurUninstallStep = usUninstall then begin
+  // Feather: not at the other steps. The first comes before a refusal because the program runs.
+  if CurUninstallStep <> usUninstall then begin
     exit;
   end;
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path)

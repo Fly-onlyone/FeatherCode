@@ -100,7 +100,7 @@ impl AgentPanel {
         }
         let title = (!title.is_empty()).then_some(title);
         let initial_title = match (&title, agent) {
-            (None, Some(agent)) => Some(agent.name_in_terminal().into()),
+            (None, Some(agent)) => Some(agent.name.into()),
             _ => None,
         };
 

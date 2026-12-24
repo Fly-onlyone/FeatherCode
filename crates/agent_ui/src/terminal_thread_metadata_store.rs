@@ -77,15 +77,32 @@ impl TerminalThreadMetadata {
 
     pub fn display_title(&self) -> SharedString {
         compose_terminal_thread_title(
-            self.title.as_ref(),
+            self.title_without_name_of_user().as_ref(),
             self.custom_title.as_ref().map(|title| title.as_ref()),
         )
     }
 
     pub fn editable_title(&self) -> SharedString {
         self.custom_title.clone().unwrap_or_else(|| {
-            SharedString::from(terminal_title_without_prefix(self.title.as_ref()).to_string())
+            let title = self.title_without_name_of_user();
+            SharedString::from(terminal_title_without_prefix(title.as_ref()).to_string())
         })
+    }
+
+    /// Feather: an earlier run can have saved what the shell of an agent said.
+    fn title_without_name_of_user(&self) -> SharedString {
+        let agent = self
+            .agent
+            .as_ref()
+            .and_then(|agent| feather_terminal_agents::TerminalAgent::by_id(&agent.id));
+        match agent {
+            Some(agent) => agent
+                .title_from_agent(&self.title)
+                .unwrap_or(agent.name)
+                .to_string()
+                .into(),
+            None => self.title.clone(),
+        }
     }
 }
 

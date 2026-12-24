@@ -905,7 +905,8 @@ const DEFAULT_SCROLL_HISTORY_LINES: usize = 10_000;
 pub const MAX_SCROLL_HISTORY_LINES: usize = 100_000;
 static NEXT_INIT_COMMAND_STARTUP_MARKER_ID: AtomicU64 = AtomicU64::new(1);
 
-const INIT_COMMAND_STARTUP_MARKER_PREFIX: &str = "__zed_init_command_ready_";
+// Feather: under its own name. The screen shows none of it, see `conceals_startup`.
+const INIT_COMMAND_STARTUP_MARKER_PREFIX: &str = "__feather_init_command_ready_";
 const INIT_COMMAND_STARTUP_MARKER_SUFFIX: &str = "__";
 const INIT_COMMAND_STARTUP_MARKER_SEARCH_LINES: usize = 64;
 
@@ -922,7 +923,7 @@ fn init_command_startup_marker_command(shell_kind: ShellKind, marker_id: u64) ->
         ),
         ShellKind::Cmd => {
             format!(
-                "<nul set /p zed_init_ready={INIT_COMMAND_STARTUP_MARKER_PREFIX}&echo {marker_id}{INIT_COMMAND_STARTUP_MARKER_SUFFIX}"
+                "<nul set /p feather_init_ready={INIT_COMMAND_STARTUP_MARKER_PREFIX}&echo {marker_id}{INIT_COMMAND_STARTUP_MARKER_SUFFIX}"
             )
         }
         ShellKind::Nushell => {
@@ -1091,6 +1092,7 @@ impl TerminalBuilder {
             shell_session: None,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
+            conceals_startup: false,
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -1451,6 +1453,7 @@ impl TerminalBuilder {
                     .map(|integration| ShellSession::new(integration.shell, integration.root)),
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
+                conceals_startup: false,
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -1653,6 +1656,8 @@ pub struct Terminal {
     shell_session: Option<ShellSession>,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
+    // Feather: from the marker command until the command that the terminal is for.
+    conceals_startup: bool,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -2331,6 +2336,8 @@ impl Terminal {
         self.user_input.note(&input);
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
+        // Feather: what the user types must be seen.
+        self.conceals_startup = false;
         self.write_input(input);
     }
 
@@ -2360,6 +2367,7 @@ impl Terminal {
         let marker_id = NEXT_INIT_COMMAND_STARTUP_MARKER_ID.fetch_add(1, Ordering::Relaxed);
         self.init_command_startup_marker = Some(init_command_startup_marker(marker_id));
         self.init_command_startup_tx = Some(startup_tx);
+        self.conceals_startup = true;
 
         let shell_kind = self.template.shell.shell_kind(self.path_style.is_windows());
         let mut input = init_command_startup_marker_command(shell_kind, marker_id).into_bytes();
@@ -2367,6 +2375,11 @@ impl Terminal {
         self.write_to_pty(input);
 
         startup_task
+    }
+
+    /// Feather: whether the screen holds only what gets the shell ready, which is not drawn.
+    pub fn conceals_startup(&self) -> bool {
+        self.conceals_startup
     }
 
     fn detect_init_command_startup_marker(&mut self) {
@@ -2415,8 +2428,11 @@ impl Terminal {
         // Ends the handshake even if the marker was never seen (timeout
         // fallback), so detection stops scanning on every wakeup.
         self.complete_init_command_startup_handshake();
+        // Feather: from here on the screen is shown, cleared or with what went wrong.
+        self.conceals_startup = false;
 
         if self.keyboard_input_sent || self.child_exited.is_some() {
+            cx.emit(Event::Wakeup);
             return false;
         }
 
@@ -3355,6 +3371,8 @@ impl Terminal {
             self.child_exited = Some(e);
         }
         self.complete_init_command_startup_handshake();
+        // Feather: a shell that ended has said why.
+        self.conceals_startup = false;
         let task = match &mut self.task {
             Some(task) => task,
             None => {
@@ -4922,6 +4940,34 @@ mod tests {
         );
         let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
         assert_eq!(input_log, vec![b"user input".to_vec()]);
+    }
+
+    #[gpui::test]
+    async fn feather_terminal_startup_is_hidden_until_the_command_or_the_user(
+        cx: &mut TestAppContext,
+    ) {
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                SettingsCursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+
+        terminal.update(cx, |terminal, cx| {
+            assert!(!terminal.conceals_startup());
+            terminal.conceals_startup = true;
+            assert!(terminal.write_init_command_after_startup(b"agent\r".to_vec(), cx));
+            assert!(!terminal.conceals_startup());
+
+            terminal.conceals_startup = true;
+            terminal.input(b"user input".to_vec());
+            assert!(!terminal.conceals_startup());
+        });
     }
 
     #[gpui::test]

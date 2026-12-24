@@ -8088,7 +8088,16 @@ impl ThreadView {
                     v_flex()
                         .px_5()
                         .py_1p5()
-                        .when(is_thread_bottom, |this| this.pb_4())
+                        // Feather: after a turn, the controls of the reply stand right below it,
+                        // and they keep the room at the end of the thread.
+                        .when(
+                            is_thread_bottom
+                                && matches!(
+                                    self.thread.read(cx).status(),
+                                    ThreadStatus::Generating
+                                ),
+                            |this| this.pb_4(),
+                        )
                         .w_full()
                         .text_ui(cx)
                         .child(message_body)
@@ -8676,6 +8685,7 @@ impl ThreadView {
         h_flex()
             .w_full()
             .py_1p5()
+            .when(is_thread_bottom, |this| this.pb_4())
             .px_4()
             .justify_end()
             .opacity(0.4)

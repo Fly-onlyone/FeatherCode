@@ -98,6 +98,9 @@ pub struct SessionExtras {
     pub lines: Option<LineCounts>,
     /// One entry for each source and currency. Only `SessionStore::report_total_cost` changes it.
     pub costs: Vec<StoredCost>,
+    /// When the agent of a terminal last began or ended something. A chat has the time of its
+    /// last message.
+    pub active_at: Option<DateTime<Utc>>,
 }
 
 /// The totals of one source in one currency.
@@ -504,6 +507,9 @@ impl Domain for SessionStoreDb {
             ALTER TABLE feather_agent_sessions ADD COLUMN name TEXT;
             ALTER TABLE feather_agent_sessions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
         ),
+        sql!(
+            ALTER TABLE feather_agent_sessions ADD COLUMN active_at INTEGER;
+        ),
     ];
 }
 
@@ -518,14 +524,15 @@ type ExtrasRow = (
     Option<String>,
     Option<u32>,
     Option<u32>,
-    Option<String>,
-    bool,
+    // A row has at most ten parts, and a part can be several columns.
+    (Option<String>, bool, Option<i64>),
 );
 
 type CountRow = (String, String, String, i64, i64);
 
 const SELECT_EXTRAS: &str = "SELECT session, pinned_at, group_id, unread, terminal_archived, \
-     start_commits, lines_added, lines_removed, name, hidden FROM feather_agent_sessions";
+     start_commits, lines_added, lines_removed, name, hidden, active_at \
+     FROM feather_agent_sessions";
 const SELECT_COUNTS: &str =
     "SELECT session, source, currency, settled, current FROM feather_agent_session_costs";
 
@@ -631,8 +638,7 @@ fn extras_from_row(row: ExtrasRow) -> Result<(SessionConversation, SessionExtras
         start_commits,
         lines_added,
         lines_removed,
-        name,
-        hidden,
+        (name, hidden, active_at),
     ) = row;
     let extras = SessionExtras {
         pinned_at: pinned_at.and_then(DateTime::from_timestamp_millis),
@@ -650,6 +656,7 @@ fn extras_from_row(row: ExtrasRow) -> Result<(SessionConversation, SessionExtras
             .zip(lines_removed)
             .map(|(added, removed)| LineCounts { added, removed }),
         costs: Vec::new(),
+        active_at: active_at.and_then(DateTime::from_timestamp_millis),
     };
     Ok((session_from_key(&session)?, extras))
 }
@@ -676,8 +683,9 @@ fn save_extras(
         .transpose()?;
     connection.exec_bound::<ExtrasRow>(
         "INSERT INTO feather_agent_sessions(session, pinned_at, group_id, unread, \
-             terminal_archived, start_commits, lines_added, lines_removed, name, hidden) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             terminal_archived, start_commits, lines_added, lines_removed, name, hidden, \
+             active_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
          ON CONFLICT(session) DO UPDATE SET \
              pinned_at = excluded.pinned_at, \
              group_id = excluded.group_id, \
@@ -687,7 +695,8 @@ fn save_extras(
              lines_added = excluded.lines_added, \
              lines_removed = excluded.lines_removed, \
              name = excluded.name, \
-             hidden = excluded.hidden",
+             hidden = excluded.hidden, \
+             active_at = excluded.active_at",
     )?((
         session_key(session)?,
         extras.pinned_at.map(|time| time.timestamp_millis()),
@@ -697,8 +706,11 @@ fn save_extras(
         start_commits,
         extras.lines.map(|lines| lines.added),
         extras.lines.map(|lines| lines.removed),
-        extras.name.as_ref().map(ToString::to_string),
-        extras.hidden,
+        (
+            extras.name.as_ref().map(ToString::to_string),
+            extras.hidden,
+            extras.active_at.map(|time| time.timestamp_millis()),
+        ),
     ))
 }
 
@@ -816,6 +828,7 @@ mod tests {
                 removed: 3,
             }),
             costs: vec![cost(1_230_000_000_000, "USD", CostSource::Agent)],
+            active_at: DateTime::from_timestamp_millis(1_700_000_100_456),
         };
         store.update(cx, |store, cx| {
             store.update_extras(terminal, |extras| *extras = expected.clone(), cx);

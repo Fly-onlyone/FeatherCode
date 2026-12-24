@@ -8,8 +8,8 @@ use crate::{
 use anyhow::Result;
 use collections::HashMap;
 use gpui::{
-    Along, AnyView, AnyWeakView, Axis, Bounds, Entity, Hsla, IntoElement, MouseButton, Pixels,
-    Point, StyleRefinement, WeakEntity, Window,
+    Along, AnyElement, AnyView, AnyWeakView, Axis, Bounds, Entity, Hsla, IntoElement, MouseButton,
+    Pixels, Point, StyleRefinement, WeakEntity, Window,
 };
 use parking_lot::Mutex;
 use project::Project;
@@ -531,10 +531,10 @@ impl Member {
                             .shadow_lg()
                             .overflow_hidden()
                     })
-                    .child(
-                        AnyView::from(pane.clone())
-                            .cached(StyleRefinement::default().v_flex().size_full()),
-                    )
+                    .child(feather_cached_unless_read(
+                        AnyView::from(pane.clone()),
+                        window,
+                    ))
                     .when_some(decoration.border, |this, color| {
                         this.child(
                             div()
@@ -1540,5 +1540,70 @@ mod element {
 
     fn flex_values_in_bounds(flexes: &[f32]) -> bool {
         (flexes.iter().copied().sum::<f32>() - flexes.len() as f32).abs() < 0.001
+    }
+}
+
+/// Feather: a view that is drawn again only when it changed, so that it costs nothing otherwise.
+/// What is taken from the last frame is not in the accessibility tree, so the view is always drawn
+/// while a screen reader or another tool reads the window.
+pub(crate) fn feather_cached_unless_read(view: AnyView, window: &Window) -> AnyElement {
+    if window.is_a11y_active() {
+        div().v_flex().size_full().child(view).into_any_element()
+    } else {
+        view.cached(StyleRefinement::default().v_flex().size_full())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod feather_tests {
+    use super::*;
+    use gpui::{Context, Render, Role, TestAppContext};
+
+    struct Marked;
+
+    impl Render for Marked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("marked")
+                .role(Role::Button)
+                .aria_label("Marked for the test")
+                .size_4()
+        }
+    }
+
+    struct Around {
+        marked: Entity<Marked>,
+    }
+
+    impl Render for Around {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(feather_cached_unless_read(
+                self.marked.clone().into(),
+                window,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn feather_cached_views_stay_in_the_accessibility_tree(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (around, cx) = cx.add_window_view(|_, cx| Around {
+            marked: cx.new(|_| Marked),
+        });
+        cx.simulate_accessibility_activation();
+        // A frame in which only what is around the view changed.
+        for _ in 0..2 {
+            around.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the window has an accessibility tree");
+        assert!(tree.contains("Marked for the test"), "{tree}");
     }
 }

@@ -1394,6 +1394,8 @@ impl Element for TerminalElement {
                     ..
                 } = &self.terminal.read(cx).last_content;
                 let display_offset = *display_offset;
+                // Feather: what gets the shell ready for a command is not drawn.
+                let conceals_startup = self.terminal.read(cx).conceals_startup();
 
                 // searches, highlights to a single range representations
                 let mut relative_highlighted_ranges = Vec::new();
@@ -1425,8 +1427,8 @@ impl Element for TerminalElement {
                 // This handles the case where the terminal has been scrolled past (above or
                 // below the viewport), similar to the editor fix in PR #45077 where start_row
                 // could exceed max_row when the editor was positioned above the viewport.
-                let (rects, batched_text_runs, block_element_rects) = if intersection.size.height
-                    <= px(0.)
+                let (rects, batched_text_runs, block_element_rects) = if conceals_startup
+                    || intersection.size.height <= px(0.)
                     || intersection.size.width <= px(0.)
                 {
                     (Vec::new(), Vec::new(), Vec::new())
@@ -1510,7 +1512,7 @@ impl Element for TerminalElement {
                         size: size(cursor_width.ceil(), dimensions.line_height),
                     });
 
-                let cursor = if let CursorShape::Hidden = cursor.shape {
+                let cursor = if conceals_startup || matches!(cursor.shape, CursorShape::Hidden) {
                     None
                 } else {
                     let focused = self.focused;

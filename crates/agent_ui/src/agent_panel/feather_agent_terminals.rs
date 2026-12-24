@@ -10,8 +10,8 @@ use crate::{
 };
 use agent_servers::TerminalCommands;
 use feather_terminal_agents::{
-    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, candidates, command_line,
-    is_below, is_conversation_id, program_extensions,
+    AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, after_clearing_the_screen,
+    candidates, command_line, is_below, is_conversation_id, program_extensions,
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
@@ -78,6 +78,8 @@ struct AgentSession {
     conversation: Option<String>,
     /// `None` while the agent has reported nothing, and after it ended.
     state: Option<TerminalAgentState>,
+    /// The state that the time of the last activity was last looked at for.
+    noted_state: Option<TerminalAgentState>,
     /// The name of the files of this start.
     file_id: Uuid,
     report_time: u64,
@@ -116,6 +118,7 @@ impl AgentSession {
             agent,
             conversation,
             state: None,
+            noted_state: None,
             file_id: Uuid::new_v4(),
             report_time: 0,
             input: UserInput::default(),
@@ -249,8 +252,9 @@ async fn prepare_launch(
     }
     let mut arguments = agent.option_arguments(options)?;
     arguments.extend(agent.arguments(conversation, &settings_path)?);
+    let line = command_line(shell, program, &arguments)?;
     Ok(Launch {
-        command: Some(command_line(shell, program, &arguments)?),
+        command: Some(after_clearing_the_screen(shell, &line)),
         variables: agent
             .environment(&report_path(file_id), &reporter)?
             .into_iter()
@@ -374,7 +378,7 @@ impl AgentPanel {
             options: TerminalAgentOptions::default(),
             working_directory: self.terminal_working_directory(workspace, cx),
             custom_title: None,
-            initial_title: Some(agent.name_in_terminal().into()),
+            initial_title: Some(agent.name.into()),
             created_at: None,
             focus: true,
             source,
@@ -559,6 +563,11 @@ impl AgentPanel {
             .get(&terminal_id)
             .map(|launch| launch.variables.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn terminal_agent(&self, terminal_id: TerminalId) -> Option<&'static TerminalAgent> {
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        Some(session.agent)
     }
 
     /// What is saved with a terminal.
@@ -775,12 +784,26 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.terminal_agents.sessions.get(&terminal_id) else {
+        let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id) else {
             return;
         };
         let state = session.state;
+        let previous = std::mem::replace(&mut session.noted_state, state);
+        // An agent that only says it is there, as after a restart, has done nothing.
+        let is_busy = |state: Option<TerminalAgentState>| {
+            state.is_some_and(|state| state.work() != ThreadWork::Idle)
+        };
+        let is_activity = previous != state
+            && (is_busy(previous) || is_busy(state) || state == Some(TerminalAgentState::Done));
         let is_toast_outdated = state == Some(TerminalAgentState::Working)
             || (session.has_waiting_toast && state != Some(TerminalAgentState::Waiting));
+        if is_activity && let Some(store) = SessionStore::try_global(cx) {
+            let now = Utc::now();
+            store.update(cx, |store, cx| {
+                let session = SessionConversation::Terminal(terminal_id);
+                store.update_extras(session, |extras| extras.active_at = Some(now), cx);
+            });
+        }
         if let Some(message) = message {
             self.notify_about_agent(terminal_id, message, window, cx);
         } else if is_toast_outdated {

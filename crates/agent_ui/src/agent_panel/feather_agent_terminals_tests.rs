@@ -150,6 +150,11 @@ async fn test_an_agent_starts_reports_through_its_file_and_continues_after_a_res
         .read_with(cx, |panel, _| panel.active_terminal_id())
         .unwrap();
     let command = typed(&panel, terminal_id, cx);
+    let shell = panel.read_with(cx, |panel, cx| panel.shell_for_agents(&None, cx).unwrap());
+    assert!(
+        command.starts_with(&after_clearing_the_screen(shell, "")),
+        "{command}"
+    );
     assert!(command.contains(&program("claude")), "{command}");
     assert!(command.contains("--settings"), "{command}");
     assert!(!command.contains("--resume"), "{command}");
@@ -186,6 +191,67 @@ async fn test_an_agent_starts_reports_through_its_file_and_continues_after_a_res
     let command = typed(&panel, terminal_id, cx);
     assert!(command.contains("--resume conversation-1"), "{command}");
     assert_eq!(state(&panel, terminal_id, cx), None);
+}
+
+#[gpui::test]
+async fn test_a_session_has_the_name_of_its_agent_until_the_agent_sets_a_title(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let agent = TerminalAgent::by_id("claude").unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+    });
+    cx.run_until_parked();
+    let terminal_id = panel
+        .read_with(cx, |panel, _| panel.active_terminal_id())
+        .unwrap();
+    let terminal = terminal(&panel, terminal_id, cx);
+    // In the tab and in the notifications, and in the list and its search.
+    let titles = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let store = TerminalThreadMetadataStore::global(cx).read(cx);
+            let listed = store.entry(terminal_id).unwrap().editable_title();
+            let shown = panel.terminals[&terminal_id].title(cx);
+            (shown.to_string(), listed.to_string())
+        })
+    };
+    let set_title = |title: &str, cx: &mut VisualTestContext| {
+        terminal.update(cx, |terminal, cx| {
+            terminal.breadcrumb_text = title.to_string();
+            cx.emit(TerminalEvent::BreadcrumbsChanged);
+        });
+        cx.run_until_parked();
+    };
+    let named = |title: &str| (title.to_string(), title.to_string());
+
+    assert_eq!(titles(cx), named("Claude Code"));
+    set_title(r"C:\WINDOWS\system32\cmd.exe - claude.cmd", cx);
+    assert_eq!(titles(cx), named("Claude Code"));
+    // The spinner of the agent is no part of the name, in the tab, the list or anywhere else.
+    set_title("✳ Fix the login", cx);
+    assert_eq!(titles(cx), named("Fix the login"));
+    set_title("powershell.exe", cx);
+    assert_eq!(titles(cx).1, "Fix the login");
+
+    let view = panel.read_with(cx, |panel, _| panel.terminals[&terminal_id].view.clone());
+    view.update(cx, |view, cx| {
+        view.set_custom_title(Some("Login".to_string()), cx);
+    });
+    cx.run_until_parked();
+    set_title("⠋ Another task", cx);
+    assert_eq!(titles(cx), named("Login"));
+
+    // What an earlier run saved from the shell.
+    let mut saved = panel
+        .read_with(cx, |panel, cx| panel.terminal_metadata(terminal_id, cx))
+        .unwrap();
+    saved.title = "shop — powershell.exe".into();
+    saved.custom_title = None;
+    assert_eq!(saved.display_title().as_ref(), "Claude Code");
+    assert_eq!(saved.editable_title().as_ref(), "Claude Code");
 }
 
 #[gpui::test]
@@ -253,6 +319,31 @@ async fn test_the_state_is_shown_with_one_toast_for_each_event(cx: &mut TestAppC
     assert!(toasts(cx).is_empty());
     report(&panel, hidden, ReportedState::Done, cx);
     assert!(toasts(cx).pop().unwrap().contains("Finished"));
+}
+
+#[gpui::test]
+async fn test_the_time_of_the_last_activity_is_kept(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| SessionStore::init_global(cx));
+    cx.run_until_parked();
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let active_at = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let store = SessionStore::global(cx).read(cx);
+            store
+                .extras(SessionConversation::Terminal(terminal_id))
+                .active_at
+        })
+    };
+
+    // That an agent is there says nothing about what it did.
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(active_at(cx), None);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    let began = active_at(cx).unwrap();
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    assert!(active_at(cx).unwrap() >= began);
 }
 
 #[gpui::test]

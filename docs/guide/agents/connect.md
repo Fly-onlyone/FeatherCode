@@ -57,6 +57,8 @@ Choose the entry that ends in **in Terminal**. These agents are known:
 | Gemini CLI | `gemini` | No | No, it starts anew |
 | OpenCode | `opencode` | No | No, it starts anew |
 
+A session in a terminal has the name of its agent. It takes the title that the agent gives the conversation. A name that you give with **Rename…** stays.
+
 An agent that shows its state is marked in the [list of sessions](sessions.md#the-list) while it works, needs your input or is done, and you get the same notifications as for a chat session. To know the state, Feather adds hooks to the agent for that one start. Your own settings and hooks of the agent stay in force and are not changed.
 
 {% hint style="info" %}

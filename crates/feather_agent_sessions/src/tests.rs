@@ -3,7 +3,8 @@ use std::path::Path;
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
     CostSource, SessionConversation, SessionExtras, SessionGroupId, SessionStore, StoredCost,
-    ThreadId, ThreadWork,
+    TerminalId, ThreadId, ThreadWork,
+    terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
 };
 use chrono::{DateTime, TimeDelta, Utc};
@@ -430,6 +431,51 @@ fn save_thread(
         ThreadMetadataStore::global(cx).update(cx, |store, cx| store.save(metadata, cx));
     });
     thread_id
+}
+
+#[gpui::test]
+async fn a_terminal_session_has_the_age_of_its_last_activity(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    let terminal_id = TerminalId::test_new();
+    let conversation = SessionConversation::Terminal(terminal_id);
+    let created_at = Utc::now() - TimeDelta::minutes(60);
+    let folders = PathList::new(&[Path::new(path!("/alpha"))]);
+    cx.update(|_, cx| {
+        TerminalThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            let metadata = TerminalThreadMetadata {
+                terminal_id,
+                title: "Fix it".into(),
+                custom_title: None,
+                created_at,
+                worktree_paths: WorktreePaths::from_folder_paths(&folders),
+                remote_connection: None,
+                working_directory: None,
+                agent: None,
+            };
+            store.save(metadata, cx);
+        });
+    });
+    settle(cx);
+    let time = |cx: &mut VisualTestContext| {
+        window.panel.read_with(cx, |panel, cx| {
+            let list = panel.list.read(cx);
+            list.session(conversation).map(|session| session.time)
+        })
+    };
+    assert_eq!(time(cx), Some(created_at));
+
+    let active_at = created_at + TimeDelta::minutes(59);
+    cx.update(|_, cx| {
+        SessionStore::global(cx).update(cx, |store, cx| {
+            store.update_extras(
+                conversation,
+                |extras| extras.active_at = Some(active_at),
+                cx,
+            );
+        });
+    });
+    settle(cx);
+    assert_eq!(time(cx), Some(active_at));
 }
 
 fn row_count(window: &Opened, cx: &mut VisualTestContext) -> usize {

@@ -156,6 +156,18 @@ impl TerminalAgent {
         format!("{} in Terminal", self.name)
     }
 
+    /// The title that the agent gave its terminal, without the spinner or star in front of it.
+    /// `None` for what says nothing about the conversation: a shell puts its own program or path
+    /// there before the agent does.
+    pub fn title_from_agent<'a>(&self, title: &'a str) -> Option<&'a str> {
+        let title = without_leading_signs(title.trim());
+        let is_from_agent = !title.is_empty()
+            && title != "Terminal"
+            && title != self.name_in_terminal()
+            && !is_title_of_shell(title);
+        is_from_agent.then_some(title)
+    }
+
     /// Whether a report comes as soon as the agent takes text, after its questions about the folder.
     pub fn says_when_ready(&self) -> bool {
         self.kind == Kind::Claude
@@ -343,6 +355,88 @@ impl TerminalAgent {
     }
 }
 
+/// Feather shows what an agent does with its own icon.
+fn without_leading_signs(title: &str) -> &str {
+    let is_sign = |character: char| {
+        matches!(
+            character,
+            '*' | '·' | '•' | '∗' | '⋆' | '○' | '●' | '★' | '☆' | '⏺'
+                | '◐'..='◓'
+                | '✢'..='❋'
+                | '\u{2800}'..='\u{28FF}'
+                | '\u{FE0F}'
+        )
+    };
+    let rest =
+        title.trim_start_matches(|character: char| character.is_whitespace() || is_sign(character));
+    // Without a space after it, a sign is part of a word, as in "*.rs".
+    let cut = title.strip_suffix(rest).unwrap_or_default();
+    if rest.is_empty() || cut.ends_with(char::is_whitespace) {
+        rest
+    } else {
+        title
+    }
+}
+
+const SHELL_PROGRAMS: [&str; 9] = [
+    "bash",
+    "cmd",
+    "dash",
+    "fish",
+    "nu",
+    "powershell",
+    "pwsh",
+    "sh",
+    "zsh",
+];
+
+fn is_shell_program(program: &str) -> bool {
+    let name = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    SHELL_PROGRAMS.contains(&name)
+}
+
+fn is_path(title: &str) -> bool {
+    let mut characters = title.chars();
+    let has_drive = characters
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic())
+        && characters.next() == Some(':')
+        && matches!(characters.next(), Some('\\' | '/'));
+    has_drive
+        || title.starts_with(r"\\")
+        || title == "~"
+        || title.starts_with("~/")
+        || title.starts_with(r"~\")
+        // A command of an agent such as "/plan the change" is not a path.
+        || (title.starts_with('/') && title.len() > 1 && !title.contains(char::is_whitespace))
+}
+
+fn is_title_of_shell(title: &str) -> bool {
+    let title = title.strip_prefix("Administrator: ").unwrap_or(title);
+    let is_name = matches!(
+        title,
+        "Windows PowerShell" | "PowerShell" | "Command Prompt"
+    ) || (!title.contains(char::is_whitespace) && is_shell_program(title));
+    // Git Bash writes these before its folder.
+    let is_git_bash = ["MINGW32:", "MINGW64:", "MSYS:", "UCRT64:", "CLANG64:"]
+        .iter()
+        .any(|prefix| title.starts_with(prefix));
+    // The line of a process, as Feather saved it before: "folder — powershell.exe".
+    let is_process_line = title.split_once(" — ").is_some_and(|(_, process)| {
+        process
+            .split_whitespace()
+            .next()
+            .is_some_and(is_shell_program)
+    });
+    // A path covers "C:\...\cmd.exe - claude", which cmd shows while it runs a batch file.
+    is_name || is_git_bash || is_process_line || is_path(title)
+}
+
 /// An option with its value, or nothing.
 fn flag(name: &str, value: Option<&str>) -> impl Iterator<Item = String> {
     value
@@ -397,6 +491,22 @@ pub fn command_line(shell: ShellKind, program: &Path, arguments: &[String]) -> R
         line.push_str(&quote(shell, argument)?);
     }
     Ok(line)
+}
+
+/// Clears the screen first, so that what the agent writes stands at the top. The shell does it
+/// itself, because the console that Windows keeps for a terminal would write the old lines again
+/// otherwise. What the shell says about a program that cannot start comes after it, and stays.
+pub fn after_clearing_the_screen(shell: ShellKind, line: &str) -> String {
+    let clear = match shell {
+        ShellKind::PowerShell | ShellKind::Pwsh => "Clear-Host; ",
+        ShellKind::Cmd => "cls & ",
+        ShellKind::Nushell | ShellKind::Elvish | ShellKind::Xonsh => "clear; ",
+        // Built into these shells, so it works without the programs of a system, as in Git Bash.
+        ShellKind::Posix | ShellKind::Fish | ShellKind::Rc | ShellKind::Csh | ShellKind::Tcsh => {
+            r"printf '\033[H\033[2J\033[3J'; "
+        }
+    };
+    format!("{clear}{line}")
 }
 
 fn quote(shell: ShellKind, word: &str) -> Result<String> {
@@ -649,6 +759,64 @@ mod tests {
             assert!(command_line(shell, Path::new("claude"), &["a\rb".to_string()]).is_err());
         }
         assert!(command_line(ShellKind::Cmd, Path::new(r"C:\%x%\claude.exe"), &[]).is_err());
+    }
+
+    #[test]
+    fn test_the_screen_is_cleared_before_the_agent_in_each_shell() {
+        for (shell, expected) in [
+            (ShellKind::PowerShell, "Clear-Host; &claude"),
+            (ShellKind::Pwsh, "Clear-Host; &claude"),
+            (ShellKind::Cmd, "cls & claude"),
+            (ShellKind::Posix, r"printf '\033[H\033[2J\033[3J'; claude"),
+        ] {
+            let line = command_line(shell, Path::new("claude"), &[]).unwrap();
+            assert_eq!(after_clearing_the_screen(shell, &line), expected);
+        }
+    }
+
+    #[test]
+    fn test_what_a_shell_says_is_no_title_of_an_agent() {
+        let agent = agent("claude");
+        for title in [
+            "",
+            "Terminal",
+            "Claude Code in Terminal",
+            "powershell.exe",
+            "pwsh",
+            "Windows PowerShell",
+            "Administrator: Windows PowerShell",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"C:\WINDOWS\system32\cmd.exe",
+            r#"C:\WINDOWS\system32\cmd.exe - claude.cmd  --settings "C:\a.json""#,
+            r"Administrator: C:\WINDOWS\system32\cmd.exe",
+            r"C:\Users\Ann Lee\shop",
+            "MINGW64:/c/Users/Ann/shop",
+            "/usr/bin/bash",
+            "~/shop",
+            "shop — powershell.exe",
+            "shop — bash --login -i",
+        ] {
+            assert_eq!(agent.title_from_agent(title), None, "{title:?}");
+        }
+        for (title, shown) in [
+            ("✳ Claude Code", "Claude Code"),
+            ("⠋ Fix the login", "Fix the login"),
+            ("✳️ Ready", "Ready"),
+            ("· ✶ Refactor", "Refactor"),
+            ("*.rs cleanup", "*.rs cleanup"),
+        ] {
+            assert_eq!(agent.title_from_agent(title), Some(shown), "{title:?}");
+        }
+        assert_eq!(agent.title_from_agent("✳ "), None);
+        for title in [
+            "Fix the bash script",
+            "/plan the change",
+            "shop — fix the tests",
+            "Update cmd.exe handling",
+        ] {
+            assert_eq!(agent.title_from_agent(title), Some(title));
+        }
+        assert_eq!(agent.title_from_agent(" Fix it "), Some("Fix it"));
     }
 
     #[test]

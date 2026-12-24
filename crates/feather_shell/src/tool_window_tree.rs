@@ -433,6 +433,66 @@ mod tests {
         }
     }
 
+    struct LongRows;
+
+    impl Render for LongRows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let long = "A title that is far wider than the tool window that shows it in a row";
+            let mark = |selector: &'static str| {
+                div()
+                    .debug_selector(move || selector.into())
+                    .flex_none()
+                    .w(px(40.))
+                    .h(px(10.))
+            };
+            div()
+                .debug_selector(|| "narrow".into())
+                .w(px(220.))
+                .child(
+                    tree_row(ListItem::new("session"), 3, cx)
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .child(Label::new(long).single_line().truncate()),
+                        )
+                        .end_slot(mark("time")),
+                )
+                .child(
+                    tree_row(ListItem::new("project"), 3, cx).child(
+                        h_flex()
+                            .min_w_0()
+                            .child(Label::new(long).single_line().truncate())
+                            .child(mark("note")),
+                    ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn what_is_at_the_right_of_a_long_row_stays_inside_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| LongRows);
+        cx.run_until_parked();
+
+        let mut bounds = |selector: &'static str| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        };
+        let right = bounds("narrow").right();
+        for selector in ["time", "note"] {
+            let mark = bounds(selector);
+            assert!(
+                mark.right() <= right,
+                "{selector}: {mark:?} ends after {right:?}"
+            );
+            assert_eq!(mark.size.width, px(40.), "{selector}");
+        }
+    }
+
     #[gpui::test]
     fn rows_headers_and_buttons_follow_the_density(cx: &mut TestAppContext) {
         cx.update(|cx| {
