@@ -7,7 +7,7 @@ mod remote_servers;
 pub mod sidebar_recent_projects;
 mod ssh_config;
 
-pub use feather_project_widget::{project_icon, project_name};
+pub use feather_project_widget::{project_icon, project_name, project_square};
 
 use feather_project_widget::ProjectWidgetAction;
 

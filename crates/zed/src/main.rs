@@ -2095,7 +2095,7 @@ pub(crate) async fn restore_or_create_workspace(
                         match restore_on_startup {
                             workspace::RestoreOnStartupBehavior::Launchpad => {}
                             // Feather: an empty window shows the welcome screen.
-                            _ if workspace.welcome_screen().is_some() => {}
+                            _ if feather_welcome::is_installed(cx) => {}
                             _ => {
                                 Editor::new_file(workspace, &Default::default(), window, cx);
                             }
@@ -2120,7 +2120,7 @@ pub(crate) async fn restore_or_create_workspace(
                     match restore_on_startup {
                         workspace::RestoreOnStartupBehavior::Launchpad => {}
                         // Feather: an empty window shows the welcome screen.
-                        _ if workspace.welcome_screen().is_some() => {}
+                        _ if feather_welcome::is_installed(cx) => {}
                         _ => {
                             Editor::new_file(workspace, &Default::default(), window, cx);
                         }

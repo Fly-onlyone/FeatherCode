@@ -7,14 +7,6 @@ use workspace::MultiWorkspace;
 
 use super::*;
 
-#[test]
-fn test_initials_of_a_project() {
-    assert_eq!(initials("shop"), "S");
-    assert_eq!(initials("web-shop"), "WS");
-    assert_eq!(initials("my big shop"), "MB");
-    assert_eq!(initials("..."), "");
-}
-
 #[gpui::test]
 async fn test_the_branch_of_a_folder_and_of_a_worktree(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
@@ -74,6 +66,29 @@ async fn test_a_window_without_a_project_shows_the_welcome_screen(cx: &mut TestA
     cx.run_until_parked();
 
     assert!(!workspace.read_with(cx, |workspace, cx| workspace.shows_welcome_screen(cx)));
+}
+
+#[gpui::test]
+async fn test_the_first_start_asks_at_customize(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    let app_state = workspace.read_with(cx, |workspace, _| workspace.app_state().clone());
+    cx.update(|_, cx| show_first_start(app_state, cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+
+    let pages = cx.update(|_, cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<MultiWorkspace>())
+            .filter_map(|window| {
+                let workspace = window.read(cx).ok()?.workspace();
+                let screen = workspace.read(cx).welcome_screen()?;
+                Some(screen.downcast::<WelcomeScreen>().ok()?.read(cx).page())
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(pages.contains(&WelcomePage::Customize), "{pages:?}");
 }
 
 #[gpui::test]

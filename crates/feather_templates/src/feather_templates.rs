@@ -15,6 +15,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use db::kvp::KeyValueStore;
 use editor::{Editor, MultiBufferOffset};
+use file_icons::FileIcons;
 use fs::Fs;
 use gpui::{
     Action, App, Context, Entity, EntityId, Global, PromptLevel, SharedString, Task, TaskExt as _,
@@ -270,6 +271,18 @@ pub fn new_http_request_action(cx: &App) -> Option<Box<dyn Action>> {
     cx.build_action("feather_http::NewRequest", None).ok()
 }
 
+fn file_icon(file_name: &str, cx: &App) -> Option<SharedString> {
+    FileIcons::get_icon(Path::new(file_name), cx)
+}
+
+fn new_menu_icon(label: &str, cx: &App) -> Option<SharedString> {
+    match label {
+        "Directory" => FileIcons::get_folder_icon(false, Path::new("folder"), cx),
+        "HTTP Request" => file_icon("request.http", cx),
+        _ => file_icon("file.txt", cx),
+    }
+}
+
 /// The "New" list: a file, a scratch file, a directory, an HTTP request, or a file from a
 /// template.
 pub fn toggle_new_menu(
@@ -297,10 +310,12 @@ pub fn toggle_new_menu(
         .map(|(label, _)| Choice {
             label: (*label).into(),
             detail: SharedString::default(),
+            icon: new_menu_icon(label, cx),
         })
         .chain(keys.iter().map(|key| Choice {
             label: key.name.clone().into(),
             detail: key.extension.clone().into(),
+            icon: file_icon(&format!("file.{}", key.extension), cx),
         }))
         .collect();
     let workspace_handle = cx.weak_entity();
@@ -445,6 +460,14 @@ fn selected_text(workspace: &Workspace, cx: &mut App) -> String {
     })
 }
 
+/// The C# extension names its language "CSharp".
+fn shown_language_name(name: &str) -> String {
+    match name {
+        "CSharp" => "C#".to_string(),
+        _ => name.to_string(),
+    }
+}
+
 fn new_scratch_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project = workspace.project().clone();
     if !project.read(cx).is_local() {
@@ -460,8 +483,9 @@ fn new_scratch_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     let choices = languages
         .iter()
         .map(|language| Choice {
-            label: language.name.to_string().into(),
+            label: shown_language_name(&language.name.to_string()).into(),
             detail: language.extension.clone().into(),
+            icon: None,
         })
         .collect();
     let workspace_handle = cx.weak_entity();
@@ -588,6 +612,7 @@ fn toggle_scratch_list(
         .map(|scratch| Choice {
             label: scratch.file_name.clone().into(),
             detail: scratch.first_line.clone().into(),
+            icon: None,
         })
         .collect();
     let workspace_handle = cx.weak_entity();

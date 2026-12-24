@@ -7238,6 +7238,7 @@ dependencies = [
  "db",
  "editor",
  "feather_idea",
+ "file_icons",
  "fs",
  "futures 0.3.34",
  "fuzzy_nucleo",

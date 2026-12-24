@@ -2451,7 +2451,8 @@ impl Render for ContextMenu {
                     v_flex()
                         .id("context-menu")
                         .role(Role::Menu)
-                        .max_h(vh(0.75, window))
+                        // Feather: the whole window but the title bar, as in JetBrains IDEs.
+                        .max_h(window_size.height - px(48.))
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
                         .when_some(self.fixed_width, |this, width| {

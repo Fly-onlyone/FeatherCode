@@ -272,6 +272,12 @@ impl Render for TitleBar {
 
         let mut children = <ArrayVec<_, 5>>::new();
 
+        // Feather: the welcome screen has its name here and nothing about a project.
+        let is_welcome_screen = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).shows_welcome_screen(cx));
+
         let mut project_name = None;
         let mut repository = None;
         let mut linked_worktree_name = None;
@@ -353,8 +359,9 @@ impl Render for TitleBar {
                 .min_w_0()
                 .overflow_x_hidden()
                 .map(|title_bar| {
-                    let mut render_project_items = title_bar_settings.show_branch_name
-                        || title_bar_settings.show_project_items;
+                    let mut render_project_items = !is_welcome_screen
+                        && (title_bar_settings.show_branch_name
+                            || title_bar_settings.show_project_items);
                     title_bar
                         .when_some(
                             self.application_menu.clone().filter(|_| !show_menus),
@@ -370,6 +377,13 @@ impl Render for TitleBar {
                             },
                         )
                         .children(self.render_restricted_mode(cx))
+                        .when(is_welcome_screen, |title_bar| {
+                            title_bar.child(
+                                div()
+                                    .px_2()
+                                    .child(Label::new("Welcome to Feather").color(Color::Muted)),
+                            )
+                        })
                         .when(render_project_items, |title_bar| {
                             title_bar
                                 .when(title_bar_settings.show_project_items, |title_bar| {
