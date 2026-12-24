@@ -77,8 +77,6 @@ Feather also cannot run a configuration that needs administrator rights, reads i
 
 ## Edit a configuration
 
-![The Run Configurations dialog with two shell script configurations in the list and the fields of the selected one](../.gitbook/assets/run-configurations-dialog.png)
-
 {% stepper %}
 {% step %}
 ### Open the dialog

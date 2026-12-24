@@ -148,7 +148,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Bookmarks | `Alt+2` |
 | Find | `Alt+3` |
 | Run | `Alt+4` |
-| Debugger | `Alt+5` |
+| Debug | `Alt+5` |
 | Problems | `Alt+6` |
 | Structure | `Alt+7` |
 | Commit | `Alt+0` |

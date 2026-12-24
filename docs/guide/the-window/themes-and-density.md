@@ -55,7 +55,7 @@ To change the accent of any theme, set `accent_color`:
 | `ui_font_family` | `Inter` |
 | `ui_font_size` | `16` |
 
-To zoom the code for now, press `Ctrl+=` or `Ctrl+-`. Press `Ctrl+0` to reset.
+To zoom the code for now, open the main menu and choose **View**, **Appearance**, then **Zoom In**, **Zoom Out** or **Reset Zoom**. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel zoom too. In the editor, `Ctrl+=` and `Ctrl+-` do not zoom: they unfold and fold.
 
 Ligatures are under **Editor**, **Font** in Settings, with a preview.
 
