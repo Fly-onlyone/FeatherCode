@@ -113,6 +113,9 @@ pub(crate) const DRAFT_PROMPT_PERSIST_DEBOUNCE: Duration = Duration::from_millis
 pub(crate) mod elicitation;
 // Feather: threads in a window that was closed while they work.
 mod feather_background;
+mod feather_history;
+mod feather_load_error;
+mod feather_sign_in;
 mod message_queue;
 mod subagent_card;
 mod thread_search_bar;
@@ -852,6 +855,9 @@ pub struct ConversationView {
     error_notified: bool,
     // Feather: the agent gets a message as soon as it has started.
     starts_with_message: bool,
+    // Feather: see `feather_load_error` and `feather_sign_in`.
+    shows_load_error_details: bool,
+    sign_in_watch: Option<Task<()>>,
     auth_task: Option<Task<()>>,
     loading_status: Option<SharedString>,
     /// When settings change, use this to see if the theme has changed (which
@@ -1213,6 +1219,8 @@ impl ConversationView {
             // Feather: see the fields.
             error_notified: false,
             starts_with_message,
+            shows_load_error_details: false,
+            sign_in_watch: None,
             auth_task: None,
             loading_status: None,
             last_theme_id: Some(cx.theme().id.clone()),
@@ -1367,6 +1375,12 @@ impl ConversationView {
 
         self.clear_resolved_request_elicitations(cx);
         self.loading_status = None;
+        // Feather: an agent cannot load a session that never got a message.
+        let (resume_session_id, unsent_content) = if self.is_session_unused(cx) {
+            (None, self.unsent_content(cx))
+        } else {
+            (resume_session_id, None)
+        };
 
         let state = Self::initial_state(
             self.agent.clone(),
@@ -1376,7 +1390,7 @@ impl ConversationView {
             work_dirs,
             title,
             self.project.clone(),
-            None,
+            unsent_content,
             AgentThreadSource::AgentPanel,
             // Explicit retries, including after a successful login, must reach the agent
             // even if its last reported snapshot still says signed out.
@@ -1615,6 +1629,7 @@ impl ConversationView {
                         }
 
                         this.root_session_id = Some(root_session_id.clone());
+                        let watched_connection = connection.clone();
                         // Feather: the question notification needs the window.
                         let request_elicitation_subscription =
                             Self::request_elicitation_subscription(&connection, window, cx);
@@ -1634,6 +1649,8 @@ impl ConversationView {
                         if let Some(recovery) = this.recovery.take() {
                             this.saved_submissions.extend(recovery.submissions);
                         }
+                        // Feather: the agent may still find out that the user is not signed in.
+                        this.watch_sign_in(&watched_connection, window, cx);
                     }
                     Err(err) => {
                         this.handle_load_error(
@@ -1796,6 +1813,8 @@ impl ConversationView {
             for ix in 0..count {
                 view_state.sync_entry_initial(ix, &thread, window, cx);
             }
+            // Feather: a restored difference is open, as it was before.
+            feather_history::expand_restored_edits(view_state, thread.read(cx), cx);
             list_state.splice_focusable(
                 0..0,
                 (0..count).map(|ix| view_state.entry(ix)?.focus_handle(cx)),
@@ -2095,16 +2114,16 @@ impl ConversationView {
                 .loading_status
                 .clone()
                 .unwrap_or_else(|| "Loading…".into()),
-            ServerState::LoadError { error, .. } => match error {
-                LoadError::Unsupported { .. } => {
-                    format!("Upgrade {}", self.agent.agent_id()).into()
+            ServerState::LoadError { error, .. } => {
+                // Feather: the name of the agent, and not its id.
+                let agent = self.notification_agent_name(cx);
+                match error {
+                    LoadError::Unsupported { .. } => format!("Upgrade {agent}").into(),
+                    LoadError::FailedToInstall(_) => format!("Failed to Install {agent}").into(),
+                    LoadError::Exited { .. } => format!("{agent} Exited").into(),
+                    LoadError::Other(_) => format!("Error Loading {agent}").into(),
                 }
-                LoadError::FailedToInstall(_) => {
-                    format!("Failed to Install {}", self.agent.agent_id()).into()
-                }
-                LoadError::Exited { .. } => format!("{} Exited", self.agent.agent_id()).into(),
-                LoadError::Other(_) => format!("Error Loading {}", self.agent.agent_id()).into(),
-            },
+            }
         }
     }
 
@@ -3542,11 +3561,12 @@ impl ConversationView {
             .child(self.create_copy_button(message.clone()))
             .into_any_element();
 
+        // Feather: the name of the agent, and its sentence before the whole error.
         Callout::new()
             .severity(Severity::Error)
             .icon(IconName::XCircleFilled)
-            .title(title)
-            .description(message)
+            .title(format!("{title} {}", self.notification_agent_name(cx)))
+            .description_slot(self.render_load_error_text(&message, cx))
             .actions_slot(action_slot)
             .into_any_element()
     }
@@ -3561,7 +3581,10 @@ impl ConversationView {
     ) -> AnyElement {
         let (heading_label, description_label) = (
             // Feather: name the product the user runs.
-            format!("Upgrade {} to work with Feather", self.agent.agent_id()),
+            format!(
+                "Upgrade {} to work with Feather",
+                self.notification_agent_name(cx)
+            ),
             if version.is_empty() {
                 format!(
                     "Currently using {}, which does not report a valid --version",
@@ -4599,6 +4622,8 @@ pub(crate) mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
     use workspace::{Item, MultiWorkspace};
+
+    mod feather_chat;
 
     use crate::agent_panel;
     use crate::completion_provider::AgentContextSource;
