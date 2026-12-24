@@ -158,6 +158,13 @@ pub(crate) async fn open<'a>(
     root: &Path,
     cx: &'a mut TestAppContext,
 ) -> (OpenProject, &'a mut VisualTestContext) {
+    open_folders(&[root], cx).await
+}
+
+pub(crate) async fn open_folders<'a>(
+    roots: &[&Path],
+    cx: &'a mut TestAppContext,
+) -> (OpenProject, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         let app_state = AppState::test(cx);
@@ -181,8 +188,12 @@ pub(crate) async fn open<'a>(
             .expect("every key of the dialogs loads"),
         );
     });
-    let project =
-        Project::test_with_worktree_trust(RealFs::new(None, cx.executor()), [root], cx).await;
+    let project = Project::test_with_worktree_trust(
+        RealFs::new(None, cx.executor()),
+        roots.iter().copied(),
+        cx,
+    )
+    .await;
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;

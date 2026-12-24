@@ -268,10 +268,20 @@ pub(crate) fn add_tracked_branch(
     .separator()
 }
 
-/// The incoming and the outgoing commits of a branch, as of the last fetch.
-pub(crate) fn tracking_arrows(branch: &Branch) -> Option<AnyElement> {
-    let status = branch.upstream.as_ref()?.tracking.status()?;
-    if status.ahead == 0 && status.behind == 0 {
+/// The incoming and the outgoing commits of a branch, as of the last fetch. Of a branch that several
+/// repositories have, all of them.
+pub(crate) fn tracking_arrows<'a>(
+    branches: impl IntoIterator<Item = &'a Branch>,
+) -> Option<AnyElement> {
+    let (mut ahead, mut behind) = (0, 0);
+    for branch in branches {
+        let tracking = branch.upstream.as_ref().map(|upstream| upstream.tracking);
+        if let Some(status) = tracking.and_then(|tracking| tracking.status()) {
+            ahead += status.ahead;
+            behind += status.behind;
+        }
+    }
+    if ahead == 0 && behind == 0 {
         return None;
     }
     let count = |icon: IconName, color: Color, count: u32| {
@@ -287,15 +297,11 @@ pub(crate) fn tracking_arrows(branch: &Branch) -> Option<AnyElement> {
         h_flex()
             .flex_none()
             .gap_1()
-            .when(status.behind > 0, |this| {
-                this.child(count(
-                    IconName::ArrowDownRight,
-                    Color::Accent,
-                    status.behind,
-                ))
+            .when(behind > 0, |this| {
+                this.child(count(IconName::ArrowDownRight, Color::Accent, behind))
             })
-            .when(status.ahead > 0, |this| {
-                this.child(count(IconName::ArrowUpRight, Color::Success, status.ahead))
+            .when(ahead > 0, |this| {
+                this.child(count(IconName::ArrowUpRight, Color::Success, ahead))
             })
             .into_any_element(),
     )
@@ -1477,7 +1483,7 @@ impl BranchesPopup {
                                 .branch_list
                                 .iter()
                                 .find(|branch| branch.ref_name == *reference)
-                                .and_then(tracking_arrows)
+                                .and_then(|branch| tracking_arrows([branch]))
                         });
                         item.indent_level(*depth + 1)
                             .start_slot(Icon::new(icon).size(IconSize::Small).color(color))

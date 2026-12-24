@@ -249,6 +249,7 @@ mod tests {
     fn test_a_filter_reaches_the_remote_side_unchanged() {
         let log_source = LogSource::Filtered(Arc::new(LogFilter {
             references: vec!["refs/heads/topic/ünï".into()],
+            references_may_be_missing: true,
             text: "\"quoted\" \\ text".into(),
             text_is_regex: true,
             text_is_case_sensitive: true,

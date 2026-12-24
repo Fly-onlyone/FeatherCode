@@ -217,7 +217,7 @@ impl GitGraph {
     }
 
     /// The commit that stands for this one while its branch is collapsed.
-    fn first_of_hidden(&self, commit: LogCommit) -> Option<LogCommit> {
+    pub(super) fn first_of_hidden(&self, commit: LogCommit) -> Option<LogCommit> {
         let log = self.logs.get(commit.repository)?;
         Some(LogCommit {
             sha: *log.linear.hidden_in.get(&commit.sha)?,
@@ -237,6 +237,12 @@ impl GitGraph {
             .context_menu
             .as_ref()
             .and_then(|menu| self.logs.commit_at(menu.target_entry_index?));
+        // Rows of other repositories are between these, and the user can be anywhere in them.
+        let top = if self.logs.has_several() {
+            self.top_commits(cx)
+        } else {
+            Vec::new()
+        };
         self.load_rows(id, cx);
         if keeps_selection {
             let hiding: Vec<Oid> = selected_commits
@@ -256,10 +262,14 @@ impl GitGraph {
         }
         let commit = wanted
             .or_else(|| selected.map(|commit| self.first_of_hidden(commit).unwrap_or(commit)));
-        if let Some(row) = commit.and_then(|commit| self.row_of(commit)) {
-            self.select_entry(row, ScrollStrategy::Nearest, cx);
-        } else {
-            self.pending_select = wanted.or(selected);
+        match commit.and_then(|commit| self.row_of(commit)) {
+            // Rows that change without the user leave the list where it is.
+            Some(row) if !top.is_empty() && keeps_selection && commit == selected => {
+                self.pending_select = None;
+                self.selected_entry_idx = Some(row);
+            }
+            Some(row) => self.select_entry(row, ScrollStrategy::Nearest, cx),
+            None => self.pending_select = wanted.or(selected),
         }
         if keeps_selection && wanted.is_none() && selected_commits.len() > 1 {
             let rows: Option<BTreeSet<usize>> = selected_commits
@@ -274,6 +284,7 @@ impl GitGraph {
         if let Some(menu) = &mut self.context_menu {
             menu.target_entry_index = row_of_menu;
         }
+        self.restore_top(top, cx);
         cx.notify();
     }
 
@@ -322,7 +333,10 @@ impl GitGraph {
         if !self.feather.is_collapsed {
             return false;
         }
-        let known = self.logs.get(id).map_or(0, |log| log.linear.commit_count);
+        let known = match self.logs.get(id) {
+            Some(log) if !self.is_outdated(id) => log.linear.commit_count,
+            _ => 0,
+        };
         let is_worth_it = match loaded_count {
             Some(count) => count > known + (known / 2).max(MINIMUM_GROWTH) || known == 0,
             // The log is complete.

@@ -606,7 +606,7 @@ impl GitActions {
         );
     }
 
-    fn show_name_form(
+    pub(crate) fn show_name_form(
         &self,
         title: String,
         label: &'static str,
@@ -1640,14 +1640,14 @@ pub(crate) fn count_commits(count: usize) -> String {
     }
 }
 
-fn commits_are(count: usize) -> String {
+pub(crate) fn commits_are(count: usize) -> String {
     match count {
         1 => "1 commit is".into(),
         count => format!("{count} commits are"),
     }
 }
 
-fn name_files(files: &[String]) -> String {
+pub(crate) fn name_files(files: &[String]) -> String {
     if files.is_empty() {
         return "• files with uncommitted changes".into();
     }

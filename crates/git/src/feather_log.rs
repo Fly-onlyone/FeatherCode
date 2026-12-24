@@ -30,6 +30,9 @@ const PAGE_INTERVAL: Duration = Duration::from_millis(100);
 pub struct LogFilter {
     /// Full names, such as `refs/heads/main`. Empty means all branches, tags and `HEAD`.
     pub references: Vec<String>,
+    /// For a log of several repositories, of which not all have each branch. Otherwise a missing one is
+    /// an error.
+    pub references_may_be_missing: bool,
     /// Matched against the message, and against the hash when it looks like one.
     pub text: String,
     pub text_is_regex: bool,
@@ -150,6 +153,9 @@ impl LogFilter {
                 .map(String::from),
             );
         } else {
+            if self.references_may_be_missing {
+                arguments.push("--ignore-missing".into());
+            }
             arguments.extend(self.references.iter().cloned());
         }
         if self.path.is_some() {

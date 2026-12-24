@@ -79,13 +79,14 @@ mod feather_logs;
 mod feather_selection;
 
 pub(crate) use feather_logs::LogCommit;
+pub(crate) use feather_logs::ShownLog;
 use feather_logs::{Logs, RepositoryLog, VisibleGraph};
 #[cfg(test)]
 pub(crate) use feather_selection::{
-    CheckOutCommit, CreateBranchHere, OpenContextMenu, ResetHard, RevertCommits,
+    CheckOutCommit, CompareVersions, CreateBranchHere, OpenContextMenu, ResetHard, RevertCommits,
 };
 pub(crate) use feather_selection::{
-    CherryPickCommits, ExtendSelectionDown, ExtendSelectionUp, handler,
+    CherryPickCommits, DIFFERENT_REPOSITORIES, ExtendSelectionDown, ExtendSelectionUp, handler,
 };
 use feather_selection::{FeatherGraph, current_branch_tint};
 
@@ -1773,22 +1774,28 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let log_source = log_source.unwrap_or_default();
+        let accent_colors_count = accent_colors_count(cx.theme().accents());
+        let log = RepositoryLog::new(repo_id, log_source.clone(), 0, accent_colors_count);
+        let logs = Logs::new(vec![log], accent_colors_count);
+        let mut this = Self::with_logs(logs, log_source, git_store, workspace, window, cx);
+        this.fetch_initial_graph_data(cx);
+        this
+    }
+
+    // Feather: the tool window begins without a repository, and says then which ones it shows.
+    fn with_logs(
+        logs: Logs,
+        log_source: LogSource,
+        git_store: Entity<GitStore>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify())
             .detach();
 
-        let accent_colors = cx.theme().accents();
-        let accent_colors_count = accent_colors_count(accent_colors);
-        let log_source = log_source.unwrap_or_default();
-        let logs = Logs::new(
-            vec![RepositoryLog::new(
-                repo_id,
-                log_source.clone(),
-                0,
-                accent_colors_count,
-            )],
-            accent_colors_count,
-        );
         let log_order = LogOrder::default();
 
         cx.subscribe(&git_store, |this, _, event, cx| match event {
@@ -1881,7 +1888,7 @@ impl GitGraph {
         })
         .detach();
 
-        let mut this = GitGraph {
+        GitGraph {
             focus_handle,
             git_store,
             search_state: SearchState {
@@ -1918,10 +1925,7 @@ impl GitGraph {
             pending_select: None,
             nav_history: None,
             feather: FeatherGraph::default(),
-        };
-
-        this.fetch_initial_graph_data(cx);
-        this
+        }
     }
 
     fn on_repository_event(
@@ -1948,6 +1952,10 @@ impl GitGraph {
                         cx.notify();
                     }
                     GitGraphEvent::LoadingError => {
+                        // Feather: old rows must not stay beside the error.
+                        if self.is_outdated(repository_id) {
+                            self.take_commits(repository_id, true, cx);
+                        }
                         cx.notify();
                     }
                     GitGraphEvent::CountUpdated(commit_count) => {
@@ -1961,20 +1969,20 @@ impl GitGraph {
                 }
             }
             RepositoryEvent::TagsChanged => {
-                self.invalidate_state(cx);
+                self.reload_log(repository_id, cx);
             }
             RepositoryEvent::HeadChanged | RepositoryEvent::BranchListChanged => {
                 // Only invalidate if we scanned atleast once,
                 // meaning we are not inside the initial repo loading state
                 // NOTE: this fixes an loading performance regression
                 if repository.read(cx).scan_id > 1 {
-                    self.invalidate_state(cx);
+                    self.reload_log(repository_id, cx);
                 }
             }
             RepositoryEvent::StashEntriesChanged if log_source == LogSource::All => {
                 // Stash entries initial's scan id is 2, so we don't want to invalidate the graph before that
                 if repository.read(cx).scan_id > 2 {
-                    self.invalidate_state(cx);
+                    self.reload_log(repository_id, cx);
                 }
             }
             RepositoryEvent::GraphEvent(_, _) => {}
@@ -3513,6 +3521,19 @@ impl GitGraph {
                                         .size(LabelSize::Small),
                                 ),
                         )
+                        // Feather: with several repositories, the one of the commit.
+                        .children(self.repository_name(commit.repository).map(|name| {
+                            h_flex()
+                                .gap_1()
+                                .justify_center()
+                                .debug_selector(|| "commit-details-repository".into())
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(IconSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .child(Label::new(name).size(LabelSize::Small))
+                        }))
                         .children((!ref_names.is_empty()).then(|| {
                             h_flex().gap_1().flex_wrap().justify_center().children(
                                 ref_names.iter().map(|name| {
@@ -4612,6 +4633,8 @@ impl GitGraph {
             self.search_state.state = QueryState::Empty;
             self.search(query, cx);
         }
+        // Feather: rows that move keep the place in the list.
+        self.feather.row_height = Self::row_height(window, cx);
         let (commit_count, is_loading) = self.commit_count_and_loading_state(cx);
         // Feather: a view option highlights the current branch.
         self.update_current_branch(cx);
@@ -4629,6 +4652,9 @@ impl GitGraph {
                 format!("Error loading: {}", error)
             } else if is_loading {
                 "Loading".to_string()
+            } else if self.logs.repositories().is_empty() {
+                // Feather: the filter can hide all of them.
+                "No repository is selected in the filter Paths".to_string()
             } else {
                 "No commits found".to_string()
             };
@@ -4710,57 +4736,60 @@ impl GitGraph {
                                         cx.stop_propagation();
                                     }),
                                 )
-                                .child(self.with_fitted_graph_header(
-                                    fitted_graph_width,
-                                    render_table_header(
-                                        if !is_path_history {
-                                            TableRow::from_vec(
-                                                vec![
-                                                    Label::new("Refs")
-                                                        .color(Color::Muted)
-                                                        .truncate()
-                                                        .into_any_element(),
-                                                    Label::new("Graph")
-                                                        .color(Color::Muted)
-                                                        .truncate()
-                                                        .into_any_element(),
-                                                    Label::new("Description")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                    Label::new("Date")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                    Label::new("Author")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                    Label::new("Commit")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                ],
-                                                GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT,
-                                            )
-                                        } else {
-                                            TableRow::from_vec(
-                                                vec![
-                                                    Label::new("Description")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                    Label::new("Date")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                    Label::new("Author")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                    Label::new("Commit")
-                                                        .color(Color::Muted)
-                                                        .into_any_element(),
-                                                ],
-                                                4,
-                                            )
-                                        },
-                                        header_context,
-                                        Some(header_resize_info),
-                                        Some(self.column_widths.entity_id()),
+                                .child(self.with_stripe_header(
+                                    self.with_fitted_graph_header(
+                                        fitted_graph_width,
+                                        render_table_header(
+                                            if !is_path_history {
+                                                TableRow::from_vec(
+                                                    vec![
+                                                        Label::new("Refs")
+                                                            .color(Color::Muted)
+                                                            .truncate()
+                                                            .into_any_element(),
+                                                        Label::new("Graph")
+                                                            .color(Color::Muted)
+                                                            .truncate()
+                                                            .into_any_element(),
+                                                        Label::new("Description")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                        Label::new("Date")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                        Label::new("Author")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                        Label::new("Commit")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                    ],
+                                                    GRAPH_LAYOUT_TABLE_OFFSET + TABLE_COLUMN_COUNT,
+                                                )
+                                            } else {
+                                                TableRow::from_vec(
+                                                    vec![
+                                                        Label::new("Description")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                        Label::new("Date")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                        Label::new("Author")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                        Label::new("Commit")
+                                                            .color(Color::Muted)
+                                                            .into_any_element(),
+                                                    ],
+                                                    4,
+                                                )
+                                            },
+                                            header_context,
+                                            Some(header_resize_info),
+                                            Some(self.column_widths.entity_id()),
+                                            cx,
+                                        ),
                                         cx,
                                     ),
                                     cx,
@@ -4978,6 +5007,8 @@ impl GitGraph {
                                 .min_h_0()
                                 .w_full()
                                 .overflow_hidden()
+                                // Feather: the repository of each commit.
+                                .children(self.render_repository_stripe(window, cx))
                                 .when_some(fitted_canvas, |this, (width, graph_canvas)| {
                                     this.child(
                                         self.with_graph_row_interactions(
@@ -5067,6 +5098,7 @@ impl GitGraph {
                     .when(!self.feather.is_in_tool_window(), |this| {
                         this.child(self.render_search_bar(cx))
                     })
+                    .children(self.render_log_errors(cx))
                     .child(div().flex_1().child(content)),
             )
             .children(self.context_menu.as_ref().map(|context_menu| {

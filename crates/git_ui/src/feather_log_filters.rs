@@ -1,20 +1,27 @@
 //! The filters above the log: text, branch, author, date and path. What is set shows as chips.
 
-use crate::feather_fields_modal::{FieldsModal, ModalField, open_after_menu};
+use crate::{
+    feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
+    feather_log_repositories::{LogRepository, find_path, path_in_project, repository_color},
+    git_graph::ShownLog,
+};
 use anyhow::Result;
 use editor::{Editor, EditorEvent};
 use git::{
     feather_log::{LogAuthor, LogDate, LogDates, LogFilter},
     feather_operations::short_reference,
-    repository::RepoPath,
+    repository::{Branch, LogSource, RepoPath},
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task,
     WeakEntity, Window, actions,
 };
-use project::git_store::Repository;
-use std::time::Duration;
-use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
+use project::git_store::RepositoryId;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use ui::{
+    ContextMenu, ContextMenuEntry, DocumentationSide, Metrics, PopoverMenu, ToolWindowHeader,
+    Tooltip, prelude::*,
+};
 use workspace::Workspace;
 use zed_actions::search::ToggleCaseSensitive;
 
@@ -32,9 +39,19 @@ const MOST_BRANCHES_IN_MENU: usize = 30;
 
 pub(crate) struct LogFilterChanged;
 
+/// The part of the filter that is about whole repositories.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RepositoryFilter {
+    /// The folders of the repositories that are left out. One that comes back is still left out.
+    pub hidden: BTreeSet<String>,
+    /// The folder of the repository that the path of the filter is in.
+    pub path_repository: Option<String>,
+}
+
 pub(crate) struct LogFilterBar {
     filter: LogFilter,
-    repository: Entity<Repository>,
+    repository_filter: RepositoryFilter,
+    repositories: Vec<LogRepository>,
     workspace: WeakEntity<Workspace>,
     text_editor: Entity<Editor>,
     apply_text: Task<()>,
@@ -50,6 +67,7 @@ enum Condition {
     Author,
     Dates,
     Path,
+    Repositories,
     FirstParent,
     NoMerges,
 }
@@ -57,7 +75,8 @@ enum Condition {
 impl LogFilterBar {
     pub(crate) fn new(
         filter: LogFilter,
-        repository: Entity<Repository>,
+        repository_filter: RepositoryFilter,
+        repositories: Vec<LogRepository>,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -78,7 +97,8 @@ impl LogFilterBar {
         });
         Self {
             filter,
-            repository,
+            repository_filter,
+            repositories,
             workspace,
             text_editor,
             apply_text: Task::ready(()),
@@ -90,15 +110,32 @@ impl LogFilterBar {
         &self.filter
     }
 
+    pub(crate) fn repository_filter(&self) -> &RepositoryFilter {
+        &self.repository_filter
+    }
+
     pub(crate) fn update_filter(
         &mut self,
         change: impl FnOnce(&mut LogFilter),
         cx: &mut Context<Self>,
     ) {
+        self.update_all(|filter, _| change(filter), cx);
+    }
+
+    fn update_all(
+        &mut self,
+        change: impl FnOnce(&mut LogFilter, &mut RepositoryFilter),
+        cx: &mut Context<Self>,
+    ) {
         let mut filter = self.filter.clone();
-        change(&mut filter);
-        if filter != self.filter {
+        let mut repository_filter = self.repository_filter.clone();
+        change(&mut filter, &mut repository_filter);
+        if filter.path.is_none() {
+            repository_filter.path_repository = None;
+        }
+        if filter != self.filter || repository_filter != self.repository_filter {
             self.filter = filter;
+            self.repository_filter = repository_filter;
             cx.emit(LogFilterChanged);
             cx.notify();
         }
@@ -106,7 +143,116 @@ impl LogFilterBar {
 
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_text(window, cx);
-        self.update_filter(|filter| *filter = LogFilter::default(), cx);
+        self.update_all(
+            |filter, repository_filter| {
+                *filter = LogFilter::default();
+                *repository_filter = RepositoryFilter::default();
+            },
+            cx,
+        );
+    }
+
+    /// The repositories of the project are others now.
+    pub(crate) fn set_repositories(
+        &mut self,
+        repositories: Vec<LogRepository>,
+        cx: &mut Context<Self>,
+    ) {
+        self.repositories = repositories;
+        // Without its repository a path would be looked for in all others.
+        let folder = self.repository_filter.path_repository.clone();
+        if let Some(folder) = folder
+            && !self.repositories.iter().any(|other| other.folder == folder)
+        {
+            self.update_filter(|filter| filter.path = None, cx);
+        }
+        cx.notify();
+    }
+
+    fn has_several(&self) -> bool {
+        self.repositories.len() > 1
+    }
+
+    fn is_shown(&self, repository: &LogRepository) -> bool {
+        match &self.repository_filter.path_repository {
+            Some(folder) if self.has_several() => *folder == repository.folder,
+            _ => !self.has_several() || !self.repository_filter.hidden.contains(&repository.folder),
+        }
+    }
+
+    /// The log of each repository that is shown.
+    pub(crate) fn logs(&self) -> Vec<ShownLog> {
+        let source = if self.filter.is_empty() {
+            LogSource::All
+        } else {
+            let mut filter = self.filter.clone();
+            filter.references_may_be_missing = self.has_several() && !filter.references.is_empty();
+            LogSource::Filtered(Arc::new(filter))
+        };
+        self.repositories
+            .iter()
+            .filter(|repository| self.is_shown(repository))
+            .map(|repository| ShownLog {
+                repository: repository.clone(),
+                source: source.clone(),
+            })
+            .collect()
+    }
+
+    /// Shows or hides a repository. A path is in one repository, so it leaves the filter.
+    fn set_shown(&mut self, folder: &str, is_shown: bool, cx: &mut Context<Self>) {
+        self.update_all(
+            |filter, repository_filter| {
+                filter.path = None;
+                if is_shown {
+                    repository_filter.hidden.remove(folder);
+                } else {
+                    repository_filter.hidden.insert(folder.to_string());
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn show_only(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let hidden = self
+            .repositories
+            .iter()
+            .map(|repository| repository.folder.clone())
+            .filter(|other| other != folder)
+            .collect();
+        self.update_all(
+            |filter, repository_filter| {
+                filter.path = None;
+                repository_filter.hidden = hidden;
+            },
+            cx,
+        );
+    }
+
+    /// The path of the filter as the user sees it.
+    fn shown_path(&self) -> Option<String> {
+        let path = self.filter.path.as_ref()?;
+        let repository = self
+            .repository_filter
+            .path_repository
+            .as_ref()
+            .and_then(|folder| {
+                self.repositories
+                    .iter()
+                    .find(|other| other.folder == *folder)
+            });
+        Some(match repository {
+            Some(repository) => path_in_project(&self.repositories, repository.id, path),
+            None => path.clone(),
+        })
+    }
+
+    fn folder_of(&self, id: RepositoryId) -> Option<String> {
+        self.repositories
+            .iter()
+            .find(|repository| repository.id == id)
+            .map(|repository| repository.folder.clone())
     }
 
     fn clear_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -148,6 +294,9 @@ impl LogFilterBar {
             Condition::Author => self.update_filter(|filter| filter.author = None, cx),
             Condition::Dates => self.update_filter(|filter| filter.dates = None, cx),
             Condition::Path => self.update_filter(|filter| filter.path = None, cx),
+            Condition::Repositories => {
+                self.update_all(|_, repository_filter| repository_filter.hidden.clear(), cx)
+            }
             Condition::FirstParent => self.update_filter(|filter| filter.first_parent = false, cx),
             Condition::NoMerges => self.update_filter(|filter| filter.no_merges = false, cx),
         }
@@ -176,8 +325,21 @@ impl LogFilterBar {
         if let Some(dates) = self.filter.dates {
             conditions.push((Condition::Dates, describe_dates(dates)));
         }
-        if let Some(path) = &self.filter.path {
+        if let Some(path) = self.shown_path() {
             conditions.push((Condition::Path, format!("Path: {path}")));
+        } else if self.repositories.iter().any(|other| !self.is_shown(other)) {
+            let names = self
+                .repositories
+                .iter()
+                .filter(|repository| self.is_shown(repository))
+                .map(|repository| repository.name.as_str())
+                .collect::<Vec<_>>();
+            let names = if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            };
+            conditions.push((Condition::Repositories, format!("Roots: {names}")));
         }
         if self.filter.first_parent {
             conditions.push((Condition::FirstParent, "First parent".to_string()));
@@ -205,14 +367,24 @@ impl LogFilterBar {
     fn branch_menu(this: Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
         let (branches, chosen) = {
             let this = this.read(cx);
-            let mut branches = this
-                .repository
-                .read(cx)
-                .branch_list
+            // A branch that several repositories have is one entry.
+            let mut branches: Vec<Branch> = Vec::new();
+            for repository in this
+                .repositories
                 .iter()
-                .filter(|branch| !branch.is_remote())
-                .cloned()
-                .collect::<Vec<_>>();
+                .filter(|other| this.is_shown(other))
+            {
+                for branch in repository.entity.read(cx).branch_list.iter() {
+                    let known = branches
+                        .iter_mut()
+                        .find(|known| known.ref_name == branch.ref_name);
+                    match known {
+                        Some(known) => known.is_head |= branch.is_head,
+                        None if branch.is_remote() => {}
+                        None => branches.push(branch.clone()),
+                    }
+                }
+            }
             branches.sort_by_key(|branch| (!branch.is_head, branch.name().to_lowercase()));
             (branches, this.filter.references.clone())
         };
@@ -252,10 +424,15 @@ impl LogFilterBar {
     fn author_menu(this: Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
         let (authors, chosen) = {
             let this = this.read(cx);
-            (
-                this.repository.read(cx).known_authors(),
-                this.filter.author.clone(),
-            )
+            let mut authors: Vec<SharedString> = Vec::new();
+            for repository in &this.repositories {
+                for author in repository.entity.read(cx).known_authors() {
+                    if !authors.contains(&author) {
+                        authors.push(author);
+                    }
+                }
+            }
+            (authors, this.filter.author.clone())
         };
         ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu
@@ -322,11 +499,19 @@ impl LogFilterBar {
     }
 
     fn path_menu(this: Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
-        let (current_file, has_path) = {
+        let (current_file, has_path, roots) = {
             let this = this.read(cx);
-            (this.current_file(cx), this.filter.path.is_some())
+            let roots = if this.has_several() {
+                this.repositories
+                    .iter()
+                    .map(|repository| (repository.clone(), this.is_shown(repository)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (this.current_file(cx), this.filter.path.is_some(), roots)
         };
-        ContextMenu::build(window, cx, move |menu, _, _| {
+        ContextMenu::build(window, cx, move |menu, _, cx| {
             let mut menu = menu.toggleable_entry(
                 "All Files",
                 !has_path,
@@ -334,32 +519,76 @@ impl LogFilterBar {
                 None,
                 Self::change(&this, |filter| filter.path = None),
             );
-            if let Some(path) = current_file {
-                menu = menu.entry(
-                    format!("Current File: {path}"),
-                    None,
-                    Self::change(&this, move |filter| filter.path = Some(path.clone())),
+            if let Some((folder, path, shown_path)) = current_file {
+                let this = this.clone();
+                menu = menu.entry(format!("Current File: {shown_path}"), None, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.update_all(
+                            |filter, repository_filter| {
+                                filter.path = Some(path.clone());
+                                repository_filter.path_repository = Some(folder.clone());
+                            },
+                            cx,
+                        );
+                    });
+                });
+            }
+            menu = menu.entry("Choose a File or Folder…", None, {
+                let this = this.clone();
+                move |window, cx| {
+                    this.update(cx, |this, cx| this.ask_for_path(window, cx));
+                }
+            });
+            if !roots.is_empty() {
+                menu = menu.separator().header("Roots");
+            }
+            for (repository, is_shown) in roots {
+                let (clicked, only) = (this.clone(), this.clone());
+                let folder = repository.folder.clone();
+                let only_folder = folder.clone();
+                let hint =
+                    SharedString::from(format!("Ctrl+Click to see only {}", repository.name));
+                menu = menu.item(
+                    ContextMenuEntry::new(repository.name.clone())
+                        .toggleable(IconPosition::Start, is_shown)
+                        .icon(IconName::Folder)
+                        .icon_position(IconPosition::End)
+                        .icon_color(Color::Custom(repository_color(repository.number, cx)))
+                        .documentation_aside(DocumentationSide::Left, move |_| {
+                            Label::new(hint.clone()).into_any_element()
+                        })
+                        .handler(move |window, cx| {
+                            let shows_only = window.modifiers().secondary(cx);
+                            clicked.update(cx, |this, cx| {
+                                if shows_only {
+                                    this.show_only(&folder, cx);
+                                } else {
+                                    this.set_shown(&folder, !is_shown, cx);
+                                }
+                            });
+                        })
+                        .secondary_handler(move |_, cx| {
+                            only.update(cx, |this, cx| this.show_only(&only_folder, cx));
+                        }),
                 );
             }
-            menu.entry("Choose a File or Folder…", None, move |window, cx| {
-                this.update(cx, |this, cx| this.ask_for_path(window, cx));
-            })
+            menu
         })
     }
 
-    /// The file of the active editor, when it belongs to the repository.
-    fn current_file(&self, cx: &App) -> Option<String> {
-        let project_path = self
-            .workspace
-            .upgrade()?
-            .read(cx)
-            .active_item(cx)?
-            .project_path(cx)?;
-        let path = self
-            .repository
-            .read(cx)
-            .project_path_to_repo_path(&project_path, cx)?;
-        Some(path.as_unix_str().to_string()).filter(|path| !path.is_empty())
+    /// The file of the active editor: the folder of its repository, the path inside it, and the path
+    /// that the user sees.
+    fn current_file(&self, cx: &App) -> Option<(String, String, String)> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        let project_path = workspace.active_item(cx)?.project_path(cx)?;
+        let git_store = workspace.project().read(cx).git_store().read(cx);
+        let (repository, path) =
+            git_store.repository_and_path_for_project_path(&project_path, cx)?;
+        let id = repository.read(cx).id;
+        let path = Some(path.as_unix_str().to_string()).filter(|path| !path.is_empty())?;
+        let shown_path = path_in_project(&self.repositories, id, &path);
+        Some((self.folder_of(id)?, path, shown_path))
     }
 
     fn ask_for_author(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,7 +603,7 @@ impl LogFilterBar {
                 placeholder: "Name or email",
                 initial_text: author,
             }],
-            |texts, filter| {
+            |_, texts, filter, _| {
                 filter.author = texts
                     .first()
                     .filter(|author| !author.is_empty())
@@ -406,7 +635,7 @@ impl LogFilterBar {
                     initial_text: text(to),
                 },
             ],
-            |texts, filter| {
+            |_, texts, filter, _| {
                 filter.dates = parse_dates(texts)?;
                 Ok(())
             },
@@ -415,16 +644,41 @@ impl LogFilterBar {
         );
     }
 
-    fn ask_for_path(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ask_for_path(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_form(
             "Commits That Changed a File or Folder",
-            vec![ModalField {
-                label: "Path from the folder of the repository",
-                placeholder: "src/main.rs",
-                initial_text: self.filter.path.clone().unwrap_or_default(),
+            vec![if self.has_several() {
+                ModalField {
+                    label: "Path with the folder of its repository",
+                    placeholder: "backend/src/main.rs",
+                    initial_text: self.shown_path().unwrap_or_default(),
+                }
+            } else {
+                ModalField {
+                    label: "Path from the folder of the repository",
+                    placeholder: "src/main.rs",
+                    initial_text: self.filter.path.clone().unwrap_or_default(),
+                }
             }],
-            |texts, filter| {
-                filter.path = parse_path(texts.first().map_or("", String::as_str))?;
+            |this, texts, filter, repository_filter| {
+                let text = texts.first().map_or("", String::as_str).trim();
+                if !this.has_several() || text.is_empty() {
+                    filter.path = parse_path(text)?;
+                    return Ok(());
+                }
+                let (id, path) = find_path(&this.repositories, text)?;
+                filter.path = parse_path(&path)?;
+                let folder = this.folder_of(id);
+                if filter.path.is_none() {
+                    // The folder of a repository stands for all of its files.
+                    repository_filter.hidden = this
+                        .repositories
+                        .iter()
+                        .map(|other| other.folder.clone())
+                        .filter(|other| Some(other) != folder.as_ref())
+                        .collect();
+                }
+                repository_filter.path_repository = folder;
                 Ok(())
             },
             window,
@@ -436,7 +690,7 @@ impl LogFilterBar {
         &self,
         title: &'static str,
         fields: Vec<ModalField>,
-        apply: impl Fn(&[String], &mut LogFilter) -> Result<()> + 'static,
+        apply: impl Fn(&Self, &[String], &mut LogFilter, &mut RepositoryFilter) -> Result<()> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -452,8 +706,15 @@ impl LogFilterBar {
                         move |texts, _, _, cx| {
                             this.update(cx, |this, cx| {
                                 let mut filter = this.filter.clone();
-                                apply(texts, &mut filter)?;
-                                this.update_filter(|old_filter| *old_filter = filter, cx);
+                                let mut repository_filter = this.repository_filter.clone();
+                                apply(this, texts, &mut filter, &mut repository_filter)?;
+                                this.update_all(
+                                    |old_filter, old_repository_filter| {
+                                        *old_filter = filter;
+                                        *old_repository_filter = repository_filter;
+                                    },
+                                    cx,
+                                );
                                 anyhow::Ok(())
                             })?
                         },
@@ -587,8 +848,9 @@ impl Render for LogFilterBar {
                     ))
                     .child(Self::render_menu_button(
                         "log-path",
-                        "Path",
-                        self.filter.path.is_some(),
+                        if self.has_several() { "Paths" } else { "Path" },
+                        self.filter.path.is_some()
+                            || self.repositories.iter().any(|other| !self.is_shown(other)),
                         Self::path_menu,
                         cx,
                     )),

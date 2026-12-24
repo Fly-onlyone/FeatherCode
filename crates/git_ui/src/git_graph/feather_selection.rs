@@ -146,7 +146,7 @@ pub(super) struct FeatherGraph {
     /// Empty unless several rows are selected. The row whose details the graph knows is in it too.
     rows: Rc<BTreeSet<usize>>,
     /// The end of the range that Shift moves. The other end is the row of the graph.
-    range_end: Option<usize>,
+    pub(super) range_end: Option<usize>,
     files: SelectionFiles,
     files_scroll_handle: UniformListScrollHandle,
     load_files: Option<Task<()>>,
@@ -159,6 +159,14 @@ pub(super) struct FeatherGraph {
     /// The address in the commits of the user, once it is needed. Each repository can have another.
     own_emails: HashMap<RepositoryId, SharedString>,
     load_own_emails: HashMap<RepositoryId, Task<()>>,
+    /// Whether the project has several repositories, so that the user has to see which one a commit is
+    /// from, also while the log shows only one of them.
+    pub(super) shows_repositories: bool,
+    pub(super) repository_names: HashMap<RepositoryId, SharedString>,
+    /// Set while commits that are read already wait for their rows.
+    pub(super) take_more: Option<Task<()>>,
+    /// As it was drawn the last time.
+    pub(super) row_height: Pixels,
 }
 
 /// The rows of a repository with the commits that its current branch has. Commits are added as the
@@ -239,7 +247,7 @@ pub(super) enum ChosenCommits {
 }
 
 /// Why an action is not there for some selected commits.
-pub(super) const DIFFERENT_REPOSITORIES: &str =
+pub(crate) const DIFFERENT_REPOSITORIES: &str =
     "The selected commits are from different repositories.";
 
 impl SelectionFile {
@@ -339,6 +347,14 @@ impl FeatherGraph {
         }
     }
 
+    /// The same commits are selected, but they are in other rows.
+    pub(super) fn move_selection(&mut self, rows: BTreeSet<usize>, range_end: Option<usize>) {
+        if *self.rows != rows {
+            self.rows = Rc::new(rows);
+        }
+        self.range_end = range_end;
+    }
+
     /// Whether there was a selection of several rows.
     pub(super) fn clear_selection(&mut self) -> bool {
         self.range_end = None;
@@ -355,13 +371,21 @@ impl GitGraph {
         is_in_tool_window: bool,
         cx: &mut Context<Self>,
     ) {
-        // The menu says at once which commits can be edited.
-        let history = actions.read(cx).history.clone();
-        for repository in self.logs.repositories() {
-            history.update(cx, |history, cx| history.watch(repository, cx));
-        }
         self.feather.actions = Some(actions);
         self.feather.is_in_tool_window = is_in_tool_window;
+        self.prepare_repositories(cx);
+    }
+
+    /// Asks for what is not in the log and is needed for each repository.
+    pub(super) fn prepare_repositories(&mut self, cx: &mut Context<Self>) {
+        for id in self.logs.repositories() {
+            // The menu says at once which commits can be edited.
+            if let Some(actions) = &self.feather.actions {
+                let history = actions.read(cx).history.clone();
+                history.update(cx, |history, cx| history.watch(id, cx));
+            }
+            self.load_own_email(id, cx);
+        }
     }
 
     /// Whether this is the log of only this repository.
@@ -375,21 +399,20 @@ impl GitGraph {
 
     pub(crate) fn set_view_options(&mut self, view: LogViewOptions, cx: &mut Context<Self>) {
         self.feather.view = view;
-        let repositories = self.logs.repositories();
-        for id in repositories.iter().copied() {
+        for id in self.logs.repositories() {
             if let Some(log) = self.logs.get_mut(id) {
                 log.current_branch = CurrentBranch::default();
             }
-            self.load_own_email(id, cx);
         }
+        self.prepare_repositories(cx);
         let log_order = if view.is_topological {
             LogOrder::TopoOrder
         } else {
             LogOrder::DateOrder
         };
         if log_order != self.log_order {
-            for id in repositories {
-                self.release_log(id, cx);
+            for log in self.logs.iter() {
+                self.release_log(log, cx);
             }
             self.log_order = log_order;
             self.invalidate_state(cx);
@@ -398,11 +421,10 @@ impl GitGraph {
     }
 
     /// A filtered log that is not shown any more stops loading.
-    fn release_log(&self, id: RepositoryId, cx: &mut Context<Self>) {
-        let log_order = self.log_order;
-        if let (Some(repository), Some(log)) = (self.repository(id, cx), self.logs.get(id)) {
+    pub(super) fn release_log(&self, log: &super::RepositoryLog, cx: &mut Context<Self>) {
+        if let Some(repository) = self.repository(log.repository, cx) {
             repository.update(cx, |repository, _| {
-                repository.release_filtered_log(&log.source, log_order);
+                repository.release_filtered_log(&log.source, self.log_order);
             });
         }
     }
@@ -539,6 +561,14 @@ impl GitGraph {
         self.selected_entry_idx.is_some()
     }
 
+    pub(crate) fn has_commits_of_several_repositories(&self) -> bool {
+        matches!(self.chosen_commits(), ChosenCommits::InSeveralRepositories)
+    }
+
+    pub(crate) fn selected_commit(&self) -> Option<LogCommit> {
+        self.selected_commit
+    }
+
     /// Whether the commit is in the log as it is filtered now.
     pub(crate) fn lists(&self, commit: LogCommit) -> bool {
         self.is_hidden(commit) || self.row_of(commit).is_some()
@@ -576,21 +606,6 @@ impl GitGraph {
 
     pub(crate) fn log_source(&self) -> &LogSource {
         &self.log_source
-    }
-
-    /// Shows another log in the same view. The old one stops loading.
-    pub(crate) fn set_log_source(&mut self, log_source: LogSource, cx: &mut Context<Self>) {
-        if self.log_source == log_source {
-            return;
-        }
-        for id in self.logs.repositories() {
-            self.release_log(id, cx);
-            if let Some(log) = self.logs.get_mut(id) {
-                log.source = log_source.clone();
-            }
-        }
-        self.log_source = log_source;
-        self.invalidate_state(cx);
     }
 
     /// The rows an action works on, the newest commit first.
@@ -1544,8 +1559,7 @@ impl GitGraph {
             return None;
         }
         let commit_count = self.feather.rows.len();
-        let is_in_one_repository =
-            !matches!(self.chosen_commits(), ChosenCommits::InSeveralRepositories);
+        let is_in_one_repository = !self.has_commits_of_several_repositories();
         let content = match &self.feather.files {
             SelectionFiles::Loading => v_flex()
                 .px(Metrics::get(cx).header_inset.rems())
@@ -1574,6 +1588,12 @@ impl GitGraph {
                     .into_iter()
                     .filter_map(|id| Some((id, self.repository(id, cx)?.downgrade())))
                     .collect();
+                let names: HashMap<_, _> = self
+                    .logs
+                    .repositories()
+                    .into_iter()
+                    .filter_map(|id| Some((id, self.repository_name(id)?)))
+                    .collect();
                 let workspace = self.workspace.clone();
                 let git_graph = cx.weak_entity();
                 let list = uniform_list("selection-files", count, move |range, _, cx| {
@@ -1585,11 +1605,14 @@ impl GitGraph {
                                 repository: file.repository,
                                 sha: *file.commits.first()?,
                             };
+                            let folder = match names.get(&file.repository) {
+                                Some(name) if file.entry.dir_path.is_empty() => name.clone(),
+                                Some(name) => format!("{name}/{}", file.entry.dir_path).into(),
+                                None => file.entry.dir_path.clone(),
+                            };
                             let details = match file.commits.len() {
-                                1 => file.entry.dir_path.clone(),
-                                commits => {
-                                    format!("{} ({commits} commits)", file.entry.dir_path).into()
-                                }
+                                1 => folder,
+                                commits => format!("{folder} ({commits} commits)").into(),
                             };
                             Some(file.entry.render(
                                 index,

@@ -16,7 +16,18 @@ The buttons at the top right refresh the log, fetch, cherry-pick the selected co
 
 **Collapse Linear Branches** in **View Options** hides the commits between the first and the last one of a straight line. The first one says how many are hidden, for example **+12 commits**. Click that to see them. Commits with a branch or a tag stay visible. If you go to a hidden commit, its line opens.
 
-If a project has several repositories, the log shows the active one.
+## Several repositories in one project
+
+If a project has several repositories, the log lists the commits of all of them by their dates. The stripe at the left has one color for each repository. Point at it to see the name. The details of a commit name its repository too.
+
+* **Paths** has a list of the repositories under **Roots**. Click one to show or hide it. `Ctrl` with a click shows only that one. Feather remembers the choice for the project. A path in this filter begins with the folder of its repository, for example `backend/src/main.rs`.
+* A branch filter shows every repository that has a branch with this name.
+* A branch or tag that all repositories have stands once in the list of branches. Its menu has **In All Repositories** and one entry for each repository. The other branches are under the name of their repository.
+* An action for all repositories goes from one to the next. If one of them refuses, Feather stops there and names the repositories where it was done and where not.
+* An action on a commit always works in the repository of that commit. If you select commits of different repositories, you can copy their hashes. Everything else is gray, because it needs one repository.
+* If you go to a branch or a hash that several repositories have, Feather asks which one you mean.
+
+**Open Log in Editor** and the history of a file show one repository.
 
 To see the history of one file, right-click in the editor and choose **View File History**. It opens as a tab of the Git window.
 
