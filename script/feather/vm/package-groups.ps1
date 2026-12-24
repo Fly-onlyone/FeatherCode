@@ -179,6 +179,15 @@ function Send-Answer {
     Wait-ScreenSettled -TimeoutSec 3 -What "the question is answered with $Button"
 }
 
+# The button of a file window of Windows.
+function Select-DialogButton {
+    param([string]$Name)
+    if (-not (Invoke-NamedControl $Name -Dialog -TimeoutSec 8)) {
+        throw "the window has no button '$Name': $(@($script:seenNames | Select-Object -Unique) -join ', ')"
+    }
+    Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' was clicked"
+}
+
 # Click a control, or say which were there instead.
 function Select-Named {
     param([string]$Name, [ValidateSet("left", "right")][string]$Button = "left", [int]$TimeoutSec = 8)
@@ -1891,7 +1900,7 @@ function Invoke-ProjectGroup {
         if ($question.Asked) { Send-Answer "Cancel" }
         $kept = Test-GuestPath "$project\notes.txt"
         Send-Keys "alt+delete"
-        if ((Wait-Question "notes\.txt" 20).Asked) { Send-Answer "Delete*" }
+        if ((Wait-Question "notes\.txt" 20).Asked) { Send-Answer "Delete Anyway" }
         $gone = Wait-Value "notes.txt is gone" { Test-GuestPath "$project\notes.txt" } { param($there) -not $there } 8
         $bin = Invoke-GuestCode -Code "(New-Object -ComObject Shell.Application).NameSpace(10).Items() | ForEach-Object { 'bin=' + `$_.Name }; 'done'"
         Set-Checks @(
@@ -1908,7 +1917,9 @@ function Invoke-ProjectGroup {
             [void](Wait-Question "." 10)
             Send-Text "$root\blog"
             Send-Keys "enter"
-            if (Invoke-NamedControl "Select Folder" -Dialog -TimeoutSec 3) { Wait-ScreenSettled -TimeoutSec 3 -What "the folder is chosen" }
+            # "Select Folder" is the title; Enter only goes into the folder.
+            [void](Wait-Question "blog" 10)
+            Select-DialogButton "Open in This Window"
         }
         Open-InApp "$project\b.txt"
         & $open
@@ -2307,7 +2318,7 @@ New-Item -ItemType Directory -Force '__NEW__\vm-taken' | Out-Null
         $actions = New-NameCheck @("Open in New Window", "Copy Path", "Show in Explorer", "Remove from Recent Projects") "the actions of a listed project"
         Add-Picture "welcome-project-actions"
         Send-Keys "esc"
-        Select-Named "Search projects"
+        # The search field has the keyboard; its placeholder is no accessible name.
         Send-Text "Feather frame"
         Send-Keys "down", "enter"
         $back = Wait-Title "Feather frame" 20
@@ -2470,28 +2481,42 @@ function Invoke-DebugGroup {
             (New-Check "the same question after a restart" $second.Asked $second.Text))
     }
 
-    Invoke-Step -Id "T29.3" -Title "A temporary and a muted breakpoint" -Expect "both are drawn with their own marks" -LimitSec 45 {
+    # Muting all breakpoints needs a debug session, which this step does not have.
+    Invoke-Step -Id "T29.3" -Title "A temporary and a disabled breakpoint" -Expect "both are drawn with their own marks" -LimitSec 45 {
         Open-InApp $main
         & $set 5 "ctrl+alt+shift+f8"
         Add-Picture "breakpoint-temporary"
-        Invoke-Palette "debugger: disable all breakpoints"
-        Add-Picture "breakpoints-muted"
-        Set-Verdict -Status note -Observed "read the pictures: another mark for the temporary breakpoint of line 5, then grey marks"
-        Invoke-Palette "debugger: enable all breakpoints"
+        Send-Keys "ctrl+g"
+        Send-Text "4"
+        Send-Keys "enter"
+        Invoke-Palette "editor: disable breakpoint"
+        Add-Picture "breakpoint-disabled"
+        Set-Verdict -Status note -Observed "read the pictures: the temporary breakpoint of line 5 has a mark unlike the one of line 4, and the disabled one of line 4 has another"
+        Invoke-Palette "editor: enable breakpoint"
     }
 
-    Invoke-Step -Id "T29.4" -Title "The Debug window without a session" -Expect "Alt+5 opens it; a debug start without Node.js says why" -LimitSec 45 {
+    Invoke-Step -Id "T29.4" -Title "The Debug window, and a debug start" -Expect "Alt+5 opens it; a start downloads what it needs and the window shows what became of it" -LimitSec 150 {
         Open-InApp $main
         Send-Keys "alt+5"
         Wait-ScreenSettled -TimeoutSec 5 -What "the Debug window"
-        $names = New-NameCheck @("Start Debug Session") "the Debug window"
+        # "Start Debug Session" is the button of the header that a window with a session has.
+        $names = New-NameCheck @("New Session", "Edit feather.xml") "the Debug window without a session"
         Add-Picture "debug-window-empty"
         Open-InApp $main
+        $mark = (Get-GuestText $app.Log).Length
         Send-Keys "shift+f9"
-        Hold-For 5 -Reason "T29.4: a session without its adapter fails"
-        Add-Picture "debug-without-adapter"
+        # The app downloads Node.js and the adapter. A session that is still starting when the
+        # next group begins would leave its errors to that group.
+        $adapter = Wait-Value "the debug adapter" {
+            $text = Get-GuestText $app.Log
+            $text.Substring([math]::Min($mark, $text.Length))
+        } { param($added) $added -match 'Debug adapter has connected|debugger shutdown|(?i)failed to (start|download)' } 90
+        Wait-ScreenSettled -TimeoutSec 20 -QuietMs 3000 -What "the debug session has come to rest"
+        Add-Picture "debug-start"
+        Send-Keys "ctrl+f2"
+        Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the debug session is stopped"
         $alive = @(Get-AppWindows).Count -ge 1
-        Set-Checks @($names, (New-Check "the app still open" $alive "no window")) -Look "a plain sentence about what is missing. Sessions, variables, Evaluate and Run to Cursor are not checked: the guest has no debug adapter"
+        Set-Checks @($names, (New-Check "the app still open" $alive "no window")) -Look "the Debug window after the start: a stop at line 4 with its variables, or a plain sentence about what is missing. The adapter answered in the log: $($adapter.Ok)"
     }
 }
 
