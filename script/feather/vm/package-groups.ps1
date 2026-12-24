@@ -2975,12 +2975,15 @@ try { $file.SetLength($bytes.Length); $file.Write($bytes, 0, $bytes.Length) } fi
 # The Database window with the entry of this name selected by its speed search.
 function Select-DatabaseEntry {
     param([string]$Name)
-    # The action closes the window when it has the keyboard already, and Escape does not
-    # leave it: go to the editor first.
-    Open-InApp "$project\readme.txt"
-    Show-DatabaseWindow
+    # The action closes the window when it has the keyboard already: go to the editor first.
     # The speed search of the last time is still there, and the letters would be added to it.
-    Send-Keys "esc", "home"
+    # Escape clears it, and without one leaves the window, so go there once more.
+    foreach ($attempt in 1..2) {
+        Open-InApp "$project\readme.txt"
+        Show-DatabaseWindow
+        if ($attempt -eq 1) { Send-Keys "esc" }
+    }
+    Send-Keys "home"
     Send-Typing $Name
     Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' is selected"
 }
