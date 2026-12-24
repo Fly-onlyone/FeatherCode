@@ -602,7 +602,12 @@ impl TrayPopup {
         let id = agent.id;
         let row = self.row(previous_rows, RowKey::Agent(id), Some(index), cx);
         let session = SharedString::from(agent.session.clone());
-        let origin: SharedString = format!("{} · {}", agent.agent, agent.project).into();
+        // Until it has a topic, a session is called like its agent.
+        let origin: SharedString = if agent.session == agent.agent {
+            agent.project.clone().into()
+        } else {
+            format!("{} · {}", agent.agent, agent.project).into()
+        };
         let state: SharedString = state_in_words(&agent.state).into();
         let label = format!(
             "Open {}, {} in {}, {state}",

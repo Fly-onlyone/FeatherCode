@@ -1443,10 +1443,12 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         for observed in observe(window, cx).await {
             let is_unknown = !observed.works() && observed.may_have_jobs();
             if observed.works() || is_unknown {
-                let mut name = format!(
-                    "{} · {} · {}",
-                    observed.session.title, observed.session.agent, observed.project
-                );
+                let session = &observed.session;
+                let mut name = format!("{} · {}", session.agent, observed.project);
+                // Until it has a topic, a session is called like its agent.
+                if session.title != session.agent {
+                    name = format!("{} · {name}", session.title);
+                }
                 for job in observed.jobs() {
                     name.push_str(&format!("\n    Scheduled: {}", job_text(job)));
                 }
