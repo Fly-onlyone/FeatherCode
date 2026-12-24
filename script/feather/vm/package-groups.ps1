@@ -403,8 +403,12 @@ Set-File 'junk.txt' "junk`n"
 
 # The Commit window from the editor, with its first row selected. The rows are then
 # Changes, src, a.txt, b.txt, root.txt, staged.txt, Unversioned Files and its files.
+# -File is opened first: from the editor alt+0 opens the window or focuses it, and a
+# difference left in the centre keeps the window's controls from UI Automation.
 function Show-CommitWindow {
+    param([string]$File)
     Send-Keys "esc", "esc"
+    if ($File) { Open-InApp $File }
     # Also "Unshelve Silently", of the Shelf tab.
     Show-ToolWindow -Key "alt+0" -Marker "*Shelve Silently"
     Send-Keys "home"
@@ -412,6 +416,7 @@ function Show-CommitWindow {
 
 function Invoke-CommitGroup {
     $project = "$guestHome\Documents\Feather commit"
+    $editor = "$project\root.txt"
     Start-PackageGroup
 
     Invoke-Step -Id "T16.0" -Title "A repository with changes of several kinds" -Expect "the app opens it" -LimitSec 90 -Setup {
@@ -421,14 +426,14 @@ function Invoke-CommitGroup {
     }
 
     Invoke-Step -Id "T16.1" -Title "The Commit window, its tree and its toolbar" -Expect "the toolbar's buttons have their names" -LimitSec 30 {
-        Show-CommitWindow
+        Show-CommitWindow -File $editor
         $names = New-NameCheck @("Refresh", "Rollback*", "Show Diff", "Changelists", "Shelve Silently", "Patches", "View Options", "Expand All", "Collapse All") "the toolbar"
         Add-Picture "commit-window-tree"
         Set-Checks @($names) -Look "src with both files, root.txt without a folder, new.txt and junk.txt under Unversioned Files"
     }
 
     Invoke-Step -Id "T16.2" -Title "Commit a part of a file from its difference" -Expect "the commit holds one of the two chunks of a.txt; staged.txt stays staged" -LimitSec 60 {
-        Show-CommitWindow
+        Show-CommitWindow -File $editor
         Send-Keys "down", "down", "space"
         Send-Keys "ctrl+d"
         Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the difference of a.txt"
@@ -450,11 +455,11 @@ function Invoke-CommitGroup {
             (New-Check "staged.txt still staged" ($staged -eq "staged.txt") $staged))
     }
 
-    Invoke-Step -Id "T16.3" -Title "Add to .gitignore and delete from the tree" -Expect "both ask; Cancel changes nothing; the deleted file is in the recycle bin" -LimitSec 75 {
+    Invoke-Step -Id "T16.3" -Title "Add to .gitignore and delete from the tree" -Expect "both ask; Cancel changes nothing; the deleted file is in the recycle bin" -LimitSec 110 {
         $ignore = "$project\.gitignore"
         $asked = @()
         foreach ($answer in "Cancel", "Add") {
-            Show-CommitWindow
+            Show-CommitWindow -File $editor
             Send-Keys "end"
             Send-Keys "menu"
             Wait-ScreenSettled -TimeoutSec 4 -What "the menu of new.txt"
@@ -467,7 +472,7 @@ function Invoke-CommitGroup {
             if ($answer -eq "Cancel") { $afterCancel = Test-GuestPath $ignore }
         }
         $ignored = Wait-GuestFile $ignore 'new\.txt' 8
-        Show-CommitWindow
+        Show-CommitWindow -File $editor
         Send-Keys "end"
         Send-Keys "delete"
         $delete = Wait-Question "junk\.txt"
@@ -483,9 +488,9 @@ function Invoke-CommitGroup {
             (New-Check "junk in the recycle bin" ($bin -match 'bin=junk') $bin))
     }
 
-    Invoke-Step -Id "T16.4" -Title "Amend an older commit" -Expect "root.txt goes into 'vm base'; the number of commits stays" -LimitSec 60 {
+    Invoke-Step -Id "T16.4" -Title "Amend an older commit" -Expect "root.txt goes into 'vm base'; the number of commits stays" -LimitSec 75 {
         $count = Get-GuestGit $project "rev-list --count HEAD"
-        Show-CommitWindow
+        Show-CommitWindow -File $editor
         Send-Keys "down", "down", "down", "down", "space"
         Send-Keys "alt+m"
         Wait-ScreenSettled -TimeoutSec 4 -What "amend is on"
@@ -502,11 +507,11 @@ function Invoke-CommitGroup {
             (New-Check "the line of root.txt in 'vm base'" ($holder -eq "vm base") $holder))
     }
 
-    Invoke-Step -Id "T16.5" -Title "Check TODO holds the commit back" -Expect "'Commit Anyway' is offered and nothing is committed until it is pressed" -LimitSec 60 {
+    Invoke-Step -Id "T16.5" -Title "Check TODO holds the commit back" -Expect "'Commit Anyway' is offered and nothing is committed until it is pressed" -LimitSec 75 {
         Set-GuestFile "$project\root.txt" "root`nmore`nTODO: vm`n"
         Hold-For 2 -Reason "T16.5: the Commit window sees the change"
         $head = Get-GuestGit $project "rev-parse HEAD"
-        Show-CommitWindow
+        Show-CommitWindow -File $editor
         Send-Keys "down", "down", "down", "down"
         Send-Keys "alt+shift+o"
         Wait-ScreenSettled -TimeoutSec 4 -What "the commit options"
@@ -529,8 +534,8 @@ function Invoke-CommitGroup {
             (New-Check "the commit after 'Commit Anyway'" $done.Ok $done.Value))
     }
 
-    Invoke-Step -Id "T16.6" -Title "Shelve, then Unshelve with its dialog" -Expect "Unshelve asks for the changelist, and Enter brings the change back" -LimitSec 60 {
-        Show-CommitWindow
+    Invoke-Step -Id "T16.6" -Title "Shelve, then Unshelve with its dialog" -Expect "Unshelve asks for the changelist, and Enter brings the change back" -LimitSec 75 {
+        Show-CommitWindow -File $editor
         Send-Keys "down", "down", "down", "space"
         Send-Keys "ctrl+shift+h"
         $shelved = Wait-Value "b.txt is clean" { Get-GuestGit $project "status --porcelain src/b.txt" } { param($status) -not $status } 15
@@ -782,7 +787,7 @@ function Invoke-MergeGroup {
         $said = Get-GuestGit $project "merge topic2 2>&1; `$global:LASTEXITCODE = 0"
         Hold-For 3 -Reason "T18.5: no dialog may open by itself"
         $unasked = -not (Invoke-NamedControl "Accept Yours" -NoClick -TimeoutSec 1)
-        Show-CommitWindow
+        Show-CommitWindow -File "$project\file.txt"
         $offered = Invoke-NamedControl "Resolve" -NoClick -TimeoutSec 8
         Add-Picture "commit-window-merge-conflicts"
         if ($offered) { Select-Named "Resolve" }
@@ -2141,10 +2146,12 @@ Set-File 'base.txt' "base`nuncommitted`n"
 '@.Replace('__ROOT__', $Root)
 }
 
-# The log with this commit selected, and the keys on it.
+# The log with this commit selected, and the keys on it. -File is opened first: from the
+# editor alt+9 opens the log or focuses it, and from the log itself it would close it.
 function Select-LogCommit {
-    param([string]$Reference)
+    param([string]$Reference, [string]$File)
     Send-Keys "esc", "esc"
+    Open-InApp $File
     Send-Keys "alt+9"
     Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the Git log"
     Send-Keys "ctrl+g"
@@ -2157,6 +2164,7 @@ function Select-LogCommit {
 function Invoke-HistoryGroup {
     $project = "$guestHome\Documents\Feather history"
     $root = "C:\vmtest\history"
+    $editor = "$project\one.txt"
     $log = { (Get-GuestGit $project "log --format=%s") -replace '\r?\n', ' ' }
     $waitLog = { param($expected) Wait-Value "the log '$expected'" { & $log } { param($now) $now -eq $expected } 20 }
     $all = "three two one base"
@@ -2168,8 +2176,8 @@ function Invoke-HistoryGroup {
         Set-Check $true "project opened"
     }
 
-    Invoke-Step -Id "T27.1" -Title "Edit a commit message, and undo it" -Expect "F2 rewrites 'one'; the edit of base.txt stays; Undo brings the log back" -LimitSec 60 {
-        Select-LogCommit "HEAD~2"
+    Invoke-Step -Id "T27.1" -Title "Edit a commit message, and undo it" -Expect "F2 rewrites 'one'; the edit of base.txt stays; Undo brings the log back" -LimitSec 80 {
+        Select-LogCommit "HEAD~2" $editor
         Send-Keys "menu"
         Wait-ScreenSettled -TimeoutSec 4 -What "the menu of the commit"
         $menu = New-NameCheck @("Undo Commit*", "Edit Commit Message*", "Fixup*", "Squash Into*", "Drop Commit", "Interactively Rebase from Here*", "Push up to Here*") "the menu of a commit"
@@ -2178,6 +2186,8 @@ function Invoke-HistoryGroup {
         Send-Keys "f2"
         Wait-ScreenSettled -TimeoutSec 4 -What "the message"
         Add-Picture "git-log-edit-message"
+        # The dialog holds the old message with the caret behind it.
+        Send-Keys "ctrl+a"
         Send-Text "uno"
         Send-Keys "ctrl+enter"
         $renamed = & $waitLog "three two uno base"
@@ -2190,8 +2200,8 @@ function Invoke-HistoryGroup {
             (New-Check "the log '$all' after Undo" $undone.Ok $undone.Value)) -Look "'Undo Commit' greyed for 'one'"
     }
 
-    Invoke-Step -Id "T27.2" -Title "Drop a commit, and squash two" -Expect "Drop asks and removes two.txt; Squash makes one commit of two; Undo restores" -LimitSec 90 {
-        Select-LogCommit "HEAD~1"
+    Invoke-Step -Id "T27.2" -Title "Drop a commit, and squash two" -Expect "Drop asks and removes two.txt; Squash makes one commit of two; Undo restores" -LimitSec 120 {
+        Select-LogCommit "HEAD~1" $editor
         Send-Keys "menu"
         Select-Named "Drop Commit"
         $question = Wait-Question "two"
@@ -2200,7 +2210,7 @@ function Invoke-HistoryGroup {
         $there = Test-GuestPath "$project\two.txt"
         Select-Named "Undo"
         [void](& $waitLog $all)
-        Select-LogCommit "HEAD~2"
+        Select-LogCommit "HEAD~2" $editor
         Send-Keys "shift+up"
         Send-Keys "menu"
         Select-Named "Squash Commits*"
@@ -2217,8 +2227,8 @@ function Invoke-HistoryGroup {
             (New-Check "the log '$all' after Undo" $undone.Ok $undone.Value))
     }
 
-    Invoke-Step -Id "T27.3" -Title "Undo Commit puts the changes into a changelist" -Expect "'three' leaves the log and three.txt waits in the list 'Later'" -LimitSec 60 {
-        Select-LogCommit "HEAD"
+    Invoke-Step -Id "T27.3" -Title "Undo Commit puts the changes into a changelist" -Expect "'three' leaves the log and three.txt waits in the list 'Later'" -LimitSec 75 {
+        Select-LogCommit "HEAD" $editor
         Send-Keys "menu"
         Select-Named "Undo Commit*"
         Wait-ScreenSettled -TimeoutSec 4 -What "the name of the changelist"
@@ -2238,8 +2248,8 @@ function Invoke-HistoryGroup {
             (New-Check "the log '$all' after Undo" $back.Ok $back.Value))
     }
 
-    Invoke-Step -Id "T27.4" -Title "Interactively rebase" -Expect "a dropped row leaves the log only after 'Start Rebasing'" -LimitSec 60 {
-        Select-LogCommit "HEAD~2"
+    Invoke-Step -Id "T27.4" -Title "Interactively rebase" -Expect "a dropped row leaves the log only after 'Start Rebasing'" -LimitSec 75 {
+        Select-LogCommit "HEAD~2" $editor
         Send-Keys "menu"
         Select-Named "Interactively Rebase from Here*"
         Wait-ScreenSettled -TimeoutSec 5 -What "the rebase dialog"
@@ -2572,7 +2582,7 @@ Invoke-Git commit -q -m 'vm sessions'
         Set-Checks @(New-Check "'Review Code, 3 lines added, 0 removed'" $counted (@($script:seenNames | Where-Object { $_ -match 'Review' }) -join ', '))
     }
 
-    Invoke-Step -Id "T30.3" -Title "Rename and pin from the list" -Expect "the row has the new name, under 'Pinned'" -LimitSec 60 {
+    Invoke-Step -Id "T30.3" -Title "Rename and pin from the list" -Expect "the row has the new name, under 'Pinned'" -LimitSec 90 {
         Show-SessionList
         Select-Named "*, made-up, *" -Button right
         Add-Picture "session-row-menu"
@@ -2580,9 +2590,11 @@ Invoke-Git commit -q -m 'vm sessions'
         Send-Keys "ctrl+a"
         Send-Text "vm renamed"
         Send-Keys "enter"
+        Show-SessionList
         $renamed = New-NameCheck @("vm renamed, made-up, *") "the list"
         Select-Named "vm renamed, made-up, *" -Button right
         Select-Named "Pin"
+        Show-SessionList
         $pinned = New-NameCheck @("Pinned", "vm renamed, *") "the list"
         Add-Picture "session-pinned"
         Set-Checks @($renamed, $pinned)
