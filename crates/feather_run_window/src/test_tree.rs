@@ -2,10 +2,10 @@
 //! user interface and nothing of the frameworks.
 
 use collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::{cmp::Reverse, time::Duration};
 
 /// A test that writes more than this has the rest only in the output of the whole run.
-const MAX_OUTPUT: usize = 512 * 1024;
+pub const MAX_OUTPUT: usize = 512 * 1024;
 const CUT_NOTE: &str = "\n… The rest is in the output of the whole run.\n";
 
 pub type NodeId = usize;
@@ -74,6 +74,87 @@ pub enum TestEvent {
     },
 }
 
+/// The order of the tests in the tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    /// As the runner named them.
+    #[default]
+    Declared,
+    Name,
+    /// The longest first.
+    Duration,
+}
+
+/// A test or a suite with all that is kept of it, to write it to a file and to read it back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportNode {
+    pub name: String,
+    pub is_suite: bool,
+    /// That of a test. A suite has one only when it failed by itself.
+    pub state: Option<TestState>,
+    pub duration: Option<Duration>,
+    pub output: String,
+    pub place: Option<TestPlace>,
+    pub comparison: Option<Comparison>,
+    pub children: Vec<ReportNode>,
+}
+
+impl ReportNode {
+    /// The events that make the tree hold these again.
+    pub fn events(nodes: &[ReportNode]) -> Vec<TestEvent> {
+        let mut events = Vec::new();
+        for node in nodes {
+            node.add_events(&mut Vec::new(), &mut events);
+        }
+        events
+    }
+
+    fn add_events(&self, parent: &mut TestPath, events: &mut Vec<TestEvent>) {
+        parent.push(self.name.clone());
+        let path = parent.clone();
+        if self.is_suite {
+            for child in &self.children {
+                child.add_events(parent, events);
+            }
+            events.push(TestEvent::SuiteFinished {
+                path: path.clone(),
+                failed: self.state == Some(TestState::Failed),
+                duration: self.duration,
+            });
+        } else {
+            events.push(TestEvent::Finished {
+                path: path.clone(),
+                state: self.state.unwrap_or(TestState::Unfinished),
+                duration: self.duration,
+            });
+        }
+        // A suite that holds nothing and did not fail has no row.
+        let has_row =
+            !self.is_suite || !self.children.is_empty() || self.state == Some(TestState::Failed);
+        if has_row {
+            if !self.output.is_empty() {
+                events.push(TestEvent::Output {
+                    path: path.clone(),
+                    text: self.output.clone(),
+                });
+            }
+            if let Some(place) = &self.place {
+                events.push(TestEvent::Place {
+                    path: path.clone(),
+                    place: place.clone(),
+                });
+            }
+            if let Some(comparison) = &self.comparison {
+                events.push(TestEvent::Compared {
+                    path,
+                    comparison: comparison.clone(),
+                });
+            }
+        }
+        parent.pop();
+    }
+}
+
 #[derive(Debug)]
 pub struct TestNode {
     pub name: String,
@@ -128,6 +209,7 @@ pub struct TestTree {
     /// What the user opened or closed.
     expansion: HashMap<NodeId, bool>,
     has_ended: bool,
+    sort: SortOrder,
 }
 
 impl TestTree {
@@ -350,6 +432,72 @@ impl TestTree {
         counts
     }
 
+    pub fn sort(&self) -> SortOrder {
+        self.sort
+    }
+
+    pub fn set_sort(&mut self, sort: SortOrder) {
+        self.sort = sort;
+    }
+
+    /// Whether the runner said how long anything took.
+    pub fn has_durations(&self) -> bool {
+        self.nodes.iter().any(|node| node.duration.is_some())
+    }
+
+    /// The time of a test, or of what a suite holds when the runner gives the suite none.
+    fn total_duration(&self, id: NodeId) -> Option<Duration> {
+        let node = self.nodes.get(id)?;
+        node.duration.or_else(|| {
+            node.children
+                .iter()
+                .filter_map(|child| self.total_duration(*child))
+                .reduce(|left, right| left + right)
+        })
+    }
+
+    fn sorted(&self, ids: &[NodeId]) -> Vec<NodeId> {
+        let mut ids = ids.to_vec();
+        match self.sort {
+            SortOrder::Declared => {}
+            SortOrder::Name => ids
+                .sort_by_cached_key(|id| self.nodes.get(*id).map(|node| node.name.to_lowercase())),
+            SortOrder::Duration => ids.sort_by_cached_key(|id| Reverse(self.total_duration(*id))),
+        }
+        ids
+    }
+
+    /// All of the tree, in the order in which the runner named it.
+    pub fn report(&self) -> Vec<ReportNode> {
+        self.roots
+            .iter()
+            .filter_map(|id| self.report_node(*id))
+            .collect()
+    }
+
+    fn report_node(&self, id: NodeId) -> Option<ReportNode> {
+        let node = self.nodes.get(id)?;
+        let is_suite = !node.children.is_empty() || !node.is_test;
+        Some(ReportNode {
+            name: node.name.clone(),
+            is_suite,
+            state: if is_suite {
+                node.own_state.filter(|state| *state == TestState::Failed)
+            } else {
+                Some(node.state)
+            },
+            duration: node.duration,
+            output: node.output.clone(),
+            place: node.place.clone(),
+            comparison: node.comparison.clone(),
+            children: node
+                .children
+                .iter()
+                .filter_map(|child| self.report_node(*child))
+                .collect(),
+        })
+    }
+
     /// The places of the failed tests, for running them again.
     pub fn failed_tests(&self) -> Vec<TestPath> {
         self.in_order()
@@ -367,11 +515,12 @@ impl TestTree {
 
     fn in_order(&self) -> Vec<NodeId> {
         let mut order = Vec::with_capacity(self.nodes.len());
-        let mut pending = self.roots.iter().rev().copied().collect::<Vec<_>>();
+        let mut pending = self.sorted(&self.roots);
+        pending.reverse();
         while let Some(id) = pending.pop() {
             order.push(id);
             if let Some(node) = self.nodes.get(id) {
-                pending.extend(node.children.iter().rev());
+                pending.extend(self.sorted(&node.children).into_iter().rev());
             }
         }
         order
@@ -454,10 +603,10 @@ impl TestTree {
         }
         let mut rows = Vec::new();
         let mut pending = self
-            .roots
-            .iter()
+            .sorted(&self.roots)
+            .into_iter()
             .rev()
-            .map(|id| (*id, 0))
+            .map(|id| (id, 0))
             .collect::<Vec<_>>();
         while let Some((id, depth)) = pending.pop() {
             let Some(node) = self.nodes.get(id).filter(|_| shown.contains(&id)) else {
@@ -470,7 +619,8 @@ impl TestTree {
                 is_expanded,
             });
             if is_expanded == Some(true) {
-                pending.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
+                let children = self.sorted(&node.children).into_iter().rev();
+                pending.extend(children.map(|child| (child, depth + 1)));
             }
         }
         rows
@@ -687,6 +837,32 @@ mod tests {
             tree.output(suite)
                 .ends_with("\nExpected: \x1b[32m1\x1b[0m\nActual: \x1b[31m2\x1b[0m\n")
         );
+    }
+
+    #[test]
+    fn sorts_by_name_and_by_time() {
+        let mut tree = TestTree::default();
+        let timed = |text: &str, milliseconds: u64| TestEvent::Finished {
+            path: path(text),
+            state: TestState::Failed,
+            duration: Some(Duration::from_millis(milliseconds)),
+        };
+        tree.apply([timed("z/b", 5), timed("z/A", 1), timed("y/c", 90)]);
+        assert!(tree.has_durations());
+        let declared = ["z", "  b", "  A", "y", "  c"];
+        assert_eq!(names(&tree, true, true), declared);
+
+        tree.set_sort(SortOrder::Name);
+        assert_eq!(names(&tree, true, true), ["y", "  c", "z", "  A", "  b"]);
+        // The keys for the failed tests go the way the list shows them.
+        assert_eq!(tree.next_failed(None, true), tree.find(&path("y/c")));
+
+        tree.set_sort(SortOrder::Duration);
+        assert_eq!(names(&tree, true, true), ["y", "  c", "z", "  b", "  A"]);
+
+        tree.set_sort(SortOrder::Declared);
+        assert_eq!(names(&tree, true, true), declared);
+        assert!(!sample().has_durations());
     }
 
     #[test]
