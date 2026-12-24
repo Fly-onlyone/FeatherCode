@@ -514,7 +514,13 @@ fn open(
                 .collect();
             super::saved::into_view(place.bounds(), &screens)
         }
-        None => WindowBounds::Windowed(Bounds::centered_at(window.bounds().center(), DEFAULT_SIZE)),
+        None => {
+            let bounds = Bounds::centered_at(window.bounds().center(), DEFAULT_SIZE);
+            let screen = display.as_ref().map(|display| display.visible_bounds());
+            WindowBounds::Windowed(screen.map_or(bounds, |screen| {
+                super::opening::move_into_screen(bounds, screen)
+            }))
+        }
     };
     let display = display.and_then(|display| display.uuid().ok());
     cx.spawn(async move |workspace, cx| {
