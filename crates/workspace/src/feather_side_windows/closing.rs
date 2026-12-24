@@ -13,7 +13,7 @@ use crate::{
     Event, MultiWorkspace, Pane, SaveIntent, Toast, Workspace, feather_close_questions,
     item::{ItemBufferKind, ItemHandle, SaveOptions},
     notifications::NotificationId,
-    pane::{CONFLICT_MESSAGE, DELETED_MESSAGE, dirty_message_for},
+    pane::{CONFLICT_MESSAGE, DELETED_MESSAGE, dirty_message_for, shows_system_prompts},
 };
 use anyhow::{Context as _, Result};
 use collections::HashSet;
@@ -254,7 +254,11 @@ async fn ask_about_tab(
             let path_style = asking.read(cx).path_style(cx);
             window.prompt(
                 PromptLevel::Warning,
-                &dirty_message_for(tab.item.project_path(cx), path_style),
+                &dirty_message_for(
+                    tab.item.project_path(cx),
+                    path_style,
+                    shows_system_prompts(cx),
+                ),
                 None,
                 &["Save", "Don't Save", "Cancel"],
                 cx,

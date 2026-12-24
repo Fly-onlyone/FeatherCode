@@ -2449,7 +2449,11 @@ impl Pane {
                     let answer_task = pane.update_in(cx, |pane, window, cx| {
                         if pane.save_modals_spawned.insert(item_id) {
                             pane.activate_item(item_ix, true, true, window, cx);
-                            let prompt = dirty_message_for(item.project_path(cx), path_style);
+                            let prompt = dirty_message_for(
+                                item.project_path(cx),
+                                path_style,
+                                shows_system_prompts(cx),
+                            );
                             Some(window.prompt(
                                 PromptLevel::Warning,
                                 &prompt,
@@ -5246,7 +5250,17 @@ pub(crate) const CONFLICT_MESSAGE: &str =
 pub(crate) const DELETED_MESSAGE: &str =
     "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
 
-pub(crate) fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) -> String {
+/// Feather: whether a question is a message box of the system, which shows Markdown as it is.
+pub(crate) fn shows_system_prompts(cx: &App) -> bool {
+    WorkspaceSettings::get_global(cx).use_system_prompts
+        && cfg!(not(any(target_os = "linux", target_os = "freebsd")))
+}
+
+pub(crate) fn dirty_message_for(
+    buffer_path: Option<ProjectPath>,
+    path_style: PathStyle,
+    is_system_prompt: bool,
+) -> String {
     let path = buffer_path.as_ref().and_then(|p| {
         let path = p.path.display(path_style);
         if path.is_empty() { None } else { Some(path) }
@@ -5254,6 +5268,9 @@ pub(crate) fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: Pa
     match path {
         Some(path) => {
             let path = truncate_and_remove_front(&path, 80);
+            if is_system_prompt {
+                return format!("“{path}” contains unsaved edits. Do you want to save it?");
+            }
             format!(
                 "{} contains unsaved edits. Do you want to save it?",
                 MarkdownInlineCode(path.as_str())
@@ -9910,11 +9927,16 @@ mod tests {
             path: util::rel_path::rel_path("dir/__init__.py").into(),
         };
         assert_eq!(
-            dirty_message_for(Some(project_path), PathStyle::Unix),
+            dirty_message_for(Some(project_path.clone()), PathStyle::Unix, false),
             "`dir/__init__.py` contains unsaved edits. Do you want to save it?"
         );
+        // Feather: a message box of the system shows Markdown as it is.
         assert_eq!(
-            dirty_message_for(None, PathStyle::Unix),
+            dirty_message_for(Some(project_path), PathStyle::Unix, true),
+            "“dir/__init__.py” contains unsaved edits. Do you want to save it?"
+        );
+        assert_eq!(
+            dirty_message_for(None, PathStyle::Unix, true),
             "This buffer contains unsaved edits. Do you want to save it?"
         );
     }

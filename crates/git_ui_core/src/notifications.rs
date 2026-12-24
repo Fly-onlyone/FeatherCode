@@ -58,28 +58,48 @@ fn git_error_toast_title(action: &str, message: &str) -> String {
     }
 }
 
-/// The line of a message that says what is wrong, short enough for a toast. "View Log" has all.
+/// The line of a message that says what is wrong, short enough for a toast, with the first names of
+/// a list below it. "View Log" has all.
 fn reason_of(message: &str) -> Option<String> {
     const MOST_CHARACTERS: usize = 80;
+    const MOST_NAMES: usize = 2;
 
-    let lines = || {
-        message
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("hint:"))
-    };
-    let line = lines()
-        .find_map(|line| {
-            line.strip_prefix("fatal: ")
-                .or_else(|| line.strip_prefix("error: "))
+    let lines = message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("hint:"))
+        .collect::<Vec<_>>();
+    let (index, line) = lines
+        .iter()
+        .enumerate()
+        .find_map(|(index, line)| {
+            let line = line
+                .strip_prefix("fatal: ")
+                .or_else(|| line.strip_prefix("error: "))?;
+            Some((index, line))
         })
-        .or_else(|| lines().next())?;
-    Some(if line.chars().count() > MOST_CHARACTERS {
+        .or_else(|| lines.first().map(|line| (0, *line)))?;
+    let mut reason = if line.chars().count() > MOST_CHARACTERS {
         let start: String = line.chars().take(MOST_CHARACTERS).collect();
         format!("{}…", start.trim_end())
     } else {
         line.to_string()
-    })
+    };
+    if reason.ends_with(':') {
+        let names = lines.get(index + 1..).unwrap_or_default();
+        let shown = names.iter().take(MOST_NAMES).copied().collect::<Vec<_>>();
+        if !shown.is_empty() {
+            reason = format!("{reason} {}", shown.join(", "));
+        }
+        if let Some(others) = names
+            .len()
+            .checked_sub(MOST_NAMES)
+            .filter(|count| *count > 0)
+        {
+            reason = format!("{reason} and {others} more");
+        }
+    }
+    Some(reason)
 }
 
 pub fn show_error_toast(
@@ -147,6 +167,11 @@ mod tests {
             "Update failed: no tracking information"
         );
         assert_eq!(git_error_toast_title("fetch", ""), "Fetch failed");
+        let in_the_way = "These files are in the way:\n\"a.txt\"\n\"b.txt\"\n\"c.txt\"\n";
+        assert_eq!(
+            git_error_toast_title("update", in_the_way),
+            "Update failed: These files are in the way: \"a.txt\", \"b.txt\" and 1 more"
+        );
     }
 
     #[test]

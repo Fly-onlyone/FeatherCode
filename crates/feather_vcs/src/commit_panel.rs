@@ -651,10 +651,15 @@ impl CommitPanel {
             .active_repository(cx)
             .and_then(|repository| repository.read(cx).merge.message.clone());
         if self.suggestion != suggestion {
-            if let Some(suggestion) = &suggestion
-                && self.message(cx).is_empty()
-            {
-                self.set_message(suggestion, window, cx);
+            // The message of a merge goes with the merge, unless the user has changed it.
+            let message = self.message(cx);
+            let is_last_suggestion = self
+                .suggestion
+                .as_ref()
+                .is_some_and(|last| last.trim() == message.trim());
+            if message.is_empty() || is_last_suggestion {
+                let text = suggestion.clone().unwrap_or_default();
+                self.set_message(&text, window, cx);
             }
             self.suggestion = suggestion;
         }

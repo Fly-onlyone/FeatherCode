@@ -1258,6 +1258,7 @@ impl PickerDelegate for RecentProjectsDelegate {
             // Feather: the entries over the projects.
             ProjectPickerEntry::Action(action) => Some(
                 ListItem::new(ix)
+                    .aria_label(action.label())
                     .inset(true)
                     .toggle_state(selected)
                     .spacing(ListItemSpacing::Sparse)
@@ -1323,6 +1324,7 @@ impl PickerDelegate for RecentProjectsDelegate {
 
                 Some(
                     ListItem::new(ix)
+                        .aria_label(name.clone())
                         .toggle_state(selected)
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)
@@ -1493,6 +1495,7 @@ impl PickerDelegate for RecentProjectsDelegate {
 
                 Some(
                     ListItem::new(ix)
+                        .aria_label(highlighted_match.match_label.text.clone())
                         .inset(true)
                         .toggle_state(selected)
                         .spacing(ListItemSpacing::Sparse)
@@ -1680,6 +1683,7 @@ impl PickerDelegate for RecentProjectsDelegate {
 
                 Some(
                     ListItem::new(ix)
+                        .aria_label(highlighted_match.match_label.text.clone())
                         .toggle_state(selected)
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)

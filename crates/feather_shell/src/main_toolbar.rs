@@ -482,7 +482,7 @@ impl MainToolbar {
                 let title: SharedString = command_palette::action_title_and_group(name).0.into();
                 let shown = action.boxed_clone();
                 let workspace = self.workspace.clone();
-                IconButton::new(("main-toolbar-action", position), IconName::ToolHammer)
+                IconButton::new(("main-toolbar-action", position), IconName::BoltOutlined)
                     .for_main_toolbar(cx)
                     .tab_index(0isize)
                     .aria_label(title.clone())
