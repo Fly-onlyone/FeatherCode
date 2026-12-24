@@ -24,17 +24,35 @@ Right-click a session for more:
 
 | Entry | What it does |
 | --- | --- |
+| **Open as Chat**, **Open in Terminal** | For a session of Claude Code that was started elsewhere: chooses how it goes on. |
 | **Rename…** | Gives the session a name. |
 | **Pin** | Keeps it at the top of the list. |
 | **Move to Group** | Puts it in a group of your own. |
 | **Mark as Unread** | Counts it as not read again. |
 | **Archive** | Takes it out of the list. **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
-| **Delete…** | Deletes the session. Feather asks first. |
+| **Delete…** | Deletes the session. Feather asks first. A session that was started elsewhere is only hidden. |
 | **Copy Session Id** | Copies the id under which the agent knows the conversation. |
 
 **View Options** also hides the cost or the changed lines, groups by state, and sets the number of rows for each project.
 
 Right-click a project to start a session in it, open it, or open its folder.
+
+### Sessions that were started elsewhere
+
+The list also shows the past sessions of your projects that you did not start in Feather. They stand among the others, sorted by time. There is nothing to import.
+
+| Agent | What the list shows |
+| --- | --- |
+| Claude Code | All its sessions in the folders of the list and in their Git worktrees, from any terminal or program. If `CLAUDE_CONFIG_DIR` is set, Feather looks there. |
+| Another agent in the chat view | What the agent lists, if it can. Feather asks it only when it runs already. |
+
+Click such a session to go on with it. Claude Code opens in the chat view if it is [connected](connect.md) there, and otherwise in a terminal.
+
+**Open elsewhere** in a row means that another program has the session open right now. Feather then asks before it opens the session, because messages can get lost when two programs write to one session.
+
+**Delete…** only takes such a session off the list. No file of the agent is deleted, and Claude Code can still resume it. The list has no command that brings it back.
+
+To see only the sessions of Feather, turn off **View Options > Sessions of Other Programs**, or set `agent.show_outside_sessions` to `false`.
 
 ## The tab
 
