@@ -68,8 +68,8 @@ use std::{
     time::Duration,
 };
 use ui::{
-    Checkbox, ContextMenu, Disclosure, Metrics, PopoverMenu, ToolWindowHeader, ToolWindowTab,
-    Tooltip, field_shape, focus_ring_color, prelude::*, tonal_fill,
+    Checkbox, ContextMenu, Disclosure, Metrics, PopoverMenu, PopoverMenuHandle, ToolWindowHeader,
+    ToolWindowTab, Tooltip, field_shape, focus_ring_color, prelude::*, tonal_fill,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -268,6 +268,8 @@ pub struct CommitPanel {
     pub(crate) notice: Option<Notice>,
     scroll_handle: UniformListScrollHandle,
     menu: Option<OpenMenu>,
+    message_history_button: PopoverMenuHandle<ContextMenu>,
+    options_button: PopoverMenuHandle<ContextMenu>,
     pub(crate) stash: Entity<StashTab>,
     save_messages: Option<Task<()>>,
     live: LivePanel,
@@ -582,6 +584,8 @@ impl CommitPanel {
                 notice: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 menu: None,
+                message_history_button: PopoverMenuHandle::default(),
+                options_button: PopoverMenuHandle::default(),
                 stash,
                 save_messages: None,
                 live,
@@ -2225,7 +2229,8 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_built_menu(Self::message_history_menu, window, cx);
+        let button = self.message_history_button.clone();
+        self.open_menu_of_button(button, Self::message_history_menu, window, cx);
     }
 
     fn show_commit_options(
@@ -2234,18 +2239,26 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_built_menu(Self::options_menu, window, cx);
+        let button = self.options_button.clone();
+        self.open_menu_of_button(button, Self::options_menu, window, cx);
     }
 
-    fn open_built_menu(
+    /// Only the tab `Commit` shows the buttons. In the other tabs the menu opens at the list.
+    fn open_menu_of_button(
         &mut self,
+        button: PopoverMenuHandle<ContextMenu>,
         build: fn(WeakEntity<Self>, &mut Window, &mut App) -> Option<Entity<ContextMenu>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
+        let shows_button = self.tab == PanelTab::Commit;
         // The menu reads this panel, which is being updated right now.
         window.defer(cx, move |window, cx| {
+            if shows_button {
+                button.show(window, cx);
+                return;
+            }
             if let Some(menu) = build(this.clone(), window, cx) {
                 this.update(cx, |this, cx| {
                     let bounds = this.scroll_handle.0.borrow().base_handle.bounds();
@@ -2905,6 +2918,7 @@ impl CommitPanel {
                     Tooltip::text("Commit Message History"),
                 )
                 .menu(move |window, cx| Self::message_history_menu(this.clone(), window, cx))
+                .with_handle(self.message_history_button.clone())
                 .anchor(Anchor::BottomRight)
         };
         let amended = self.can_choose_amended().then(|| {
@@ -2952,6 +2966,7 @@ impl CommitPanel {
                 Tooltip::text("Commit Options"),
             )
             .menu(move |window, cx| Self::options_menu(this.clone(), window, cx))
+            .with_handle(self.options_button.clone())
             .anchor(Anchor::BottomRight);
 
         v_flex()
