@@ -280,6 +280,7 @@ async fn a_restored_session_shows_differences_and_stops(cx: &mut TestAppContext)
     );
 
     draw_restored_thread(&thread_view, cx);
+    cx.run_until_parked();
     assert_eq!(difference(cx).as_deref(), Some("hi"));
     draw_restored_thread(&thread_view, cx);
     assert!(cx.debug_bounds("stopped-after-2").is_some());

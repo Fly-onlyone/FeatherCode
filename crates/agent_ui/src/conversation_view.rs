@@ -1375,8 +1375,8 @@ impl ConversationView {
 
         self.clear_resolved_request_elicitations(cx);
         self.loading_status = None;
-        // Feather: an agent cannot load a session that never got a message.
-        let (resume_session_id, unsent_content) = if self.is_session_unused(cx) {
+        // Feather: see `starts_over_after_sign_in`.
+        let (resume_session_id, unsent_content) = if self.starts_over_after_sign_in(cx) {
             (None, self.unsent_content(cx))
         } else {
             (resume_session_id, None)

@@ -80,8 +80,15 @@ impl ConversationView {
         }
     }
 
-    /// An agent stores nothing about a session that never got a message, so it cannot load it.
-    pub(super) fn is_session_unused(&self, cx: &App) -> bool {
+    /// An agent stores nothing about a session that never got a message, so it cannot load the
+    /// session that was open while the user signed in.
+    pub(super) fn starts_over_after_sign_in(&self, cx: &App) -> bool {
+        self.as_connected()
+            .is_some_and(|connected| !connected.auth_state.is_ok())
+            && self.is_session_unused(cx)
+    }
+
+    fn is_session_unused(&self, cx: &App) -> bool {
         !self.connection_key.is_native()
             && self.root_thread(cx).is_some_and(|thread| {
                 let thread = thread.read(cx);
