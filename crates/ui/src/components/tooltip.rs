@@ -3,7 +3,32 @@ use std::rc::Rc;
 
 use crate::prelude::*;
 use crate::{Color, KeyBinding, Label, LabelSize, a_menu_has_focus, h_flex, v_flex};
-use gpui::{Action, AnyElement, AnyView, AppContext, FocusHandle, IntoElement, Render};
+use gpui::{
+    Action, AnyElement, AnyView, AppContext, FocusHandle, Global, IntoElement, Pixels, Point,
+    Render, WindowId,
+};
+
+/// Feather: where a button with a tooltip was last pressed.
+struct PressedAt {
+    window: WindowId,
+    position: Point<Pixels>,
+}
+
+impl Global for PressedAt {}
+
+/// Feather: a tooltip does not come back until the pointer has moved after a click, so that it
+/// does not lie over what the click opened.
+pub(crate) fn remember_press(position: Point<Pixels>, window: &Window, cx: &mut App) {
+    let window = window.window_handle().window_id();
+    cx.set_global(PressedAt { window, position });
+}
+
+fn was_pressed_here(window: &Window, cx: &App) -> bool {
+    cx.try_global::<PressedAt>().is_some_and(|pressed| {
+        pressed.window == window.window_handle().window_id()
+            && pressed.position == window.mouse_position()
+    })
+}
 
 #[derive(RegisterComponent)]
 pub struct Tooltip {
@@ -186,7 +211,7 @@ impl Tooltip {
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Feather: a tooltip of what is under or beside an open menu would lie over the menu.
-        if a_menu_has_focus(window, cx) {
+        if a_menu_has_focus(window, cx) || was_pressed_here(window, cx) {
             return gpui::Empty.into_any_element();
         }
         tooltip_container(cx, |el, _| {
@@ -287,5 +312,57 @@ impl Component for Tooltip {
                 .into_any_element(),
         )])
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui::{Modifiers, Point, TestAppContext, VisualTestContext, point};
+
+    // Not `super::*`: with `Borrow` in scope, the expansion of `gpui::test` does not compile.
+    use super::Tooltip;
+    use crate::prelude::*;
+
+    struct ButtonWithTooltip;
+
+    impl Render for ButtonWithTooltip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    Button::new("copy", "Duplicate").tooltip(Tooltip::element(|_, _| {
+                        div()
+                            .debug_selector(|| "tip".into())
+                            .child("Copy")
+                            .into_any_element()
+                    })),
+                )
+        }
+    }
+
+    fn shows_tooltip_at(position: Point<Pixels>, cx: &mut VisualTestContext) -> bool {
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.debug_bounds("tip").is_some()
+    }
+
+    #[gpui::test]
+    fn test_a_click_takes_the_tooltip_away(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| ButtonWithTooltip);
+        let on_button = point(px(10.), px(10.));
+        let elsewhere = point(px(300.), px(300.));
+        assert!(shows_tooltip_at(on_button, cx));
+        cx.simulate_click(on_button, Modifiers::none());
+        assert!(!shows_tooltip_at(on_button, cx));
+        assert!(!shows_tooltip_at(elsewhere, cx));
+        assert!(shows_tooltip_at(point(px(11.), px(10.)), cx));
     }
 }

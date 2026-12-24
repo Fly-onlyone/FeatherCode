@@ -316,7 +316,7 @@ pub(crate) fn render(
             .child(Label::new(*group).color(Color::Muted))
             .children(
                 rows.iter()
-                    .map(|(label, key)| color_row(&name, &theme, &overrides, label, *key)),
+                    .map(|(label, key)| color_row(&name, &theme, &overrides, label, *key, cx)),
             )
     });
 
@@ -335,6 +335,7 @@ fn color_row(
     overrides: &ThemeStyleContent,
     label: &'static str,
     key: Key,
+    cx: &App,
 ) -> AnyElement {
     let color = key.effective(theme);
     let text = color.map(hex).unwrap_or_default();
@@ -347,7 +348,9 @@ fn color_row(
             div()
                 .size_4()
                 .rounded_sm()
+                // A color like that of the background is told apart by its outline.
                 .border_1()
+                .border_color(cx.theme().colors().border)
                 .when_some(color, |this, color| this.bg(color)),
         )
         .child(

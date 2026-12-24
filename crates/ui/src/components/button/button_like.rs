@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use crate::{
     DynamicSpacing, ElevationIndex, Metrics, focus_ring, focus_ring_color, hover_state_layer,
-    prelude::*, pressed_state_layer,
+    prelude::*, pressed_state_layer, remember_press,
 };
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
@@ -922,6 +922,15 @@ impl RenderOnce for ButtonLike {
                             cx.stop_propagation();
                             (on_click)(event, window, cx)
                         })
+                },
+            )
+            // Feather: see `remember_press`.
+            .when(
+                self.tooltip.is_some() || self.hoverable_tooltip.is_some(),
+                |this| {
+                    this.capture_any_mouse_down(|event, window, cx| {
+                        remember_press(event.position, window, cx)
+                    })
                 },
             )
             .when_some(self.tooltip, |this, tooltip| {

@@ -372,7 +372,12 @@ async fn test_views_of_a_few_files(cx: &mut TestAppContext) {
         panel.set_view(ProjectView::ChangedFiles, window, cx)
     });
     test.cx.run_until_parked();
-    assert!(test.cx.debug_bounds("project-panel-empty-view").is_some());
+    let sentence = test.cx.debug_bounds("project-panel-empty-view");
+    let window_size = test.cx.update(|window, _| window.viewport_size());
+    assert!(
+        sentence.is_some_and(|bounds| bounds.bottom() <= window_size.height),
+        "{sentence:?}"
+    );
 
     test.panel.update_in(test.cx, |panel, window, cx| {
         panel.set_view(ProjectView::ProjectFiles, window, cx)

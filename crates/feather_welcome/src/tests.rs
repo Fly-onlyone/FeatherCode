@@ -7,14 +7,6 @@ use workspace::MultiWorkspace;
 
 use super::*;
 
-#[test]
-fn test_initials_of_a_project() {
-    assert_eq!(initials("shop"), "S");
-    assert_eq!(initials("web-shop"), "WS");
-    assert_eq!(initials("my big shop"), "MB");
-    assert_eq!(initials("..."), "");
-}
-
 #[gpui::test]
 async fn test_the_branch_of_a_folder_and_of_a_worktree(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());

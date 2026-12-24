@@ -235,6 +235,11 @@ impl NavigationBar {
         // A popup handle keeps this closure, so a closed editor must not be kept alive by it.
         let editor = self.active_editor(cx).map(|editor| editor.downgrade());
         let bar = cx.weak_entity();
+        let open_path = self
+            .active_item
+            .as_ref()
+            .and_then(|item| item.project_path(cx))
+            .map(|project_path| project_path.path);
         let menu = PopoverMenu::new(("navigation-bar-popup", index))
             .when_some(self.popups.get(index).cloned(), |this, handle| {
                 this.with_handle(handle)
@@ -251,6 +256,7 @@ impl NavigationBar {
                     worktree_id,
                     segment: index,
                     content: content.clone(),
+                    open_path: open_path.clone(),
                 };
                 Some(cx.new(|cx| NavigationPopup::new(source, window, cx)))
             });
@@ -289,6 +295,8 @@ struct PopupSource {
     worktree_id: WorktreeId,
     segment: usize,
     content: PopupContent,
+    /// The path of the file that the bar shows.
+    open_path: Option<Arc<RelPath>>,
 }
 
 #[derive(Clone)]
@@ -540,7 +548,21 @@ impl NavigationPopup {
 
     fn go_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected_target(cx) {
-            Some(PopupTarget::Folder(folder)) => self.show_folder(folder, window, cx),
+            Some(PopupTarget::Folder(folder)) => {
+                // A folder of the open file has a segment of its own: the list goes there,
+                // and the mark with it.
+                let has_segment = self.folder.as_ref() == self.base_folder()
+                    && self
+                        .source
+                        .open_path
+                        .as_ref()
+                        .is_some_and(|open_path| open_path.starts_with(&folder));
+                if has_segment {
+                    self.go_to_segment(true, window, cx);
+                } else {
+                    self.show_folder(folder, window, cx);
+                }
+            }
             _ => self.go_to_segment(true, window, cx),
         }
     }
@@ -959,6 +981,7 @@ mod tests {
                     path: RelPath::empty().into_arc(),
                     is_file: false,
                 },
+                open_path: None,
             };
             cx.new(|cx| NavigationPopup::new(source, window, cx))
         });

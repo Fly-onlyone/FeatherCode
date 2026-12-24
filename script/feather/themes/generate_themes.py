@@ -349,6 +349,13 @@ def build(name, palette, metadata, scheme):
         style[status] = color
         style[f"{status}.background"] = with_alpha(color, "1a")
         style[f"{status}.border"] = mix(base, color, 0.35)
+    # The names of changed files are drawn in these colours, on every surface of a light theme.
+    if luminance(editor) > 0.18:
+        surfaces = [style[key] for key in (
+            "background", "panel.background", "tab_bar.background", "tab.active_background",
+            "element.selected")]
+        for status in ("conflict", "created", "deleted", "modified"):
+            style[status] = at_least(statuses[status], surfaces, 4.5)
 
     players = [{
         "cursor": caret,

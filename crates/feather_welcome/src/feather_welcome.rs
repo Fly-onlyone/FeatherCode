@@ -14,8 +14,8 @@ use client::{Client, UserStore, zed_urls};
 use db::kvp::KeyValueStore;
 use fs::Fs;
 use gpui::{
-    Anchor, AnyView, ClickEvent, ClipboardItem, Entity, ExternalPaths, FocusHandle, Focusable,
-    Global, KeyDownEvent, PromptLevel, Role, ScrollHandle, Subscription, Task, WeakEntity, actions,
+    Anchor, ClickEvent, ClipboardItem, Entity, ExternalPaths, FocusHandle, Focusable, Global,
+    KeyDownEvent, PromptLevel, Role, ScrollHandle, Subscription, Task, WeakEntity, actions,
 };
 use recent_projects::{RemoteSettings, open_remote_project};
 use remote::RemoteConnectionOptions;
@@ -66,6 +66,17 @@ struct Installed;
 
 impl Global for Installed {}
 
+/// Whether an empty window shows the welcome screen. A window that is being built does not have
+/// its screen yet, so this cannot be asked of the workspace then.
+pub fn is_installed(cx: &App) -> bool {
+    cx.has_global::<Installed>()
+}
+
+/// Set for the window of the first start, whose screen is made after the window is.
+struct StartsAtCustomize;
+
+impl Global for StartsAtCustomize {}
+
 pub fn init(cx: &mut App) {
     cx.set_global(Installed);
     // Feather: a side window leaves these to its main window.
@@ -99,6 +110,12 @@ pub fn init(cx: &mut App) {
             })
             .detach();
         });
+        if cx.has_global::<StartsAtCustomize>() {
+            cx.remove_global::<StartsAtCustomize>();
+            screen.update(cx, |screen, cx| {
+                screen.show_page(WelcomePage::Customize, cx)
+            });
+        }
         let focus_handle = screen.focus_handle(cx);
         workspace.set_welcome_screen(screen.into(), focus_handle, cx);
     })
@@ -111,15 +128,8 @@ pub fn show_first_start(app_state: Arc<AppState>, cx: &mut App) -> Task<Result<(
     if !cx.has_global::<Installed>() {
         return onboarding::show_onboarding_view(app_state, cx);
     }
-    open_new(Default::default(), app_state, cx, |workspace, _, cx| {
-        if let Some(screen) = workspace
-            .welcome_screen()
-            .and_then(|view: AnyView| view.downcast::<WelcomeScreen>().ok())
-        {
-            screen.update(cx, |screen, cx| {
-                screen.show_page(WelcomePage::Customize, cx)
-            });
-        }
+    cx.set_global(StartsAtCustomize);
+    open_new(Default::default(), app_state, cx, |_, _, cx| {
         let store = KeyValueStore::global(cx);
         db::write_and_log(cx, move || async move {
             store
@@ -194,15 +204,6 @@ impl RecentProject {
             || self.name.to_lowercase().contains(query)
             || self.path.to_lowercase().contains(query)
     }
-}
-
-/// The letters of the square that stands for a project: the first letters of its first two words.
-fn initials(name: &str) -> String {
-    name.split(|character: char| !character.is_alphanumeric())
-        .filter_map(|word| word.chars().next())
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 /// The branch that is checked out, or the start of the commit when none is.
@@ -927,10 +928,6 @@ impl WelcomeScreen {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_selected = index == self.selected;
-        let hash = project.path.bytes().fold(0u32, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(u32::from(byte))
-        });
-        let color = cx.theme().players().color_for_participant(hash).cursor;
         let selected_background = cx.theme().colors().ghost_element_selected;
         let hover_background = cx.theme().colors().ghost_element_hover;
         let button_menu = self.render_project_menu(&project, cx);
@@ -951,15 +948,12 @@ impl WelcomeScreen {
             .min_w_0()
             .gap_3()
             .cursor_pointer()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .size(rems(2.))
-                    .justify_center()
-                    .rounded_md()
-                    .bg(color.opacity(0.3))
-                    .child(Label::new(initials(&name)).size(LabelSize::Small)),
-            )
+            // The same letters and color as in the title bar.
+            .child(recent_projects::project_square(
+                &name,
+                rems(2.),
+                LabelSize::Small,
+            ))
             .child(
                 v_flex()
                     .flex_1()

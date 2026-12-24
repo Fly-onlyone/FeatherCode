@@ -26,6 +26,8 @@ const FORM_WIDTH_REMS: f32 = 32.;
 pub(crate) struct Choice {
     pub label: SharedString,
     pub detail: SharedString,
+    /// The path of the icon that the tree shows for what the choice makes.
+    pub icon: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,6 +269,12 @@ impl PickerDelegate for ChoiceDelegate {
                 .aria_label(choice.label.clone())
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
+                .start_slot::<Icon>(
+                    choice
+                        .icon
+                        .clone()
+                        .map(|path| Icon::from_path(path).color(Color::Muted)),
+                )
                 .end_slot::<gpui::Div>(buttons)
                 .child(
                     h_flex()

@@ -52,9 +52,8 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, KeyBinding,
-    KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, TreeViewItem, WithScrollbar,
-    field_shape, prelude::*,
+    Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, PopoverMenu,
+    Scrollbars, Switch, Tooltip, TreeViewItem, WithScrollbar, field_shape, prelude::*,
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
@@ -2258,6 +2257,10 @@ impl SettingsWindow {
                 let SettingsPageItem::SectionHeader(title) = item else {
                     continue;
                 };
+                // Feather: a page with its own view is not listed again inside itself.
+                if *title == page.title && crate::feather_pages::page_view(page.title).is_some() {
+                    continue;
+                }
                 navbar_entries.push(NavBarEntry {
                     title,
                     is_root: false,
@@ -3233,20 +3236,6 @@ impl SettingsWindow {
         // Feather: category headings are rows too.
         let visible_count = self.nav_rows().len();
 
-        let focus_keybind_label = if self
-            .navbar_focus_handle
-            .read(cx)
-            .handle
-            .contains_focused(window, cx)
-            || self
-                .visible_navbar_entries()
-                .any(|(_, entry)| entry.focus_handle.is_focused(window))
-        {
-            "Focus Content"
-        } else {
-            "Focus Navbar"
-        };
-
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
         key_context.add("NavigationMenu");
         key_context.add("menu");
@@ -3482,27 +3471,6 @@ impl SettingsWindow {
                         .track_scroll(&self.navbar_scroll_handle),
                     )
                     .vertical_scrollbar_for(&self.navbar_scroll_handle, window, cx),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .h_8()
-                    .p_2()
-                    .pb_0p5()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        KeybindingHint::new(
-                            KeyBinding::for_action_in(
-                                &ToggleFocusNav,
-                                &self.navbar_focus_handle.focus_handle(cx),
-                                cx,
-                            ),
-                            cx.theme().colors().surface_background.opacity(0.5),
-                        )
-                        .suffix(focus_keybind_label),
-                    ),
             )
     }
 

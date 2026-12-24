@@ -249,7 +249,10 @@ pub(crate) enum CommandKind {
 }
 
 pub(crate) struct Command {
+    /// What a query is matched with: the group, ": " and the title for an action.
     pub name: SharedString,
+    /// The group of an action, shown apart from its title.
+    pub group: Option<SharedString>,
     pub kind: CommandKind,
 }
 
@@ -260,9 +263,18 @@ pub(crate) fn available_commands(window: &mut Window, cx: &mut App) -> Vec<Comma
         .available_actions(cx)
         .into_iter()
         .filter(|action| !filter.is_some_and(|filter| filter.is_hidden(&**action)))
-        .map(|action| Command {
-            name: command_palette::humanize_action_name(action.name()).into(),
-            kind: CommandKind::Action(action),
+        .map(|action| {
+            let (title, group) = command_palette::action_title_and_group(action.name());
+            let (name, group) = if group.is_empty() {
+                (title, None)
+            } else {
+                (format!("{group}: {title}"), Some(group.into()))
+            };
+            Command {
+                name: name.into(),
+                group,
+                kind: CommandKind::Action(action),
+            }
         })
         .collect::<Vec<_>>();
     commands.sort_by(|left, right| left.name.cmp(&right.name));
@@ -279,6 +291,7 @@ pub(crate) fn settings_commands(cx: &App) -> Vec<Command> {
     let contents = catalog(cx);
     let pages = contents.pages.into_iter().map(|page| Command {
         name: format!("Settings: {page}").into(),
+        group: None,
         kind: CommandKind::Action(Box::new(OpenSettingsPage {
             page: page.to_string(),
             target: None,
@@ -290,6 +303,7 @@ pub(crate) fn settings_commands(cx: &App) -> Vec<Command> {
         .zip(contents.switches)
         .map(|(name, switch)| Command {
             name,
+            group: None,
             kind: CommandKind::Switch(switch),
         });
     pages.chain(switches).collect()

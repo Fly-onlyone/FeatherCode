@@ -1384,13 +1384,27 @@ impl PickerDelegate for SearchEverywhereDelegate {
             Row::Result(Section::Actions, result) => {
                 let string_match = self.actions.items.get(result)?;
                 let command = self.commands.get(string_match.candidate_id)?;
-                let item = item
-                    .toggle_state(selected)
-                    .aria_label(command.name.clone())
-                    .child(content.justify_between().child(HighlightedLabel::new(
-                        command.name.clone(),
-                        string_match.positions.clone(),
-                    )));
+                // The group of an action is shown in grey at the right, not before the title.
+                let title_start = command.group.as_ref().map_or(0, |group| group.len() + 2);
+                let title: SharedString = command
+                    .name
+                    .get(title_start..)
+                    .unwrap_or_default()
+                    .to_string()
+                    .into();
+                let positions = string_match
+                    .positions
+                    .iter()
+                    .filter_map(|position| position.checked_sub(title_start))
+                    .collect();
+                let item = item.toggle_state(selected).aria_label(title.clone()).child(
+                    content
+                        .justify_between()
+                        .child(HighlightedLabel::new(title, positions))
+                        .when_some(command.group.clone(), |this, group| {
+                            this.child(detail(group))
+                        }),
+                );
                 match &command.kind {
                     CommandKind::Action(action) => item
                         .start_slot(Icon::new(IconName::ToolHammer).color(Color::Muted))

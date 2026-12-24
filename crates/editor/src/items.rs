@@ -796,13 +796,18 @@ impl Item for Editor {
             entry_label_color(params.selected)
         };
 
-        let description = params.detail.and_then(|detail| {
-            let description = self.tab_description(detail, cx)?;
-            Some(util::truncate_and_trailoff(
-                &description,
-                params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
-            ))
-        });
+        // Feather: the folder only tells apart tabs of the same name. A file outside the
+        // project would show its folder with no detail asked for.
+        let description = params
+            .detail
+            .filter(|&detail| detail > 0)
+            .and_then(|detail| {
+                let description = self.tab_description(detail, cx)?;
+                Some(util::truncate_and_trailoff(
+                    &description,
+                    params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
+                ))
+            });
 
         // Whether the file was saved in the past but is now deleted.
         let was_deleted: bool = self

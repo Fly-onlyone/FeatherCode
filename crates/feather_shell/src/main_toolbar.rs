@@ -14,7 +14,7 @@ use workspace::Workspace;
 
 use crate::customize_toolbar::{
     CustomizeToolbarDialog, MainToolbarSettings, NEW_SESSION, RUN_WIDGET, SEARCH_EVERYWHERE,
-    SEPARATOR, SETTINGS, ToolbarPart, action_title, remove_item,
+    SEPARATOR, SETTINGS, ToolbarPart, remove_item,
 };
 
 const MAX_RUN_TARGET_NAME_LENGTH: usize = 40;
@@ -432,6 +432,15 @@ impl MainToolbar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Without a project there is nothing to run and nowhere for a session to work.
+        if matches!(item, RUN_WIDGET | NEW_SESSION)
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|workspace| workspace.read(cx).shows_welcome_screen(cx))
+        {
+            return None;
+        }
         Some(match item {
             RUN_WIDGET => self.render_run_widget(cx),
             NEW_SESSION => {
@@ -470,19 +479,14 @@ impl MainToolbar {
                 // Not logged: a name of a setting that no action has would fill the log with
                 // every frame.
                 let action = cx.build_action(name, None).ok()?;
-                let full_title: SharedString = action_title(name).into();
-                let label: SharedString = full_title
-                    .rsplit(": ")
-                    .next()
-                    .unwrap_or(&full_title)
-                    .to_string()
-                    .into();
+                let title: SharedString = command_palette::action_title_and_group(name).0.into();
                 let shown = action.boxed_clone();
                 let workspace = self.workspace.clone();
-                Button::new(("main-toolbar-action", position), label)
+                IconButton::new(("main-toolbar-action", position), IconName::ToolHammer)
                     .for_main_toolbar(cx)
                     .tab_index(0isize)
-                    .tooltip(move |_, cx| Tooltip::for_action(full_title.clone(), &*shown, cx))
+                    .aria_label(title.clone())
+                    .tooltip(move |_, cx| Tooltip::for_action(title.clone(), &*shown, cx))
                     .on_click(move |_, window, cx| {
                         // With nothing focused, a dispatched action starts above the
                         // workspace's handlers.

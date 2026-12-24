@@ -47,9 +47,14 @@ impl Render for ActiveBufferLanguage {
 
         div().when_some(self.active_language.as_ref(), |el, active_language| {
             let active_language_text = if let Some(active_language_text) = active_language {
-                active_language_text.to_string()
+                // Feather: the C# extension names its language "CSharp".
+                match active_language_text.to_string() {
+                    name if name == "CSharp" => "C#".to_string(),
+                    name => name,
+                }
             } else {
-                "Unknown".to_string()
+                // Feather: as JetBrains IDEs say it.
+                "Plain Text".to_string()
             };
 
             el.child(
