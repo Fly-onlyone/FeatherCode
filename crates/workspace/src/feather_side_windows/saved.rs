@@ -191,7 +191,11 @@ impl Workspace {
         let Some(main_window) = window.window_handle().downcast::<MultiWorkspace>() else {
             return;
         };
-        if self.is_side_window() || super::has_side_windows(this.entity_id(), cx) {
+        // The window of a tool window can be there already: the docks come back before the tabs.
+        let are_restored = SideWindows::windows(cx).iter().any(|side_window| {
+            side_window.main.entity_id() == this.entity_id() && side_window.tool_window.is_none()
+        });
+        if self.is_side_window() || are_restored {
             return;
         }
         let side_windows = SideWindowsDb::global(cx)
