@@ -14,6 +14,7 @@ use util::ResultExt as _;
 
 use crate::{
     ModalView, MultiWorkspace, OpenMode, OpenOptions, RemovalIntent, Workspace, WorkspaceMatching,
+    feather_side_windows::main_windows, multi_workspace::in_main_window,
     notifications::DetachAndPromptErr as _, open_paths,
 };
 
@@ -98,6 +99,11 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
+        if let Some(main_window) = self.redirects_projects(cx) {
+            return in_main_window(main_window, cx, |main_window, window, cx| {
+                main_window.open_project_from_ui(paths, window, cx)
+            });
+        }
         let choice = OpenProjectSettings::get_global(cx).open_project_in;
         let is_open_here = std::iter::once(self.workspace())
             .chain(self.workspaces())
@@ -106,10 +112,8 @@ impl MultiWorkspace {
             return self.open_project_as(OpenProjectIn::Attach, paths, window, cx);
         }
         // A project that another window shows is brought to the front, without a question.
-        let is_open_elsewhere = cx
-            .windows()
+        let is_open_elsewhere = main_windows(cx)
             .into_iter()
-            .filter_map(|window| window.downcast::<MultiWorkspace>())
             .filter_map(|window| window.read(cx).ok())
             .any(|other| {
                 other

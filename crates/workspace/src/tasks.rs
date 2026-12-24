@@ -8,8 +8,8 @@ use project::{TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use remote::ConnectionState;
 use settings::Settings as _;
 use task::{
-    DebugScenario, ResolvedTask, RevealTarget, SaveStrategy, SharedTaskContext, SpawnInTerminal,
-    TaskContext, TaskHook, TaskTemplate, TaskVariables, VariableName,
+    DebugScenario, ResolvedTask, RevealStrategy, RevealTarget, SaveStrategy, SharedTaskContext,
+    SpawnInTerminal, TaskContext, TaskHook, TaskTemplate, TaskVariables, VariableName,
 };
 use ui::Window;
 use util::{ResultExt as _, TryFutureExt};
@@ -116,7 +116,8 @@ impl Workspace {
     ) {
         let spawn_in_terminal = resolved_task.resolved.clone();
         if !omit_history {
-            if let Some(debugger_provider) = self.debugger_provider.as_ref() {
+            // Feather: a side window leaves the tasks to its main window.
+            if let Some(debugger_provider) = self.debugger_provider_of_project(cx) {
                 debugger_provider.task_scheduled(cx);
             }
 
@@ -131,20 +132,34 @@ impl Workspace {
             });
         }
 
-        if self.terminal_provider.is_some() || self.run_provider.is_some() {
+        if self.has_task_provider(cx) {
             let task = cx.spawn_in(window, async move |workspace, cx| {
                 Self::save_for_task(&workspace, spawn_in_terminal.save, cx).await;
 
                 let spawn_task = workspace.update_in(cx, |workspace, window, cx| {
-                    // Feather: a task runs in the Run window unless it asks for a tab in the editor.
+                    // Feather: a side window has no Run window.
+                    let is_shown = spawn_in_terminal.reveal == RevealStrategy::Always;
                     workspace
-                        .run_provider
-                        .as_ref()
-                        .filter(|_| spawn_in_terminal.reveal_target == RevealTarget::Dock)
-                        .or(workspace.terminal_provider.as_ref())
-                        .map(|terminal_provider| {
-                            terminal_provider.spawn(spawn_in_terminal, window, cx)
-                        })
+                        .ask_main_window(
+                            window,
+                            cx,
+                            |spawned: &Option<_>| is_shown && spawned.is_some(),
+                            |workspace, window, cx| {
+                                // Feather: a task runs in the Run window unless it asks for a tab
+                                // in the editor.
+                                workspace
+                                    .run_provider
+                                    .as_ref()
+                                    .filter(|_| {
+                                        spawn_in_terminal.reveal_target == RevealTarget::Dock
+                                    })
+                                    .or(workspace.terminal_provider.as_ref())
+                                    .map(|terminal_provider| {
+                                        terminal_provider.spawn(spawn_in_terminal, window, cx)
+                                    })
+                            },
+                        )
+                        .flatten()
                 });
                 if let Some(spawn_task) = spawn_task.ok().flatten() {
                     let res = cx.background_spawn(spawn_task).await;
@@ -194,8 +209,8 @@ impl Workspace {
         let save_action = match save_strategy {
             SaveStrategy::All => {
                 let save_all = workspace.update_in(cx, |workspace, window, cx| {
-                    let task = workspace.save_all_internal(SaveIntent::SaveAll, true, window, cx);
-                    cx.background_spawn(async { task.await.map(|_| ()) })
+                    // Feather: a task reads the files of the side windows too.
+                    workspace.save_all_windows(SaveIntent::SaveAll, window, cx)
                 });
                 save_all.ok()
             }
@@ -264,16 +279,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(provider) = self.debugger_provider.as_mut() {
-            provider.start_session(
-                scenario,
-                task_context,
-                active_buffer,
-                worktree_id,
-                window,
-                cx,
-            )
-        }
+        // Feather: a side window has no Debug window.
+        self.show_in_main_window(window, cx, move |workspace, window, cx| {
+            if let Some(provider) = workspace.debugger_provider.as_mut() {
+                provider.start_session(
+                    scenario,
+                    task_context,
+                    active_buffer,
+                    worktree_id,
+                    window,
+                    cx,
+                )
+            }
+        });
     }
 
     pub fn spawn_in_terminal(
@@ -282,11 +300,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Task<Option<Result<ExitStatus>>> {
-        if let Some(terminal_provider) = self.terminal_provider.as_ref() {
-            terminal_provider.spawn(spawn_in_terminal, window, cx)
-        } else {
-            Task::ready(None)
-        }
+        // Feather: a side window has no terminals.
+        let is_shown = spawn_in_terminal.reveal == RevealStrategy::Always;
+        self.ask_main_window(
+            window,
+            cx,
+            |spawned: &Option<_>| is_shown && spawned.is_some(),
+            |workspace, window, cx| {
+                workspace
+                    .terminal_provider
+                    .as_ref()
+                    .map(|terminal_provider| terminal_provider.spawn(spawn_in_terminal, window, cx))
+            },
+        )
+        .flatten()
+        .unwrap_or_else(|| Task::ready(None))
     }
 
     pub fn run_create_worktree_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {

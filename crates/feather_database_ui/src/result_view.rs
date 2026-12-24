@@ -1744,13 +1744,15 @@ impl ResultView {
         window.defer(cx, move |window, cx| {
             workspace
                 .update(cx, |workspace, cx| {
-                    // The results window shows how the export goes.
-                    workspace.open_panel::<ResultsPanel>(window, cx);
-                    if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
-                        panel.update(cx, |panel, cx| {
-                            panel.ask_for_export(label, statement, inserts, session, window, cx)
-                        });
-                    }
+                    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+                        // The results window shows how the export goes.
+                        workspace.open_panel::<ResultsPanel>(window, cx);
+                        if let Some(panel) = workspace.panel::<ResultsPanel>(cx) {
+                            panel.update(cx, |panel, cx| {
+                                panel.ask_for_export(label, statement, inserts, session, window, cx)
+                            });
+                        }
+                    });
                 })
                 .log_err();
         });

@@ -6,6 +6,7 @@ pub mod feather_hidden_windows;
 // Feather: the question where another project opens.
 mod feather_open_project;
 mod feather_session_tabs;
+pub mod feather_side_windows;
 // Feather: the header actions, view modes and stripe places of tool windows, and the slot of the
 // welcome screen.
 pub mod feather_notification_log;
@@ -1077,6 +1078,10 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     status_bar::init_widgets(cx);
     history_manager::init(app_state.fs.clone(), cx);
 
+    // Feather: a side window leaves to its main window what is about projects.
+    feather_side_windows::init(cx);
+    multi_workspace::pass_on_actions(cx);
+
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
 
     cx.on_action(|_: &CloseWindow, cx| Workspace::close_global(cx))
@@ -1821,6 +1826,8 @@ pub struct Workspace {
     presenter: Option<WeakEntity<Workspace>>,
     /// Feather: the saved editors of a project in the background, which open when it is shown.
     postponed_items: Option<PendingWorkspaceItems>,
+    /// Feather: the workspace whose tabs this one shows in a window of their own.
+    side_window_of: Option<WeakEntity<Workspace>>,
 }
 
 impl EventEmitter<Event> for Workspace {}
@@ -1917,6 +1924,10 @@ impl Workspace {
         }
 
         cx.subscribe_in(&project, window, move |this, _, event, window, cx| {
+            // Feather: what the project asks or says once is for its main window.
+            if this.main_window_answers(event) {
+                return;
+            }
             match event {
                 project::Event::RemoteIdChanged(_) => {
                     this.update_window_title(window, cx);
@@ -2116,6 +2127,7 @@ impl Workspace {
         window.focus(&center_pane.focus_handle(cx), cx);
 
         cx.emit(Event::PaneAdded(center_pane.clone()));
+        feather_side_windows::publish_panes(cx.entity_id(), std::slice::from_ref(&center_pane), cx);
 
         let any_window_handle = window.window_handle();
         app_state.workspace_store.update(cx, |store, _| {
@@ -2275,7 +2287,10 @@ impl Workspace {
 
         cx.defer_in(window, move |this, window, cx| {
             this.update_window_title(window, cx);
-            this.show_initial_notifications(cx);
+            // Feather: they are in the main window.
+            if !this.is_side_window() {
+                this.show_initial_notifications(cx);
+            }
         });
 
         let center = PaneGroup::new(center_pane.clone());
@@ -2360,6 +2375,7 @@ impl Workspace {
             keeps_saved_state_while_restoring: false,
             presenter: None,
             postponed_items: None,
+            side_window_of: None,
         }
     }
 
@@ -2389,6 +2405,7 @@ impl Workspace {
 
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
+        let requesting_window = feather_side_windows::window_for_projects(requesting_window, cx);
         cx.spawn(async move |cx| {
             anyhow::ensure!(
                 open_mode != OpenMode::Background || requesting_window.is_some(),
@@ -4027,6 +4044,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
+        // Feather: a side window closes its tabs, and the project stays open.
+        if self.is_side_window() {
+            let this = cx.entity();
+            return cx.spawn_in(window, async move |_, cx| {
+                feather_side_windows::may_close_side_window(&this, false, cx).await
+            });
+        }
         let active_call = self.active_global_call();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -4037,28 +4061,26 @@ impl Workspace {
             })?;
 
             let workspace_count = cx.update(|_window, cx| {
-                cx.windows()
-                    .iter()
-                    .filter(|window| window.downcast::<MultiWorkspace>().is_some())
-                    .count()
+                // Feather: a side window belongs to its main window.
+                feather_side_windows::main_windows(cx).len()
             })?;
 
             let (remaining_workspaces, closing_last_window_quits) = cx.update(|window, cx| {
                 let current_window = window.window_handle();
-                let remaining_workspaces =
-                    cx.windows()
-                        .into_iter()
-                        .filter(|window| *window != current_window)
-                        // Feather: a window that is hidden was closed already.
-                        .filter(|window| !feather_hidden_windows::is_hidden(window.window_id(), cx))
-                        .filter_map(|window| window.downcast::<MultiWorkspace>())
-                        .filter_map(|multi_workspace| {
-                            multi_workspace.read(cx).ok().map(|multi_workspace| {
-                                multi_workspace.workspace().read(cx).removing
-                            })
-                        })
-                        .filter(|removing| !removing)
-                        .count();
+                // Feather: a side window closes with its main window.
+                let remaining_workspaces = feather_side_windows::main_windows(cx)
+                    .into_iter()
+                    .filter(|window| window.window_id() != current_window.window_id())
+                    // Feather: a window that is hidden was closed already.
+                    .filter(|window| !feather_hidden_windows::is_hidden(window.window_id(), cx))
+                    .filter_map(|multi_workspace| {
+                        multi_workspace
+                            .read(cx)
+                            .ok()
+                            .map(|multi_workspace| multi_workspace.workspace().read(cx).removing)
+                    })
+                    .filter(|removing| !removing)
+                    .count();
 
                 (remaining_workspaces, closing_last_window_quits_app(cx))
             })?;
@@ -4095,10 +4117,8 @@ impl Workspace {
                 }
                 if close_intent == CloseIntent::ReplaceWindow {
                     _ = cx.update(|_window, cx| {
-                        let multi_workspace = cx
-                            .windows()
-                            .iter()
-                            .filter_map(|window| window.downcast::<MultiWorkspace>())
+                        let multi_workspace = feather_side_windows::main_windows(cx)
+                            .into_iter()
                             .next()
                             .unwrap();
                         let project = multi_workspace
@@ -4137,11 +4157,20 @@ impl Workspace {
                             .is_some()
                     })
                     .unwrap_or(false);
-            // Feather: closing writes the files, not only the copy that restores them.
-            this.update_in(cx, |this, window, cx| this.save_automatically(window, cx))?
-                .await;
-            let save_result = this
-                .update_in(cx, |this, window, cx| {
+            // Feather: with side windows, all questions about their texts and those of this window
+            // come before anything is saved or discarded.
+            let family = this.read_with(cx, |this, cx| {
+                let this = this.weak_self.clone();
+                feather_side_windows::has_side_windows(this.entity_id(), cx).then_some(this)
+            })?;
+            let save_result = if let Some(this) = family.and_then(|this| this.upgrade()) {
+                feather_side_windows::may_close_family(&this, allow_hot_exit_serialization, cx)
+                    .await
+            } else {
+                // Feather: closing writes the files, not only the copy that restores them.
+                this.update_in(cx, |this, window, cx| this.save_automatically(window, cx))?
+                    .await;
+                this.update_in(cx, |this, window, cx| {
                     this.save_all_internal(
                         SaveIntent::Close,
                         allow_hot_exit_serialization,
@@ -4149,7 +4178,8 @@ impl Workspace {
                         cx,
                     )
                 })?
-                .await;
+                .await
+            };
 
             // If we're not quitting, but closing, we remove the workspace from
             // the current session.
@@ -4166,13 +4196,46 @@ impl Workspace {
     }
 
     fn save_all(&mut self, action: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_all_internal(
+        self.save_all_windows(
             action.save_intent.unwrap_or(SaveIntent::SaveAll),
-            true,
             window,
             cx,
         )
         .detach_and_log_err(cx);
+    }
+
+    /// Feather: "Save All" is about the files of all windows of the project, one window after the
+    /// other, because the same file can be in several.
+    fn save_all_windows(
+        &mut self,
+        save_intent: SaveIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let own = self.save_all_internal(save_intent, true, window, cx);
+        let others = feather_side_windows::other_windows_of(cx.entity_id(), cx);
+        cx.spawn(async move |_, cx| {
+            if !own.await? {
+                return Ok(());
+            }
+            for (window, workspace) in others {
+                let Some(workspace) = workspace.upgrade() else {
+                    continue;
+                };
+                // A window that closed has saved its files or asked about them.
+                let Ok(save) = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.save_all_internal(save_intent, true, window, cx)
+                    })
+                }) else {
+                    continue;
+                };
+                if !save.await? {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Feather: saves what the automatic saving of the settings covers, before something reads
@@ -4199,6 +4262,12 @@ impl Workspace {
                 ));
             }
         }
+        // Files that only another window of the project shows are read as well.
+        saves.extend(feather_side_windows::save_other_windows(
+            cx.entity_id(),
+            &self.project,
+            cx,
+        ));
         cx.spawn(async move |_, _| {
             for save in saves {
                 // What could not be written stays unsaved, and its tab says so.
@@ -5157,6 +5226,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<T>> {
+        // Feather: a side window has no tool windows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.focus_panel::<T>(window, cx);
+        }) {
+            return None;
+        }
         // Feather: an agent session is a tab of the editor area.
         if let Some(panel) = self.show_panel_in_tab::<T>(true, window, cx) {
             return Some(panel);
@@ -5174,6 +5249,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Feather: a side window has no tool windows, so there it only shows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.focus_panel::<T>(window, cx);
+        }) {
+            return true;
+        }
         // Feather: there is no dock to go back from.
         if self.show_panel_in_tab::<T>(true, window, cx).is_some() {
             return true;
@@ -5288,6 +5369,12 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a side window has no tool windows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.open_panel::<T>(window, cx);
+        }) {
+            return;
+        }
         // Feather: an agent session is a tab of the editor area.
         if self.show_panel_in_tab::<T>(false, window, cx).is_some() {
             return;
@@ -5305,6 +5392,12 @@ impl Workspace {
     /// Open the panel of the given type, dismissing any zoomed items that
     /// would obscure it (e.g. a zoomed terminal).
     pub fn reveal_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a side window has no tool windows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.reveal_panel::<T>(window, cx);
+        }) {
+            return;
+        }
         // Feather: a zoomed tool window hides the editor area with the tab.
         if self.show_panel_in_tab::<T>(false, window, cx).is_some() {
             self.dismiss_zoomed_items_to_reveal(None, window, cx);
@@ -5422,6 +5515,7 @@ impl Workspace {
         cx.subscribe_in(&pane, window, Self::handle_pane_event)
             .detach();
         self.panes.push(pane.clone());
+        feather_side_windows::publish_panes(cx.entity_id(), &self.panes, cx);
 
         window.focus(&pane.focus_handle(cx), cx);
 
@@ -6787,6 +6881,7 @@ impl Workspace {
                 cx.emit(Event::ItemRemoved {
                     item_id: item.item_id(),
                 });
+                self.close_empty_side_window(window, cx);
             }
             pane::Event::Focus => {
                 window.invalidate_character_coordinates();
@@ -7247,9 +7342,12 @@ impl Workspace {
         let active_entry = self.active_project_path(cx);
         let active_project_path_changed =
             self.last_active_project_path.as_ref() != active_entry.as_ref();
-        self.project.update(cx, |project, cx| {
-            project.set_active_path(active_entry.clone(), cx)
-        });
+        // Feather: the active file of the project is that of the window which was active last.
+        if feather_side_windows::has_active_file(self, window, cx) {
+            self.project.update(cx, |project, cx| {
+                project.set_active_path(active_entry.clone(), cx)
+            });
+        }
 
         // Infer the active repository only from singleton items.
         // A multibuffer's active path represents the cursor's location within
@@ -7318,7 +7416,12 @@ impl Workspace {
         let project = self.project().read(cx);
         let active_project_path = self.active_item(cx).and_then(|item| item.project_path(cx));
         let settings = WorkspaceSettings::get_global(cx);
-        let template = settings.window_title_format.as_str();
+        // Feather: a side window is about its file, so its name comes first in the taskbar.
+        let template = if self.is_side_window() {
+            "${fileName}${separator}${projectName}"
+        } else {
+            settings.window_title_format.as_str()
+        };
         let separator = settings.window_title_separator.as_str();
         let settings_changed = self.last_window_title_settings.as_ref().is_none_or(
             |(last_template, last_separator)| {
@@ -8085,6 +8188,10 @@ impl Workspace {
                 cx.background_spawn(async move { db.update_timestamp(database_id).await })
                     .detach();
             }
+            // Feather: the project follows the user from window to window.
+            if feather_side_windows::window_was_activated(self, window, cx) {
+                self.publish_active_file(cx);
+            }
         } else {
             // When window is deactivated, flush any deferred saves since focus has left the window
             self.flush_deferred_saves(window, cx);
@@ -8161,6 +8268,10 @@ impl Workspace {
     }
 
     fn save_window_bounds(&self, window: &mut Window, cx: &mut App) -> Task<()> {
+        // Feather: a side window without a row would become the place of the next new window.
+        if self.is_side_window() && self.database_id.is_none() {
+            return Task::ready(());
+        }
         let Some(display) = window.display(cx) else {
             return Task::ready(());
         };
@@ -8170,7 +8281,7 @@ impl Workspace {
 
         let window_bounds = window.inner_window_bounds();
         let database_id = self.database_id;
-        let has_paths = !self.root_paths(cx).is_empty();
+        let has_paths = !self.root_paths(cx).is_empty() || self.is_side_window();
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
         let native_window_state = if database_id.is_some() {
@@ -8307,6 +8418,7 @@ impl Workspace {
     ) {
         let removing_active_pane = self.active_pane() == pane;
         self.panes.retain(|p| p != pane);
+        feather_side_windows::publish_panes(cx.entity_id(), &self.panes, cx);
         if let Some(focus_on) = focus_on {
             if removing_active_pane {
                 self.set_active_pane(focus_on, window, cx);
@@ -8326,6 +8438,10 @@ impl Workspace {
     }
 
     fn serialize_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a side window that has no place in the database yet has nothing to save.
+        if self.is_side_window() && self.database_id.is_none() {
+            return;
+        }
         if self._schedule_serialize_workspace.is_none() {
             self._schedule_serialize_workspace =
                 Some(cx.spawn_in(window, async move |this, cx| {
@@ -8377,6 +8493,12 @@ impl Workspace {
             cx: &mut App,
         ) -> DockStructure {
             this.capture_dock_state(window, cx)
+        }
+
+        // Feather: the main window saves what belongs to the project.
+        if self.is_side_window() {
+            let tabs = build_serialized_pane_group(&self.center.root, window, cx);
+            return feather_side_windows::save_tabs(database_id, tabs, cx);
         }
 
         match self.workspace_location(cx) {
@@ -8479,6 +8601,10 @@ impl Workspace {
     }
 
     fn update_history(&self, cx: &mut App) {
+        // Feather: the project is in the history with its main window.
+        if self.is_side_window() {
+            return;
+        }
         let Some(id) = self.database_id() else {
             return;
         };
@@ -8761,11 +8887,15 @@ impl Workspace {
         let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
         context.add("Workspace");
         context.set("keyboard_layout", cx.keyboard_layout().name().to_string());
-        if let Some(status) = self
-            .debugger_provider
-            .as_ref()
-            .and_then(|provider| provider.active_thread_state(cx))
-        {
+        // Feather: a side window has no Debug window.
+        let debugger_status = if self.is_side_window() {
+            feather_side_windows::thread_status_of_project(&self.project, cx)
+        } else {
+            self.debugger_provider
+                .as_ref()
+                .and_then(|provider| provider.active_thread_state(cx))
+        };
+        if let Some(status) = debugger_status {
             match status {
                 ThreadStatus::Running | ThreadStatus::Stepping => {
                     context.add("debugger_running");
@@ -8820,6 +8950,8 @@ impl Workspace {
                     }
                 },
             ))
+            .on_action(cx.listener(Self::open_in_new_window))
+            .on_action(cx.listener(Self::dock_tabs))
             .on_action(cx.listener(Self::close_inactive_items_and_panes))
             .on_action(cx.listener(Self::close_all_items_and_panes))
             .on_action(cx.listener(Self::close_item_in_all_panes))
@@ -9271,6 +9403,10 @@ impl Workspace {
         for action in self.workspace_actions.iter() {
             div = (action)(div, self, window, cx)
         }
+        // Feather: these run in the main window.
+        if self.is_side_window() {
+            div = feather_side_windows::capture_passed_on(div, cx);
+        }
         div
     }
 
@@ -9322,7 +9458,7 @@ impl Workspace {
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {
         // Feather: the Notifications window keeps every toast.
         if let Some(record) = entity.read(cx).log_record(cx) {
-            NotificationLog::record(Some(self.weak_self.entity_id()), record, cx);
+            NotificationLog::record(Some(self.main_id()), record, cx);
         }
         self.shown_toast_layer(cx)
             .update(cx, |toast_layer, cx| toast_layer.toggle_toast(cx, entity))
@@ -10352,6 +10488,13 @@ fn finish_opening_items(
             opened_items[ix] = Some(path_open_result);
         }
 
+        // Feather: the windows with more tabs of this project.
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.restore_side_windows(window, cx);
+            })
+            .log_err();
+
         Ok(opened_items)
     })
 }
@@ -11083,7 +11226,9 @@ impl Render for Workspace {
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
                     })
-                    .child(self.toast_layer.clone()),
+                    .child(self.toast_layer.clone())
+                    // Feather: a tab can be dragged out of its window.
+                    .child(feather_side_windows::drag_end_listener()),
             )
             .into_any_element()
     }
@@ -11840,20 +11985,18 @@ pub async fn get_any_active_multi_workspace(
 
 pub fn activate_any_workspace_window(cx: &mut AsyncApp) -> Option<WindowHandle<MultiWorkspace>> {
     cx.update(|cx| {
-        if let Some(workspace_window) = cx
-            .active_window()
-            .and_then(|window| window.downcast::<MultiWorkspace>())
-        {
+        if let Some(workspace_window) = feather_side_windows::active_main_window(cx) {
             return Some(workspace_window);
         }
 
-        for window in feather_hidden_windows::visible_windows(cx) {
-            if let Some(workspace_window) = window.downcast::<MultiWorkspace>() {
-                workspace_window
-                    .update(cx, |_, window, _| window.activate_window())
-                    .ok();
-                return Some(workspace_window);
-            }
+        if let Some(workspace_window) = feather_hidden_windows::visible_workspace_windows(cx)
+            .into_iter()
+            .next()
+        {
+            workspace_window
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+            return Some(workspace_window);
         }
         None
     })
@@ -11972,9 +12115,8 @@ fn preferred_workspace_target(
         })
     };
 
-    let active_window = cx
-        .active_window()
-        .and_then(|window| window.downcast::<MultiWorkspace>());
+    // Feather: for a side window its main window.
+    let active_window = feather_side_windows::active_main_window(cx);
 
     if let Some(window) = active_window
         && let Some(target) = target_for_window(window)
@@ -12018,14 +12160,11 @@ pub fn find_existing_workspace(
     cx.update(|cx| {
         let mut existing = None;
         let mut best_match = None;
-        let active_window = cx.active_window();
+        // Feather: a side window stands for its main window, where projects and paths open.
+        let active_window = feather_side_windows::active_main_window(cx);
 
         if open_options.workspace_matching != WorkspaceMatching::None {
-            for window in cx
-                .windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-            {
+            for window in feather_side_windows::main_windows(cx) {
                 if let Ok(multi_workspace) = window.read(cx) {
                     let active_workspace = multi_workspace.workspace();
                     for workspace in std::iter::once(active_workspace).chain(
@@ -12054,8 +12193,8 @@ pub fn find_existing_workspace(
                             }
                         };
 
-                        let match_priority = visibility
-                            .map(|visible| (visible, Some(window.into()) == active_window));
+                        let match_priority =
+                            visibility.map(|visible| (visible, Some(window) == active_window));
                         if match_priority > best_match {
                             existing = Some(WorkspaceOpenTarget {
                                 window,
@@ -12200,6 +12339,7 @@ pub fn open_workspace_by_id(
 
     let db = WorkspaceDb::global(cx);
     let kvp = db::kvp::KeyValueStore::global(cx);
+    let requesting_window = feather_side_windows::window_for_projects(requesting_window, cx);
     cx.spawn(async move |cx| {
         let serialized_workspace = db
             .workspace_for_id(workspace_id)
@@ -12315,7 +12455,9 @@ pub fn open_paths(
             });
         }
 
-        let mut creation_window = open_options.requesting_window;
+        let mut creation_window = cx.update(|cx| {
+            feather_side_windows::window_for_projects(open_options.requesting_window, cx)
+        });
 
         // Fallback: if no workspace contains the paths and all paths are files,
         // prefer an existing local workspace window (active window first).
@@ -12350,9 +12492,7 @@ pub fn open_paths(
 
             if use_existing_window {
                 creation_window = cx.update(|cx| {
-                    let active_window = cx
-                        .active_window()
-                        .and_then(|window| window.downcast::<MultiWorkspace>());
+                    let active_window = feather_side_windows::active_main_window(cx);
 
                     workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx)
                         .min_by_key(|window| Some(*window) != active_window)
@@ -12669,6 +12809,10 @@ async fn open_remote_project_inner(
         return Err(project_path_errors.pop().context("no paths given")?);
     }
 
+    // Feather: a side window never gets another project.
+    let window = cx
+        .update(|cx| feather_side_windows::window_for_projects(Some(window), cx))
+        .context("The main window of this side window is closed.")?;
     let workspace = window.update(cx, |multi_workspace, window, cx| {
         let new_workspace = cx.new(|cx| {
             let mut workspace = Workspace::new(
@@ -12796,27 +12940,23 @@ pub fn join_in_room_project(
     app_state: Arc<AppState>,
     cx: &mut App,
 ) -> Task<Result<()>> {
-    let windows = cx.windows();
+    // Feather: without the side windows of a project.
+    let windows = feather_side_windows::main_windows(cx);
     cx.spawn(async move |cx| {
         let existing_window_and_workspace: Option<(
             WindowHandle<MultiWorkspace>,
             Entity<Workspace>,
         )> = windows.into_iter().find_map(|window_handle| {
             window_handle
-                .downcast::<MultiWorkspace>()
-                .and_then(|window_handle| {
-                    window_handle
-                        .update(cx, |multi_workspace, _window, cx| {
-                            multi_workspace
-                                .workspaces()
-                                .find(|workspace| {
-                                    workspace.read(cx).project().read(cx).remote_id()
-                                        == Some(project_id)
-                                })
-                                .map(|workspace| (window_handle, workspace.clone()))
+                .update(cx, |multi_workspace, _window, cx| {
+                    multi_workspace
+                        .workspaces()
+                        .find(|workspace| {
+                            workspace.read(cx).project().read(cx).remote_id() == Some(project_id)
                         })
-                        .unwrap_or(None)
+                        .map(|workspace| (window_handle, workspace.clone()))
                 })
+                .unwrap_or(None)
         });
 
         let multi_workspace_window =
@@ -12941,6 +13081,14 @@ pub async fn prepare_windows_to_quit(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
     cx: &mut AsyncApp,
 ) -> bool {
+    // Feather: a side window is prepared with its main window.
+    let workspace_windows = &cx.update(|cx| {
+        workspace_windows
+            .iter()
+            .filter(|window| !feather_side_windows::is_side_window(window.window_id(), cx))
+            .copied()
+            .collect::<Vec<_>>()
+    });
     // If the user cancels any save prompt, then keep the app open.
     let mut prepared_windows = Vec::new();
     let mut cancelled = false;
@@ -13043,7 +13191,10 @@ pub async fn flush_windows_serialization(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
     cx: &mut AsyncApp,
 ) {
-    let flush_tasks = collect_flush_tasks(workspace_windows, cx);
+    // Feather: with their side windows.
+    let workspace_windows =
+        cx.update(|cx| feather_side_windows::with_side_windows(workspace_windows, cx));
+    let flush_tasks = collect_flush_tasks(&workspace_windows, cx);
     futures::future::join_all(flush_tasks).await;
 }
 
@@ -13566,10 +13717,10 @@ pub fn with_active_or_new_workspace(
     cx: &mut App,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send + 'static,
 ) {
-    match cx
-        .active_window()
-        .and_then(|w| w.downcast::<MultiWorkspace>())
-    {
+    match feather_side_windows::window_of_passed_on_action(cx).or_else(|| {
+        cx.active_window()
+            .and_then(|w| w.downcast::<MultiWorkspace>())
+    }) {
         Some(multi_workspace) => {
             cx.defer(move |cx| {
                 multi_workspace

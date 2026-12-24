@@ -49,6 +49,10 @@ impl DisconnectedOverlay {
         let Some(window) = window else {
             return;
         };
+        // Feather: the main window offers to connect again.
+        if workspace.is_side_window() {
+            return;
+        }
         cx.subscribe_in(
             workspace.project(),
             window,

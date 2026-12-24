@@ -98,6 +98,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // Feather: a window with some tabs of a project has neither the menu nor the toolbar.
+        if workspace.is_side_window() {
+            return;
+        }
         let window_tabs = cx.new(|_| SystemWindowTabs::new());
         workspace.set_window_tabs_item(AnyView::from(window_tabs), cx);
         apply_title_bar_visibility(workspace, window, cx);

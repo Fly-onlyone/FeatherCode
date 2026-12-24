@@ -60,6 +60,8 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    // A side window has no Run window.
+    workspace::feather_side_windows::pass_on::<ImportTests>(cx);
     run_panel::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {

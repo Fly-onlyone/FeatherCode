@@ -32,8 +32,9 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetWindowThreadProcessId,
-                IsWindowVisible, PostMessageW, SetForegroundWindow, WM_CLOSE,
+                AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetPropW,
+                GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow,
+                WM_CLOSE,
             },
         },
     },
@@ -197,6 +198,13 @@ unsafe extern "system" fn collect_window(window: HWND, parameter: LPARAM) -> BOO
 pub fn is_visible(window: HWND) -> bool {
     // SAFETY: takes no pointers, and returns false for a window that is gone.
     unsafe { IsWindowVisible(window) }.as_bool()
+}
+
+/// Whether the IDE says that this window only shows tabs of another one.
+pub fn is_side_window(window: HWND) -> bool {
+    let property = HSTRING::from(feather_background::SIDE_WINDOW_PROPERTY);
+    // SAFETY: the name outlives the call, and a window that is gone has no property.
+    !unsafe { GetPropW(window, &property) }.is_invalid()
 }
 
 /// A window that is not enabled has an open dialog that waits for an answer.

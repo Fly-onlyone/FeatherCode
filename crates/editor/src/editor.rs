@@ -401,7 +401,10 @@ pub fn init(cx: &mut App) {
             workspace.register_action(Editor::cancel_language_server_work);
             workspace.register_action(Editor::toggle_focus);
             workspace.register_action(Editor::view_bookmarks);
-            if let Some(window) = window {
+            // Feather: a language server asks for a document once, and the main window shows it.
+            if let Some(window) = window
+                && !workspace.is_side_window()
+            {
                 cx.subscribe_in(
                     workspace.project(),
                     window,

@@ -1005,6 +1005,9 @@ struct SerializedOutlinePanel {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window has no Structure window.
+    workspace::feather_side_windows::pass_on::<ToggleSymbols>(cx);
+
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<OutlinePanel>(window, cx);

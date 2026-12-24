@@ -68,6 +68,8 @@ impl Global for Installed {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(Installed);
+    // Feather: a side window leaves these to its main window.
+    workspace::feather_side_windows::pass_on::<NewProject>(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &NewProject, window, cx| {
             NewProjectDialog::open(workspace, window, cx);
@@ -75,6 +77,10 @@ pub fn init(cx: &mut App) {
         let Some(window) = window else {
             return;
         };
+        // A window for some tabs closes with the last one.
+        if workspace.is_side_window() {
+            return;
+        }
         let weak_workspace = workspace.weak_handle();
         let app_state = workspace.app_state().clone();
         let project = workspace.project().clone();

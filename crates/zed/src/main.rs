@@ -764,6 +764,9 @@ fn main() {
         workspace::init(app_state.clone(), cx);
         zed::feather_efficiency_signals::init(cx);
         zed::feather_background_windows::init(received_background_requests, cx);
+        // Feather: tabs that are dragged out of their window.
+        #[cfg(target_os = "windows")]
+        zed::feather_side_windows::init(cx);
         // Feather: the Feather crates' own startup. Material is first for the other two to draw with.
         feather_material::init(cx);
         feather_shell::init(cx);
@@ -1035,14 +1038,17 @@ fn main() {
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
             let restore_finished = restore_finished.clone();
-            async move |_cx| {
+            async move |cx| {
                 restore_finished.await;
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
                     &current_session_id,
                     last_session_id.as_deref(),
                 )
-                .await
+                .await?;
+                // Feather: the windows with tabs of a project that is gone.
+                cx.update(workspace::feather_side_windows::collect_garbage)
+                    .await
             }
         })
         .detach_and_log_err(cx);
@@ -1470,9 +1476,8 @@ async fn restore_local_windows(
 }
 
 fn window_of_project(project: EntityId, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
-    cx.windows()
+    workspace::feather_side_windows::main_windows(cx)
         .into_iter()
-        .filter_map(|window| window.downcast::<MultiWorkspace>())
         .find(|window| {
             window.read(cx).is_ok_and(|multi_workspace| {
                 multi_workspace

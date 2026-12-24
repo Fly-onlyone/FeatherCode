@@ -181,8 +181,17 @@ fn step_occurrence(
     cx: &mut Context<Workspace>,
 ) {
     let stepped = workspace
-        .panel::<FindPanel>(cx)
-        .is_some_and(|panel| panel.update(cx, |panel, cx| panel.step(forward, window, cx)));
+        .panel_of_project::<FindPanel>(cx)
+        .is_some_and(|panel| {
+            workspace
+                .ask_main_window(
+                    window,
+                    cx,
+                    |stepped| *stepped,
+                    |_, window, cx| panel.update(cx, |panel, cx| panel.step(forward, window, cx)),
+                )
+                .unwrap_or(false)
+        });
     // Without results the keys keep what they meant before.
     if !stepped {
         cx.propagate();
@@ -216,13 +225,15 @@ fn show_usages(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<FindPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<FindPanel>(cx) else {
         let title = title_of(usages.kind, &usages.target);
         Editor::open_usages_in_editor(workspace, usages.locations, title, window, cx);
         return;
     };
-    panel.update(cx, |panel, cx| panel.add_usages(usages, window, cx));
-    workspace.focus_panel::<FindPanel>(window, cx);
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        panel.update(cx, |panel, cx| panel.add_usages(usages, window, cx));
+        workspace.focus_panel::<FindPanel>(window, cx);
+    });
 }
 
 fn show_search(
@@ -231,14 +242,16 @@ fn show_search(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(panel) = workspace.panel::<FindPanel>(cx) else {
+    let Some(panel) = workspace.panel_of_project::<FindPanel>(cx) else {
         return;
     };
     let open_buffers = open_buffers(workspace, cx);
-    panel.update(cx, |panel, cx| {
-        panel.add_search(request, open_buffers, window, cx)
+    workspace.show_in_main_window(window, cx, move |workspace, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.add_search(request, open_buffers, window, cx)
+        });
+        workspace.focus_panel::<FindPanel>(window, cx);
     });
-    workspace.focus_panel::<FindPanel>(window, cx);
 }
 
 fn open_in_editor(

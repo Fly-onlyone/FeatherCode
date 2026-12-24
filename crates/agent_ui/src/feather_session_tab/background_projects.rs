@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::{AsyncApp, WindowHandle};
-use workspace::OpenMode;
+use workspace::{OpenMode, feather_side_windows::main_windows};
 
 /// How long a project stays loaded after its last tab closed.
 pub(super) const UNLOAD_DELAY: Duration = Duration::from_secs(60);
@@ -44,10 +44,9 @@ pub(super) fn window_of_project(
     if is_here {
         return None;
     }
-    cx.windows()
+    main_windows(cx)
         .into_iter()
         .filter(|other| other.window_id() != window.window_handle().window_id())
-        .filter_map(|other| other.downcast::<MultiWorkspace>())
         // A window that is being updated cannot be read.
         .find(|other| other.read(cx).is_ok_and(has_project))
 }

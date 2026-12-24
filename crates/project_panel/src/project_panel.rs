@@ -101,6 +101,7 @@ use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace, WorkspaceSettings, copy_file_permalink,
     dock::{DockPosition, Panel, PanelEvent},
+    feather_side_windows::{leave_side_window, pass_on},
     focus_follows_mouse::FocusFollowsMouse as _,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
     open_file_permalink,
@@ -552,6 +553,13 @@ impl FoldedAncestors {
 }
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window has no Project window.
+    pass_on::<CollapseAllEntries>(cx);
+    pass_on::<ExpandAllEntries>(cx);
+    pass_on::<Rename>(cx);
+    pass_on::<Duplicate>(cx);
+    pass_on::<Delete>(cx);
+
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
@@ -832,10 +840,13 @@ impl ProjectPanel {
                             .reveal_entry(project.clone(), *entry_id, false, window, cx)
                             .log_err()
                         {
+                            // Feather: the file can be in a side window.
+                            leave_side_window(window, cx);
                             cx.emit(PanelEvent::Activate);
                         }
                     }
                     project::Event::ActivateProjectPanel => {
+                        leave_side_window(window, cx);
                         cx.emit(PanelEvent::Activate);
                     }
                     project::Event::DiskBasedDiagnosticsFinished { .. }
