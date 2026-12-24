@@ -363,10 +363,11 @@ impl AgentPanel {
     fn would_lose_something(&self, cx: &App) -> bool {
         self.pending_terminal_spawn.is_some()
             || self.starts_agents()
-            || self
-                .loaded_sessions(cx)
-                .iter()
-                .any(|session| session.work != ThreadWork::Idle || !session.jobs.is_empty())
+            || self.loaded_sessions(cx).iter().any(|session| {
+                session.work != ThreadWork::Idle
+                    || !session.jobs.is_empty()
+                    || session.may_have_jobs
+            })
             || self.conversation_views().iter().any(|view| {
                 let view = view.read(cx);
                 if view.is_loading() || view.has_pending_selections() || view.has_saved_input() {

@@ -24,6 +24,7 @@ use zed_actions::feather_agent_sessions::{ToggleArchived, TogglePinned};
 
 use crate::{
     AgentSessionsPanel,
+    commands::delete_detail,
     model::{
         Elsewhere, Grouping, MORE_ROWS, Project, ProjectKey, Row, RowId, Scope, Section, Session,
         Status, View, ViewOptions, age, build_rows, cost_text, counters,
@@ -588,6 +589,7 @@ async fn an_idle_session_with_a_job_has_a_clock(cx: &mut TestAppContext) {
         recurring: true,
         prompt: "Check the build".into(),
         runs_at: None,
+        planned_at: None,
     };
     let past = ScheduledJob {
         recurring: false,
@@ -605,6 +607,71 @@ async fn an_idle_session_with_a_job_has_a_clock(cx: &mut TestAppContext) {
         });
         assert_eq!(waiting.len(), count);
     }
+}
+
+#[gpui::test]
+async fn archiving_a_session_with_a_job_asks_first(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    cx.update(|_, cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+    });
+    let agents = window.workspace.update_in(cx, |workspace, window, cx| {
+        let agents = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+        workspace.add_panel(agents.clone(), window, cx);
+        agents
+    });
+    let terminal_id = agents
+        .update_in(cx, |agents, window, cx| {
+            agents.insert_test_agent_terminal("claude", "Fix it", window, cx)
+        })
+        .unwrap();
+    let job = ScheduledJob {
+        id: "1a2b3c4d".into(),
+        schedule: "23 * * * *".into(),
+        recurring: true,
+        prompt: "Check the build".into(),
+        runs_at: None,
+        planned_at: None,
+    };
+    agents.update_in(cx, |agents, window, cx| {
+        let jobs = Some(vec![job.clone()]);
+        agents.report_test_jobs(terminal_id, ReportedState::Done, jobs, window, cx);
+    });
+    settle(cx);
+
+    let archive = |cx: &mut VisualTestContext| {
+        window.panel.update_in(cx, |panel, window, cx| {
+            let targets = vec![SessionConversation::Terminal(terminal_id)];
+            panel.toggle_archived(targets, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let is_running = |cx: &mut VisualTestContext| {
+        agents.read_with(cx, |agents, _| agents.has_terminal(terminal_id))
+    };
+    archive(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.contains("next scheduled run"), "{question}");
+    assert_eq!(
+        detail,
+        "Scheduled jobs end: Check the build, every hour at :23."
+    );
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert!(is_running(cx));
+    archive(cx);
+    cx.simulate_prompt_answer("Archive");
+    settle(cx);
+    assert!(!is_running(cx));
+
+    let session = session("/alpha", "Fix it", 1);
+    let detail = delete_detail(&[&session], &[job], false);
+    assert!(
+        detail.contains("Check the build, every hour at :23"),
+        "{detail}"
+    );
+    assert!(!delete_detail(&[&session], &[], false).contains("Scheduled"));
 }
 
 #[gpui::test]

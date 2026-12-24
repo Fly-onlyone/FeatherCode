@@ -9,7 +9,8 @@ use std::{
 use acp_thread::{AgentSessionInfo, StubAgentConnection};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    Agent, AgentPanel, AgentSessionTab, SessionConversation, SessionStore, ThreadId, ThreadWork,
+    Agent, AgentPanel, AgentSessionTab, RunsElsewhere, SessionConversation, SessionStore, ThreadId,
+    ThreadWork,
     feather_outside_sessions::{ContinueAs, outside_thread_id},
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     test_support::StubAgentServer,
@@ -550,6 +551,20 @@ async fn a_session_that_runs_elsewhere_asks_first(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Open Anyway");
     settle(cx);
     assert_eq!(tabs(&window, cx), [outside(FIRST)]);
+}
+
+#[gpui::test]
+async fn a_tab_can_ask_whether_its_session_runs_elsewhere(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    say_running(&window, std::process::id(), FIRST, "idle", cx).await;
+    for (id, runs) in [(FIRST, true), (SECOND, false)] {
+        let check = cx.update(|_, cx| {
+            let check = cx.global::<RunsElsewhere>().0;
+            check(id.into(), cx)
+        });
+        assert_eq!(check.await, runs);
+    }
 }
 
 #[gpui::test]
