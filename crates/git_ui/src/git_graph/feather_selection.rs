@@ -180,7 +180,7 @@ pub(super) struct BranchHistory {
     head: Option<Oid>,
     /// `None` until Git has answered.
     commits: Option<Rc<HashSet<Oid>>>,
-    load: Option<Task<()>>,
+    _load: Option<Task<()>>,
 }
 
 /// How the view options change the text of a commit.
@@ -530,7 +530,7 @@ impl GitGraph {
             log.branch_history = BranchHistory {
                 head,
                 commits: None,
-                load,
+                _load: load,
             };
         }
     }
@@ -1319,7 +1319,7 @@ impl GitGraph {
             );
             refused(
                 menu,
-                "Squash Commitsâ€¦",
+                "Squash Commits…",
                 crate::feather_history::SquashCommits.boxed_clone(),
             )
         })

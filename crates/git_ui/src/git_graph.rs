@@ -9497,7 +9497,7 @@ mod tests {
                 .selected_commit_message
                 .as_ref()
                 .expect("selected_commit_message should be Some");
-            assert_eq!(message.sha, commit_sha);
+            assert_eq!(message.commit.sha, commit_sha);
             let source = message.message.read_with(app, |m, _| m.source().to_owned());
             assert!(source.contains("Fix crash"));
             assert!(source.contains("This fixes a crash"));
