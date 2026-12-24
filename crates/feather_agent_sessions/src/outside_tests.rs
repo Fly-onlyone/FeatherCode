@@ -278,7 +278,9 @@ fn install(
         connections.update(cx, |connections, cx| {
             connections.request_connection(
                 Agent::from(AgentId::new(id)),
-                Rc::new(StubAgentServer::new(connection)),
+                Rc::new(StubAgentServer::new(
+                    connection.with_agent_id(AgentId::new(id)),
+                )),
                 cx,
             );
         });

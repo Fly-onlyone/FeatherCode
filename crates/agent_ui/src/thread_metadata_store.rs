@@ -1492,7 +1492,14 @@ impl ThreadMetadataStore {
         if thread_ref.project().read(cx).is_via_collab() {
             return;
         }
-        let is_draft = thread_ref.is_draft_thread();
+        // Feather: an agent can go on with a session without showing its messages again. The entry
+        // of a session that was started elsewhere must not lose the session then.
+        let is_outside_session = thread_id
+            == crate::feather_outside_sessions::outside_thread_id(
+                thread_ref.connection().agent_id().as_ref(),
+                &thread_ref.session_id().0,
+            );
+        let is_draft = thread_ref.is_draft_thread() && !is_outside_session;
         let existing_thread = self.entry(thread_id);
 
         // Draft session IDs may change on reload, so let's not save them until they're valid
