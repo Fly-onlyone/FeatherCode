@@ -5,7 +5,9 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 use agent::ThreadStore;
 use agent_ui::{
     Agent, AgentPanel, AgentSessionTab, SessionConversation, SessionExtras, SessionGroupId,
-    SessionProject, SessionStore, draft_prompt_store, load_project, open_session,
+    SessionProject, SessionStore, draft_prompt_store,
+    feather_outside_sessions::ContinueAs,
+    load_project, open_session,
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
     thread_worktree_archive::cleanup_thread_archived_worktrees,
@@ -18,6 +20,7 @@ use gpui::{
     PathPromptOptions, Pixels, Point, PromptLevel, SharedString, WeakEntity, Window,
 };
 use menu::Confirm;
+use settings::Settings as _;
 use ui::{ContextMenu, ContextMenuEntry, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -30,6 +33,8 @@ use zed_actions::feather_agent_sessions::{
 
 use crate::{
     model::{Grouping, ProjectKey, Row, RowId, Scope, Section, Session, ViewOptions, cost_text},
+    outside_commands::began_elsewhere,
+    outside_sessions::OutsideSessionsSettings,
     session_panel::{AgentSessionsPanel, Rename, RenameTarget},
 };
 
@@ -43,6 +48,17 @@ impl AgentSessionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_conversation_as(conversation, None, window, cx);
+    }
+
+    /// `form` is how a session that was not started in Feather goes on.
+    pub(crate) fn open_conversation_as(
+        &mut self,
+        conversation: SessionConversation,
+        form: Option<ContinueAs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let list = self.list.read(cx);
         let Some(session) = list.session(conversation) else {
             return;
@@ -53,6 +69,8 @@ impl AgentSessionsPanel {
         };
         // A loaded session goes on even when its folder is gone.
         let is_loaded = list.loaded_panel(conversation, cx).is_some();
+        let outside = self.prepare_outside(session, form, is_loaded, cx);
+        let this = cx.weak_entity();
         let fs = self.project.read(cx).fs().clone();
         let workspace = self.workspace.clone();
         window.defer(cx, move |window, cx| {
@@ -66,6 +84,9 @@ impl AgentSessionsPanel {
                         );
                     }
                 }
+                let Some(conversation) = outside.continue_as(conversation, this, cx).await? else {
+                    return Ok(());
+                };
                 cx.update(|window, cx| open_session(conversation, project, true, window, cx))?
                     .await?;
                 anyhow::Ok(())
@@ -168,6 +189,14 @@ impl AgentSessionsPanel {
             return;
         }
         let loaded = list.loaded_panel(conversation, cx);
+        if self.is_unopened(conversation, cx) {
+            self.change_extras(
+                &[conversation],
+                |extras| extras.name = Some(name.clone()),
+                cx,
+            );
+            return;
+        }
         match conversation {
             SessionConversation::Thread(thread_id) => {
                 if let Some(store) = ThreadMetadataStore::try_global(cx) {
@@ -201,7 +230,7 @@ impl AgentSessionsPanel {
         }
     }
 
-    fn change_extras(
+    pub(crate) fn change_extras(
         &mut self,
         targets: &[SessionConversation],
         change: impl Fn(&mut SessionExtras),
@@ -348,7 +377,11 @@ impl AgentSessionsPanel {
             [only] if archive => self.worktree_of(*only, cx),
             _ => None,
         };
+        self.note_archived(&targets, archive, cx);
         for &conversation in &targets {
+            if self.is_unopened(conversation, cx) {
+                continue;
+            }
             let list = self.list.read(cx);
             let is_terminal = matches!(conversation, SessionConversation::Terminal(_));
             let is_busy = list.session(conversation).is_some_and(Session::is_busy);
@@ -396,7 +429,7 @@ impl AgentSessionsPanel {
         cx: &App,
     ) -> Option<(SessionProject, PathBuf, String)> {
         let session = self.list.read(cx).session(conversation)?;
-        if session.remote.is_some() {
+        if session.remote.is_some() || session.elsewhere.is_unopened {
             return None;
         }
         session.folders.ordered_paths().find_map(|folder| {
@@ -496,10 +529,16 @@ impl AgentSessionsPanel {
             .iter()
             .filter_map(|conversation| list.session(*conversation))
             .collect::<Vec<_>>();
+        let only_hides = sessions.iter().all(|session| began_elsewhere(session));
+        let (action, end) = if only_hides {
+            ("Hide", " from the list")
+        } else {
+            ("Delete", "")
+        };
         let question = match sessions.as_slice() {
             [] => return,
-            [only] => format!("Delete “{}”?", only.title),
-            _ => format!("Delete {} sessions?", sessions.len()),
+            [only] => format!("{action} “{}”{end}?", only.title),
+            _ => format!("{action} {} sessions{end}?", sessions.len()),
         };
         let has_worktree = targets
             .iter()
@@ -509,7 +548,7 @@ impl AgentSessionsPanel {
             PromptLevel::Warning,
             &question,
             Some(&detail),
-            &["Delete", "Cancel"],
+            &[action, "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -528,6 +567,14 @@ impl AgentSessionsPanel {
         cx: &mut Context<Self>,
     ) {
         for &conversation in &targets {
+            let origin = self.origin_of(conversation, cx);
+            if self.is_unopened(conversation, cx) {
+                if let Some(origin) = origin {
+                    origin.hide(cx);
+                }
+                self.marked.remove(&conversation);
+                continue;
+            }
             let loaded = self.list.read(cx).loaded_panel(conversation, cx);
             match conversation {
                 SessionConversation::Thread(thread_id) => {
@@ -535,7 +582,8 @@ impl AgentSessionsPanel {
                         let metadata = store.read(cx).entry(thread_id).cloned();
                         store.update(cx, |store, cx| store.delete(thread_id, cx));
                         if let Some(metadata) = metadata {
-                            self.delete_from_agent(metadata, cx);
+                            let is_kept = origin.as_ref().is_some_and(|origin| origin.is_elsewhere);
+                            self.delete_from_agent(metadata, is_kept, cx);
                         }
                     }
                     if let Some((panel, handle)) = loaded {
@@ -567,14 +615,25 @@ impl AgentSessionsPanel {
             if let Some(store) = SessionStore::try_global(cx) {
                 store.update(cx, |store, cx| store.forget(conversation, cx));
             }
+            // What the agent keeps would come back as a session of another program.
+            if let Some(origin) = origin {
+                origin.hide(cx);
+            }
             self.marked.remove(&conversation);
         }
         close_tabs(targets, cx);
         self.list.update(cx, |list, cx| list.rebuild(cx));
     }
 
-    /// Deletes the conversation of a thread where its agent keeps it, if the agent can.
-    fn delete_from_agent(&self, metadata: ThreadMetadata, cx: &mut Context<Self>) {
+    /// Deletes the conversation of a thread where its agent keeps it, if the agent can. One that was
+    /// not started in Feather is kept there.
+    fn delete_from_agent(&self, metadata: ThreadMetadata, is_kept: bool, cx: &mut Context<Self>) {
+        if is_kept {
+            let thread_id = metadata.thread_id;
+            cx.spawn(async move |_, cx| cleanup_thread_archived_worktrees(thread_id, cx).await)
+                .detach();
+            return;
+        }
         let panel = self
             .workspace
             .upgrade()
@@ -644,6 +703,9 @@ impl AgentSessionsPanel {
             .and_then(|facts| facts.branch.clone());
         if let Some(branch) = branch {
             lines.push(format!("Project branch: {branch}"));
+        }
+        if let Some(branch) = &session.elsewhere.branch {
+            lines.push(format!("Session branch: {branch}"));
         }
         if let Some(id) = &session.external_id {
             lines.push(format!("Session id: {id}"));
@@ -835,6 +897,8 @@ impl AgentSessionsPanel {
         let list = self.list.read(cx);
         let session = list.session(clicked)?;
         let has_id = session.external_id.is_some();
+        let forms = self.forms_of(session, cx);
+        let is_loaded = list.loaded_panel(clicked, cx).is_some();
         let current_group = session.extras.group;
         let groups = list.groups.clone();
         let this = cx.weak_entity();
@@ -850,14 +914,32 @@ impl AgentSessionsPanel {
                 };
             let mut menu = menu.context(focus_handle);
             if is_single {
+                menu = menu.entry(
+                    "Open",
+                    Some(Box::new(Confirm)),
+                    handler(&this, move |this, window, cx| {
+                        this.open_conversation(clicked, window, cx)
+                    }),
+                );
+                // With one form, "Open" says enough.
+                if forms.len() > 1 {
+                    for form in &forms {
+                        let form = *form;
+                        let label = match form {
+                            ContinueAs::Chat => "Open as Chat",
+                            ContinueAs::Terminal => "Open in Terminal",
+                        };
+                        menu = menu.item(
+                            // It would run twice.
+                            ContextMenuEntry::new(label)
+                                .disabled(is_loaded)
+                                .handler(handler(&this, move |this, window, cx| {
+                                    this.open_conversation_as(clicked, Some(form), window, cx)
+                                })),
+                        );
+                    }
+                }
                 menu = menu
-                    .entry(
-                        "Open",
-                        Some(Box::new(Confirm)),
-                        handler(&this, move |this, window, cx| {
-                            this.open_conversation(clicked, window, cx)
-                        }),
-                    )
                     .entry(
                         "Rename…",
                         Some(Box::new(RenameSelected)),
@@ -984,7 +1066,8 @@ impl AgentSessionsPanel {
             .iter()
             .filter(|session| session.project == key);
         let is_busy = sessions.clone().any(Session::is_busy);
-        let has_sessions = sessions.any(|session| !session.archived);
+        let has_sessions =
+            sessions.any(|session| !session.archived && !session.elsewhere.is_unopened);
         let this = cx.weak_entity();
         let focus_handle = self.focus_handle.clone();
 
@@ -1154,7 +1237,8 @@ impl AgentSessionsPanel {
                 let options = this
                     .read_with(cx, |this, cx| this.list.read(cx).options())
                     .log_err()?;
-                Some(view_menu(this.clone(), options, window, cx))
+                let shows_outside = OutsideSessionsSettings::get_global(cx).is_on;
+                Some(view_menu(this.clone(), options, shows_outside, window, cx))
             })
     }
 }
@@ -1162,6 +1246,7 @@ impl AgentSessionsPanel {
 fn view_menu(
     this: WeakEntity<AgentSessionsPanel>,
     options: ViewOptions,
+    shows_outside: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
@@ -1184,6 +1269,15 @@ fn view_menu(
         }
         menu = menu
             .separator()
+            .toggleable_entry(
+                "Sessions of Other Programs",
+                shows_outside,
+                IconPosition::Start,
+                None,
+                handler(&this, move |this, _, cx| {
+                    this.set_shows_outside(!shows_outside, cx)
+                }),
+            )
             .toggleable_entry(
                 "Cost",
                 options.show_cost,
@@ -1343,13 +1437,29 @@ fn open_folders(
 }
 
 fn delete_detail(sessions: &[&Session], has_worktree: bool) -> String {
-    let has_thread = sessions
-        .iter()
-        .any(|session| matches!(session.conversation, SessionConversation::Thread(_)));
+    const HIDDEN: &str = "Feather only takes it off the list, because it was not started in \
+                          Feather. Its agent keeps it, and no file is deleted.";
+    if sessions.iter().all(|session| began_elsewhere(session)) {
+        let mut detail = HIDDEN.to_string();
+        if sessions.iter().any(|session| session.is_busy()) {
+            detail.push_str(" An agent is still working and is stopped.");
+        }
+        return detail;
+    }
+    let is_mixed = sessions.iter().any(|session| began_elsewhere(session));
+    let has_thread = sessions.iter().any(|session| {
+        matches!(session.conversation, SessionConversation::Thread(_)) && !began_elsewhere(session)
+    });
     let has_terminal = sessions
         .iter()
         .any(|session| matches!(session.conversation, SessionConversation::Terminal(_)));
     let mut detail = "This cannot be undone.".to_string();
+    if is_mixed {
+        detail.push_str(
+            " Those that were not started in Feather are only taken off the list. Their agent \
+             keeps them.",
+        );
+    }
     if has_thread {
         detail.push_str(" The conversation is removed from Feather, and from the agent if it can.");
     }

@@ -39,6 +39,11 @@ impl ThreadId {
         Self(uuid::Uuid::new_v4())
     }
 
+    /// Feather: for a session whose id comes from the agent's own id.
+    pub(crate) fn from_uuid(id: uuid::Uuid) -> Self {
+        Self(id)
+    }
+
     /// Stable, hyphenated string form suitable for use as a key.
     pub fn to_key_string(&self) -> String {
         self.0.hyphenated().to_string()
@@ -1487,7 +1492,9 @@ impl ThreadMetadataStore {
         if thread_ref.project().read(cx).is_via_collab() {
             return;
         }
-        let is_draft = thread_ref.is_draft_thread();
+        // Feather: the entry must not lose a session that the agent already has.
+        let is_draft = thread_ref.is_draft_thread()
+            && !crate::feather_outside_sessions::continues_outside_session(thread_id, thread_ref);
         let existing_thread = self.entry(thread_id);
 
         // Draft session IDs may change on reload, so let's not save them until they're valid

@@ -93,6 +93,10 @@ impl ConversationView {
             && self.root_thread(cx).is_some_and(|thread| {
                 let thread = thread.read(cx);
                 thread.entries().is_empty()
+                    && !crate::feather_outside_sessions::continues_outside_session(
+                        self.thread_id,
+                        thread,
+                    )
                     && thread.status() == ThreadStatus::Idle
                     && !thread.has_unsettled_submissions()
             })

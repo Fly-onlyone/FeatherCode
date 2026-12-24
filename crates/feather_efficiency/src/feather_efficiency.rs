@@ -139,6 +139,44 @@ pub fn processes_with_children(process_ids: &[u32]) -> Vec<u32> {
         .collect()
 }
 
+/// A process that runs right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunningProcess {
+    /// Seconds since 1970. 0 when the system does not tell it.
+    pub started_at: u64,
+    /// Whether Feather started it, or a process that Feather started.
+    pub is_below_feather: bool,
+}
+
+/// Those of the given processes that run, by their id.
+pub fn running_processes(process_ids: &[u32]) -> HashMap<u32, RunningProcess> {
+    if process_ids.is_empty() {
+        return HashMap::new();
+    }
+    let below_feather = ProcessTable::load().descendants_of(std::process::id());
+    let ids = process_ids
+        .iter()
+        .map(|process_id| sysinfo::Pid::from_u32(*process_id))
+        .collect::<Vec<_>>();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&ids),
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    process_ids
+        .iter()
+        .filter_map(|process_id| {
+            let process = system.process(sysinfo::Pid::from_u32(*process_id))?;
+            let running = RunningProcess {
+                started_at: process.start_time(),
+                is_below_feather: below_feather.contains(process_id),
+            };
+            Some((*process_id, running))
+        })
+        .collect()
+}
+
 /// Ends the given processes and everything below them.
 pub fn end_process_trees(process_ids: &[u32]) {
     if process_ids.is_empty() {

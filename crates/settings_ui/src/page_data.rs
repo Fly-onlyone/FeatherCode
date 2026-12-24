@@ -10751,6 +10751,30 @@ fn ai_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            // Feather: the sessions that were not started here.
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Sessions of Other Programs",
+                description: "Whether the list of agent sessions also shows sessions that were not started in Feather, such as those of Claude Code in any terminal.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.show_outside_sessions"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .show_outside_sessions
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .show_outside_sessions = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Expand Edit Card",
                 description: "Whether to have edit cards in the agent panel expanded, showing a Preview of the diff.",
