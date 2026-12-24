@@ -4625,6 +4625,64 @@ mod tests {
         });
     }
 
+    #[gpui::test(iterations = 10)]
+    async fn test_last_of_several_files_is_the_open_tab(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "a.txt": "a", "b.txt": "b", "c.txt": "c", "d.txt": "d" }),
+            )
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root"))],
+                app_state,
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.open_paths(
+                        vec![
+                            path!("/root/a.txt").into(),
+                            path!("/root/d.txt").into(),
+                            path!("/root/c.txt").into(),
+                            path!("/root/b.txt").into(),
+                        ],
+                        OpenOptions::default(),
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+            .await;
+        cx.run_until_parked();
+
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                assert_eq!(workspace.active_pane().read(cx).items_len(), 4);
+                let active_path = workspace
+                    .active_item(cx)
+                    .and_then(|item| item.project_path(cx))
+                    .expect("a file is open");
+                assert_eq!(active_path.path.as_ref(), rel_path("b.txt"));
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     async fn test_open_paths(cx: &mut TestAppContext) {
         let app_state = init_test(cx);

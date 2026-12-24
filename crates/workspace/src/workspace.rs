@@ -4652,6 +4652,30 @@ impl Workspace {
                 }
             }
 
+            // Feather: the file that the Project window marks below is the open tab too, not the
+            // file that happened to finish loading last.
+            if abs_paths.len() > 1
+                && let Some((winner_abs_path, false)) = &winner
+                && let Some(Some(Ok(item))) = abs_paths
+                    .iter()
+                    .position(|abs_path| abs_path == winner_abs_path)
+                    .and_then(|index| results.get(index))
+            {
+                let focus = options.focus.unwrap_or(true);
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        let Some(pane) = workspace.pane_for(item.as_ref()) else {
+                            return;
+                        };
+                        pane.update(cx, |pane, cx| {
+                            if let Some(index) = pane.index_for_item(item.as_ref()) {
+                                pane.activate_item(index, focus, focus, window, cx);
+                            }
+                        });
+                    })
+                    .ok();
+            }
+
             // Compute the winner entry id on the foreground thread and emit once, after all
             // paths finish opening. This avoids races between concurrently-opening paths
             // (directories in particular) and makes the resulting project panel selection
