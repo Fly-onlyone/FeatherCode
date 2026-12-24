@@ -7,7 +7,9 @@ use crate::{
     feather_side_windows::{DockTabs, offer_own_window, pass_on_to, side_windows_of, with_editors},
     item::test::TestItem,
 };
-use gpui::{AnyWindowHandle, AppContext as _, Global, WeakEntity, actions, px, size};
+use gpui::{
+    AnyWindowHandle, AppContext as _, Focusable as _, Global, WeakEntity, actions, px, size,
+};
 use pretty_assertions::assert_eq;
 
 actions!(
@@ -147,6 +149,22 @@ async fn a_tool_window_gets_its_own_window_and_comes_back(cx: &mut TestAppContex
     fixture.main.read_with(cx, |main, cx| {
         assert_eq!(main.left_dock().read(cx).panels_len(), 1);
     });
+}
+
+#[gpui::test]
+async fn a_window_that_opens_by_itself_leaves_the_focus_alone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx).await;
+    fixture.toggle(cx);
+    AnyWindowHandle::from(fixture.window)
+        .update(cx, |_, window, cx| {
+            let pane = fixture.main.read(cx).active_pane().clone();
+            window.focus(&pane.focus_handle(cx), cx);
+        })
+        .unwrap();
+    activate(fixture.window, cx);
+    fixture.set_mode(ToolWindowMode::Window, cx);
+    assert!(fixture.own_window(cx).is_some());
+    assert_eq!(active_window(cx), Some(fixture.window.into()));
 }
 
 #[gpui::test]

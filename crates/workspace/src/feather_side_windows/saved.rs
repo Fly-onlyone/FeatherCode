@@ -4,7 +4,7 @@
 //! says which row belongs to which main window.
 
 use super::{
-    SideWindows, build_side_window,
+    SideWindows,
     closing::{context_of, write_text},
 };
 use crate::{
@@ -234,16 +234,10 @@ async fn restore(
                 .collect::<Vec<_>>();
             options.window_bounds = Some(into_view(place.0, &screens));
         }
-        // The user goes on in the main window.
-        options.focus = false;
         anyhow::Ok((tabs, options))
     })?;
-    let side_window = cx
-        .open_window(options, {
-            let main = main.clone();
-            move |window, cx| build_side_window(&main, main_window, None, window, cx)
-        })
-        .await?;
+    // The user goes on in the main window.
+    let side_window = super::open_side_window(main, main_window, None, options, false, cx).await?;
     let side = side_window.read_with(cx, |side_window, _| side_window.workspace().clone())?;
     let restored = restore_tabs(id, tabs, side_window, &side, cx).await;
     let has_tabs = side.read_with(cx, |side, cx| side.items(cx).next().is_some());

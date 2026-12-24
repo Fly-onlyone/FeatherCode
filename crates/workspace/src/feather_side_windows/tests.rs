@@ -1,10 +1,10 @@
-use super::{active_main_window, main_windows, open_for_test};
+use super::{active_main_window, main_windows, open_for_test, shown_options};
 use crate::{
     AppState, CloseIntent, MultiWorkspace, OpenMode, OpenOptions, Workspace,
     feather_hidden_windows, notifications::NotificationId, open_paths,
 };
 use db::kvp::KeyValueStore;
-use gpui::{Entity, TestAppContext, WindowHandle};
+use gpui::{Entity, TestAppContext, WindowHandle, WindowOptions};
 use project::Project;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
@@ -281,4 +281,39 @@ async fn a_side_window_saves_nothing(cx: &mut TestAppContext) {
         .read(&window_id)
         .unwrap();
     assert_eq!(state, None);
+}
+
+/// The test platform shows every window, also one that its options hide. So this holds the rule
+/// that all of them open in one place, and the rule of that place.
+#[test]
+fn every_side_window_is_shown() {
+    let sources = [
+        include_str!("closing.rs"),
+        include_str!("dragging.rs"),
+        include_str!("opening.rs"),
+        include_str!("own_window.rs"),
+        include_str!("passing_on.rs"),
+        include_str!("saved.rs"),
+        include_str!("tool_windows.rs"),
+    ];
+    for source in sources {
+        assert!(!source.contains(".open_window("));
+        assert!(!source.contains("build_side_window("));
+    }
+    let source = include_str!("../feather_side_windows.rs");
+    assert_eq!(source.matches(".open_window(").count(), 1);
+
+    // As the app builds the options of its windows.
+    let options = || WindowOptions {
+        show: false,
+        focus: false,
+        ..WindowOptions::default()
+    };
+    let asked_for = shown_options(options(), true, false);
+    assert!(asked_for.show && asked_for.focus);
+    let restored = shown_options(options(), false, false);
+    assert!(restored.show && !restored.focus);
+    // It hides and shows with its main window.
+    let in_background = shown_options(options(), true, true);
+    assert!(!in_background.show && !in_background.focus);
 }

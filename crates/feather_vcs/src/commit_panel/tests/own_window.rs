@@ -6,7 +6,7 @@ use git_ui::feather_git_window::GitWindow;
 use gpui::AnyWindowHandle;
 use pretty_assertions::assert_eq;
 use workspace::{
-    Panel as _, ToolWindowLayout, ToolWindowMode,
+    ToolWindowLayout, ToolWindowMode,
     feather_side_windows::{offer_own_window, side_windows_of},
 };
 
@@ -124,6 +124,10 @@ async fn a_closed_window_gives_its_state_to_the_dock(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(own_windows(cx).is_empty());
     write(root, "c.txt", "new\n");
+    panel.update(cx, |panel, cx| {
+        let repository = panel.project.read(cx).active_repository(cx).unwrap();
+        repository.update(cx, |repository, cx| repository.rescan(cx));
+    });
     wait_for(&panel, cx, "the new file", |panel, _| {
         file_names(panel).len() == 3
     });

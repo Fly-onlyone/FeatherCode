@@ -620,8 +620,10 @@ async fn test_a_side_window_shows_the_git_dialogs(cx: &mut TestAppContext) {
     let repository = project.read_with(side_cx, |project, cx| {
         project.active_repository(cx).unwrap()
     });
-    actions.update_in(side_cx, |actions, window, cx| {
-        actions.create_branch("HEAD".into(), "main", repository, window, cx);
+    side_cx.update(|window, cx| {
+        actions.update(cx, |actions, cx| {
+            actions.create_branch("HEAD".into(), "main", repository, window, cx);
+        });
     });
     side_cx.run_until_parked();
     assert!(has_dialog::<crate::feather_fields_modal::FieldsModal>(
@@ -653,8 +655,8 @@ async fn test_an_update_ends_in_another_window_than_it_began(cx: &mut TestAppCon
     side_actions.read_with(side_cx, |actions, _| {
         assert_eq!(actions.saved_changes.len(), 1);
     });
-    side_actions.update_in(side_cx, |actions, window, cx| {
-        actions.abort_for_test(window, cx);
+    side_cx.update(|window, cx| {
+        side_actions.update(cx, |actions, cx| actions.abort_for_test(window, cx));
     });
     side_cx.run_until_parked();
     side_cx.simulate_prompt_answer("Abort");
@@ -673,10 +675,12 @@ async fn test_an_operation_ends_after_its_window_was_closed(cx: &mut TestAppCont
     let (side, mut side_cx) = open_side_window(cx);
     let repository = project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
     let (finish, finished) = futures::channel::oneshot::channel::<()>();
-    actions.update_in(&mut side_cx, |actions, window, cx| {
-        actions.perform("test", repository, window, cx, async move |_, _| {
-            finished.await?;
-            Err(git::repository::ChangesAreAside("It did not work".into()).into())
+    side_cx.update(|window, cx| {
+        actions.update(cx, |actions, cx| {
+            actions.perform("test", repository, window, cx, async move |_, _| {
+                finished.await?;
+                Err(git::repository::ChangesAreAside("It did not work".into()).into())
+            });
         });
     });
     cx.run_until_parked();

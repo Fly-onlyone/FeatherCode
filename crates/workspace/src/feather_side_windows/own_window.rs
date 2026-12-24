@@ -7,7 +7,7 @@
 //! its button, its place and whether it is open. `sync_own_windows` carries out what the dock says.
 
 use super::{
-    SideWindows, build_side_window,
+    SideWindows,
     closing::{remove_window, workspace_and_context},
     tool_windows::{bring_to_front, main_of},
 };
@@ -595,21 +595,21 @@ async fn open_and_load(
     let options = main.update(cx, |main, cx| {
         let mut options = (main.app_state.build_window_options)(display, cx);
         options.window_bounds = Some(bounds);
-        options.focus = takes_focus;
         options
     });
-    let own_window = cx
-        .open_window(options, {
-            let main = main.clone();
-            move |window, cx| {
-                let tool_window = Some(OwnToolWindow {
-                    panel_key,
-                    panel: None,
-                });
-                build_side_window(&main, main_window, tool_window, window, cx)
-            }
-        })
-        .await?;
+    let tool_window = OwnToolWindow {
+        panel_key,
+        panel: None,
+    };
+    let own_window = super::open_side_window(
+        main,
+        main_window,
+        Some(tool_window),
+        options,
+        takes_focus,
+        cx,
+    )
+    .await?;
     let loaded = async {
         let (side, mut window_cx) = workspace_and_context(own_window, cx)?;
         let panel_id = load(side.clone(), window_cx.clone()).await?;
