@@ -5,7 +5,7 @@ use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
 use pretty_assertions::assert_eq;
 use settings::{KeybindSource, KeymapFile, SettingsStore};
 use std::fs as std_fs;
-use workspace::{AppState, ItemHandle as _, MultiWorkspace};
+use workspace::{AppState, MultiWorkspace};
 
 mod history;
 
