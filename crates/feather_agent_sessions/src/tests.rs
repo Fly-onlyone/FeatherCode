@@ -520,6 +520,10 @@ async fn the_list_is_used_with_the_keyboard(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn an_idle_session_with_a_job_has_a_clock(cx: &mut TestAppContext) {
     let (window, cx) = open_window(cx).await;
+    cx.update(|_, cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+    });
     let agents = window.workspace.update_in(cx, |workspace, window, cx| {
         let agents = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
         workspace.add_panel(agents.clone(), window, cx);

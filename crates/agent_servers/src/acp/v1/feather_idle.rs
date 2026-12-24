@@ -145,6 +145,9 @@ pub mod test_support {
         sync::{Mutex, MutexGuard, PoisonError},
     };
 
+    /// Between the end of a turn and the next, which the agent begins itself.
+    pub const PAUSE_OF_AGENT: Duration = Duration::from_secs(1);
+
     /// An agent with one session, whose process can end and start again.
     #[derive(Clone)]
     pub struct FakeIdleAgent {
@@ -167,6 +170,8 @@ pub mod test_support {
     /// What a process forgets when it ends.
     struct FakeSettings {
         knows_session: bool,
+        /// Whether the agent begins a turn itself after this one.
+        goes_on: bool,
         mode: String,
         effort: String,
     }
@@ -364,16 +369,27 @@ pub mod test_support {
                 let (answers, incoming) = mpsc::unbounded::<io::Result<String>>();
                 let (exit, exited) = oneshot::channel::<Result<ExitStatus>>();
                 let agent = agent.clone();
+                let timers = executor.clone();
                 executor
                     .spawn(async move {
                         let mut settings = FakeSettings {
                             knows_session: false,
+                            goes_on: false,
                             mode: "ask".into(),
                             effort: "low".into(),
                         };
                         while let Some(line) = lines.next().await {
                             for answer in agent.answer(&line, &mut settings) {
                                 answers.unbounded_send(Ok(answer.to_string())).ok();
+                            }
+                            if std::mem::take(&mut settings.goes_on) {
+                                timers.timer(PAUSE_OF_AGENT).await;
+                                for message in [
+                                    state_update("running"),
+                                    text_update("agent_message_chunk", "Going on"),
+                                ] {
+                                    answers.unbounded_send(Ok(message.to_string())).ok();
+                                }
                             }
                         }
                         agent.state().ended += 1;
@@ -490,10 +506,7 @@ pub mod test_support {
                     ));
                     answers.push(respond(json!({ "stopReason": "end_turn" })));
                     answers.push(state_update("idle"));
-                    if prompt == "go on by yourself" {
-                        answers.push(state_update("running"));
-                        answers.push(text_update("agent_message_chunk", "Going on"));
-                    }
+                    settings.goes_on = prompt == "go on by yourself";
                     answers
                 }
                 _ => vec![respond(json!({}))],
@@ -531,7 +544,11 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::*, test_support::FakeIdleAgent, *};
+    use super::{
+        super::*,
+        test_support::{FakeIdleAgent, PAUSE_OF_AGENT},
+        *,
+    };
     use crate::agent_did_not_start_again;
     use acp_thread::ThreadStatus;
     use gpui::{TestAppContext, UpdateGlobal as _};
@@ -797,6 +814,8 @@ mod tests {
             .send("go on by yourself", cx)
             .await
             .expect("an answer");
+        assert_eq!(status(cx), ThreadStatus::Idle);
+        wait(PAUSE_OF_AGENT, cx);
         assert_eq!(status(cx), ThreadStatus::Generating);
         wait(MINUTE * 30, cx);
         assert_eq!(agent.ended(), 0);
