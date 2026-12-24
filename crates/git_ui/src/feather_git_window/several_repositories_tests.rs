@@ -15,9 +15,14 @@ use crate::{
     },
     picker_prompt::PickerPrompt,
 };
+use fs::FakeFs;
+use git::repository::InitialGraphCommitData;
 use gpui::{TestAppContext, VisualTestContext};
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use std::path::{Path, PathBuf};
+use util::path;
+use workspace::MultiWorkspace;
 
 /// A commit with everything in the folder, some minutes after ten o'clock.
 #[track_caller]
@@ -479,6 +484,90 @@ async fn test_a_branch_of_all_repositories_stands_once_and_is_checked_out_everyw
 }
 
 #[gpui::test]
+async fn test_a_branch_is_made_renamed_and_deleted_in_all_or_in_none(cx: &mut TestAppContext) {
+    let folder = three_repositories();
+    git(&folder.path("docs"), &["branch", "taken"]);
+    let (log, cx) = open_log(&folder, 8, cx).await;
+    let tree = log.tree(cx);
+    wait_for(cx, "the branches", |cx| {
+        tree.read_with(cx, |tree, _| tree.names_for_test()) == ["Local", "main", "docs", "taken"]
+    });
+    let before = NAMES.map(|name| folder.state(name));
+    let run = |reference: &str, command, cx: &mut VisualTestContext| {
+        tree.update_in(cx, |tree, window, cx| {
+            tree.run_for_test(reference, command, window, cx);
+        });
+    };
+    let submit = |name: &str, cx: &mut VisualTestContext| {
+        let form = log.project.wait_for_modal::<FieldsModal>(cx);
+        let editor = form.read_with(cx, |form, _| form.field(0).clone());
+        editor.update_in(cx, |editor, window, cx| editor.set_text(name, window, cx));
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        form
+    };
+
+    // One of them has the name already, so none gets it.
+    run("refs/heads/main", BranchCommand::NewBranch, cx);
+    let form = submit("taken", cx);
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.error(), Some("taken exists already in docs"));
+    });
+    assert_eq!(NAMES.map(|name| folder.state(name)), before);
+    submit("next", cx);
+    let have = |branch: &str| {
+        NAMES.map(|name| !git(&folder.path(name), &["branch", "--list", branch]).is_empty())
+    };
+    wait_for(cx, "the new branches", |_| have("next") == [true; 3]);
+    log.project.wait_until_idle(cx);
+
+    let is_listed = |branch: &str, cx: &VisualTestContext| {
+        let names = tree.read_with(cx, |tree, _| tree.names_for_test());
+        names.iter().filter(|name| *name == branch).count() == 1
+    };
+    wait_for(cx, "the row of the new branch", |cx| is_listed("next", cx));
+    run("refs/heads/next", BranchCommand::Rename, cx);
+    submit("later", cx);
+    wait_for(cx, "the new names", |_| {
+        have("later") == [true; 3] && have("next") == [false; 3]
+    });
+    log.project.wait_until_idle(cx);
+
+    // Only one of the branches has a commit that would be lost.
+    let web = folder.path("web");
+    commit_at(&web, "unfinished", 58);
+    for name in NAMES {
+        git(&folder.path(name), &["switch", "--quiet", "main"]);
+    }
+    wait_for(cx, "the row of the branch", |cx| {
+        is_listed("later", cx)
+            && NAMES.iter().all(|name| {
+                let repository = log.repository(name, cx).entity;
+                repository.read_with(cx, |repository, _| {
+                    repository
+                        .branch
+                        .as_ref()
+                        .is_some_and(|branch| branch.name() == "main")
+                })
+            })
+    });
+    for answer in ["Cancel", "Delete"] {
+        assert_eq!(have("later"), [true; 3]);
+        run("refs/heads/later", BranchCommand::Delete, cx);
+        wait_for(cx, "the question", |cx| cx.has_pending_prompt());
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(title, "Delete later in all repositories?");
+        assert_eq!(
+            detail,
+            "web: not merged. 1 commit is on no other branch and will be lost."
+        );
+        cx.simulate_prompt_answer(answer);
+        log.project.wait_until_idle(cx);
+    }
+    assert_eq!(have("later"), [false; 3]);
+}
+
+#[gpui::test]
 async fn test_roots_and_paths_choose_what_is_listed_and_are_remembered(cx: &mut TestAppContext) {
     let folder = three_repositories();
     let (log, cx) = open_log(&folder, 8, cx).await;
@@ -709,4 +798,123 @@ async fn test_a_repository_that_disappears_takes_only_its_rows_along(cx: &mut Te
         ["backend", "docs"].map(|name| folder.state(name)),
         untouched
     );
+}
+
+/// A line of commits with one each minute, the newest first.
+fn line_of_commits(second: u8, count: usize) -> Vec<Arc<InitialGraphCommitData>> {
+    let sha = |index: usize| {
+        let mut bytes = [second; 20];
+        bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        Oid::from_bytes(&bytes).unwrap()
+    };
+    (0..count)
+        .rev()
+        .map(|index| {
+            Arc::new(InitialGraphCommitData {
+                sha: sha(index),
+                parents: index.checked_sub(1).map(sha).into_iter().collect(),
+                ref_names: Vec::new(),
+                commit_time: index as i64 * 60 + i64::from(second),
+            })
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn test_long_logs_come_in_pieces_and_leave_the_list_in_its_place(cx: &mut TestAppContext) {
+    const COUNTS: [usize; 2] = [12_500, 11_000];
+
+    super::tests::init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ "backend": { ".git": {} }, "web": { ".git": {} } }),
+    )
+    .await;
+    let backend = Path::new(path!("/project/backend/.git"));
+    let web = Path::new(path!("/project/web/.git"));
+    fs.set_graph_commits(backend, line_of_commits(1, COUNTS[0]));
+    fs.set_graph_commits(web, line_of_commits(2, COUNTS[1]));
+    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.run_until_parked();
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+    let window = workspace.update_in(cx, |workspace, window, cx| {
+        let git_window = cx.new(|cx| GitWindow::new(workspace, window, cx));
+        workspace.add_panel(git_window.clone(), window, cx);
+        workspace.focus_panel::<GitWindow>(window, cx);
+        git_window
+    });
+    let log = SeveralLog {
+        project: OpenProject {
+            project: project.clone(),
+            workspace,
+        },
+        window,
+    };
+    let all = COUNTS[0] + COUNTS[1];
+    log.wait_for_count(all, cx);
+    let is_ordered = |cx: &VisualTestContext| {
+        log.graph(cx).read_with(cx, |graph, _| {
+            graph
+                .initial_commit_data_for_test()
+                .is_sorted_by(|above, below| above.commit_time >= below.commit_time)
+        })
+    };
+    assert!(is_ordered(cx));
+
+    // New commits above it do not move what is in view, and the selection stays.
+    let graph = log.graph(cx);
+    graph.update(cx, |graph, cx| {
+        graph.scroll_to_row_for_test(5_000, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let commit_in_view = |cx: &VisualTestContext| {
+        graph.read_with(cx, |graph, cx| graph.first_commit_in_view_for_test(cx))
+    };
+    let in_view = commit_in_view(cx);
+    assert_eq!(
+        in_view,
+        graph.read_with(cx, |graph, _| graph.commits_for_test().get(5_000).copied())
+    );
+    graph.update(cx, |graph, cx| graph.select_commit(in_view.unwrap(), cx));
+    cx.run_until_parked();
+    let in_view = commit_in_view(cx);
+    let selected = log.selected(cx);
+    fs.set_graph_commits(web, line_of_commits(2, COUNTS[1] + 2_000));
+    log.repository("web", cx).entity.update(cx, |_, cx| {
+        cx.emit(RepositoryEvent::TagsChanged);
+    });
+    log.wait_for_count(all + 2_000, cx);
+    assert!(is_ordered(cx));
+    assert_eq!(commit_in_view(cx), in_view);
+    assert_eq!(log.selected(cx), selected);
+    assert!(graph.read_with(cx, |graph, _| graph.has_selection()));
+
+    // A repository that comes back has its commits read already.
+    log.show_only("web", cx);
+    log.wait_for_count(COUNTS[1] + 2_000, cx);
+    log.filters(cx).update_in(cx, |filters, window, cx| {
+        filters.clear(window, cx);
+    });
+    log.wait_for_count(all + 2_000, cx);
+    assert!(is_ordered(cx));
+
+    // Each repository has a linear branch of its own, and one opens without the other.
+    graph.update(cx, |graph, cx| {
+        graph.set_linear_branches_collapsed(true, cx);
+    });
+    log.wait_for_count(4, cx);
+    let hidden = LogCommit {
+        repository: log.repository("web", cx).id,
+        sha: line_of_commits(2, 100)[0].sha,
+    };
+    graph.update(cx, |graph, cx| graph.select_commit(hidden, cx));
+    log.wait_for_count(2 + COUNTS[1] + 2_000, cx);
+    assert_eq!(log.selected(cx), Some(hidden));
 }

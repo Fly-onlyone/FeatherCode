@@ -83,8 +83,8 @@ pub(super) struct RepositoryLog {
     pub graph_data: GraphData,
     /// The number of the repository in the project, which chooses its colors.
     pub number: usize,
-    /// The rows are from before a change of the repository. They stay until there are others, because
-    /// the rows of the other repositories stay too.
+    /// The rows are from before a change of the repository. They stay until the new ones reach as far
+    /// down, because the rows of the other repositories and the place in the list stay too.
     is_outdated: bool,
     pub linear: LinearRows,
     pub current_branch: CurrentBranch,
@@ -121,6 +121,16 @@ impl RepositoryLog {
 
     pub(super) fn row_count(&self) -> usize {
         self.graph_data.commits.len()
+    }
+
+    /// How many commits of Git the rows are made of.
+    pub(super) fn commit_count(&self) -> usize {
+        self.linear.commit_count().max(self.row_count())
+    }
+
+    /// Whether new rows, made of so many commits, can take the place of the ones that are there.
+    pub(super) fn can_be_replaced(&self, new_commit_count: usize) -> bool {
+        self.is_outdated && new_commit_count >= self.commit_count()
     }
 
     pub(super) fn row_of(&self, sha: Oid) -> Option<usize> {
@@ -558,14 +568,16 @@ impl GitGraph {
                     error: _,
                 } = repository.graph_data(log_source, log_order, 0..usize::MAX, cx);
                 let is_loading = is_loading && !is_complete;
+                let mut limit = limit;
                 if let Some(log) = this.logs.get_mut(id)
                     && log.is_outdated
                 {
-                    if commits.is_empty() && is_loading {
+                    if is_loading && !log.can_be_replaced(commits.len()) {
                         log.graph_data.max_commit_count = AllCommitCount::Loading;
                         return (true, false);
                     }
                     this.logs.clear(id);
+                    limit = usize::MAX;
                 }
                 let taken = this.logs.get(id).map_or(0, RepositoryLog::row_count);
                 let new_commits = commits.get(taken..).unwrap_or_default();
@@ -953,6 +965,17 @@ impl GitGraph {
         (0..self.logs.row_count())
             .filter_map(|row| self.logs.commit_at(row))
             .collect()
+    }
+
+    pub(crate) fn scroll_to_row_for_test(&self, row: usize, cx: &App) {
+        let offset = self.feather.row_height * row as f32;
+        self.table_interaction_state
+            .read(cx)
+            .set_scroll_offset(point(px(0.), -offset));
+    }
+
+    pub(crate) fn first_commit_in_view_for_test(&self, cx: &App) -> Option<LogCommit> {
+        Some(self.top_commits(cx).first()?.0)
     }
 
     /// The only repository of the log is meant.

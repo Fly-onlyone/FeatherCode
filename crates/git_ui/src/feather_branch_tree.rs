@@ -1223,6 +1223,11 @@ impl BranchTree {
             )
             .child(
                 button("branches-compare", IconName::Diff, "Compare with Current")
+                    .when(selected.is_some() && !is_in_one, |button| {
+                        button.tooltip(Tooltip::text(
+                            "Compare with Current: all repositories have this branch. Choose the repository in its menu.",
+                        ))
+                    })
                     .disabled(!is_available || !can_compare)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run_on_selected(BranchCommand::Compare, window, cx);

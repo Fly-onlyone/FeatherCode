@@ -35,6 +35,10 @@ pub(super) struct LinearRows {
 }
 
 impl LinearRows {
+    pub(super) fn commit_count(&self) -> usize {
+        self.commit_count
+    }
+
     /// The log is read again. The opened branches stay open.
     pub(super) fn forget_rows(&mut self) {
         self.hidden_below.clear();
@@ -333,11 +337,12 @@ impl GitGraph {
         if !self.feather.is_collapsed {
             return false;
         }
-        let known = match self.logs.get(id) {
-            Some(log) if !self.is_outdated(id) => log.linear.commit_count,
-            _ => 0,
-        };
+        let known = self.logs.get(id).map_or(0, |log| log.linear.commit_count);
         let is_worth_it = match loaded_count {
+            Some(count) if self.is_outdated(id) => self
+                .logs
+                .get(id)
+                .is_some_and(|log| log.can_be_replaced(count)),
             Some(count) => count > known + (known / 2).max(MINIMUM_GROWTH) || known == 0,
             // The log is complete.
             None => true,
