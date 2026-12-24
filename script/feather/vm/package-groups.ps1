@@ -2265,7 +2265,7 @@ function Invoke-HistoryGroup {
             (New-Check "the log unchanged while the dialog is open" ($held -eq $all) $held),
             (New-Check "the log 'three one base'" $rebased.Ok $rebased.Value),
             (New-Check "base.txt still edited" ($kept -match 'uncommitted') $kept),
-            (New-Check "only base.txt changed" ($status -match '^\s*M base\.txt$') $status))
+            (New-Check "only base.txt changed" (((@($status -split "`r?`n" | Where-Object { $_ -notmatch '^\?\? \.idea/$' }) -join "`n")) -match '^\s*M base\.txt$') $status))
     }
 
     Invoke-Step -Id "T27.5" -Title "Stash and pop in the Commit window" -Expect "Create Stash cleans the file, Pop brings it back" -LimitSec 75 {
@@ -2379,8 +2379,8 @@ New-Item -ItemType Directory -Force '__NEW__\vm-taken' | Out-Null
 
     Invoke-Step -Id "T28.4" -Title "Notifications and status bar widgets" -Expect "a notice is kept; an unticked widget stays away after a restart" -LimitSec 90 {
         Open-InApp "$project\alpha.txt"
-        Invoke-Palette "git: push"
-        Hold-For 3 -Reason "T28.4: a push without a remote says so"
+        Invoke-Palette "feather merge: show conflicts"
+        Hold-For 3 -Reason "T28.4: it says that there are no conflicts"
         Add-Picture "toast"
         Invoke-Palette "feather notifications: toggle focus"
         $kept = New-NameCheck @("Clear all", "Remove") "the Notifications window"
@@ -2423,7 +2423,8 @@ New-Item -ItemType Directory -Force '__NEW__\vm-taken' | Out-Null
         Send-Keys "alt+home"
         Wait-ScreenSettled -TimeoutSec 4 -What "the navigation bar"
         Add-Picture "navigation-bar"
-        Send-Keys "down", "enter"
+        # Down opens the list of the folder on the open file, and the next one is beta.txt.
+        Send-Keys "down", "down", "enter"
         $moved = Wait-Title "beta\.txt"
         Set-Checks @($header,
             (New-Check "no header left after Hide" $hidden "a 'Hide' button is still there"),
@@ -3136,7 +3137,10 @@ function Invoke-DataWaveGroup {
             if (-not $tab) { throw "the data source dialog has no tab 'Options' beside 'General'" }
             Send-Click -X $tab.X -Y $tab.Y
             Wait-ScreenSettled -TimeoutSec 3 -What "the tab Options"
-            Select-Named "Read-only"
+            # The switch has no accessible name: it stands at the right of the page, under the tabs.
+            Send-Click -X ($tab.X + 592) -Y ($tab.Y + 43)
+            Wait-ScreenSettled -TimeoutSec 3 -What "the switch"
+            Add-Picture "database-options-read-only"
             Select-Named "OK"
         }
         & $readOnly
@@ -3602,7 +3606,8 @@ function Invoke-GitWaveGroup {
 
     Invoke-Step -Id "T35.2" -Title "Shelve, then take one folder back" -Expect "src comes back, c.txt stays on the shelf" -LimitSec 120 {
         Show-CommitWindow -File $editor
-        Send-Keys "home", "space"
+        # Both changelists: "Changes" with c.txt, and "Later" with src.
+        Send-Keys "home", "space", "down", "down", "space"
         Send-Keys "ctrl+shift+h"
         $shelved = Wait-Value "a clean src" { & $status } { param($now) $now -notmatch 'src/|c\.txt' } 20
         Send-Keys "ctrl+2"
@@ -3621,9 +3626,12 @@ function Invoke-GitWaveGroup {
     }
 
     Invoke-Step -Id "T35.3" -Title "Commit and Rebase of a fixup, and Undo" -Expect "one.txt goes into 'one', two.txt keeps its edit; Undo brings the fixup back" -LimitSec 150 {
-        [void](Get-GuestGit $project "checkout -q -- src")
+        [void](Get-GuestGit $project "checkout -q -- src c.txt")
+        Stop-App
+        $script:openProject = ""
         Set-GuestFile "$project\one.txt" "one`nfixed`n"
         Set-GuestFile "$project\two.txt" "two`nkept`n"
+        Start-Feather $project
         Show-CommitWindow -File $editor
         # Changes, one.txt, two.txt.
         Send-Keys "home", "down", "space"
@@ -3647,6 +3655,7 @@ function Invoke-GitWaveGroup {
     }
 
     Invoke-Step -Id "T35.4" -Title "Resolve all simple conflicts, and take it back" -Expect "x.txt is merged, y.txt keeps its markers; Undo restores them" -LimitSec 150 {
+        [void](Get-GuestGit $project "rebase --abort 2>&1; `$global:LASTEXITCODE = 0")
         [void](Get-GuestGit $project "reset -q --hard; `$global:LASTEXITCODE = 0")
         [void](Get-GuestGit $project "merge side 2>&1; `$global:LASTEXITCODE = 0")
         Show-ConflictsDialog
@@ -3661,7 +3670,10 @@ function Invoke-GitWaveGroup {
         $merged = Wait-GuestFile "$project\x.txt" '^ONE two THREE' 15
         $other = Get-GuestText "$project\y.txt"
         Add-Picture "conflicts-simple-done"
-        Select-Named "Undo"
+        # The balloon has an "Undo" too, and a click there only closes the dialog: the dialog's is higher.
+        $undo = @(Get-AppElements -Until "Undo" | Where-Object { $_.Name -eq "Undo" } | Sort-Object Y)[0]
+        if (-not $undo) { throw "the dialog has no 'Undo'" }
+        Send-Click -X $undo.X -Y $undo.Y
         $marked = Wait-GuestFile "$project\x.txt" '<<<<<<<' 15
         $restored = (Get-GuestGit $project "ls-files -u") -eq $before
         Send-Keys "esc"
@@ -3674,6 +3686,7 @@ function Invoke-GitWaveGroup {
     }
 
     Invoke-Step -Id "T35.5" -Title "Update Project keeps changes on the shelf, and names a file in the way" -Expect "staged and edited files come back; an ignored file stops the update" -LimitSec 150 {
+        [void](Get-GuestGit $project "rebase --abort 2>&1; `$global:LASTEXITCODE = 0")
         [void](Get-GuestGit $project "reset -q --hard")
         Push-OtherCommit "$root\other" "c.txt" "theirs" "their c"
         Set-GuestFile "$project\src\a.txt" "a again`n"
@@ -3682,7 +3695,10 @@ function Invoke-GitWaveGroup {
         Open-InApp $editor
         Send-Keys "ctrl+t"
         Wait-ScreenSettled -TimeoutSec 5 -What "Update Project"
-        Select-Named "Shelve"
+        $ok = Get-ControlPoint "OK"
+        if (-not $ok) { throw "Update Project has no 'OK'" }
+        Send-Click -X ($ok.X - 430) -Y ($ok.Y - 62)
+        Wait-ScreenSettled -TimeoutSec 3 -What "'Shelve' is chosen"
         Add-Picture "update-with-shelf"
         Select-Named "OK"
         $came = Wait-GuestFile "$project\c.txt" 'theirs' 30
@@ -3709,18 +3725,28 @@ function Invoke-GitWaveGroup {
         Open-InApp $editor
         Send-Keys "ctrl+t"
         Wait-ScreenSettled -TimeoutSec 5 -What "Update Project"
-        Select-Named "Do not ask again"
+        $ok = Get-ControlPoint "OK"
+        if (-not $ok) { throw "Update Project has no 'OK'" }
+        # The box "Do not ask again", which has no accessible name.
+        Send-Click -X ($ok.X - 472) -Y ($ok.Y - 32)
+        Wait-ScreenSettled -TimeoutSec 3 -What "the box"
+        Add-Picture "update-do-not-ask"
         Select-Named "OK"
         Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the update"
         Open-InApp $editor
         Send-Keys "ctrl+t"
-        $silent = -not (Get-ControlPoint "Do not ask again" 4)
+        $silent = -not (Get-ControlPoint "OK" 4)
         Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the silent update"
         Invoke-Palette "git: update project options"
-        $asked = [bool](Get-ControlPoint "Do not ask again")
+        $asked = [bool](Get-ControlPoint "OK")
         Add-Picture "update-project-options"
         if ($asked) {
-            Select-Named "Do not ask again"
+            $ok = Get-ControlPoint "OK"
+            if (-not $ok) { throw "Update Project has no 'OK'" }
+            # The box "Do not ask again", which has no accessible name.
+            Send-Click -X ($ok.X - 472) -Y ($ok.Y - 32)
+            Wait-ScreenSettled -TimeoutSec 3 -What "the box"
+            Add-Picture "update-do-not-ask"
             Select-Named "OK"
         }
         Set-Checks @(
@@ -3776,15 +3802,21 @@ function Invoke-GitWaveGroup {
     }
 
     Invoke-Step -Id "T35.9" -Title "Collapse Linear Branches and Show My Branches" -Expect "read in the pictures" -LimitSec 100 {
+        $logOptions = {
+            $options = @(Get-AppElements -Until "View Options" | Where-Object { $_.Name -eq "View Options" } | Sort-Object Y)[-1]
+            if (-not $options) { throw "the log has no 'View Options'" }
+            Send-Click -X $options.X -Y $options.Y
+            Wait-ScreenSettled -TimeoutSec 3 -What "the view options of the log"
+        }
         Send-Keys "esc", "esc"
         Open-InApp $editor
         Send-Keys "alt+9"
         Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the Git log"
-        Select-Named "View Options"
+        & $logOptions
         Add-Picture "log-view-options"
         Select-Named "Collapse Linear Branches"
         Add-Picture "log-collapsed"
-        Select-Named "View Options"
+        & $logOptions
         Select-Named "Collapse Linear Branches"
         Select-Named "Show My Branches"
         Add-Picture "log-my-branches"
@@ -3936,10 +3968,8 @@ Invoke-Git commit -q -m 'vm chrome two'
         Set-Check $true "project opened"
     }
 
-    Invoke-Step -Id "T37.1" -Title "Delete in the Switcher closes the marked tab" -Expect "two.txt has one name less: its tab is gone and the list stays" -LimitSec 60 {
+    Invoke-Step -Id "T37.1" -Title "Delete in the Switcher closes the marked tab" -Expect "the tab of two.txt is gone and the list stays" -LimitSec 60 {
         foreach ($name in "one", "two", "three") { Open-InApp "$project\$name.txt" }
-        $count = { @(Get-AppElements | Where-Object { $_.Name -eq "two.txt" }).Count }
-        $before = & $count
         Invoke-Device Keyboard PressKey @{ KeyCode = [uint32]$script:KeyCodes["ctrl"] }
         try {
             Send-Keys "tab"
@@ -3950,8 +3980,12 @@ Invoke-Git commit -q -m 'vm chrome two'
             Add-Picture "switcher-after-delete"
         } finally { Invoke-Device Keyboard ReleaseKey @{ KeyCode = [uint32]$script:KeyCodes["ctrl"] } }
         Wait-ScreenSettled -TimeoutSec 3 -What "the Switcher is closed"
-        $after = & $count
-        Set-Checks @(New-Check "one name 'two.txt' less" ($after -lt $before) "$before, then $after") -Look "the list is still open in the second picture"
+        # Two tabs are left when the marked one closed: closing two leaves no file in the title.
+        Send-Keys "ctrl+f4", "ctrl+f4"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the tabs are closed"
+        $titles = @(Get-AppWindows) -join " / "
+        Add-Picture "switcher-tabs-closed"
+        Set-Checks @(New-Check "no file left after closing two tabs" ($titles -notmatch '\.txt') $titles) -Look "the list is still open in the second picture, without two.txt"
     }
 
     Invoke-Step -Id "T37.2" -Title "A color scheme of your own: rename and delete" -Expect "themes\mine.json appears, and goes after Delete" -LimitSec 150 {
@@ -4009,9 +4043,16 @@ Invoke-Git commit -q -m 'vm chrome two'
         Wait-ScreenSettled -TimeoutSec 4 -What "the paste"
         if (@(Get-AppWindows).Count -gt 1) { Send-Keys "enter" }
         $pasted = Wait-Value "the copy" { Test-GuestPath "$project\sub\one.txt" } { param($there) $there } 8
+        # The paste opens the copy: Undo of the Project window needs the keyboard there.
+        Select-ProjectEntry "sub"
         Send-Keys "ctrl+z"
+        Wait-ScreenSettled -TimeoutSec 3 -What "Undo"
+        if (@(Get-AppWindows).Count -gt 1) { Send-Keys "enter" }
         $undone = Wait-Value "undone" { Test-GuestPath "$project\sub\one.txt" } { param($there) -not $there } 8
+        Select-ProjectEntry "sub"
         Send-Keys "ctrl+shift+z"
+        Wait-ScreenSettled -TimeoutSec 3 -What "Redo"
+        if (@(Get-AppWindows).Count -gt 1) { Send-Keys "enter" }
         $redone = Wait-Value "redone" { Test-GuestPath "$project\sub\one.txt" } { param($there) $there } 8
         Set-Checks @(
             (New-Check "sub\one.txt after Paste" $pasted.Ok "not there"),
@@ -4071,19 +4112,23 @@ Invoke-Git commit -q -m 'vm search'
         Set-Verdict -Status note -Observed "read the pictures: a framed 7 on line 1 and a ribbon on line 3; in the window 'demo' as default list, line 1 above line 3, shape.rs with no line"
     }
 
-    Invoke-Step -Id "T38.2" -Title "A second list: a name twice, and Delete asks" -Expect "Delete asks about 'Later'; Cancel keeps it, Delete removes it" -LimitSec 120 {
+    Invoke-Step -Id "T38.2" -Title "A second list: a name twice, and Delete asks" -Expect "Delete asks about 'Later'; Cancel keeps it, Delete removes it" -LimitSec 150 {
         Show-ToolWindow -Key "alt+2" -Marker "Create Bookmark List"
-        foreach ($attempt in 1..2) {
-            Select-Named "Create Bookmark List"
-            Send-Text "Later"
-            Send-Keys "enter"
-        }
+        Select-Named "Create Bookmark List"
+        Send-Text "Later"
+        # "Use as default list": it stands first then, and takes the next bookmark.
+        Send-Keys "alt+d", "enter"
+        Select-Named "Create Bookmark List"
+        Send-Text "Later"
+        Send-Keys "enter"
         Add-Picture "bookmarks-name-twice"
         Send-Keys "esc"
-        # The rows have no accessible names: the last row is the new, empty list.
+        Open-InApp $main
+        Send-Keys "ctrl+end", "up", "f11"
+        # The rows have no accessible names: the default list is the first row.
         $ask = {
             Show-ToolWindow -Key "alt+2" -Marker "Create Bookmark List"
-            Send-Keys "end", "delete"
+            Send-Keys "home", "delete"
             Wait-Question "Later" 6
         }
         $first = & $ask
@@ -4101,7 +4146,13 @@ Invoke-Git commit -q -m 'vm search'
     }
 
     Invoke-Step -Id "T38.3" -Title "TODO filters: Cancel writes nothing, OK writes the pattern" -Expect "settings.json holds todo patterns only after OK" -LimitSec 150 {
-        Show-ToolWindow -Key "alt+6" -Marker "Filter TODO Items"
+        # From the editor, so that the action opens the window and does not close it.
+        $todo = {
+            Open-InApp $main
+            Invoke-Palette "feather todo: toggle focus"
+            Wait-ScreenSettled -TimeoutSec 4 -What "the TODO window"
+        }
+        & $todo
         $edit = {
             Select-Named "Filter TODO Items"
             Select-Named "Edit Filters*"
@@ -4114,7 +4165,7 @@ Invoke-Git commit -q -m 'vm search'
         Select-Named "Cancel"
         Hold-For 2 -Reason "T38.3: a change would be written by now"
         $cancelled = Get-SettingsText
-        Show-ToolWindow -Key "alt+6" -Marker "Filter TODO Items"
+        & $todo
         & $edit
         Select-Named "OK"
         $written = Wait-Value "the pattern HACK" { Get-SettingsText } { param($text) $text -match '"todo"' -and $text -match 'HACK' } 10
@@ -4130,10 +4181,18 @@ Invoke-Git commit -q -m 'vm search'
         Wait-ScreenSettled -TimeoutSec 4 -What "Search Everywhere"
         Send-Text "TODO"
         Wait-ScreenSettled -TimeoutSec 5 -QuietMs 1200 -What "the results"
-        Select-Named "Open in Find Window"
+        # The arrow at the right, under the tabs; it has no accessible name.
+        $tab = @(Get-AppElements -Until "Symbols" | Where-Object { $_.Name -eq "Text" })[0]
+        if (-not $tab) { throw "Search Everywhere has no tab 'Text'" }
+        $git = @(Get-AppElements -Until "Text" | Where-Object { $_.Name -eq "Git" -and [math]::Abs($_.Y - $tab.Y) -le 4 })[0]
+        if (-not $git) { throw "Search Everywhere has no tab 'Git'" }
+        Send-Click -X ($git.X + 360) -Y ($git.Y + 34)
+        Wait-ScreenSettled -TimeoutSec 4 -What "the Find window"
         Add-Picture "find-window-occurrences"
         Send-Keys "ctrl+e"
-        Select-Named "Show edited only"
+        # Ctrl+E again is "Show edited only".
+        Send-Keys "ctrl+e"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the edited files alone"
         Add-Picture "recent-edited-only"
         Send-Keys "esc"
         Close-AllWindows
@@ -4148,9 +4207,9 @@ Invoke-Git commit -q -m 'vm search'
 
     Invoke-Step -Id "T38.5" -Title "Delete a file that another one imports" -Expect "'Usages Detected' names web\b.ts; Cancel keeps the file" -LimitSec 90 {
         Open-InApp "$project\web\a.ts"
-        Select-ProjectEntry "web"
-        Send-Keys "right", "down", "alt+delete"
-        $question = Wait-Question "Usages Detected|b\.ts" 15
+        Select-ProjectEntry "a.ts"
+        Send-Keys "alt+delete"
+        $question = Wait-Question "Usages Detected" 15
         Add-Picture "safe-delete-usages"
         if ($question.Asked) { Send-Answer "Cancel" } else { Send-Keys "esc" }
         $there = Test-GuestPath "$project\web\a.ts"
