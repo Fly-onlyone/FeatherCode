@@ -1104,17 +1104,27 @@ mod tests {
         cx.set_state("mod shop {\n    ˇfn used() {}\n}\n");
         wait_for_code_vision(&mut cx);
 
-        // The position is the middle of a cursor on that character.
+        // The position is the middle of a cursor on that character, without the margin that
+        // stands between the gutter and the text.
         let first = cx.pixel_position("mod shop {\n    ˇfn used() {}\n}\n").x;
         let second = cx.pixel_position("mod shop {\n    fˇn used() {}\n}\n").x;
-        let declaration = first - (second - first) / 2.;
+        let margin = cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let style = editor.style(cx).clone();
+            let font = window.text_system().resolve_font(&style.text.font());
+            let font_size = style.text.font_size.to_pixels(window.rem_size());
+            snapshot
+                .gutter_dimensions(font, font_size, &style, window, cx)
+                .margin
+        });
+        let declaration = first - (second - first) / 2. + margin;
         let line = cx
             .cx
             .cx
             .debug_bounds("code_vision_usages")
             .expect("the line above the declaration");
         assert!(
-            (line.left() - declaration).abs() < gpui::px(2.),
+            (line.left() - declaration).abs() < gpui::px(1.),
             "the line starts at {:?}, the declaration at {declaration:?}",
             line.left()
         );
