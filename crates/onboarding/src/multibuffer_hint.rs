@@ -15,6 +15,8 @@ pub struct MultibufferHint {
 }
 
 const NUMBER_OF_HINTS: usize = 10;
+// Feather: the hint is never shown.
+const IS_HINT_SHOWN: bool = false;
 
 const SHOWN_COUNT_KEY: &str = "MULTIBUFFER_HINT_SHOWN_COUNT";
 
@@ -73,7 +75,7 @@ impl MultibufferHint {
 
     /// Determines the toolbar location for this [`MultibufferHint`].
     fn determine_toolbar_location(&mut self, cx: &mut Context<Self>) -> ToolbarItemLocation {
-        if Self::shown_count(cx) >= NUMBER_OF_HINTS {
+        if !IS_HINT_SHOWN || Self::shown_count(cx) >= NUMBER_OF_HINTS {
             return ToolbarItemLocation::Hidden;
         }
 

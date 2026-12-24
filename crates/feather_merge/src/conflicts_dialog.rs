@@ -35,7 +35,7 @@ use ui::{
     Checkbox, Metrics, ToggleState, Tooltip, WithScrollbar as _, focus_ring_color, prelude::*,
 };
 use util::ResultExt as _;
-use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
+use workspace::{DismissDecision, ModalView, Workspace, notifications::NotifyTaskExt as _};
 use zed_actions::{feather_merge::MergeConflictedFile, toast::RunAction};
 
 const MOST_NAMED_FILES: usize = 12;
@@ -72,6 +72,8 @@ pub struct ConflictsDialog {
     /// The files that were resolved together. The message that offers the way back is behind this
     /// dialog, where neither the mouse nor the keyboard gets to it.
     way_back: Option<Rc<Resolved>>,
+    /// The dialog was closed, so a message has to offer the way back.
+    is_closed: bool,
     pub(crate) notice: Option<(SharedString, Color)>,
     scroll_handle: UniformListScrollHandle,
     proposal_scroll_handle: ScrollHandle,
@@ -220,6 +222,7 @@ impl ConflictsDialog {
                 busy: None,
                 proposal: None,
                 way_back: None,
+                is_closed: false,
                 notice: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 proposal_scroll_handle: ScrollHandle::new(),
@@ -625,20 +628,24 @@ impl ConflictsDialog {
         cx.spawn_in(window, async move |this, cx| {
             let (resolved, result) = resolve_all(proposal.solved, cx).await;
             let way_back = (!resolved.is_empty()).then(|| Rc::new(resolved));
-            if let Some(resolved) = way_back.clone() {
+            let is_closed = this
+                .update(cx, |this, cx| {
+                    this.busy = None;
+                    this.way_back = way_back.clone();
+                    if let Err(error) = result {
+                        this.show_problem(format!("{error:#}"), cx);
+                    }
+                    this.reload(cx);
+                    cx.notify();
+                    this.is_closed
+                })
+                .unwrap_or(true);
+            if is_closed && let Some(resolved) = way_back {
                 workspace.update(cx, |workspace, cx| {
                     offer_way_back(workspace, resolved, cx);
                 })?;
             }
-            this.update(cx, |this, cx| {
-                this.busy = None;
-                this.way_back = way_back;
-                if let Err(error) = result {
-                    this.show_problem(format!("{error:#}"), cx);
-                }
-                this.reload(cx);
-                cx.notify();
-            })
+            anyhow::Ok(())
         })
         .detach_and_log_err(cx);
     }
@@ -1204,7 +1211,21 @@ impl ConflictsDialog {
 }
 
 impl EventEmitter<DismissEvent> for ConflictsDialog {}
-impl ModalView for ConflictsDialog {}
+impl ModalView for ConflictsDialog {
+    // The dialog offers the way back itself while it is open, and a message does afterwards.
+    fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        self.is_closed = true;
+        if let Some(resolved) = self.way_back.clone() {
+            let workspace = self.workspace.clone();
+            cx.defer(move |cx| {
+                workspace
+                    .update(cx, |workspace, cx| offer_way_back(workspace, resolved, cx))
+                    .log_err();
+            });
+        }
+        DismissDecision::Dismiss(true)
+    }
+}
 
 impl Focusable for ConflictsDialog {
     fn focus_handle(&self, _: &App) -> FocusHandle {

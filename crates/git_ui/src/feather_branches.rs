@@ -1553,6 +1553,11 @@ impl Render for BranchesPopup {
         let metrics = Metrics::get(cx);
         let row_count = self.rows.len();
         let is_focused = self.search_editor.focus_handle(cx).is_focused(window);
+        // One limit for the list and its frame. With two, the frame kept room for rows that the
+        // list did not draw, so that a group seemed to be empty.
+        let most_rows_height = rems(30.)
+            .to_pixels(window.rem_size())
+            .min(window.viewport_size().height * 0.7);
         v_flex()
             .key_context("FeatherBranchesPopup")
             .elevation_2(cx)
@@ -1607,7 +1612,7 @@ impl Render for BranchesPopup {
                 v_flex()
                     .debug_selector(|| "branches-popup-rows".into())
                     .min_h_0()
-                    .max_h(gpui::relative(0.7))
+                    .max_h(most_rows_height)
                     .child(
                         uniform_list(
                             "branches-popup-rows",
@@ -1617,7 +1622,7 @@ impl Render for BranchesPopup {
                         .with_sizing_behavior(ListSizingBehavior::Infer)
                         .w_full()
                         .min_h_0()
-                        .max_h(rems(26.))
+                        .max_h(most_rows_height)
                         .py_1()
                         .track_scroll(&self.scroll_handle),
                     )

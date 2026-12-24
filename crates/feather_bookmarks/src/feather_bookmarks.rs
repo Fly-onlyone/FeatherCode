@@ -276,7 +276,7 @@ impl BookmarksPanel {
         cx.new(|cx| {
             let filter_editor = cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text("Filter bookmarks", window, cx);
+                editor.set_placeholder_text("Filter", window, cx);
                 editor
             });
             let bookmark_store = project.read(cx).bookmark_store();

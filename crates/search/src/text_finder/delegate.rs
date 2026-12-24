@@ -1272,7 +1272,7 @@ impl Delegate {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(render_matched_line(search_match, cx)),
+                                        .child(render_matched_line(search_match, selected, cx)),
                                 ),
                         )
                         .into_any_element(),
@@ -1424,7 +1424,7 @@ fn matched_line_window(
 
 /// Renders the matched source line with syntax highlighting, overlaying the
 /// search match with a highlighted background and bold weight.
-fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
+fn render_matched_line(search_match: &SearchMatch, is_selected: bool, cx: &App) -> StyledText {
     let settings = ThemeSettings::get_global(cx);
     let text_style = TextStyle {
         color: cx.theme().colors().text,
@@ -1471,6 +1471,12 @@ fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
     // Syntax highlights for the visible (trimmed) portion of the line, with
     // ranges relative to the start of the rendered text.
     let syntax_theme = cx.theme().syntax();
+    // Feather: the color of comments cannot be read on the selected row and the highlight of
+    // the match, so a comment has the color of text there.
+    let comment_color = is_selected
+        .then(|| syntax_theme.style_for_name("comment"))
+        .flatten()
+        .and_then(|style| style.color);
     let mut syntax_highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let mut current_offset = 0;
     for chunk in snapshot.chunks(
@@ -1484,6 +1490,13 @@ fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
         if let Some(style) = chunk
             .syntax_highlight_id
             .and_then(|id| syntax_theme.get(id).copied())
+            .map(|mut style| {
+                if comment_color.is_some() && style.color == comment_color {
+                    style.color = None;
+                    style.fade_out = None;
+                }
+                style
+            })
         {
             syntax_highlights.push((current_offset..current_offset + chunk_len, style));
         }

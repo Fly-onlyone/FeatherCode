@@ -162,6 +162,12 @@ fn open_reset_head(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
             window,
             cx,
         )
+        .with_notes(vec![
+            "Mixed: your files stay as they are. The differences are not staged.",
+            "Soft: your files stay as they are. The differences are staged for a commit.",
+            "Keep: files go back to the commit. Your uncommitted changes stay.",
+            "Hard: files go back to the commit. Your uncommitted changes are lost.",
+        ])
     });
 }
 
