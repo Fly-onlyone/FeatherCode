@@ -969,6 +969,7 @@ impl BranchTree {
                     ));
                 match row {
                     Row::AllBranches => item
+                        .aria_label("All Branches")
                         .indent_level(1)
                         .toggle_state(is_selected || self.shown_references.is_empty())
                         .start_slot(tree_icon(IconName::GitGraph, Color::Muted))
@@ -982,6 +983,7 @@ impl BranchTree {
                     } => {
                         let (key, is_open) = (key.clone(), *is_open);
                         item.toggle_state(is_selected)
+                            .aria_label(name.clone())
                             .indent_level(*depth + 1)
                             .toggle(is_open)
                             .always_show_disclosure_icon(true)
@@ -1019,6 +1021,7 @@ impl BranchTree {
                             .branch(reference, cx)
                             .and_then(|branch| tracking_arrows(&branch));
                         item.toggle_state(is_selected || is_shown)
+                            .aria_label(name.clone())
                             .indent_level(*depth + 1)
                             .start_slot(icon)
                             .end_slot::<AnyElement>(arrows)

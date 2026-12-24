@@ -398,12 +398,16 @@ async fn moving_to_another_changelist_with_one_list_takes_the_files(cx: &mut Tes
     cx.dispatch_action(menu::Confirm);
     wait_for(&panel, cx, "the move", |panel, cx| {
         let lists = panel.changes.read(cx).lists();
-        let later = lists.lists().iter().find(|list| list.name == "Later");
-        later.is_some_and(|later| {
-            panel.busy.is_none()
-                && lists.list_of("second.txt").id == later.id
-                && lists.list_of("first.txt").id != later.id
-        })
+        let Some(later) = lists.lists().iter().find(|list| list.name == "Later") else {
+            return false;
+        };
+        let is_in_later = |name: &str| {
+            panel.rows.iter().any(|row| {
+                matches!(row, Row::File { list: Some(list), path }
+                    if *list == later.id && path.ends_with(name))
+            })
+        };
+        panel.busy.is_none() && is_in_later("second.txt") && !is_in_later("first.txt")
     });
 }
 

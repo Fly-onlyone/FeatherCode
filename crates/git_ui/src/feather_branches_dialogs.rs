@@ -644,6 +644,7 @@ impl Render for GitOptionsDialog {
             .child(
                 v_flex().children(suggestions.into_iter().enumerate().map(|(index, name)| {
                     ListItem::new(("suggestion", index))
+                        .aria_label(name.clone())
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(self.highlighted == Some(index))
                         .child(Label::new(name.clone()).size(LabelSize::Small))

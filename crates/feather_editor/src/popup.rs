@@ -194,6 +194,7 @@ impl PickerDelegate for ChoiceDelegate {
         Some(
             ListItem::new(index)
                 .inset(true)
+                .aria_label(choice.label.clone())
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .child(

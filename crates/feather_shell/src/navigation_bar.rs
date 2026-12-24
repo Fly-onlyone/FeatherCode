@@ -611,6 +611,7 @@ impl Render for NavigationPopup {
                 PopupTarget::Reveal(_) | PopupTarget::Member(_) => None,
             };
             ListItem::new(("navigation-popup-row", position))
+                .aria_label(row.name.clone())
                 .inset(true)
                 .spacing(ListItemSpacing::Dense)
                 .toggle_state(position == selected)

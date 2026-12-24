@@ -524,6 +524,30 @@ async fn goes_up_and_down_the_places_of_the_output(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn places_of_paused_output_are_those_that_are_shown(cx: &mut TestAppContext) {
+    let files = serde_json::json!({ "src": { "a.rs": "one\ntwo\n", "b.rs": "one\n" } });
+    let (fixture, cx) = open_in(Some(files), cx).await;
+    let (view, _sender) = open_test_run(&fixture, cx);
+    print(&view, "  --> src/a.rs:2:1\n", cx);
+    cx.dispatch_action(crate::PauseOutput);
+    cx.run_until_parked();
+    print(&view, "  --> src/b.rs:1:1\n", cx);
+
+    // The second press goes around to the only place that is on the screen.
+    for _ in 0..2 {
+        cx.dispatch_action(crate::DownStackTrace);
+        cx.run_until_parked();
+        let opened = fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx))
+                .map(|path| path.path.as_unix_str().to_string())
+        });
+        assert_eq!(opened.as_deref(), Some("src/a.rs"));
+    }
+}
+
+#[gpui::test]
 async fn test_runs_are_kept_and_files_of_results_are_shown(cx: &mut TestAppContext) {
     let (fixture, cx) = open_in(Some(serde_json::json!({})), cx).await;
     let (view, sender) = open_test_run(&fixture, cx);

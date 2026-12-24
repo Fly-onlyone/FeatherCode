@@ -525,6 +525,7 @@ impl CustomizeToolbarDialog {
                 .enumerate()
                 .map(|(position, offer)| {
                     ListItem::new(("toolbar-offer", position))
+                        .aria_label(offer.title.clone())
                         .spacing(ListItemSpacing::Dense)
                         .inset(true)
                         .toggle_state(position == marked)
@@ -548,6 +549,7 @@ impl CustomizeToolbarDialog {
                         Color::Default
                     };
                     ListItem::new(("toolbar-row", position))
+                        .aria_label(label.clone())
                         .spacing(ListItemSpacing::Dense)
                         .inset(true)
                         .toggle_state(row == self.selected)

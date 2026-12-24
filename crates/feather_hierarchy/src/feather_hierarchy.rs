@@ -755,6 +755,7 @@ impl HierarchyPanel {
             .as_ref()
             .is_none_or(|children| !children.is_empty());
         let row = tree_row(ListItem::new(("hierarchy-row", index)), node.depth, cx)
+            .aria_label(node.name.clone())
             .spacing(ListItemSpacing::Dense)
             .toggle_state(tab.selected == Some(index))
             .toggle(has_toggle.then_some(node.expanded))

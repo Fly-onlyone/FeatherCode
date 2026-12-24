@@ -317,6 +317,7 @@ impl ValueTree {
         let click_path = path.clone();
         Some(
             ListItem::new(("value-row", index))
+                .aria_label(format!("{} = {}", node.name, node.value))
                 .indent_level(depth)
                 .indent_step_size(px(18.))
                 .toggle_state(path == self.selected)

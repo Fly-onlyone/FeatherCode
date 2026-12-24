@@ -231,11 +231,16 @@ impl Marks {
 
     fn new(project: &Entity<Project>, cx: &mut Context<Self>) -> Self {
         let store = project.read(cx).bookmark_store();
-        let store_subscription = cx.subscribe(&store, |this, _, event, cx| {
-            if *event == BookmarkStoreEvent::BookmarksChanged {
+        let store_subscription = cx.subscribe(&store, |this, _, event, cx| match event {
+            BookmarkStoreEvent::BookmarksChanged => {
                 this.load(cx);
                 this.sync(cx);
             }
+            BookmarkStoreEvent::BookmarksCleared => {
+                this.load(cx);
+                this.forget_all(cx);
+            }
+            BookmarkStoreEvent::LabelChanged => {}
         });
         let buffer_store = project.read(cx).buffer_store().clone();
         let buffer_subscription = cx.subscribe(&buffer_store, |this, _, event, cx| {
@@ -570,6 +575,15 @@ impl Marks {
         if changed {
             self.changed(cx);
         }
+    }
+
+    /// Removes every bookmark and keeps the lists. The store knows nothing of a file that is not
+    /// open, so `sync` would keep its marks, hidden, for a later bookmark at the same line.
+    fn forget_all(&mut self, cx: &mut Context<Self>) {
+        for list in &mut self.lists {
+            list.marks.clear();
+        }
+        self.changed(cx);
     }
 
     /// The default list, made when there is none.

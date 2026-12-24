@@ -284,6 +284,7 @@ impl ImportModal {
             choice(&ide.color_scheme)
         );
         ListItem::new(("jetbrains-ide", index))
+            .aria_label(ide.name.clone())
             .rounded()
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(index == self.selected_ide)
@@ -325,6 +326,7 @@ impl ImportModal {
             ToggleState::Unselected
         };
         ListItem::new(("jetbrains-choice", position))
+            .aria_label(label)
             .rounded()
             .spacing(ListItemSpacing::Sparse)
             .focused(self.focused_row == position)

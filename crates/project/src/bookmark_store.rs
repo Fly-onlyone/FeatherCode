@@ -19,6 +19,8 @@ use crate::{
 pub enum BookmarkStoreEvent {
     BookmarksChanged,
     LabelChanged,
+    /// Feather: all bookmarks were removed at once, those of files that are not open too.
+    BookmarksCleared,
 }
 
 #[derive(Clone, Debug)]
@@ -672,6 +674,8 @@ impl BookmarkStore {
     pub fn clear_bookmarks(&mut self, cx: &mut Context<Self>) {
         self.bookmarks.clear();
         self.paths_failed_to_open.clear();
+        // Feather: the change alone does not say that nothing of a file is left.
+        cx.emit(BookmarkStoreEvent::BookmarksCleared);
         Self::emit_bookmarks_changed(cx);
     }
 }

@@ -417,6 +417,7 @@ impl PickerDelegate for RecentLocationsDelegate {
         Some(
             ListItem::new(index)
                 .inset(true)
+                .aria_label(place.title.clone())
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .child(

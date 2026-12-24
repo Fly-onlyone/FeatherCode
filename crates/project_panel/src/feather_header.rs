@@ -17,7 +17,8 @@ use workspace::{CloseActiveDock, PreviewTabsSettings, RevealInProjectPanel, Sele
 
 use crate::{
     CollapseAllEntries, ExpandSelectedEntryAndChildren, FocusHeader, ProjectPanel,
-    ToggleHideGitIgnore, ToggleHideHidden, project_panel_settings::ProjectPanelSettings,
+    ToggleHideGitIgnore, ToggleHideHidden, feather_views::ProjectView,
+    project_panel_settings::ProjectPanelSettings,
 };
 
 /// The group of the whole tool window: the actions show while the pointer is over it.
@@ -306,6 +307,7 @@ impl ProjectPanel {
             || self.feather.view_menu_handle.is_deployed()
             || self.context_menu.is_some();
         let has_entries = !self.state.visible_entries.is_empty();
+        let view = self.feather.view;
         let focus_handle = self.focus_handle.clone();
         let button = |id: &'static str,
                       icon: IconName,
@@ -334,34 +336,40 @@ impl ProjectPanel {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.select_opened_file(window, cx))),
             )
-            .child(
-                button(
-                    "expand-selected",
-                    IconName::ExpandVertical,
-                    "Expand Selected",
-                    ExpandSelectedEntryAndChildren.boxed_clone(),
-                    has_entries && self.selection.is_some(),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.expand_selected_entry_and_children(
-                        &ExpandSelectedEntryAndChildren,
-                        window,
-                        cx,
+            // Feather: a view with a longer name has no room for all buttons beside it, and keeps
+            // those that mean something there. The keys and the menu of a folder have both.
+            .when(view == ProjectView::Project, |this| {
+                this.child(
+                    button(
+                        "expand-selected",
+                        IconName::ExpandVertical,
+                        "Expand Selected",
+                        ExpandSelectedEntryAndChildren.boxed_clone(),
+                        has_entries && self.selection.is_some(),
                     )
-                })),
-            )
-            .child(
-                button(
-                    "collapse-all",
-                    IconName::ListCollapse,
-                    "Collapse All",
-                    CollapseAllEntries.boxed_clone(),
-                    has_entries,
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.expand_selected_entry_and_children(
+                            &ExpandSelectedEntryAndChildren,
+                            window,
+                            cx,
+                        )
+                    })),
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.collapse_all_entries(&CollapseAllEntries, window, cx)
-                })),
-            )
+            })
+            .when(!view.expands_everything(), |this| {
+                this.child(
+                    button(
+                        "collapse-all",
+                        IconName::ListCollapse,
+                        "Collapse All",
+                        CollapseAllEntries.boxed_clone(),
+                        has_entries,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.collapse_all_entries(&CollapseAllEntries, window, cx)
+                    })),
+                )
+            })
             .child(
                 PopoverMenu::new("project-options-menu")
                     .with_handle(self.options_menu_handle.clone())

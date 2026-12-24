@@ -266,6 +266,7 @@ impl TwoColumns {
                 let entry = entries.entries.get(*index)?;
                 Some(
                     ListItem::new((id, position))
+                        .aria_label(entry.name.clone())
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)
                         .toggle_state(self.focused == column && position == entries.selected)

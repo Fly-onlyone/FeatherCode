@@ -661,9 +661,9 @@ impl PickerDelegate for CommandPaletteDelegate {
                     CommandInterceptResult::default()
                 };
 
-                tx.send((commands, matches, intercept_result))
-                    .await
-                    .log_err();
+                // Feather: the receiver is gone when a newer query has taken its place. The error
+                // holds what was not sent, which is every command, and is not logged.
+                tx.send((commands, matches, intercept_result)).await.ok();
             }
         });
 

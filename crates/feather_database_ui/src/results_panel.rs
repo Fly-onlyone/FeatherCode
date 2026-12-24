@@ -964,6 +964,7 @@ impl ResultsPanel {
                 };
                 let is_open = (!node.children.is_empty()).then(|| !plan.closed.contains(&place));
                 ListItem::new(("database-plan-step", place))
+                    .aria_label(node.name.clone())
                     .spacing(ListItemSpacing::Dense)
                     .indent_level(depth)
                     .indent_step_size(Metrics::get(cx).tree_indent.pixels())

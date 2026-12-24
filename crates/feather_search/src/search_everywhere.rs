@@ -1353,6 +1353,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     IconName::Code
                 };
                 item.toggle_state(selected)
+                    .aria_label(symbol.label.filter_text().to_string())
                     .start_slot(Icon::new(icon).color(Color::Muted))
                     .child(
                         content
@@ -1369,6 +1370,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
             Row::Result(Section::Files, result) => {
                 let file = self.files.items.get(result)?;
                 item.toggle_state(selected)
+                    .aria_label(file.name.clone())
                     .start_slot(file.icon(cx).color(Color::Muted))
                     .child(
                         content
@@ -1381,6 +1383,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let command = self.commands.get(string_match.candidate_id)?;
                 let item = item
                     .toggle_state(selected)
+                    .aria_label(command.name.clone())
                     .child(content.justify_between().child(HighlightedLabel::new(
                         command.name.clone(),
                         string_match.positions.clone(),
@@ -1408,6 +1411,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let text_match = self.text.items.get(result)?;
                 let location = format!("{}:{}", text_match.file_name, text_match.line_number);
                 item.toggle_state(selected)
+                    .aria_label(text_match.line.clone())
                     .start_slot(Icon::new(IconName::FileCode).color(Color::Muted))
                     .child(
                         content
@@ -1426,6 +1430,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                 let item = item.toggle_state(selected);
                 match self.git.items.get(result)? {
                     GitHit::Branch { name, is_head } => item
+                        .aria_label(name.clone())
                         .start_slot(Icon::new(IconName::GitBranch).color(Color::Muted))
                         .child(
                             content
@@ -1433,6 +1438,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                                 .when(*is_head, |this| this.child(detail("current".into()))),
                         ),
                     GitHit::Commit { sha, subject } => item
+                        .aria_label(subject.clone())
                         .start_slot(Icon::new(IconName::GitCommit).color(Color::Muted))
                         .child(
                             content

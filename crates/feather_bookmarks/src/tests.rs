@@ -634,6 +634,35 @@ async fn test_bookmarks_of_an_earlier_version_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_clearing_removes_the_bookmarks_of_closed_files_too(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({ "b.txt": "delta\nepsilon\n" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let root = Path::new(path!("/root"));
+    let saved = json!([{ "path": root.join("b.txt"), "row": 1, "mnemonic": "1" }]).to_string();
+    let store = cx.update(|cx| KeyValueStore::global(cx));
+    store
+        .write_kvp(format!("feather_bookmarks:{}", root.display()), saved)
+        .await
+        .expect("the database takes it");
+    let marks = cx.update(|cx| Marks::of(&project, cx));
+    cx.run_until_parked();
+    marks.read_with(cx, |marks, _| assert!(marks.by_mnemonic('1').is_some()));
+
+    let bookmarks = project.read_with(cx, |project, _| project.bookmark_store());
+    bookmarks.update(cx, |bookmarks, cx| bookmarks.clear_bookmarks(cx));
+    cx.run_until_parked();
+
+    marks.read_with(cx, |marks, _| {
+        assert!(marks.lists().iter().all(|list| list.marks.is_empty()));
+    });
+}
+
+#[gpui::test]
 async fn test_the_gutter_has_the_mnemonic(cx: &mut TestAppContext) {
     let mut test = open_project(cx).await;
     let editor = test.open_file("a.txt", 1);

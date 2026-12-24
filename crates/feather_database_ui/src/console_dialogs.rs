@@ -296,6 +296,7 @@ impl Render for HistoryDialog {
                     })
                     .children(lines.into_iter().map(|(index, line)| {
                         ListItem::new(("history-statement", index))
+                            .aria_label(line.clone())
                             .spacing(ListItemSpacing::Dense)
                             .toggle_state(index == self.selected)
                             .child(Label::new(line).buffer_font(cx).single_line().truncate())

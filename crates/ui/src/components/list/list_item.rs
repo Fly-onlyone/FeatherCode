@@ -364,7 +364,12 @@ impl RenderOnce for ListItem {
                     // The accessible role/label live here, alongside the click
                     // handler, so assistive technology reports one actionable
                     // node (e.g. a menu item) rather than an inert container.
-                    .when_some(self.aria_role, |this, role| this.role(role))
+                    // Feather: a node without a role is not reported, so a named row gets one.
+                    .when_some(
+                        self.aria_role
+                            .or(self.aria_label.as_ref().map(|_| Role::ListItem)),
+                        |this, role| this.role(role),
+                    )
                     .when(
                         self.aria_role.is_some() && self.aria_active_descendant,
                         |this| this.aria_active_descendant(),

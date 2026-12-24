@@ -656,6 +656,7 @@ impl BreakpointsDialog {
             let toggled_id = entry.id.clone();
             rows.push(
                 ListItem::new(("breakpoint", index))
+                    .aria_label(entry.label.clone())
                     .toggle_state(self.selected.as_ref() == Some(&entry.id))
                     .start_slot(
                         Checkbox::new(

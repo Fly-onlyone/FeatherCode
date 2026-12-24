@@ -684,6 +684,7 @@ impl PushDialog {
                         ListItem::new(SharedString::from(format!(
                             "push-commit-{index}-{commit_index}"
                         )))
+                        .aria_label(commit.subject.clone())
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(self.selected == position)
                         .indent_level(1)
@@ -723,6 +724,7 @@ impl PushDialog {
                     .as_ref()
                     .is_some_and(|path| path.as_str() == file.path);
                 ListItem::new(("push-file", index))
+                    .aria_label(file.path.clone())
                     .spacing(ListItemSpacing::Dense)
                     .toggle_state(is_selected)
                     .child(

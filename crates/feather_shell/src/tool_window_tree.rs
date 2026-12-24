@@ -244,6 +244,7 @@ pub fn file_row(
         .size(IconSize::Medium)
         .color(Color::Muted);
     tree_row(ListItem::new(("tool-window-row", index)), 0, cx)
+        .aria_label(name.clone())
         .spacing(ListItemSpacing::Dense)
         .toggle_state(selected)
         .toggle(Some(expanded))

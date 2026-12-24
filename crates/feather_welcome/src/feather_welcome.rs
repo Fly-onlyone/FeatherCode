@@ -15,7 +15,7 @@ use db::kvp::KeyValueStore;
 use fs::Fs;
 use gpui::{
     Anchor, AnyView, ClickEvent, ClipboardItem, Entity, ExternalPaths, FocusHandle, Focusable,
-    Global, KeyDownEvent, PromptLevel, ScrollHandle, Subscription, Task, WeakEntity, actions,
+    Global, KeyDownEvent, PromptLevel, Role, ScrollHandle, Subscription, Task, WeakEntity, actions,
 };
 use recent_projects::{RemoteSettings, open_remote_project};
 use remote::RemoteConnectionOptions;
@@ -940,6 +940,8 @@ impl WelcomeScreen {
         // the button does not open the project as well.
         let opener = h_flex()
             .id(("recent-project", index))
+            .role(Role::ListItem)
+            .aria_label(name.clone())
             .debug_selector(|| format!("RECENT-{name}"))
             .flex_1()
             .min_w_0()
