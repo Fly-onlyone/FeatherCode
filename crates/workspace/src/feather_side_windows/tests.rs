@@ -13,6 +13,7 @@ use util::path;
 mod closing;
 mod dragging;
 mod moving;
+mod tool_windows;
 
 struct Family {
     app_state: Arc<AppState>,

@@ -55,6 +55,9 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    // Feather: a side window has no Terminal window.
+    workspace::feather_side_windows::pass_on::<workspace::OpenTerminal>(cx);
+
     cx.observe_new(
         |workspace: &mut Workspace, _window, _: &mut Context<Workspace>| {
             workspace.register_action(TerminalPanel::new_terminal);
@@ -797,21 +800,25 @@ impl TerminalPanel {
             return;
         }
 
-        let Some(terminal_panel) = workspace.panel::<Self>(cx) else {
+        // Feather: a side window has no Terminal window.
+        let Some(terminal_panel) = workspace.panel_of_project::<Self>(cx) else {
             return;
         };
-
-        terminal_panel
-            .update(cx, |this, cx| {
-                this.add_terminal_shell(
-                    action.local,
-                    default_working_directory(workspace, cx),
-                    RevealStrategy::Always,
-                    window,
-                    cx,
-                )
-            })
-            .detach_and_log_err(cx);
+        let working_directory = default_working_directory(workspace, cx);
+        let local = action.local;
+        workspace.show_in_main_window(window, cx, move |_, window, cx| {
+            terminal_panel
+                .update(cx, |this, cx| {
+                    this.add_terminal_shell(
+                        local,
+                        working_directory,
+                        RevealStrategy::Always,
+                        window,
+                        cx,
+                    )
+                })
+                .detach_and_log_err(cx);
+        });
     }
 
     fn terminals_for_task(

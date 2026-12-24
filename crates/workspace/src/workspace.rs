@@ -1079,6 +1079,13 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     feather_side_windows::pass_on::<Open>(cx);
     feather_side_windows::pass_on::<AddFolderToProject>(cx);
     feather_side_windows::pass_on::<CloseProject>(cx);
+    // Feather: a side window has no tool windows.
+    feather_side_windows::pass_on::<ToggleLeftDock>(cx);
+    feather_side_windows::pass_on::<ToggleRightDock>(cx);
+    feather_side_windows::pass_on::<ToggleBottomDock>(cx);
+    feather_side_windows::pass_on::<ToggleAllDocks>(cx);
+    feather_side_windows::pass_on::<CloseActiveDock>(cx);
+    feather_side_windows::pass_on::<CloseAllDocks>(cx);
     multi_workspace::pass_on_actions(cx);
 
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
@@ -4195,13 +4202,46 @@ impl Workspace {
     }
 
     fn save_all(&mut self, action: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_all_internal(
+        self.save_all_windows(
             action.save_intent.unwrap_or(SaveIntent::SaveAll),
-            true,
             window,
             cx,
         )
         .detach_and_log_err(cx);
+    }
+
+    /// Feather: "Save All" is about the files of all windows of the project, one window after the
+    /// other, because the same file can be in several.
+    fn save_all_windows(
+        &mut self,
+        save_intent: SaveIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let own = self.save_all_internal(save_intent, true, window, cx);
+        let others = feather_side_windows::other_windows_of(cx.entity_id(), cx);
+        cx.spawn(async move |_, cx| {
+            if !own.await? {
+                return Ok(());
+            }
+            for (window, workspace) in others {
+                let Some(workspace) = workspace.upgrade() else {
+                    continue;
+                };
+                // A window that closed has saved its files or asked about them.
+                let Ok(save) = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.save_all_internal(save_intent, true, window, cx)
+                    })
+                }) else {
+                    continue;
+                };
+                if !save.await? {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Feather: saves what the automatic saving of the settings covers, before something reads
@@ -5192,6 +5232,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<T>> {
+        // Feather: a side window has no tool windows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.focus_panel::<T>(window, cx);
+        }) {
+            return None;
+        }
         // Feather: an agent session is a tab of the editor area.
         if let Some(panel) = self.show_panel_in_tab::<T>(true, window, cx) {
             return Some(panel);
@@ -5209,6 +5255,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Feather: a side window has no tool windows, so there it only shows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.focus_panel::<T>(window, cx);
+        }) {
+            return true;
+        }
         // Feather: there is no dock to go back from.
         if self.show_panel_in_tab::<T>(true, window, cx).is_some() {
             return true;
@@ -5323,6 +5375,12 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a side window has no tool windows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.open_panel::<T>(window, cx);
+        }) {
+            return;
+        }
         // Feather: an agent session is a tab of the editor area.
         if self.show_panel_in_tab::<T>(false, window, cx).is_some() {
             return;
@@ -5340,6 +5398,12 @@ impl Workspace {
     /// Open the panel of the given type, dismissing any zoomed items that
     /// would obscure it (e.g. a zoomed terminal).
     pub fn reveal_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Feather: a side window has no tool windows.
+        if self.leaves_panel_to_main_window::<T>(window, cx, |main, window, cx| {
+            main.reveal_panel::<T>(window, cx);
+        }) {
+            return;
+        }
         // Feather: a zoomed tool window hides the editor area with the tab.
         if self.show_panel_in_tab::<T>(false, window, cx).is_some() {
             self.dismiss_zoomed_items_to_reveal(None, window, cx);
@@ -7284,9 +7348,12 @@ impl Workspace {
         let active_entry = self.active_project_path(cx);
         let active_project_path_changed =
             self.last_active_project_path.as_ref() != active_entry.as_ref();
-        self.project.update(cx, |project, cx| {
-            project.set_active_path(active_entry.clone(), cx)
-        });
+        // Feather: the active file of the project is that of the window which was active last.
+        if feather_side_windows::has_active_file(self, window, cx) {
+            self.project.update(cx, |project, cx| {
+                project.set_active_path(active_entry.clone(), cx)
+            });
+        }
 
         // Infer the active repository only from singleton items.
         // A multibuffer's active path represents the cursor's location within
@@ -8127,6 +8194,10 @@ impl Workspace {
                 cx.background_spawn(async move { db.update_timestamp(database_id).await })
                     .detach();
             }
+            // Feather: the project follows the user from window to window.
+            if feather_side_windows::window_was_activated(self, window, cx) {
+                self.publish_active_file(cx);
+            }
         } else {
             // When window is deactivated, flush any deferred saves since focus has left the window
             self.flush_deferred_saves(window, cx);
@@ -8822,11 +8893,15 @@ impl Workspace {
         let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
         context.add("Workspace");
         context.set("keyboard_layout", cx.keyboard_layout().name().to_string());
-        if let Some(status) = self
-            .debugger_provider
-            .as_ref()
-            .and_then(|provider| provider.active_thread_state(cx))
-        {
+        // Feather: a side window has no Debug window.
+        let debugger_status = if self.is_side_window() {
+            feather_side_windows::thread_status_of_project(&self.project, cx)
+        } else {
+            self.debugger_provider
+                .as_ref()
+                .and_then(|provider| provider.active_thread_state(cx))
+        };
+        if let Some(status) = debugger_status {
             match status {
                 ThreadStatus::Running | ThreadStatus::Stepping => {
                     context.add("debugger_running");

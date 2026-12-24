@@ -97,6 +97,7 @@ fn action_tooltip(
     }
 }
 
+/// The tasks of a main window: a side window has no tool windows.
 pub(crate) fn running_task_terminals(workspace: &Workspace, cx: &App) -> Vec<Entity<Terminal>> {
     let mut terminal_views = workspace
         .items_of_type::<TerminalView>(cx)

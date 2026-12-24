@@ -12,6 +12,7 @@ mod dragging;
 mod opening;
 mod passing_on;
 mod saved;
+mod tool_windows;
 
 use crate::{MultiWorkspace, Pane, Workspace, project_window_title};
 pub use closing::close_hidden_side_windows;
@@ -24,15 +25,17 @@ use collections::{HashMap, HashSet};
 pub use dragging::{FindPlaceUnderPointer, PlaceUnderPointer};
 pub(crate) use dragging::{drag_end_listener, tab_was_grabbed};
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, Global, SharedString, WeakEntity, Window,
-    WindowHandle, WindowId,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, SharedString,
+    WeakEntity, Window, WindowHandle, WindowId,
 };
 pub(crate) use opening::reason_to_stay;
 pub use opening::{DockTabs, OpenInNewWindow};
-pub use passing_on::pass_on;
 pub(crate) use passing_on::{capture_passed_on, window_of_passed_on_action};
+pub use passing_on::{pass_on, pass_on_behind};
 pub use saved::collect_garbage;
 pub(crate) use saved::save_tabs;
+pub(crate) use tool_windows::thread_status_of_project;
+pub use tool_windows::{leave_side_window, update_in_main_window};
 
 struct SideWindow {
     window: WindowHandle<MultiWorkspace>,
@@ -52,6 +55,8 @@ struct SideWindows {
     putting_away: HashSet<EntityId>,
     /// The tab that the user drags.
     in_hand: Option<dragging::TabInHand>,
+    /// The window of each main workspace, or of one of its side windows, that was active last.
+    last_active: HashMap<EntityId, WindowId>,
 }
 
 impl Global for SideWindows {}
@@ -86,7 +91,20 @@ impl SideWindows {
         let index = windows
             .iter()
             .position(|side_window| side_window.window.window_id() == window)?;
-        Some(windows.remove(index))
+        let forgotten = windows.remove(index);
+        let last_active = &mut Self::state(cx).last_active;
+        let main = forgotten.main.entity_id();
+        if last_active.get(&main) == Some(&window) {
+            last_active.remove(&main);
+            let main = forgotten.main.clone();
+            // Later, because the main workspace can be in an update.
+            cx.defer(move |cx| {
+                if let Some(main) = main.upgrade() {
+                    main.update(cx, |main, cx| main.publish_active_file(cx));
+                }
+            });
+        }
+        Some(forgotten)
     }
 
     fn panes_of(workspace: EntityId, cx: &App) -> Vec<Entity<Pane>> {
@@ -167,10 +185,54 @@ pub(crate) fn publish_panes(workspace: EntityId, panes: &[Entity<Pane>], cx: &mu
     all_panes.insert(workspace, panes.iter().map(Entity::downgrade).collect());
 }
 
+pub(crate) fn other_windows_of(
+    workspace: EntityId,
+    cx: &App,
+) -> Vec<(AnyWindowHandle, WeakEntity<Workspace>)> {
+    let Some(relative) = SideWindows::windows(cx).iter().find(|side_window| {
+        side_window.workspace.entity_id() == workspace || side_window.main.entity_id() == workspace
+    }) else {
+        return Vec::new();
+    };
+    let main = relative
+        .main_window
+        .map(|main_window| (main_window.into(), relative.main.clone()));
+    SideWindows::windows(cx)
+        .iter()
+        .filter(|side_window| side_window.main == relative.main)
+        .map(|side_window| (side_window.window.into(), side_window.workspace.clone()))
+        .chain(main)
+        .filter(|(_, other)| other.entity_id() != workspace)
+        .collect()
+}
+
 pub(crate) fn has_side_windows(main: EntityId, cx: &App) -> bool {
     SideWindows::windows(cx)
         .iter()
         .any(|side_window| side_window.main.entity_id() == main)
+}
+
+/// Whether the file in front in this window is the one in front in the project: only one window of a
+/// project says so, the one that was active last.
+pub(crate) fn has_active_file(workspace: &Workspace, window: &Window, cx: &App) -> bool {
+    let main = workspace.main_id();
+    let last_active = cx
+        .try_global::<SideWindows>()
+        .and_then(|state| state.last_active.get(&main));
+    match last_active {
+        Some(last_active) => *last_active == window.window_handle().window_id(),
+        None => !workspace.is_side_window() || window.is_window_active(),
+    }
+}
+
+/// Says whether another window had the active file until now.
+pub(crate) fn window_was_activated(workspace: &Workspace, window: &Window, cx: &mut App) -> bool {
+    let main = workspace.main_id();
+    if !workspace.is_side_window() && !has_side_windows(main, cx) {
+        return false;
+    }
+    let this_window = window.window_handle().window_id();
+    SideWindows::state(cx).last_active.insert(main, this_window) != Some(this_window)
 }
 
 /// The window lets go of a workspace without closing. Its side windows do not stay behind.
@@ -312,6 +374,12 @@ impl Workspace {
         self.side_window_of
             .as_ref()
             .map_or(self.weak_self.entity_id(), |main| main.entity_id())
+    }
+
+    pub(crate) fn publish_active_file(&mut self, cx: &mut Context<Self>) {
+        let active_path = self.active_project_path(cx);
+        self.project
+            .update(cx, |project, cx| project.set_active_path(active_path, cx));
     }
 
     /// Whether the main window deals with an event of the project that would be asked or said

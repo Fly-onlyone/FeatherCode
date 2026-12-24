@@ -17,7 +17,8 @@ mod unshelve_modal;
 pub use commit_panel::CommitPanel;
 
 use gpui::{App, actions};
-use workspace::Workspace;
+use workspace::{Workspace, feather_side_windows::pass_on};
+use zed_actions::feather_history::{KeepUndoneCommit, WriteCommitMessage};
 
 actions!(
     feather_vcs,
@@ -121,6 +122,12 @@ actions!(
 
 /// Must run before `git_ui::init`: the Commit window handles the actions of the Git panel first.
 pub fn init(cx: &mut App) {
+    // A side window has no Commit window.
+    pass_on::<ApplyPatch>(cx);
+    pass_on::<ApplyPatchFromClipboard>(cx);
+    pass_on::<git_ui::feather_stash::StashChanges>(cx);
+    pass_on::<WriteCommitMessage>(cx);
+    pass_on::<KeepUndoneCommit>(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| commit_panel::register(workspace))
         .detach();
 }

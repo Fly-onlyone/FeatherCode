@@ -23,6 +23,13 @@ pub fn pass_on<A: Action>(cx: &mut App) {
         .push(|div| div.capture_action(run_in_main_window::<A>));
 }
 
+/// Like [`pass_on`], but the main window stays where it is. For an action that shows nothing.
+pub fn pass_on_behind<A: Action>(cx: &mut App) {
+    cx.default_global::<PassedOn>()
+        .captures
+        .push(|div| div.capture_action(run_behind::<A>));
+}
+
 /// Takes the actions that a side window passes on before anything in the window gets them.
 pub(crate) fn capture_passed_on(mut div: Div, cx: &App) -> Div {
     if let Some(passed_on) = cx.try_global::<PassedOn>() {
@@ -40,25 +47,41 @@ pub(crate) fn window_of_passed_on_action(cx: &App) -> Option<WindowHandle<MultiW
 }
 
 fn run_in_main_window<A: Action>(action: &A, window: &mut Window, cx: &mut App) {
+    leave_to_main_window(action, true, window, cx);
+}
+
+fn run_behind<A: Action>(action: &A, window: &mut Window, cx: &mut App) {
+    leave_to_main_window(action, false, window, cx);
+}
+
+fn leave_to_main_window(
+    action: &dyn Action,
+    comes_to_front: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some((main_window, main)) = SideWindows::find(window.window_handle().window_id(), cx)
         .and_then(|side_window| Some((side_window.main_window?, side_window.main.upgrade()?)))
     else {
         return;
     };
     cx.stop_propagation();
-    dispatch_in_main_window(main_window, main, action.boxed_clone(), cx);
+    dispatch_in_main_window(main_window, main, action.boxed_clone(), comes_to_front, cx);
 }
 
 fn dispatch_in_main_window(
     main_window: WindowHandle<MultiWorkspace>,
     main: Entity<Workspace>,
     action: Box<dyn Action>,
+    comes_to_front: bool,
     cx: &mut App,
 ) {
     cx.defer(move |cx| {
         main_window
             .update(cx, |main_window, window, cx| {
-                window.activate_window();
+                if comes_to_front {
+                    window.activate_window();
+                }
                 if *main_window.workspace() == main {
                     dispatch(action, window, cx);
                 } else {

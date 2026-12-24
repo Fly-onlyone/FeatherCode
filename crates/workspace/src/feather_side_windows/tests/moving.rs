@@ -30,7 +30,7 @@ struct RanIn(Vec<AnyWindowHandle>);
 
 impl Global for RanIn {}
 
-fn dispatch(
+pub(super) fn dispatch(
     window: WindowHandle<MultiWorkspace>,
     action: impl gpui::Action,
     cx: &mut TestAppContext,
