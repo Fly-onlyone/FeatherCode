@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T40 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T44 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -55,6 +55,12 @@
 #        in all.
 #   T40  sessions of Claude Code started elsewhere, from made-up session files; one
 #        is resumed with the made-up claude.
+#   T41  editor tabs and the Project window in windows of their own.
+#   T42  repairs a user notices: one file moved alone, names and size of popups,
+#        the Project menu low in the window, the Debug window without a session.
+#   T43  scheduled jobs of agents, with the made-up claude: the mark in the list,
+#        the window closed while a job waits, the tray, the question of Exit.
+#   T44  limit 6: no "Open Remote", an ssh address is refused in a sentence.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -82,7 +88,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14 to T40, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T44, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #
@@ -240,9 +246,15 @@ function Add-ErrorCheck {
         return
     }
     $script:errorMark = $probe.Mark
-    if ($probe.Lines.Count) {
+    $lines = @($probe.Lines)
+    # T29.4 starts the debugger without Node.js: the one line of that refusal is expected.
+    if ($Id -eq "T29.4") {
+        $refusal = $lines | Where-Object { $_ -match 'Node\.js was not found' } | Select-Object -First 1
+        if ($refusal) { $lines = @($lines | Where-Object { $_ -ne $refusal }) }
+    }
+    if ($lines.Count) {
         Add-Result -Id "$Id-errors" -Title "Errors while $Id ran" -Expect "no new error line in the app's log, no crash entry in the event log" `
-            -Status fail -Observed "$($probe.Lines.Count) new error lines or crash entries" -Output ($probe.Lines -join "`n")
+            -Status fail -Observed "$($lines.Count) new error lines or crash entries" -Output ($lines -join "`n")
     }
 }
 
@@ -1013,7 +1025,7 @@ $global:LASTEXITCODE = 0
 
     Invoke-FeatureGroups
 
-    Test-Case "H1" "Close the app" "Alt+F4 on every window ends all its processes" {
+    Test-Case "H1" "Close the app" "Alt+F4 on every window ends all its processes; only the tray program stays when it ran" {
         if ($starved) {
             Close-AppByKeyboard
         } else {
@@ -1024,8 +1036,9 @@ $global:LASTEXITCODE = 0
             [void](Wait-GuestProcessGone -Name $app.Process -TimeoutSec 20 -What "the closed app's processes end")
         }
         $facts = Get-Facts "closed"
-        Add-Result -Id "H1" -Title "Close the app" -Expect "Alt+F4 on every window ends all its processes" `
-            -Status $(if (@($facts.processes).Count) { "fail" } else { "pass" }) -Shots @(Shot "after-close") `
+        $left = @($facts.processes | Where-Object { $_.name -ne "feathercode-tray.exe" })
+        Add-Result -Id "H1" -Title "Close the app" -Expect "Alt+F4 on every window ends all its processes; only the tray program stays when it ran" `
+            -Status $(if ($left.Count) { "fail" } else { "pass" }) -Shots @(Shot "after-close") `
             -Observed "processes left: $((@($facts.processes) | ForEach-Object { $_.name }) -join ', ')"
         Stop-App
     }
@@ -1039,6 +1052,11 @@ $global:LASTEXITCODE = 0
         $a = Shot "after-restart"
         $facts = Get-Facts "after-restart"
         $tray = @($facts.processes | Where-Object { $_.name -eq "feathercode-tray.exe" }).Count
+        if ($tray -eq 2) {
+            # A minute after its start the tray program looks for updates in a second process that ends by itself.
+            Hold-For 25 -Reason "I1: the update check of the tray program ends"
+            $tray = @((Get-Facts "after-restart-again").processes | Where-Object { $_.name -eq "feathercode-tray.exe" }).Count
+        }
         $others = @($facts.processes | Where-Object { $_.name -ne "feathercode-tray.exe" }).Count
         $atLogin = "tray icon processes right after the restart: $tray; others of the app: $others"
         $search = Start-FromStartMenu
@@ -1111,7 +1129,8 @@ $global:LASTEXITCODE = 0
         $script:starved = $false
         $script:errorMark = $null
         Start-FreshGuest
-        $app = New-AppSettings $guestHome "Feather IDE"
+        # The first test version was still called "Feather IDE".
+        $app = New-AppSettings $guestHome $(if ($oldVersion -eq [semver]"0.1.0-pre.1") { "Feather IDE" } else { "Feather" })
         $newVersion = "$($updateRelease.Version)"
         $guestOld = "$guestHome\Downloads\older\$(Split-Path -Leaf $UpdateFrom)"
         $marker = "$guestHome\Documents\Feather update\marker.txt"
@@ -1137,7 +1156,7 @@ New-Item -ItemType Directory -Force (Split-Path -Parent '__MARKER__'), (Split-Pa
             $written = Invoke-GuestScript -TimeoutSec 120 -Script $fixture
             if (-not $written.Completed -or $written.ExitCode -ne 0) { throw "could not write the user's files: $($written.Output) $($written.Stderr)" }
             $entries = @($facts.entries)
-            $ok = $facts.files -contains "feathercode.exe" -and @($facts.shortcuts | Where-Object { $_.path -like "*\Feather IDE.lnk" }).Count -eq 1 -and $entries.Count -eq 1
+            $ok = $facts.files -contains "feathercode.exe" -and @($facts.shortcuts | Where-Object { $_.path -like "*\$($app.Name).lnk" }).Count -eq 1 -and $entries.Count -eq 1
             Add-UpdateResult "UP1" $(if ($ok) { "pass" } else { "fail" }) `
                 "files: $(@($facts.files).Count); shortcuts: $(@($facts.shortcuts.path) -join ', '); uninstall entry: $(($entries | ForEach-Object { "$($_.name) $($_.version), $($_.publisher)" }) -join '; ')" `
                 -Output "$($run.Output)`n$(@($facts.files) -join "`n")"
@@ -1258,7 +1277,8 @@ $global:LASTEXITCODE = 0
             if ($freshFiles) {
                 $stale = @($files | Where-Object { $oldFiles -contains $_ -and $freshFiles -notcontains $_ -and $_ -notlike "unins*" })
             }
-            $kept = $files -contains "feathercode.exe" -and @($facts.programs) -notcontains "Feather"
+            $otherName = if ($app.Name -eq "Feather") { "Feather IDE" } else { "Feather" }
+            $kept = $files -contains "feathercode.exe" -and @($facts.programs) -notcontains $otherName
             $status = if (-not $kept -or $temporary -or $stale) { "fail" } elseif (-not $freshFiles) { "note" } else { "pass" }
             Add-UpdateResult "UP8" $status "folders under Programs: $(@($facts.programs) -join ', '); temporary files left: $($temporary.Count); stale files: $(if ($freshFiles) { $stale.Count } else { 'not compared, C3 did not run' })" `
                 -Output (@($temporary) + @($stale) -join "`n")

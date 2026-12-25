@@ -2500,5 +2500,10 @@ function Invoke-FeatureGroups {
     Test-Case "T6" "Tray program" "see T6.x" { Invoke-TrayGroup }
     Test-Case "T6.4" "Tray program: versions and projects" "see T6.4.x" { Invoke-TrayUpdateGroup }
     # H1 closes the app and would pass without looking when none runs.
-    if (Test-Selected "H1") { Start-Feather "$guestHome\Documents\Feather tools" }
+    if (Test-Selected "H1") {
+        $project = "$guestHome\Documents\Feather tools"
+        # The folder is T8's, which did not run when other groups were chosen.
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null" -InProcess)
+        Start-Feather $project
+    }
 }
