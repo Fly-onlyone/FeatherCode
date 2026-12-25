@@ -707,6 +707,9 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::FontSize>(render_editable_number_field)
         .add_basic_renderer::<settings::OllamaModelName>(render_ollama_model_picker)
         .add_basic_renderer::<settings::SemanticTokens>(render_dropdown)
+        // Feather: the form of the count of a selection, and lists of file patterns.
+        .add_basic_renderer::<settings::LineIndicatorFormat>(render_dropdown)
+        .add_basic_renderer::<settings::SplicingVec>(feather_pages::render_pattern_list)
         .add_basic_renderer::<settings::DocumentFoldingRanges>(render_dropdown)
         .add_basic_renderer::<settings::DocumentSymbols>(render_dropdown)
         .add_basic_renderer::<settings::AudioInputDeviceName>(render_input_audio_device_dropdown)

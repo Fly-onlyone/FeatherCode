@@ -44,7 +44,21 @@ const KNOWN_WORDS: &[(&str, &str, &str, &str)] = &[
         "Appearance",
         "Layout",
         "Tool Window Stripes",
-        "activity bar sidebar",
+        "activity bar bars sidebar",
+    ),
+    ("Appearance", "Title Bar", "Show Title Bar", "full screen"),
+    ("Appearance", "Title Bar", "Show Menu Bar", "main menu"),
+    (
+        "Appearance",
+        "Status Bar",
+        "Caret Position Format",
+        "line column selection",
+    ),
+    (
+        "System Settings",
+        "General Settings",
+        "Confirm Before Exiting",
+        "confirm exit quit close",
     ),
     (
         "Keymap",
@@ -546,6 +560,10 @@ mod tests {
             ("tab size", "Code Style", "All Languages"),
             ("autosave", "System Settings", "Auto Save Mode"),
             ("proxy", "System Settings", "Proxy"),
+            ("full screen", "Appearance", "Show Title Bar"),
+            ("status bar", "Appearance", "Show Status Bar"),
+            ("confirm exit", "System Settings", "Confirm Before Exiting"),
+            ("menu bar", "Appearance", "Show Menu Bar"),
         ] {
             search(query, &settings_window, cx);
             settings_window.read_with(cx, |this, _| {

@@ -1,4 +1,4 @@
-use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, Subscription, actions};
+use gpui::{Action, Entity, FocusHandle, OwnedMenu, OwnedMenuItem, Subscription, actions};
 use project::DisableAiSettings;
 use settings::{Settings, SettingsStore};
 use workspace::AccessibleMode;
@@ -130,47 +130,47 @@ impl ApplicationMenu {
     ) -> Entity<ContextMenu> {
         ContextMenu::build(window, cx, |menu, window, cx| {
             // Grab current focus handle so menu can shown items in context with the focused element
-            let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
-            let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
-
-            sanitized_items
-                .into_iter()
-                .fold(menu, |menu, item| match item {
-                    OwnedMenuItem::Separator => menu.separator(),
-                    OwnedMenuItem::Action {
-                        name,
-                        action,
-                        checked,
-                        disabled,
-                        ..
-                    } => menu.action_checked_with_disabled(name, action, checked, disabled),
-                    OwnedMenuItem::Submenu(submenu) => {
-                        submenu
-                            .items
-                            .into_iter()
-                            .fold(menu, |menu, item| match item {
-                                OwnedMenuItem::Separator => menu.separator(),
-                                OwnedMenuItem::Action {
-                                    name,
-                                    action,
-                                    checked,
-                                    disabled,
-                                    ..
-                                } => menu
-                                    .action_checked_with_disabled(name, action, checked, disabled),
-                                OwnedMenuItem::Submenu(_) => menu,
-                                OwnedMenuItem::SystemMenu(_) => {
-                                    // A system menu doesn't make sense in this context, so ignore it
-                                    menu
-                                }
-                            })
-                    }
-                    OwnedMenuItem::SystemMenu(_) => {
-                        // A system menu doesn't make sense in this context, so ignore it
-                        menu
-                    }
-                })
+            let focused = window.focused(cx);
+            // Feather: the marks of the entries are those of now, not of when the window opened.
+            let name = entry.menu.name.clone();
+            let items = cx
+                .get_menus()
+                .and_then(|menus| menus.into_iter().find(|menu| menu.name == name))
+                .map_or(entry.menu.items, |menu| menu.items);
+            Self::fill_menu(menu, items, focused)
         })
+    }
+
+    fn fill_menu(
+        menu: ContextMenu,
+        items: Vec<OwnedMenuItem>,
+        focused: Option<FocusHandle>,
+    ) -> ContextMenu {
+        let menu = menu.when_some(focused.clone(), |menu, focused| menu.context(focused));
+        Self::sanitize_menu_items(items)
+            .into_iter()
+            .fold(menu, |menu, item| match item {
+                OwnedMenuItem::Separator => menu.separator(),
+                OwnedMenuItem::Action {
+                    name,
+                    action,
+                    checked,
+                    disabled,
+                    ..
+                } => menu.action_checked_with_disabled(name, action, checked, disabled),
+                // Feather: a submenu stays one, as in JetBrains IDEs, so that a long menu fits on
+                // the screen.
+                OwnedMenuItem::Submenu(submenu) => {
+                    let focused = focused.clone();
+                    menu.submenu(submenu.name, move |menu, _, _| {
+                        Self::fill_menu(menu, submenu.items.clone(), focused.clone())
+                    })
+                }
+                OwnedMenuItem::SystemMenu(_) => {
+                    // A system menu doesn't make sense in this context, so ignore it
+                    menu
+                }
+            })
     }
 
     fn render_application_menu(&self, entry: &MenuEntry, cx: &App) -> impl IntoElement {

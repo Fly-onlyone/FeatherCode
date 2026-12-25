@@ -17,17 +17,21 @@ use project::{
 use serde_json::Value;
 use settings::{
     ProjectFolder, SettingSwitch, SettingsContent, SettingsDialogContents, SettingsStore,
+    SplicingVec,
 };
 use ui::{IconButtonShape, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use crate::{
-    HEADER_CONTAINER_TAB_INDEX, PROJECT, SettingField, SettingItem, SettingsPage, SettingsPageItem,
-    SettingsUiFile, SettingsWindow, SubPageLink, USER, page_data,
+    HEADER_CONTAINER_TAB_INDEX, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
+    SettingsPage, SettingsPageItem, SettingsUiFile, SettingsWindow, SubPageLink, USER,
+    components::SettingsInputField,
+    page_data,
     settings_dialog::{
         self, ProjectWrite, SettingsWrites, after_project_writes, after_user_writes, page_crumbs,
         restore_file,
     },
+    update_settings_file,
 };
 
 const LANGUAGE_PATH: &str = "languages.$(language).";
@@ -443,6 +447,54 @@ fn render_file_templates(
         window,
         cx,
     )
+}
+
+/// The patterns of a list, written one after the other with a semicolon between them.
+fn patterns_of(text: &str) -> SplicingVec {
+    SplicingVec(
+        text.split(';')
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// A list of file patterns as one field. A comma can be a part of a pattern, a semicolon cannot.
+pub(crate) fn render_pattern_list(
+    field: SettingField<SplicingVec>,
+    file: SettingsUiFile,
+    _metadata: Option<&SettingsFieldMetadata>,
+    title: &'static str,
+    description: &'static str,
+    _window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (_, patterns) =
+        SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let text = patterns
+        .map(|patterns| patterns.0.join("; "))
+        .filter(|text| !text.is_empty());
+    SettingsInputField::new(field.json_path.unwrap_or("settings-pattern-list"))
+        .tab_index(0)
+        .aria_label(title)
+        .aria_description(description)
+        .with_placeholder("**/vendor/**; **/*.lock")
+        .when_some(text, |editor, text| editor.with_initial_text(text))
+        .display_confirm_button()
+        .display_clear_button()
+        .on_confirm(move |new_text, window, cx| {
+            let patterns = new_text.map(|text| patterns_of(&text));
+            update_settings_file(
+                file.clone(),
+                field.json_path,
+                window,
+                cx,
+                move |settings, app| (field.write)(settings, patterns, app),
+            )
+            .log_err();
+        })
+        .into_any_element()
 }
 
 /// Whether a search marks this item, shows it dimmed, or there is no search.
@@ -1562,6 +1614,15 @@ pub(crate) mod tests {
             &key("languages Rust tab_size")
         ));
         assert!(!owns(&["tab_size"], &key("languages Rust tab_size")));
+    }
+
+    #[test]
+    fn the_patterns_of_a_list_are_split_at_semicolons() {
+        assert_eq!(
+            patterns_of(" **/{build,dist}/** ;; **/*.lock; ... ").0,
+            ["**/{build,dist}/**", "**/*.lock", "..."]
+        );
+        assert!(patterns_of(" ; ").0.is_empty());
     }
 
     #[gpui::test]

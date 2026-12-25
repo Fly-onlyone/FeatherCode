@@ -5,6 +5,8 @@ use settings::{ProjectFolder, Settings};
 use terminal_view::terminal_panel;
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
 
+use super::feather_view_menu;
+
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
     // Feather: the menus of JetBrains IDEs, in their order, with what Feather has a function for.
     let mut tool_windows = vec![
@@ -48,34 +50,43 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::submenu(Menu {
             name: "Appearance".into(),
             disabled: false,
-            items: vec![
-                // Feather: the zoom of the whole window, then that of the code alone.
-                MenuItem::action("Zoom In", zed_actions::ZoomIdeIn),
-                MenuItem::action("Zoom Out", zed_actions::ZoomIdeOut),
-                MenuItem::action("Reset Zoom", zed_actions::ResetIdeZoom),
-                MenuItem::separator(),
-                MenuItem::action(
-                    "Increase Code Font Size",
-                    zed_actions::IncreaseBufferFontSize { persist: false },
-                ),
-                MenuItem::action(
-                    "Decrease Code Font Size",
-                    zed_actions::DecreaseBufferFontSize { persist: false },
-                ),
-                MenuItem::action(
-                    "Reset Code Font Size",
-                    zed_actions::ResetBufferFontSize { persist: false },
-                ),
-                MenuItem::action(
-                    "Reset All Zoom",
-                    zed_actions::ResetAllZoom { persist: false },
-                ),
-                MenuItem::separator(),
-                MenuItem::action("Toggle Left Tool Windows", workspace::ToggleLeftDock),
-                MenuItem::action("Toggle Right Tool Windows", workspace::ToggleRightDock),
-                MenuItem::action("Toggle Bottom Tool Windows", workspace::ToggleBottomDock),
-                MenuItem::action("Toggle All Tool Windows", workspace::ToggleAllDocks),
-            ],
+            items: feather_view_menu::appearance_items(cx)
+                .into_iter()
+                .chain([
+                    MenuItem::separator(),
+                    // Feather: the zoom of the whole window, then that of the code alone.
+                    MenuItem::action("Zoom In", zed_actions::ZoomIdeIn),
+                    MenuItem::action("Zoom Out", zed_actions::ZoomIdeOut),
+                    MenuItem::action("Reset Zoom", zed_actions::ResetIdeZoom),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        "Increase Code Font Size",
+                        zed_actions::IncreaseBufferFontSize { persist: false },
+                    ),
+                    MenuItem::action(
+                        "Decrease Code Font Size",
+                        zed_actions::DecreaseBufferFontSize { persist: false },
+                    ),
+                    MenuItem::action(
+                        "Reset Code Font Size",
+                        zed_actions::ResetBufferFontSize { persist: false },
+                    ),
+                    MenuItem::action(
+                        "Reset All Zoom",
+                        zed_actions::ResetAllZoom { persist: false },
+                    ),
+                    MenuItem::separator(),
+                    MenuItem::action("Toggle Left Tool Windows", workspace::ToggleLeftDock),
+                    MenuItem::action("Toggle Right Tool Windows", workspace::ToggleRightDock),
+                    MenuItem::action("Toggle Bottom Tool Windows", workspace::ToggleBottomDock),
+                    MenuItem::action("Toggle All Tool Windows", workspace::ToggleAllDocks),
+                ])
+                .collect(),
+        }),
+        MenuItem::submenu(Menu {
+            name: "Active Editor".into(),
+            disabled: false,
+            items: feather_view_menu::active_editor_items(),
         }),
         MenuItem::separator(),
         MenuItem::action("Quick Documentation", editor::actions::Hover),
