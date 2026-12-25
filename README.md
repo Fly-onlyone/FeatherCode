@@ -49,6 +49,7 @@ The release page has the SHA-256 checksum, and [Building on Windows](#building-o
 
 ## Roadmap
 
+- The next release: [what is planned](docs/next-release.md).
 - Code-signed installers.
 
 ## Performance
