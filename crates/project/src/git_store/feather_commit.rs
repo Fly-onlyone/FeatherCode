@@ -3,7 +3,7 @@
 use super::{LocalRepositoryState, Repository, RepositoryState};
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
-use futures::{channel::oneshot, future::try_join_all};
+use futures::{channel::oneshot, future::join_all};
 use git::repository::{FeatherGit, RepoPath};
 use gpui::{Context, SharedString, Task};
 use std::{future::Future, sync::Arc};
@@ -51,8 +51,8 @@ impl Repository {
     pub fn save_open_files(&self, paths: &[RepoPath], cx: &mut Context<Self>) -> Task<Result<()>> {
         let saves = self.save_buffers(paths, cx);
         cx.spawn(async move |_, _| {
-            try_join_all(saves).await?;
-            Ok(())
+            // A file that cannot be written must not stop the others halfway.
+            join_all(saves).await.into_iter().collect::<Result<()>>()
         })
     }
 }

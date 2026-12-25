@@ -56,8 +56,9 @@ pub enum HostPatternError {
     )]
     IpLiteral(String),
     /// The pattern contained a wildcard somewhere other than as a leading
-    /// label. We support `*.foo.com` but not `foo.*.com`, `*.com`, etc.
-    #[error("host pattern '{0}' has a wildcard somewhere other than the leading label")]
+    /// label, or one over a whole top-level domain. We support `*.foo.com` but
+    /// not `foo.*.com`, `*.com`, etc.
+    #[error("host pattern '{0}' has a wildcard that is not allowed; write it like '*.example.com'")]
     InvalidWildcard(String),
     /// The pattern was syntactically invalid (e.g., empty labels, contained
     /// characters that no IDN-form hostname could contain).
@@ -72,8 +73,8 @@ impl HostPattern {
     /// case-insensitively. A leading `*.` indicates a subdomain wildcard.
     /// Trailing dots are stripped.
     ///
-    /// Rejects IP literals, middle/trailing wildcards, empty labels, and
-    /// hostnames `idna` declines to convert.
+    /// Rejects IP literals, middle/trailing wildcards, a wildcard over a
+    /// top-level domain, empty labels, and hostnames `idna` declines to convert.
     pub fn parse(input: &str) -> Result<Self, HostPatternError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
@@ -145,6 +146,11 @@ impl HostPattern {
         // host machine.
         if canonical == "localhost" || canonical.ends_with(".localhost") {
             return Err(HostPatternError::IpLiteral(input.to_string()));
+        }
+
+        // Feather: `*.com` would let through most of the internet.
+        if is_subdomain && !canonical.contains('.') {
+            return Err(HostPatternError::InvalidWildcard(input.to_string()));
         }
 
         Ok(if is_subdomain {
@@ -371,6 +377,20 @@ mod tests {
                 "expected InvalidWildcard for {pat}"
             );
         }
+    }
+
+    #[test]
+    fn parse_rejects_wildcards_over_a_top_level_domain() {
+        for pattern in ["*.com", "*.COM", "*.de.", "*.internal"] {
+            assert!(
+                matches!(
+                    HostPattern::parse(pattern).unwrap_err(),
+                    HostPatternError::InvalidWildcard(_)
+                ),
+                "expected InvalidWildcard for {pattern}"
+            );
+        }
+        HostPattern::parse("*.co.uk").unwrap();
     }
 
     #[test]

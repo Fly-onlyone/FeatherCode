@@ -484,6 +484,23 @@ async fn test_copy_recursive_with_ignoring(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
+async fn test_realfs_git_init_says_why_it_failed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fs = RealFs::new(None, cx.executor());
+    let temp_dir = TempDir::new().unwrap();
+    // A file of this name that leads nowhere is in the way of a new repository.
+    std::fs::write(temp_dir.path().join(".git"), "not a repository\n").unwrap();
+
+    let error = fs
+        .git_init(temp_dir.path(), "main".into())
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("git init failed: fatal:"), "{error}");
+}
+
+#[gpui::test]
 async fn test_realfs_atomic_write(executor: BackgroundExecutor) {
     // With the file handle still open, the file should be replaced
     // https://github.com/zed-industries/zed/issues/30054

@@ -27,7 +27,7 @@ use client::ProjectId;
 use collections::HashMap;
 pub use conflict_set::{ConflictRegion, ConflictSet, ConflictSetSnapshot, ConflictSetUpdate};
 use encoding_rs::{ISO_2022_JP, UTF_8, UTF_16BE, UTF_16LE};
-use file_content::{decode_text, encode_text};
+use file_content::{decode_text, encode_text, find_unencodable_character};
 use fs::{Fs, RemoveOptions};
 use futures::{
     FutureExt, SinkExt, Stream, StreamExt,
@@ -9327,6 +9327,12 @@ impl Repository {
                             Ok(None) => false,
                             Err(_err) => false,
                         };
+                        // Feather: as when the file is saved, nothing is changed without a word.
+                        if let Some(content) = &content
+                            && let Some(character) = find_unencodable_character(content, encoding)
+                        {
+                            return Err(anyhow::Error::new(character));
+                        }
                         let content =
                             content.map(|content| encode_text(content, encoding, has_bom));
                         backend

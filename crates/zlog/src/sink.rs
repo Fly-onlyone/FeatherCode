@@ -156,21 +156,6 @@ pub fn submit(mut record: Record) {
         handle.into_inner()
     });
     if let Some(file) = file_guard.as_mut() {
-        struct SizedWriter<'a> {
-            file: &'a mut std::fs::File,
-            written: u64,
-        }
-        impl io::Write for SizedWriter<'_> {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                self.file.write(buf)?;
-                self.written += buf.len() as u64;
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                self.file.flush()
-            }
-        }
         let file_size_bytes = {
             let mut writer = SizedWriter { file, written: 0 };
             _ = writeln!(
@@ -200,6 +185,25 @@ pub fn submit(mut record: Record) {
             }
             SINK_FILE_SIZE_BYTES.store(0, Ordering::Release);
         }
+    }
+}
+
+/// Counts the bytes that reach the file.
+struct SizedWriter<W> {
+    file: W,
+    written: u64,
+}
+
+impl<W: io::Write> io::Write for SizedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Feather: a full disk can take a part only, and the rest must be tried again.
+        let written = self.file.write(buf)?;
+        self.written += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -322,6 +326,31 @@ mod tests {
         assert_eq!(log_file_path.metadata().unwrap().len(), 13);
         assert!(!rotation_log_file_path.exists());
         assert_eq!(std::fs::read_to_string(&log_file_path).unwrap(), contents);
+    }
+
+    #[test]
+    fn test_a_partial_write_loses_nothing() {
+        struct FewBytesAtATime(Vec<u8>);
+        impl io::Write for FewBytesAtATime {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let taken = buf.len().min(3);
+                self.0.extend(buf.iter().take(taken));
+                Ok(taken)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = SizedWriter {
+            file: FewBytesAtATime(Vec::new()),
+            written: 0,
+        };
+
+        io::Write::write_all(&mut writer, b"one line of the log\n").unwrap();
+
+        assert_eq!(writer.file.0, b"one line of the log\n");
+        assert_eq!(writer.written, 20);
     }
 
     /// Regression test, ensuring that if log level values change we are made aware

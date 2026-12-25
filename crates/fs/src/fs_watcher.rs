@@ -115,6 +115,9 @@ pub struct FsWatcher {
     pending_path_events: Arc<Mutex<Vec<PathEvent>>>,
     registrations: Arc<Mutex<HashMap<WatchKey, FsWatcherRegistration>>>,
     pending_registrations: Arc<Mutex<HashMap<Arc<std::path::Path>, Task<()>>>>,
+    /// Paths that a watch above them reports, so that they have none of their own. In the order of
+    /// `Path`, which puts a folder before what is in it.
+    covered_paths: Mutex<BTreeSet<Arc<std::path::Path>>>,
 }
 
 #[derive(Clone)]
@@ -141,6 +144,7 @@ impl FsWatcher {
             pending_path_events,
             registrations: Default::default(),
             pending_registrations: Default::default(),
+            covered_paths: Default::default(),
         }
     }
 
@@ -226,6 +230,7 @@ impl Watcher for FsWatcher {
             SanitizedPath::new(&path),
         ) {
             log::trace!("path to watch is covered by an existing registration: {path:?}");
+            self.covered_paths.lock().insert(path);
             return Ok(());
         }
 
@@ -249,6 +254,7 @@ impl Watcher for FsWatcher {
     fn remove(&self, path: &std::path::Path) -> anyhow::Result<()> {
         log::trace!("remove watched path: {path:?}");
         self.pending_registrations.lock().remove(path);
+        self.covered_paths.lock().remove(path);
 
         let sanitized = SanitizedPath::new(path);
         let registration = {
@@ -259,6 +265,11 @@ impl Watcher for FsWatcher {
         };
         if let Some(registration) = registration {
             registration.os_watcher.remove(registration.id);
+            // What this watch reported needs one of its own now, or another one above it.
+            let covered_paths = std::mem::take(&mut *self.covered_paths.lock());
+            for covered_path in covered_paths {
+                self.add(&covered_path).log_err();
+            }
         }
         Ok(())
     }
@@ -2017,6 +2028,41 @@ mod tests {
                 kind: Some(PathEventKind::Created),
             }]
         );
+    }
+
+    #[gpui::test]
+    async fn covered_path_stays_watched_without_the_watch_above_it(cx: &mut gpui::TestAppContext) {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let outer = temp_dir.path().join("outer");
+        let inner = outer.join("inner");
+        let forgotten = outer.join("forgotten");
+        std::fs::create_dir_all(&inner).expect("create inner");
+        std::fs::create_dir_all(&forgotten).expect("create forgotten");
+
+        let (tx, _rx) = async_channel::unbounded();
+        let watcher = FsWatcher::new(
+            OsWatcher::new(OsWatcherKind::Native, cx.executor()),
+            OsWatcher::new(OsWatcherKind::Poll, cx.executor()),
+            crate::RealFs::new(None, cx.executor()),
+            cx.executor(),
+            tx,
+            Default::default(),
+        );
+        let key = |path: &Path| {
+            WatchKey::for_registration(SanitizedPath::new(path), case_insensitive_path(path))
+        };
+
+        watcher.add(&outer).expect("watch outer");
+        watcher.add(&inner).expect("watch inner");
+        watcher.add(&forgotten).expect("watch forgotten");
+        watcher.remove(&forgotten).expect("unwatch forgotten");
+        watcher.remove(&outer).expect("unwatch outer");
+
+        assert!(watcher.registrations.lock().contains_key(&key(&inner)));
+        assert_eq!(watcher.registrations.lock().len(), 1);
+
+        watcher.remove(&inner).expect("unwatch inner");
+        assert!(watcher.registrations.lock().is_empty());
     }
 
     #[test]

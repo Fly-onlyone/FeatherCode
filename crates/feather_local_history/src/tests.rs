@@ -817,6 +817,20 @@ async fn test_a_label_of_the_user(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn test_a_version_keeps_what_the_encoding_of_the_file_cannot_hold() {
+    let written = |text| {
+        crate::recorder::encode(
+            text,
+            language::LineEnding::Unix,
+            encoding_rs::WINDOWS_1252,
+            false,
+        )
+    };
+    assert_eq!(written("café\n"), b"caf\xe9\n");
+    assert_eq!(written("café → new\n"), "café → new\n".as_bytes());
+}
+
+#[test]
 fn test_the_same_content_is_stored_once() {
     let store = memory_store();
     assert_eq!(record(&store, 1, "/p/a.txt", Some(b"same")), 1);
