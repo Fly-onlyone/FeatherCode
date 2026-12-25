@@ -692,7 +692,8 @@ impl ConsoleQueryBarCompletionProvider {
         let buffer_bytes = &buffer_text.as_bytes()[0..buffer_offset];
 
         let mut prefix_len = 0;
-        for i in (0..new_bytes.len()).rev() {
+        // Feather: a name that is typed whole already is replaced, not appended to.
+        for i in (0..=new_bytes.len()).rev() {
             if buffer_bytes.ends_with(&new_bytes[0..i]) {
                 prefix_len = i;
                 break;
@@ -877,6 +878,7 @@ mod tests {
         let mut cx = EditorTestContext::new(cx).await;
 
         assert_completion_range("resˇ", "result", "result", &mut cx);
+        assert_completion_range("countˇ", "count", "count", &mut cx);
         assert_completion_range("print(resˇ)", "print(result)", "result", &mut cx);
         assert_completion_range("$author->nˇ", "$author->name", "$author->name", &mut cx);
         assert_completion_range(

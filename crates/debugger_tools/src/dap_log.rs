@@ -452,14 +452,22 @@ impl LogStore {
     }
 
     fn clean_sessions(&mut self, cx: &mut Context<Self>) {
+        const KEPT_TERMINATED_SESSIONS: usize = 9;
+
         self.projects.values_mut().for_each(|project| {
-            let mut allowed_terminated_sessions = 10u32;
+            let terminated = project
+                .debug_sessions
+                .values()
+                .filter(|session| session.is_terminated)
+                .count();
+            // Feather: the oldest ended sessions go, so that the one that just ended stays.
+            let mut excess = terminated.saturating_sub(KEPT_TERMINATED_SESSIONS);
             project.debug_sessions.retain(|_, session| {
-                if !session.is_terminated {
-                    return true;
+                if session.is_terminated && excess > 0 {
+                    excess -= 1;
+                    return false;
                 }
-                allowed_terminated_sessions = allowed_terminated_sessions.saturating_sub(1);
-                allowed_terminated_sessions > 0
+                true
             });
         });
 

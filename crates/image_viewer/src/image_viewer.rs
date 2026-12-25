@@ -279,7 +279,9 @@ impl ImageView {
         cx: &mut Context<Self>,
     ) {
         let old_zoom = self.zoom_level;
-        self.zoom_level = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        // Feather: fitting a very large image goes below `MIN_ZOOM`, and zooming out from there
+        // must not make it larger.
+        self.zoom_level = new_zoom.clamp(MIN_ZOOM.min(old_zoom), MAX_ZOOM);
 
         if let Some((center, bounds)) = zoom_center.zip(self.container_bounds) {
             let relative_center = point(
@@ -953,7 +955,7 @@ impl ImageViewToolbarControls {
         self._zoom_subscription = None;
         self.zoom_editor = None;
 
-        let new_zoom = (parsed as f32 / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
+        let new_zoom = parsed as f32 / 100.0;
         if let Some(image_view) = self.image_view.as_ref().and_then(|v| v.upgrade()) {
             image_view.update(cx, |this, cx| {
                 this.set_zoom(new_zoom, None, cx);
@@ -1230,6 +1232,27 @@ mod tests {
 
     fn image_is_cached(image: &Arc<gpui::Image>, cx: &VisualTestContext) -> bool {
         cx.read(|cx| image.is_asset_cached(cx))
+    }
+
+    #[gpui::test]
+    async fn test_zooming_out_never_enlarges_a_very_large_image(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (project, image_item) = open_test_image(cx).await;
+        let (image_view, cx) = cx
+            .add_window_view(|window, cx| ImageView::new(image_item.clone(), project, window, cx));
+
+        image_view.update_in(cx, |image_view, window, cx| {
+            // Where fitting an image of twenty times the size of its tab leads.
+            image_view.zoom_level = 0.05;
+            image_view.zoom_out(&ZoomOut, window, cx);
+            assert_eq!(image_view.zoom_level, 0.05);
+            image_view.zoom_in(&ZoomIn, window, cx);
+            assert_eq!(image_view.zoom_level, 0.05 * ZOOM_STEP);
+
+            image_view.zoom_level = 0.105;
+            image_view.zoom_out(&ZoomOut, window, cx);
+            assert_eq!(image_view.zoom_level, MIN_ZOOM);
+        });
     }
 
     #[gpui::test]

@@ -393,6 +393,92 @@ fn load_config(name: &str) -> LanguageConfig {
     grammars::load_config_for_feature(name, grammars_loaded)
 }
 
+/// A delegate of language servers that knows one program and one download folder.
+#[cfg(test)]
+mod test_delegate {
+    use anyhow::Result;
+    use async_trait::async_trait;
+    use collections::HashMap;
+    use gpui::{App, BackgroundExecutor, EntityId};
+    use language::{BinaryStatus, LspAdapter, LspAdapterDelegate};
+    use lsp::{LanguageServerBinary, LanguageServerName};
+    use semver::Version;
+    use settings::WorktreeId;
+    use std::{
+        ffi::OsStr,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+    use util::rel_path::RelPath;
+
+    pub(crate) struct FakeDelegate {
+        pub(crate) program: Option<PathBuf>,
+        pub(crate) download_dir: Option<Arc<Path>>,
+    }
+
+    #[async_trait]
+    impl LspAdapterDelegate for FakeDelegate {
+        fn show_notification(&self, _: &str, _: &mut App) {}
+
+        fn http_client(&self) -> Arc<dyn http_client::HttpClient> {
+            unimplemented!("Not needed for tests")
+        }
+
+        fn background_executor(&self) -> &BackgroundExecutor {
+            unimplemented!("Not needed for tests")
+        }
+
+        fn worktree_id(&self) -> WorktreeId {
+            WorktreeId::from_usize(1)
+        }
+
+        fn worktree_root_path(&self) -> &Path {
+            Path::new("/project")
+        }
+
+        fn resolve_relative_path(&self, path: PathBuf) -> PathBuf {
+            path
+        }
+
+        fn status_source_id(&self) -> EntityId {
+            unimplemented!("Not needed for tests")
+        }
+
+        fn update_status(&self, _: LanguageServerName, _: BinaryStatus) {}
+
+        fn registered_lsp_adapters(&self) -> Vec<Arc<dyn LspAdapter>> {
+            Vec::new()
+        }
+
+        async fn language_server_download_dir(&self, _: &LanguageServerName) -> Option<Arc<Path>> {
+            self.download_dir.clone()
+        }
+
+        async fn npm_package_installed_version(
+            &self,
+            _: &str,
+        ) -> Result<Option<(PathBuf, Version)>> {
+            Ok(None)
+        }
+
+        async fn which(&self, _: &OsStr) -> Option<PathBuf> {
+            self.program.clone()
+        }
+
+        async fn shell_env(&self) -> HashMap<String, String> {
+            HashMap::default()
+        }
+
+        async fn read_text_file(&self, _: &RelPath) -> Result<String> {
+            anyhow::bail!("there are no files")
+        }
+
+        async fn try_exec(&self, _: LanguageServerBinary) -> Result<()> {
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::App;

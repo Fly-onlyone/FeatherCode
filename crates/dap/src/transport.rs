@@ -150,7 +150,12 @@ impl PendingRequests {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        self.flush(anyhow!("transport shutdown"));
+        self.close(anyhow!("transport shutdown"));
+    }
+
+    /// Feather: nothing answers after this, so a later request must be refused and not wait.
+    fn close(&mut self, error: anyhow::Error) {
+        self.flush(error);
         self.inner = None;
     }
 }
@@ -189,6 +194,8 @@ impl TransportDelegate {
 
         let connect = self.transport.lock().connect();
         let (input, output) = connect.await?;
+        // Feather: a new connection takes requests again after the last one was lost.
+        *self.pending_requests.lock() = PendingRequests::new();
 
         let log_handler = if log_dap_communications {
             Some(self.log_handlers.clone())
@@ -212,10 +219,10 @@ impl TransportDelegate {
                     Ok(()) => {
                         pending_requests
                             .lock()
-                            .flush(anyhow!("debugger shutdown unexpectedly"));
+                            .close(anyhow!("debugger shutdown unexpectedly"));
                     }
                     Err(e) => {
-                        pending_requests.lock().flush(e);
+                        pending_requests.lock().close(e);
                     }
                 }
             }));

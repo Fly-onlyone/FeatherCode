@@ -107,7 +107,12 @@ impl WslRunningKernel {
             fs.create_dir(&runtime_dir)
                 .await
                 .with_context(|| format!("Failed to create jupyter runtime dir {runtime_dir:?}"))?;
-            let connection_path = runtime_dir.join(format!("kernel-zed-wsl-{entity_id}.json"));
+            // Feather: a kernel that is still cleaning up removes its own file and not the one of
+            // the kernel that follows it for the same editor.
+            let connection_path = runtime_dir.join(format!(
+                "kernel-zed-wsl-{entity_id}-{}.json",
+                Uuid::new_v4()
+            ));
             let content = serde_json::to_string(&connection_info)?;
             fs.atomic_write(connection_path.clone(), content).await?;
 

@@ -47,13 +47,37 @@ mod test_mocks {
 
     pub(crate) struct MockDelegate {
         worktree_root: PathBuf,
+        fs: Option<Arc<dyn fs::Fs>>,
+        http_client: Option<Arc<dyn http_client::HttpClient>>,
+        console: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl MockDelegate {
         pub(crate) fn new() -> Arc<dyn adapters::DapDelegate> {
             Arc::new(Self {
                 worktree_root: PathBuf::from("/tmp/test"),
+                fs: None,
+                http_client: None,
+                console: Default::default(),
             })
+        }
+
+        /// Returns the delegate and what it writes to the debug console.
+        pub(crate) fn with(
+            fs: Arc<dyn fs::Fs>,
+            http_client: Arc<dyn http_client::HttpClient>,
+        ) -> (
+            Arc<dyn adapters::DapDelegate>,
+            Arc<std::sync::Mutex<Vec<String>>>,
+        ) {
+            let console: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let delegate: Arc<dyn adapters::DapDelegate> = Arc::new(Self {
+                worktree_root: PathBuf::from("/tmp/test"),
+                fs: Some(fs),
+                http_client: Some(http_client),
+                console: console.clone(),
+            });
+            (delegate, console)
         }
     }
 
@@ -68,7 +92,7 @@ mod test_mocks {
         }
 
         fn http_client(&self) -> Arc<dyn http_client::HttpClient> {
-            unimplemented!("Not needed for tests")
+            self.http_client.clone().expect("this test has no network")
         }
 
         fn managed_resources(&self) -> gpui::Entity<managed_resources::ManagedResourceStore> {
@@ -80,10 +104,12 @@ mod test_mocks {
         }
 
         fn fs(&self) -> Arc<dyn fs::Fs> {
-            unimplemented!("Not needed for tests")
+            self.fs.clone().expect("this test has no file system")
         }
 
-        fn output_to_console(&self, _msg: String) {}
+        fn output_to_console(&self, message: String) {
+            self.console.lock().unwrap().push(message);
+        }
 
         async fn which(&self, _command: &std::ffi::OsStr) -> Option<PathBuf> {
             None

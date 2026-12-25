@@ -200,7 +200,8 @@ impl ModuleList {
             _ if self.entries.is_empty() => None,
             None => Some(0),
             Some(ix) => {
-                if ix == self.entries.len() - 1 {
+                // Feather: the list may have become shorter than where the selection was.
+                if ix >= self.entries.len() - 1 {
                     Some(0)
                 } else {
                     Some(ix + 1)
@@ -223,7 +224,7 @@ impl ModuleList {
                 if ix == 0 {
                     Some(self.entries.len() - 1)
                 } else {
-                    Some(ix - 1)
+                    Some((ix - 1).min(self.entries.len() - 1))
                 }
             }
         };
@@ -288,5 +289,58 @@ impl Render for ModuleList {
             .p_1()
             .child(self.render_list(window, cx))
             .vertical_scrollbar_for(&self.scroll_handle, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{
+        active_debug_session_panel, init_test, init_test_workspace, start_debug_session,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use util::path;
+
+    #[gpui::test]
+    async fn test_arrows_stay_in_a_list_that_got_shorter(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let workspace = init_test_workspace(&project, cx).await;
+        start_debug_session(&workspace, cx, |_| {}).unwrap();
+        cx.run_until_parked();
+
+        let module_list = active_debug_session_panel(workspace, cx)
+            .update(cx, |session, _| session.running_state().clone())
+            .read_with(cx, |running_state, _| running_state.module_list().clone());
+        let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+        module_list.update_in(cx, |list, window, cx| {
+            list.entries = [1, 2]
+                .map(|id| Module {
+                    id: dap::ModuleId::Number(id),
+                    name: format!("Module {id}"),
+                    address_range: None,
+                    date_time_stamp: None,
+                    path: None,
+                    symbol_file_path: None,
+                    symbol_status: None,
+                    version: None,
+                    is_optimized: None,
+                    is_user_code: None,
+                })
+                .into();
+            list.selected_ix = Some(3);
+            list.select_next(&menu::SelectNext, window, cx);
+            assert_eq!(list.selected_ix, Some(0));
+            list.selected_ix = Some(3);
+            list.select_previous(&menu::SelectPrevious, window, cx);
+            assert_eq!(list.selected_ix, Some(1));
+        });
     }
 }

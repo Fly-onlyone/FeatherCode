@@ -780,18 +780,28 @@ impl StackFrameList {
         cx.notify();
     }
 
+    /// Feather: the rows that the arrow keys can reach. A label only separates frames, and the
+    /// filter hides rows.
+    fn selectable_indices(&self) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(ix, entry)| {
+                !matches!(entry, StackFrameEntry::Label(_))
+                    && (self.list_filter == StackFrameFilter::All
+                        || self.filter_entries_indices.binary_search(ix).is_ok())
+            })
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
     fn select_next(&mut self, _: &menu::SelectNext, _window: &mut Window, cx: &mut Context<Self>) {
-        let ix = match self.selected_ix {
-            _ if self.entries.is_empty() => None,
-            None => Some(0),
-            Some(ix) => {
-                if ix == self.entries.len() - 1 {
-                    Some(0)
-                } else {
-                    Some(ix + 1)
-                }
-            }
-        };
+        let selectable = self.selectable_indices();
+        let ix = selectable
+            .iter()
+            .find(|ix| self.selected_ix.is_none_or(|selected| **ix > selected))
+            .or_else(|| selectable.first())
+            .copied();
         self.select_ix(ix, cx);
     }
 
@@ -801,17 +811,12 @@ impl StackFrameList {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ix = match self.selected_ix {
-            _ if self.entries.is_empty() => None,
-            None => Some(self.entries.len() - 1),
-            Some(ix) => {
-                if ix == 0 {
-                    Some(self.entries.len() - 1)
-                } else {
-                    Some(ix - 1)
-                }
-            }
-        };
+        let selectable = self.selectable_indices();
+        let ix = selectable
+            .iter()
+            .rfind(|ix| self.selected_ix.is_none_or(|selected| **ix < selected))
+            .or_else(|| selectable.last())
+            .copied();
         self.select_ix(ix, cx);
     }
 
@@ -821,20 +826,12 @@ impl StackFrameList {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ix = if !self.entries.is_empty() {
-            Some(0)
-        } else {
-            None
-        };
+        let ix = self.selectable_indices().first().copied();
         self.select_ix(ix, cx);
     }
 
     fn select_last(&mut self, _: &menu::SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
-        let ix = if !self.entries.is_empty() {
-            Some(self.entries.len() - 1)
-        } else {
-            None
-        };
+        let ix = self.selectable_indices().last().copied();
         self.select_ix(ix, cx);
     }
 
@@ -992,3 +989,81 @@ impl Focusable for StackFrameList {
 }
 
 impl EventEmitter<StackFrameListEvent> for StackFrameList {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{
+        active_debug_session_panel, init_test, init_test_workspace, start_debug_session,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use util::path;
+
+    #[gpui::test]
+    async fn test_arrows_skip_labels_and_hidden_frames(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let workspace = init_test_workspace(&project, cx).await;
+        start_debug_session(&workspace, cx, |_| {}).unwrap();
+        cx.run_until_parked();
+
+        let stack_frame_list = active_debug_session_panel(workspace, cx)
+            .update(cx, |session, _| session.running_state().clone())
+            .read_with(cx, |running_state, _| {
+                running_state.stack_frame_list.clone()
+            });
+        let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+        stack_frame_list.update_in(cx, |list, window, cx| {
+            let frame = |id| dap::StackFrame {
+                id,
+                name: format!("frame {id}"),
+                source: None,
+                line: 1,
+                column: 1,
+                end_line: None,
+                end_column: None,
+                can_restart: None,
+                instruction_pointer_reference: None,
+                module_id: None,
+                presentation_hint: None,
+            };
+            list.entries = vec![
+                StackFrameEntry::Label(frame(1)),
+                StackFrameEntry::Normal(frame(2)),
+                StackFrameEntry::Label(frame(3)),
+                StackFrameEntry::Normal(frame(4)),
+                StackFrameEntry::Label(frame(5)),
+            ];
+            list.list_filter = StackFrameFilter::All;
+            list.selected_ix = None;
+
+            let mut visited = Vec::new();
+            for _ in 0..3 {
+                list.select_next(&menu::SelectNext, window, cx);
+                visited.extend(list.selected_ix);
+            }
+            list.select_previous(&menu::SelectPrevious, window, cx);
+            visited.extend(list.selected_ix);
+            list.select_first(&menu::SelectFirst, window, cx);
+            visited.extend(list.selected_ix);
+            list.select_last(&menu::SelectLast, window, cx);
+            visited.extend(list.selected_ix);
+            assert_eq!(visited, vec![1, 3, 1, 3, 1, 3]);
+
+            // The filter shows only the last frame of the project.
+            list.list_filter = StackFrameFilter::OnlyUserFrames;
+            list.filter_entries_indices = vec![3];
+            list.select_first(&menu::SelectFirst, window, cx);
+            assert_eq!(list.selected_ix, Some(3));
+            list.select_next(&menu::SelectNext, window, cx);
+            assert_eq!(list.selected_ix, Some(3));
+        });
+    }
+}

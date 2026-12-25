@@ -109,6 +109,26 @@ impl JsDebugAdapter {
         .await?
     }
 
+    /// Feather: downloads a newer adapter, and says so when that could not be looked up.
+    async fn update_adapter(&self, delegate: &Arc<dyn DapDelegate>) -> Result<()> {
+        delegate.output_to_console(format!("Checking latest version of {}...", self.name()));
+        if let Some(version) = self.fetch_latest_adapter_version(delegate).await.log_err() {
+            adapters::download_adapter_from_github(
+                self.name(),
+                version,
+                adapters::DownloadedFileType::GzipTar,
+                delegate.as_ref(),
+            )
+            .await?;
+        } else {
+            delegate.output_to_console(format!(
+                "Could not check for a new version of the {} debug adapter.",
+                self.name()
+            ));
+        }
+        Ok(())
+    }
+
     async fn get_installed_binary(
         &self,
         delegate: &Arc<dyn DapDelegate>,
@@ -585,18 +605,7 @@ impl DebugAdapter for JsDebugAdapter {
         }
 
         if self.checked.set(()).is_ok() {
-            delegate.output_to_console(format!("Checking latest version of {}...", self.name()));
-            if let Some(version) = self.fetch_latest_adapter_version(delegate).await.log_err() {
-                adapters::download_adapter_from_github(
-                    self.name(),
-                    version,
-                    adapters::DownloadedFileType::GzipTar,
-                    delegate.as_ref(),
-                )
-                .await?;
-            } else {
-                delegate.output_to_console(format!("{} debug adapter is up to date", self.name()));
-            }
+            self.update_adapter(delegate).await?;
 
             // Don't install the DWARF debugging if the user has specified their own debugger path
             // we don't want to mess up their install.
@@ -685,6 +694,24 @@ fn normalize_task_type(task_type: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[gpui::test]
+    async fn test_a_failed_update_check_is_not_called_up_to_date(cx: &mut gpui::TestAppContext) {
+        let (delegate, console) = crate::test_mocks::MockDelegate::with(
+            fs::FakeFs::new(cx.executor()),
+            http_client::FakeHttpClient::with_404_response(),
+        );
+
+        JsDebugAdapter::default()
+            .update_adapter(&delegate)
+            .await
+            .expect("the installed adapter is used");
+
+        assert_eq!(
+            console.lock().unwrap().last().map(String::as_str),
+            Some("Could not check for a new version of the JavaScript debug adapter.")
+        );
+    }
 
     #[test]
     fn test_only_a_plain_start_needs_node_in_the_path() {

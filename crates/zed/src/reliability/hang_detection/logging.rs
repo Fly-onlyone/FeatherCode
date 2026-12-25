@@ -15,7 +15,6 @@ enum PerfIssue {
 }
 
 pub struct Reporter {
-    monitor_interval: Duration,
     forget_after: Duration,
     history: HashMap<PerfIssue, Instant>,
     report_longer_then: Duration,
@@ -24,13 +23,8 @@ pub struct Reporter {
 
 type ReportMade = bool;
 impl Reporter {
-    pub fn new(
-        monitor_interval: Duration,
-        report_longer_then: Duration,
-        foreground_thread: ThreadId,
-    ) -> Self {
+    pub fn new(report_longer_then: Duration, foreground_thread: ThreadId) -> Self {
         Self {
-            monitor_interval,
             forget_after: Duration::from_mins(5),
             history: HashMap::default(),
             report_longer_then,
@@ -54,7 +48,8 @@ impl Reporter {
         self.history
             .get(&issue)
             .map(Instant::elapsed)
-            .is_some_and(|since_report| since_report > self.monitor_interval)
+            // Feather: a place that was reported lately stays quiet until it is forgotten.
+            .is_some_and(|since_report| since_report < self.forget_after)
     }
     fn update_reported(&mut self, new: impl Iterator<Item = PerfIssue>) {
         let now = Instant::now();
@@ -185,5 +180,27 @@ impl<'a> Display for DisplayTasks<'a> {
             writeln!(f)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_place_is_held_back_only_until_it_is_forgotten() {
+        let mut reporter = Reporter::new(Duration::from_millis(100), std::thread::current().id());
+        assert!(!reporter.hold_report(PerfIssue::Action("never")));
+
+        reporter.update_reported([PerfIssue::Action("lately")].into_iter());
+        assert!(reporter.hold_report(PerfIssue::Action("lately")));
+
+        // A clock that started a moment ago cannot name a time that far back.
+        if let Some(long_ago) = Instant::now().checked_sub(reporter.forget_after * 2) {
+            reporter
+                .history
+                .insert(PerfIssue::Action("long ago"), long_ago);
+            assert!(!reporter.hold_report(PerfIssue::Action("long ago")));
+        }
     }
 }

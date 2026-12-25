@@ -81,7 +81,7 @@ fn start_hang_detection(report_longer_then: Duration, client: Arc<Client>, cx: &
         Err(error) => log::error!("failed to start hang reporting: {error}"),
     }
 
-    let mut log = logging::Reporter::new(monitor_interval, report_longer_then, foreground_thread);
+    let mut log = logging::Reporter::new(report_longer_then, foreground_thread);
     // An OS thread keeps the legacy hang logs and task traces working while
     // the foreground or background executors are hung.
     thread::Builder::new()

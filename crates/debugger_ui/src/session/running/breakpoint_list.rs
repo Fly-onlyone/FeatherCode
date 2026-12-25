@@ -243,7 +243,8 @@ impl BreakpointList {
             _ if self.breakpoints.is_empty() => None,
             None => Some(0),
             Some(ix) => {
-                if ix == self.breakpoints.len() - 1 {
+                // Feather: the list may have become shorter than where the selection was.
+                if ix >= self.breakpoints.len() - 1 {
                     Some(0)
                 } else {
                     Some(ix + 1)
@@ -270,7 +271,7 @@ impl BreakpointList {
                 if ix == 0 {
                     Some(self.breakpoints.len() - 1)
                 } else {
-                    Some(ix - 1)
+                    Some((ix - 1).min(self.breakpoints.len() - 1))
                 }
             }
         };
@@ -510,9 +511,9 @@ impl BreakpointList {
                 let name = session.adapter().0;
                 Self::kvp_key(&name)
             };
-            let settings = self.dap_store.update(cx, |this, cx| {
-                this.sync_adapter_options(session, cx);
-            });
+            let settings = self
+                .dap_store
+                .update(cx, |this, cx| this.sync_adapter_options(session, cx));
             let value = serde_json::to_string(&settings);
 
             let kvp = KeyValueStore::global(cx);
@@ -531,7 +532,10 @@ impl BreakpointList {
         let Some(val) = KeyValueStore::global(cx).read_kvp(&Self::kvp_key(&adapter_name))? else {
             return Ok(());
         };
-        let value: PersistedAdapterOptions = serde_json::from_str(&val)?;
+        // Feather: 1.0.0 could save `null`, which holds no choice.
+        let Some(value) = serde_json::from_str::<Option<PersistedAdapterOptions>>(&val)? else {
+            return Ok(());
+        };
         self.dap_store
             .update(cx, |this, _| this.set_adapter_options(adapter_name, value));
 
@@ -1509,5 +1513,104 @@ impl RenderOnce for BreakpointOptionsStrip {
                     ))
 
             })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::result_large_err)]
+mod tests {
+    use super::*;
+    use crate::tests::{
+        active_debug_session_panel, init_test, init_test_workspace, start_debug_session,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::FakeFs;
+    use serde_json::json;
+    use util::path;
+
+    #[gpui::test]
+    async fn test_exception_breakpoint_choice_is_saved(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let workspace = init_test_workspace(&project, cx).await;
+        start_debug_session(&workspace, cx, |client| {
+            client.on_request::<dap::requests::Initialize, _>(|_, _| {
+                Ok(dap::Capabilities {
+                    exception_breakpoint_filters: Some(vec![ExceptionBreakpointsFilter {
+                        filter: "uncaught".into(),
+                        label: "Uncaught".into(),
+                        description: None,
+                        default: Some(false),
+                        supports_condition: None,
+                        condition_description: None,
+                    }]),
+                    ..Default::default()
+                })
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let breakpoint_list = active_debug_session_panel(workspace, cx)
+            .update(cx, |session, _| session.running_state().clone())
+            .read_with(cx, |running_state, _| running_state.breakpoint_list.clone());
+        let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+        breakpoint_list.update(cx, |list, cx| {
+            list.toggle_exception_breakpoint("uncaught", cx)
+        });
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+
+        let key = BreakpointList::kvp_key("fake-adapter");
+        let key_value_store = cx.update(|_, cx| KeyValueStore::global(cx));
+        let saved = key_value_store
+            .read_kvp(&key)
+            .unwrap()
+            .expect("the choice is saved");
+        let saved: PersistedAdapterOptions = serde_json::from_str(&saved).unwrap();
+        assert!(saved.exception_breakpoints["uncaught"].enabled);
+
+        key_value_store
+            .write_kvp(key, "null".to_string())
+            .await
+            .unwrap();
+        breakpoint_list
+            .update(cx, |list, cx| {
+                list.deserialize_exception_breakpoints(DebugAdapterName("fake-adapter".into()), cx)
+            })
+            .expect("a saved `null` means that nothing is saved");
+
+        // Two rows are left of a list whose fourth row was selected.
+        breakpoint_list.update_in(cx, |list, window, cx| {
+            let weak = cx.weak_entity();
+            list.breakpoints = ["raised", "uncaught"]
+                .map(|id| BreakpointEntry {
+                    kind: BreakpointEntryKind::ExceptionBreakpoint(ExceptionBreakpoint {
+                        id: id.into(),
+                        data: ExceptionBreakpointsFilter {
+                            filter: id.into(),
+                            label: id.into(),
+                            description: None,
+                            default: None,
+                            supports_condition: None,
+                            condition_description: None,
+                        },
+                        is_enabled: false,
+                    }),
+                    weak: weak.clone(),
+                })
+                .into();
+            list.selected_ix = Some(3);
+            list.select_next(&menu::SelectNext, window, cx);
+            assert_eq!(list.selected_ix, Some(0));
+            list.selected_ix = Some(3);
+            list.select_previous(&menu::SelectPrevious, window, cx);
+            assert_eq!(list.selected_ix, Some(1));
+        });
     }
 }
