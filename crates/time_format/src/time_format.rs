@@ -37,6 +37,10 @@ pub fn format_local_timestamp(
         TimestampFormat::Absolute => format_absolute_timestamp(timestamp, reference, false),
         TimestampFormat::EnhancedAbsolute => format_absolute_timestamp(timestamp, reference, true),
         TimestampFormat::MediumAbsolute => format_absolute_timestamp_medium(timestamp, reference),
+        // Feather: a date that lies ahead, from a clock that is wrong, is no time "ago".
+        TimestampFormat::Relative if (timestamp - reference).whole_minutes() > 0 => {
+            format_absolute_timestamp_medium(timestamp, reference)
+        }
         TimestampFormat::Relative => format_relative_time(timestamp, reference)
             .unwrap_or_else(|| format_relative_date(timestamp, reference)),
     }
@@ -601,7 +605,7 @@ mod windows {
         format_with_formatter(MEDIUM_DATE_FORMATTER.as_ref(), timestamp, false)
     }
 
-    fn format_with_formatter(
+    pub(super) fn format_with_formatter(
         formatter: Option<&DateTimeFormatter>,
         timestamp: &time::OffsetDateTime,
         is_time: bool,
@@ -613,7 +617,9 @@ mod windows {
                 if is_time {
                     super::format_timestamp_naive_time(*timestamp, true)
                 } else {
-                    super::format_timestamp_naive_date(*timestamp, *timestamp, true)
+                    // Feather: with the date itself as its reference, every date was "Today".
+                    let now = time::OffsetDateTime::now_utc().to_offset(timestamp.offset());
+                    super::format_timestamp_naive_date(*timestamp, now, true)
                 }
             })
     }
@@ -1102,6 +1108,38 @@ mod tests {
         assert_eq!(
             format_relative_date(create_offset_datetime(1980, 4, 12, 23, 0, 0), reference),
             "10 years ago"
+        );
+    }
+
+    #[test]
+    fn test_relative_format_of_a_date_that_lies_ahead() {
+        let reference = create_offset_datetime(1990, 4, 12, 23, 0, 0);
+        let relative =
+            |timestamp| format_local_timestamp(timestamp, reference, TimestampFormat::Relative);
+
+        assert_eq!(
+            relative(create_offset_datetime(1990, 4, 12, 23, 0, 30)),
+            "Just now"
+        );
+        for ahead in [
+            create_offset_datetime(1990, 4, 12, 23, 30, 0),
+            create_offset_datetime(1990, 6, 1, 0, 0, 0),
+            create_offset_datetime(1991, 1, 1, 0, 0, 0),
+        ] {
+            assert_eq!(
+                relative(ahead),
+                format_local_timestamp(ahead, reference, TimestampFormat::MediumAbsolute)
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_an_old_date_is_not_today_without_the_formatter_of_the_system() {
+        let old = create_offset_datetime(1990, 4, 12, 9, 30, 0);
+        assert_eq!(
+            super::windows::format_with_formatter(None, &old, false),
+            "04/12/1990"
         );
     }
 

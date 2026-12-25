@@ -13,6 +13,7 @@ pub mod feather_notification_log;
 pub mod feather_remote;
 pub mod feather_tab_bar;
 pub mod feather_tool_window;
+mod feather_unsaved_characters;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -4409,6 +4410,7 @@ impl Workspace {
             .collect::<Vec<_>>();
 
         let project = self.project.clone();
+        let is_closing = save_intent == SaveIntent::Close;
         cx.spawn_in(window, async move |workspace, cx| {
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
@@ -4468,6 +4470,7 @@ impl Workspace {
                 dirty_items
             };
 
+            let mut all_saved = true;
             for (pane, item) in dirty_items {
                 let (singleton, project_entry_ids) = cx.update(|_, cx| {
                     (
@@ -4475,13 +4478,21 @@ impl Workspace {
                         item.project_entry_ids(cx),
                     )
                 })?;
-                if (singleton || !project_entry_ids.is_empty())
-                    && !Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
-                {
-                    return Ok(false);
+                if singleton || !project_entry_ids.is_empty() {
+                    match Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await {
+                        Ok(true) => {}
+                        Ok(false) => return Ok(false),
+                        // Feather: the message is on the screen, and the other files are still
+                        // saved.
+                        Err(error) if error.is::<project::UnencodableCharacter>() => {
+                            all_saved = false
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             }
-            Ok(true)
+            // Feather: a window that closes keeps what could not be written.
+            Ok(all_saved || !is_closing)
         })
     }
 

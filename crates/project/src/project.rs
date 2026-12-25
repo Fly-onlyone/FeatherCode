@@ -32,6 +32,10 @@ mod environment;
 use buffer_diff::BufferDiff;
 use context_server_store::ContextServerStore;
 pub use environment::ProjectEnvironmentEvent;
+// Feather: what a save says when the encoding of a file cannot hold its text.
+pub use file_content::{
+    UTF_8, UnencodableCharacter, character_code, find_unencodable_character, unencodable_characters,
+};
 use git::repository::get_git_committer;
 use git_store::{Repository, RepositoryId};
 pub mod search_history;
@@ -83,7 +87,6 @@ pub use environment::ProjectEnvironment;
 use futures::{
     StreamExt,
     channel::mpsc::{self, UnboundedReceiver},
-    future::try_join_all,
 };
 pub use image_store::{ImageItem, ImageStore};
 use image_store::{ImageItemEvent, ImageStoreEvent};
@@ -3588,8 +3591,9 @@ impl Project {
                 this.update(cx, |this, cx| this.save_buffer(buffer, cx))
                     .ok()
             });
-            try_join_all(save_tasks).await?;
-            Ok(())
+            // Feather: a file that cannot be written must not stop the others halfway.
+            let results = futures::future::join_all(save_tasks).await;
+            results.into_iter().collect::<Result<()>>()
         })
     }
 

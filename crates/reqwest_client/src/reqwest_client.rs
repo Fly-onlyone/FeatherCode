@@ -94,13 +94,7 @@ impl ReqwestClient {
 
         if let Some(proxy) = proxy.as_ref().and_then(|proxy_url| {
             reqwest::Proxy::all(proxy_url.clone())
-                .inspect_err(|e| {
-                    log::error!(
-                        "Failed to parse proxy URL '{}': {}",
-                        proxy_url,
-                        e.source().unwrap_or(&e as &_)
-                    )
-                })
+                .inspect_err(|e| log::error!("{}", refused_proxy_message(proxy_url, e)))
                 .ok()
         }) {
             // Respect NO_PROXY env var
@@ -118,6 +112,26 @@ impl ReqwestClient {
         client.user_agent = Some(user_agent);
         Ok(client)
     }
+}
+
+/// Feather: what the log says about a proxy address that cannot be used, without its user name
+/// and password.
+fn refused_proxy_message(proxy_url: &Url, error: &reqwest::Error) -> String {
+    // As text, because `user:password@host` without a scheme parses with all of it in the path.
+    let address = proxy_url.as_str();
+    let shown = match address.rsplit_once('@') {
+        None => address.to_string(),
+        Some((before, after)) => match before.split_once("://") {
+            Some((scheme, _)) => format!("{scheme}://{after}"),
+            None => after.to_string(),
+        },
+    };
+    let cause = error.source().unwrap_or(error).to_string();
+    // The cause can name the address too.
+    format!(
+        "Failed to parse proxy URL '{shown}': {}",
+        cause.replace(address, &shown)
+    )
 }
 
 pub fn runtime() -> &'static tokio::runtime::Runtime {
@@ -511,6 +525,23 @@ mod tests {
         assert_eq!(read(Duration::from_secs(30)).unwrap(), "Hello");
         read(Duration::from_millis(300)).unwrap_err();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn test_a_refused_proxy_is_logged_without_its_password() {
+        let refused = Url::parse("ftp://alice:s3cret@proxy.example:2121").unwrap();
+        let error = reqwest::Proxy::all(refused.clone()).unwrap_err();
+
+        let message = super::refused_proxy_message(&refused, &error);
+        assert!(message.contains("'ftp://proxy.example:2121"), "{message}");
+        assert!(!message.contains("alice"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+
+        // Without a scheme, all of it is the path of the address.
+        let bare = Url::parse("alice:s3cret@proxy.example:2121").unwrap();
+        let message = super::refused_proxy_message(&bare, &error);
+        assert!(message.contains("'proxy.example:2121'"), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
     }
 
     #[test]

@@ -195,6 +195,11 @@ pub(crate) fn encode(
         LineEnding::Unix => text.to_string(),
         LineEnding::Windows => text.replace('\n', "\r\n"),
     };
+    // A version holds what was typed, also what the encoding of the file cannot.
+    let encoding = match file_content::find_unencodable_character(&text, encoding) {
+        Some(_) => file_content::UTF_8,
+        None => encoding,
+    };
     file_content::encode_text(text, encoding, has_bom)
 }
 

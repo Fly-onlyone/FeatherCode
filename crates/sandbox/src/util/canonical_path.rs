@@ -246,14 +246,17 @@ fn require_absolute(path: &Path) -> io::Result<()> {
 
 /// Windows: enforce that a stored grant path is a Windows drive path (`C:\...`
 /// or `\\?\C:\...`). Everything else (UNC paths such as `\\wsl.localhost\...`,
-/// and relative paths) is rejected, so an invalid grant shape can't be
+/// and relative paths, `C:folder` too, which starts in the current folder of
+/// the drive) is rejected, so an invalid grant shape can't be
 /// represented as a [`CanonicalPathBuf`].
 #[cfg(target_os = "windows")]
 fn require_windows_grant_shape(path: &Path) -> io::Result<()> {
     let text = path.to_string_lossy();
     let drive = text.trim_prefix(r"\\?\");
-    let drive = drive.as_bytes();
-    let is_windows_drive = drive.len() >= 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':';
+    let is_windows_drive = matches!(
+        drive.as_bytes(),
+        [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic()
+    );
     if is_windows_drive {
         Ok(())
     } else {
@@ -359,6 +362,9 @@ mod windows_tests {
             r"\\server\share\dir",
             r"relative\dir",
             "also/relative",
+            r"C:folder",
+            "C:",
+            r"\\?\C:folder",
         ] {
             match CanonicalPathBuf::from_canonical(PathBuf::from(bad)) {
                 Ok(_) => panic!("{bad} should be rejected"),

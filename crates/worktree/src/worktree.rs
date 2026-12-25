@@ -7,7 +7,8 @@ use clock::ReplicaId;
 use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use encoding_rs::Encoding;
 use file_content::{
-    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
+    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text,
+    find_unencodable_character, read_byte_header,
 };
 use fs::{
     Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher, copy_recursive,
@@ -1909,6 +1910,11 @@ impl LocalWorktree {
                     LineEnding::Unix => text_string,
                     LineEnding::Windows => text_string.replace('\n', "\r\n"),
                 };
+
+                // Feather: writing it would change the text without a word.
+                if let Some(character) = find_unencodable_character(&normalized_text, encoding) {
+                    return Err(anyhow::Error::new(character));
+                }
 
                 let bytes = encode_text(normalized_text, encoding, has_bom);
                 fs.write(&abs_path, &bytes).await

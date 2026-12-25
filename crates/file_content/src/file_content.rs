@@ -5,8 +5,10 @@ use std::io::{self, Read};
 
 use anyhow::Result;
 use chardetng::EncodingDetector;
-use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{CoderResult, Decoder, Encoding, UTF_16BE, UTF_16LE};
 use futures_lite::future::yield_now;
+
+pub use encoding_rs::UTF_8;
 
 /// Number of leading bytes that [`analyze_byte_content`] inspects.
 pub const FILE_ANALYSIS_BYTES: usize = 1024;
@@ -108,7 +110,78 @@ pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'sta
     }
 }
 
+/// A character of a text that the encoding of its file cannot write.
+#[derive(Clone, Copy, Debug)]
+pub struct UnencodableCharacter {
+    pub character: char,
+    /// Counted from 1.
+    pub line: usize,
+    pub encoding: &'static Encoding,
+}
+
+impl std::fmt::Display for UnencodableCharacter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} has no character for “{}” (U+{:04X}) in line {}",
+            self.encoding.name(),
+            self.character,
+            u32::from(self.character),
+            self.line
+        )
+    }
+}
+
+impl std::error::Error for UnencodableCharacter {}
+
+/// The characters of `text` that `encoding` cannot write, each with the byte where it starts.
+pub fn unencodable_characters<'a>(
+    text: &'a str,
+    encoding: &'static Encoding,
+) -> impl Iterator<Item = (usize, char)> + 'a {
+    // UTF-16 is written by `encode_text` itself, which `encoding_rs` reports as UTF-8 too.
+    let text = if encoding.output_encoding() == UTF_8 {
+        ""
+    } else {
+        text
+    };
+    text.split_inclusive('\n')
+        .scan(0_usize, |next_start, line| {
+            let start = *next_start;
+            *next_start += line.len();
+            Some((start, line))
+        })
+        .filter(move |(_, line)| encoding.encode(line).2)
+        .flat_map(move |(start, line)| {
+            line.char_indices()
+                .filter(move |(_, character)| encoding.encode(character.encode_utf8(&mut [0; 4])).2)
+                .map(move |(offset, character)| (start + offset, character))
+        })
+}
+
+/// The first character of `text` that [`encode_text`] would not write as it is.
+pub fn find_unencodable_character(
+    text: &str,
+    encoding: &'static Encoding,
+) -> Option<UnencodableCharacter> {
+    let (offset, character) = unencodable_characters(text, encoding).next()?;
+    let line = text.get(..offset)?.matches('\n').count() + 1;
+    Some(UnencodableCharacter {
+        character,
+        line,
+        encoding,
+    })
+}
+
+/// What [`encode_text`] writes for a character that the encoding does not have.
+pub fn character_code(character: char) -> String {
+    format!("&#{};", u32::from(character))
+}
+
 /// Inverse of [`decode_text`]: encodes UTF-8 text into `encoding`, prepending a BOM when asked.
+///
+/// A character that `encoding` does not have is written as [`character_code`], so a caller that
+/// must not change the text asks [`find_unencodable_character`] first.
 pub fn encode_text(text: String, encoding: &'static Encoding, has_bom: bool) -> Vec<u8> {
     if encoding == UTF_8 && !has_bom {
         return text.into_bytes();
@@ -561,6 +634,37 @@ mod tests {
                 bytes.as_ref()
             );
         }
+    }
+
+    #[test]
+    fn finds_the_characters_an_encoding_cannot_write() {
+        let text = "café\nold → new 漢\n";
+        let found = find_unencodable_character(text, encoding_rs::WINDOWS_1252).unwrap();
+        assert_eq!((found.character, found.line), ('→', 2));
+        assert_eq!(
+            found.to_string(),
+            "windows-1252 has no character for “→” (U+2192) in line 2"
+        );
+        assert_eq!(
+            unencodable_characters(text, encoding_rs::WINDOWS_1252).collect::<Vec<_>>(),
+            [
+                (text.find('→').unwrap(), '→'),
+                (text.find('漢').unwrap(), '漢')
+            ]
+        );
+
+        for encoding in [UTF_8, UTF_16LE, UTF_16BE] {
+            assert!(find_unencodable_character(text, encoding).is_none());
+        }
+        assert!(find_unencodable_character("café\n", encoding_rs::WINDOWS_1252).is_none());
+
+        let coded = text
+            .replace('→', &character_code('→'))
+            .replace('漢', &character_code('漢'));
+        assert_eq!(
+            encode_text(coded, encoding_rs::WINDOWS_1252, false),
+            encode_text(text.to_owned(), encoding_rs::WINDOWS_1252, false)
+        );
     }
 
     #[test]

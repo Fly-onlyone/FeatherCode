@@ -121,19 +121,21 @@ impl UpstreamProxy {
             format!("http://{url}")
         };
 
+        // Feather: the errors go into the log, so they name the address without its password.
+        let shown = without_credentials(url);
         let parsed = Url::parse(&normalized)
-            .with_context(|| format!("parsing upstream proxy url '{url}'"))?;
+            .with_context(|| format!("parsing upstream proxy url '{shown}'"))?;
 
         if parsed.scheme() != "http" {
             bail!(
-                "unsupported upstream proxy scheme '{}://' in '{url}': only http:// is supported",
+                "unsupported upstream proxy scheme '{}://' in '{shown}': only http:// is supported",
                 parsed.scheme()
             );
         }
 
         let host = parsed
             .host_str()
-            .ok_or_else(|| anyhow!("upstream proxy url '{url}' has no host"))?;
+            .ok_or_else(|| anyhow!("upstream proxy url '{shown}' has no host"))?;
         // Brackets around IPv6 literals are URL syntax, not part of the
         // address; strip them so the host can be handed to
         // `ToSocketAddrs` (which rejects bracketed forms).
@@ -147,7 +149,7 @@ impl UpstreamProxy {
         // both as port 80.
         let port = parsed
             .port_or_known_default()
-            .ok_or_else(|| anyhow!("upstream proxy url '{url}' must include a port"))?;
+            .ok_or_else(|| anyhow!("upstream proxy url '{shown}' must include a port"))?;
 
         let auth = if parsed.username().is_empty() {
             None
@@ -184,6 +186,17 @@ impl UpstreamProxy {
             format!("http://{host}:{port}")
         };
         self.no_proxy.matches(&url)
+    }
+}
+
+/// Feather: `address` without the user name and password that may stand in it.
+fn without_credentials(address: &str) -> String {
+    match address.rsplit_once('@') {
+        None => address.to_string(),
+        Some((before, after)) => match before.split_once("://") {
+            Some((scheme, _)) => format!("{scheme}://{after}"),
+            None => after.to_string(),
+        },
     }
 }
 
@@ -270,6 +283,19 @@ mod tests {
         let p = parse("http://corp.proxy:3128/some/path");
         assert_eq!(p.host, "corp.proxy");
         assert_eq!(p.port, 3128);
+    }
+
+    #[test]
+    fn errors_hide_credentials() {
+        for url in [
+            "https://alice:s3cret@corp.proxy:3128",
+            "http://alice:s3cret@corp.proxy:notaport",
+        ] {
+            let error = format!("{:#}", UpstreamProxy::parse(Some(url), None).unwrap_err());
+            assert!(!error.contains("alice"), "{error}");
+            assert!(!error.contains("s3cret"), "{error}");
+            assert!(error.contains("corp.proxy"), "{error}");
+        }
     }
 
     #[test]

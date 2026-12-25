@@ -2,6 +2,7 @@ use crate::{
     CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
     OpenTerminal, OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom,
     Workspace, WorkspaceItemBuilder, ZoomIn, ZoomOut, feather_side_windows,
+    feather_unsaved_characters,
     focus_follows_mouse::FocusFollowsMouse as _,
     invalid_item_view::InvalidItemView,
     item::{
@@ -2055,6 +2056,7 @@ impl Pane {
                 }
             }
 
+            let is_closing_several = items_to_close.len() > 1;
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
@@ -2090,6 +2092,14 @@ impl Pane {
                             if !success {
                                 should_close = false;
                             }
+                        }
+                        // Feather: the message about the encoding is on the screen, and several
+                        // files are not asked about one by one.
+                        Err(err)
+                            if err.is::<project::UnencodableCharacter>()
+                                && (save_intent == SaveIntent::SaveAll || is_closing_several) =>
+                        {
+                            should_close = false;
                         }
                         Err(err) => {
                             let answer = pane.update_in(cx, |_, window, cx| {
@@ -2363,6 +2373,9 @@ impl Pane {
 
         let mut should_format = save_intent != SaveIntent::SaveWithoutFormat;
         let force_format = save_intent == SaveIntent::FormatAndSave;
+        // Feather: whether a character that the encoding lacks may lead to a question. A save of
+        // several files asks nothing.
+        let mut may_ask = save_intent != SaveIntent::SaveAll;
 
         if has_conflict && can_save {
             if has_deleted_file && is_singleton {
@@ -2378,19 +2391,19 @@ impl Pane {
                 })?;
                 match answer.await {
                     Ok(0) => {
-                        pane.update_in(cx, |_, window, cx| {
-                            item.save(
-                                SaveOptions {
-                                    format: should_format,
-                                    force_format,
-                                    autosave: false,
-                                },
-                                project,
-                                window,
-                                cx,
-                            )
-                        })?
+                        let options = SaveOptions {
+                            format: should_format,
+                            force_format,
+                            autosave: false,
+                        };
+                        // Feather: the user chose to save this file, so it may be asked about.
+                        if !feather_unsaved_characters::save(
+                            &pane, item, &project, options, true, cx,
+                        )
                         .await?
+                        {
+                            return Ok(false);
+                        }
                     }
                     Ok(1) => {
                         pane.update_in(cx, |pane, window, cx| {
@@ -2413,19 +2426,19 @@ impl Pane {
                 })?;
                 match answer.await {
                     Ok(0) => {
-                        pane.update_in(cx, |_, window, cx| {
-                            item.save(
-                                SaveOptions {
-                                    format: should_format,
-                                    force_format,
-                                    autosave: false,
-                                },
-                                project,
-                                window,
-                                cx,
-                            )
-                        })?
+                        let options = SaveOptions {
+                            format: should_format,
+                            force_format,
+                            autosave: false,
+                        };
+                        // Feather: the user chose to save this file, so it may be asked about.
+                        if !feather_unsaved_characters::save(
+                            &pane, item, &project, options, true, cx,
+                        )
                         .await?
+                        {
+                            return Ok(false);
+                        }
                     }
                     Ok(1) => {
                         pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
@@ -2443,6 +2456,7 @@ impl Pane {
                 // Feather: closing saves by itself then, and that runs no formatter.
                 if will_autosave {
                     should_format = false;
+                    may_ask = false;
                 }
                 if !will_autosave {
                     let item_id = item.item_id();
@@ -2502,20 +2516,17 @@ impl Pane {
             }
 
             if can_save {
-                pane.update_in(cx, |pane, window, cx| {
-                    pane.unpreview_item_if_preview(item.item_id());
-                    item.save(
-                        SaveOptions {
-                            format: should_format,
-                            force_format,
-                            autosave: false,
-                        },
-                        project,
-                        window,
-                        cx,
-                    )
-                })?
-                .await?;
+                pane.update(cx, |pane, _| pane.unpreview_item_if_preview(item.item_id()));
+                let options = SaveOptions {
+                    format: should_format,
+                    force_format,
+                    autosave: false,
+                };
+                if !feather_unsaved_characters::save(&pane, item, &project, options, may_ask, cx)
+                    .await?
+                {
+                    return Ok(false);
+                }
             } else if can_save_as && is_singleton {
                 let suggested_name =
                     cx.update(|_window, cx| item.suggested_filename(cx).to_string())?;
@@ -2545,38 +2556,41 @@ impl Pane {
                         })
                         .ok()
                 });
-                let save_task = if let Some(project_path) = project_path {
-                    let (worktree, path) = project_path.await?;
-                    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
-                    let new_path = ProjectPath { worktree_id, path };
-
-                    pane.update_in(cx, |pane, window, cx| {
-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
-                            pane.remove_item(item.item_id(), false, false, window, cx);
-                        }
-
-                        item.save_as(project.clone(), new_path, window, cx)
-                    })?
-                } else {
+                let Some(project_path) = project_path else {
                     return Ok(false);
                 };
+                let (worktree, path) = project_path.await?;
+                let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+                let new_path = ProjectPath { worktree_id, path };
 
-                save_task.await?;
+                pane.update_in(cx, |pane, window, cx| {
+                    if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
+                        pane.remove_item(item.item_id(), false, false, window, cx);
+                    }
+                })?;
+                let is_saved = feather_unsaved_characters::ask_until_saved(
+                    &pane,
+                    item,
+                    &project,
+                    may_ask,
+                    cx,
+                    |_, window, cx| item.save_as(project.clone(), new_path.clone(), window, cx),
+                )
+                .await?;
+                if !is_saved {
+                    return Ok(false);
+                }
                 if should_format {
-                    pane.update_in(cx, |pane, window, cx| {
-                        pane.unpreview_item_if_preview(item.item_id());
-                        item.save(
-                            SaveOptions {
-                                format: true,
-                                autosave: false,
-                                force_format,
-                            },
-                            project,
-                            window,
-                            cx,
-                        )
-                    })?
-                    .await?;
+                    pane.update(cx, |pane, _| pane.unpreview_item_if_preview(item.item_id()));
+                    let options = SaveOptions {
+                        format: true,
+                        autosave: false,
+                        force_format,
+                    };
+                    return feather_unsaved_characters::save(
+                        &pane, item, &project, options, may_ask, cx,
+                    )
+                    .await;
                 }
                 return Ok(true);
             }
@@ -2598,7 +2612,7 @@ impl Pane {
         cx: &mut App,
     ) -> Task<Result<()>> {
         if item.can_autosave(cx) {
-            item.save(
+            let save = item.save(
                 SaveOptions {
                     // Feather: a formatter runs when the user saves, not on a save of its own
                     // accord, which would change text under the cursor.
@@ -2606,10 +2620,12 @@ impl Pane {
                     force_format: false,
                     autosave: true,
                 },
-                project,
+                project.clone(),
                 window,
                 cx,
-            )
+            );
+            // Feather: a file that could not be written says why.
+            feather_unsaved_characters::report_unsaved(item.boxed_clone(), project, save, cx)
         } else {
             Task::ready(Ok(()))
         }

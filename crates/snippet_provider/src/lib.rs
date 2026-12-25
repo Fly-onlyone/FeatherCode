@@ -97,7 +97,8 @@ async fn process_updates(
         }
         let entry_metadata = fs.metadata(&entry_path).await;
         // Entry could have been removed, in which case we should no longer show completions for it.
-        let entry_exists = entry_metadata.is_ok();
+        // Feather: a removed file has no metadata, which is not an error.
+        let entry_exists = matches!(entry_metadata, Ok(Some(_)));
         if entry_metadata.is_ok_and(|entry| entry.is_some_and(|e| e.is_dir)) {
             // Don't process dirs.
             continue;
@@ -292,6 +293,40 @@ mod tests {
     use fs::FakeFs;
     use gpui::TestAppContext;
     use indoc::indoc;
+
+    #[gpui::test]
+    async fn test_snippets_of_a_deleted_file_are_dropped(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            util::path!("/snippets"),
+            serde_json::json!({
+                "ruby.json": r#"{ "Print": { "prefix": "p", "body": "puts $0" } }"#
+            }),
+        )
+        .await;
+        let provider = cx.update(|cx| {
+            let directory = PathBuf::from(util::path!("/snippets"));
+            SnippetProvider::new(fs.clone(), BTreeSet::from([directory]), cx)
+        });
+        let count = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            provider.read_with(cx, |provider, cx| {
+                provider
+                    .lookup_snippets::<false>(&Some("ruby".to_owned()), cx)
+                    .len()
+            })
+        };
+        assert_eq!(count(cx), 1);
+
+        fs.remove_file(
+            Path::new(util::path!("/snippets/ruby.json")),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(count(cx), 0);
+    }
 
     #[gpui::test]
     fn test_lookup_snippets_dup_registry_snippets(cx: &mut TestAppContext) {
