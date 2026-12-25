@@ -1,0 +1,64 @@
+---
+description: Change the theme, accent color, fonts and how tight the interface is.
+---
+
+# Themes, fonts and density
+
+Feather starts with the Material Oceanic Contrast theme, the Inter font for the interface, JetBrains Mono for code and Material file icons. You do not have to set up anything.
+
+Open Settings with `Ctrl+Alt+S` to change these. Or edit your settings file.
+
+## Theme
+
+To pick a theme, open the menu button at the top left, then **File**, **Settings**, **Select Theme...**.
+
+Included are the Material themes (Oceanic, Darker, Lighter, Palenight, Deep Ocean, Forest, Sky Blue, Sandy Beach, Volcano, Space), Night Owl, Light Owl, Moonlight, Solarized and SynthWave '84. Most have a normal and a contrast variant.
+
+To follow the Windows light or dark mode, set the mode to `system`:
+
+```json
+{
+  "theme": {
+    "mode": "system",
+    "light": "Material Lighter Contrast",
+    "dark": "Material Oceanic Contrast"
+  }
+}
+```
+
+## Color schemes
+
+A color scheme is a theme. In Settings, open **Editor**, **Color Scheme**. Choose a scheme and change the colors of the text, the language elements and version control. A preview shows them.
+
+Your changes are kept in your settings file, under `theme_overrides`. The theme itself stays as it is. **Restore Defaults** removes your changes. **Duplicate** makes a theme file of your own, also from a theme that an extension brings. A scheme of your own has a **Name** field, which renames it, and **Delete**, which asks first.
+
+## Quick Switch Scheme
+
+Press ``Ctrl+` `` to change the color scheme, the light or dark mode, the keymap, the indentation or the density without opening Settings. The terminal stays on `Alt+F12`.
+
+## Accent color
+
+To change the accent of any theme, set `accent_color`:
+
+```json
+{
+  "accent_color": "#ff9800"
+}
+```
+
+## Fonts
+
+| Setting | Default |
+| --- | --- |
+| `buffer_font_family` | `JetBrains Mono` |
+| `buffer_font_size` | `12` |
+| `ui_font_family` | `Inter` |
+| `ui_font_size` | `16` |
+
+To zoom the code for now, open the main menu and choose **View**, **Appearance**, then **Zoom In**, **Zoom Out** or **Reset Zoom**. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel zoom too. In the editor, `Ctrl+=` and `Ctrl+-` do not zoom: they unfold and fold.
+
+Ligatures are under **Editor**, **Font** in Settings, with a preview.
+
+## Density
+
+**UI Density** in Settings sets how much space the interface takes. Choose **Default** or **Compact**. In the settings file, the key is `unstable.ui_density`.
