@@ -1,5 +1,6 @@
 # The groups T15 to T30, one for each package of the JetBrains behaviour, T31 to T35
-# for the second wave of five packages, and T36 to T44 for the packages after them.
+# for the second wave of five packages, T36 to T44 for the packages after them, and
+# T45 for real language servers and debuggers.
 # test-feather.ps1 dot-sources this file after feature-groups.ps1, whose helpers it
 # uses. Every group installs the app when it is missing, makes its own project and
 # starts it, so each runs alone, as -Only T22.
@@ -4999,6 +5000,662 @@ $said
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T45, language servers and debugger
+
+# Downloaded once into target\vm-cache, and used only when it is the file that was published.
+function Get-CachedDownload {
+    param([Parameter(Mandatory)][string]$Uri, [Parameter(Mandatory)][string]$Folder, [string]$Sha256)
+    New-Item -ItemType Directory -Force $Folder | Out-Null
+    $target = Join-Path $Folder (Split-Path -Leaf $Uri)
+    if (-not (Test-Path -LiteralPath $target)) {
+        Invoke-WebRequest -Uri $Uri -OutFile "$target.partial" -TimeoutSec 600
+        Move-Item -LiteralPath "$target.partial" -Destination $target -Force
+    }
+    if (-not $Sha256) {
+        $published = Invoke-WebRequest -Uri "$Uri.sha256" -TimeoutSec 60
+        # The server sends the checksum file as bytes.
+        $text = if ($published.Content -is [byte[]]) { [Text.Encoding]::ASCII.GetString($published.Content) } else { "$($published.Content)" }
+        $Sha256 = ($text.Trim() -split '\s+')[0]
+    }
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $Sha256) {
+        Remove-Item -LiteralPath $target -Force
+        throw "$(Split-Path -Leaf $Uri) does not have its published SHA256"
+    }
+    $target
+}
+
+# Where the text caret is drawn, from the screen: the app gives no places of its text.
+function Get-CaretPoint {
+    Add-Type -AssemblyName System.Drawing
+    $file = Join-Path $logs "caret.png"
+    foreach ($attempt in 1..12) {
+        Save-Screenshot $file | Out-Null
+        $picture = [System.Drawing.Bitmap]::new($file)
+        try {
+            foreach ($x in 300..420) {
+                $run = 0
+                foreach ($y in 80..600) {
+                    $pixel = $picture.GetPixel($x, $y)
+                    if ($pixel.R -eq 255 -and $pixel.G -eq 207 -and $pixel.B -eq 0) { $run++ } else { $run = 0 }
+                    if ($run -eq 10) { return [pscustomobject]@{ X = $x; Y = $y - 4 } }
+                }
+            }
+        } finally { $picture.Dispose() }
+        # The caret blinks.
+        Start-Sleep -Milliseconds 300
+    }
+    throw "no caret was found on the screen"
+}
+
+# Whether the red dot of a breakpoint is drawn around this point.
+function Test-BreakpointDot {
+    param([int]$X, [int]$Y)
+    Add-Type -AssemblyName System.Drawing
+    $file = Join-Path $logs "gutter.png"
+    Save-Screenshot $file | Out-Null
+    $picture = [System.Drawing.Bitmap]::new($file)
+    try {
+        foreach ($across in ($X - 5)..($X + 5)) {
+            foreach ($down in ($Y - 5)..($Y + 5)) {
+                $pixel = $picture.GetPixel($across, $down)
+                if ($pixel.R -gt 190 -and $pixel.G -lt 90 -and $pixel.B -lt 100) { return $true }
+            }
+        }
+        $false
+    } finally { $picture.Dispose() }
+}
+
+function Set-Caret {
+    param([string]$Place)
+    Send-Keys "ctrl+g"
+    Send-Text $Place
+    Send-Keys "enter"
+    Wait-ScreenSettled -TimeoutSec 4 -What "the caret is at $Place"
+}
+
+# Waits for an accessible name, and says how long it took.
+function Wait-Name {
+    param([string]$Pattern, [double]$Within = 20)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $script:seenNames = @()
+    $met = Wait-Step "a control named $Pattern" $Within {
+        $script:seenNames = @(Get-AppElements -Until $Pattern -TimeoutSec 2 | ForEach-Object { $_.Name })
+        [bool]($script:seenNames -like $Pattern)
+    }
+    [pscustomobject]@{
+        Ok = $met; Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+        Name = "$($script:seenNames -like $Pattern | Select-Object -First 1)"
+        Names = @($script:seenNames | Select-Object -Unique) -join ', '
+    }
+}
+
+# A line of the app's log that was written after -Since characters.
+function Wait-LogLine {
+    param([string]$Pattern, [int]$Since, [double]$Within = 120)
+    Wait-Value "the log says $Pattern" {
+        $text = Get-GuestText $app.Log
+        $text.Substring([math]::Min($Since, $text.Length))
+    } { param($added) $added -match $Pattern } $Within
+}
+
+function Get-LogMark { (Get-GuestText $app.Log).Length }
+
+# The windows of Windows itself that say a program could not start.
+function Get-SystemErrorWindows {
+    $code = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    if ($window.Current.Name -like '*System Error*' -or $window.Current.Name -like '*Application Error*') { "window=$($window.Current.Name)" }
+}
+"done"
+'@
+    $run = Invoke-GuestScript -InProcess -TimeoutSec 60 -Script $code
+    if ($run.Output -notmatch '(?m)^done') { throw "the guest did not list its windows: $($run.Output) $($run.Stderr)" }
+    @($run.Output -split "`r?`n" | Where-Object { $_ -like "window=*" } | ForEach-Object { $_.Substring(7) })
+}
+
+# Evaluate Expression of a stopped program, and what it says.
+function Get-Evaluated {
+    param([string]$Expression)
+    Send-Keys "alt+f8"
+    Wait-ScreenSettled -TimeoutSec 5 -What "Evaluate Expression"
+    Send-Keys "ctrl+a"
+    Send-Text $Expression
+    Send-Keys "enter"
+    $result = Wait-Name "$Expression = *" 10
+    # What the debugger says instead of a value.
+    if (-not $result.Ok) {
+        $result.Name = "$(@(Get-AppElements -TimeoutSec 2 | ForEach-Object { $_.Name }) -like 'error:*' | Select-Object -First 1)"
+    }
+    Add-Picture "evaluate-$($Expression -replace '[^A-Za-z0-9]', '-')"
+    Send-Keys "esc"
+    Wait-ScreenSettled -TimeoutSec 3 -What "Evaluate Expression is closed"
+    $result
+}
+
+# A project of git, with settings that let the language servers run.
+function Start-LanguageProject {
+    param([string]$Project, [System.Collections.IDictionary]$Files)
+    $fixture = Get-Fixture -Project $Project -Files $Files -GitFolder $script:guestGit `
+        -Script "git init -q; Set-Identity; Invoke-Git add -A; Invoke-Git commit -q -m start"
+    Start-PackageProject $Project $fixture -Settings @{ enable_language_server = $true }
+}
+
+function Get-TypeScriptFiles {
+    [ordered]@{
+        "package.json"  = "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": true`n}`n"
+        "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
+        "src/shapes.ts" = @"
+export interface Shape {
+  name: string;
+  area(): number;
+}
+
+/** A circle, measured by its radius. */
+export class Circle implements Shape {
+  name = "circle";
+  constructor(public radius: number) {}
+
+  area(): number {
+    return Math.PI * this.radius * this.radius;
+  }
+}
+
+export class Square implements Shape {
+  name = "square";
+  constructor(public side: number) {}
+
+  area(): number {
+    return this.side * this.side;
+  }
+}
+
+/** Adds up the areas of all shapes, rounded to the given number of digits. */
+export function totalArea(shapes: Shape[], digits: number): number {
+  const sum = shapes.reduce((total, shape) => total + shape.area(), 0);
+  return Number(sum.toFixed(digits));
+}
+"@
+        "src/main.ts"   = @"
+import { Square, Circle, totalArea, Shape } from "./shapes";
+
+const shapes = [new Circle(2), new Square(3)];
+const total = totalArea(shapes, 2);
+const wrong: number = "text";
+
+function report(): string {
+  return ``total area: `${total}``;
+}
+
+function main(): void {
+  console.log(report(), wrong);
+}
+
+main();
+"@
+        "src/fix.ts"    = "import { Square, Circle } from `"./shapes`";`nimport { totalArea } from `"./shapes`";`n`nconst   circle=new Circle( 1 )`n    console.log( totalAera([circle],2) )`n"
+    }
+}
+
+function Get-PythonFiles {
+    [ordered]@{
+        "geometry.py" = @"
+"""Shapes and their areas."""
+
+import math
+
+
+class Circle:
+    def __init__(self, radius: float) -> None:
+        self.radius = radius
+
+    def area(self) -> float:
+        return math.pi * self.radius**2
+
+
+def total_area(shapes: list, digits: int = 2) -> float:
+    """Adds up the areas of all shapes."""
+    total = 0.0
+    for shape in shapes:
+        total += shape.area()
+    return round(total, digits)
+"@
+        "main.py"     = @"
+from geometry import Circle, total_area
+
+
+def describe(count):
+    shapes = [Circle(index + 1) for index in range(count)]
+    area = total_area(shapes)
+    label = f"{count} circles"
+    return label, area
+
+
+def fail():
+    values = {"a": 1}
+    return values["b"]
+
+
+for number in range(1, 4):
+    print(describe(number))
+
+try:
+    fail()
+except KeyError as error:
+    print("missing", error)
+print(missing_name)
+"@
+    }
+}
+
+function Get-RustFiles {
+    [ordered]@{
+        "Cargo.toml"  = "[package]`nname = `"shapes`"`nversion = `"0.1.0`"`nedition = `"2024`"`n`n[dependencies]`n"
+        ".gitignore"  = "target/`n"
+        "src/main.rs" = @"
+struct Circle {
+    radius: f64,
+}
+
+/// Adds up the areas of all circles.
+fn total_area(circles: &[Circle]) -> f64 {
+    circles.iter().map(|circle| 3.14 * circle.radius * circle.radius).sum()
+}
+
+fn main() {
+    let circles = [Circle { radius: 1.0 }, Circle { radius: 2.0 }];
+    let total = total_area(&circles);
+    let label: String = "total";
+    println!("{label}: {total:.2}");
+}
+"@
+    }
+}
+
+function Invoke-LanguageGroup {
+    $typeScript = "$guestHome\Documents\Feather ts"
+    $python = "$guestHome\Documents\Feather py"
+    $rust = "$guestHome\Documents\Feather rs"
+    $main = "$typeScript\src\main.ts"
+    $shapes = "$typeScript\src\shapes.ts"
+    $fix = "$typeScript\src\fix.ts"
+    $cache = Join-Path $root "target\vm-cache"
+    $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
+    $expected = $app.ExpectedErrors
+    # A server that is not there yet is logged as an error before it is downloaded.
+    $app.ExpectedErrors += 'missing executable in directory', 'no cached binary', 'No selection history for undone transaction'
+    # Gives the files back and leaves nothing unsaved and no tool window open.
+    $reset = {
+        param($file)
+        Send-Keys "shift+esc", "ctrl+s"
+        [void](Get-GuestGit $typeScript "checkout -q -- .")
+        Open-InApp $file
+    }
+    Start-PackageGroup -Minutes 30
+
+    Invoke-Step -Id "T45.0" -Title "A TypeScript project; the server is downloaded" -Expect "errors are marked without any action of the user" -LimitSec 300 -Setup {
+        Start-LanguageProject $typeScript (Get-TypeScriptFiles)
+        $mark = 0
+        Open-InApp $main
+        $started = Wait-LogLine 'starting language server process.*vtsls' $mark 200
+        $marked = Wait-Name "Project diagnostics: [1-9]*" 120
+        Add-Picture "typescript-ready"
+        Set-Checks @((New-Check "the TypeScript server starts" $started.Ok "no such line in the log"),
+            (New-Check "an error count" $marked.Ok $marked.Names)) -Look "a red mark under 'wrong'; '1 usage' and no second line '1 reference' above report()"
+        if (-not $started.Ok) { $script:groupEnd = Get-AwakeSeconds }
+    }
+
+    Invoke-Step -Id "T45.1" -Title "Completion" -Expect "'shapes[0].' offers area, and Enter writes it" -LimitSec 90 {
+        & $reset $main
+        Set-Caret "14"
+        Send-Text "shapes[0]."
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 1 -What "the completion popup"
+        Add-Picture "typescript-completion"
+        Send-Keys "enter", "ctrl+s"
+        $written = Wait-GuestFile $main 'shapes\[0\]\.area'
+        Set-Checks @(New-Check "shapes[0].area in the file" $written.Ok $written.Value)
+    }
+
+    Invoke-Step -Id "T45.2" -Title "Parameter info and quick documentation" -Expect "the parameters after '(', the comment of the function with Ctrl+Q" -LimitSec 90 {
+        & $reset $main
+        Set-Caret "14"
+        Send-Text "totalArea("
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 2 -What "the parameter info"
+        Add-Picture "typescript-parameter-info"
+        Send-Keys "esc"
+        & $reset $main
+        Set-Caret "4:18"
+        Send-Keys "ctrl+q"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 1 -What "the quick documentation"
+        Add-Picture "typescript-quick-documentation"
+        Send-Keys "esc"
+        Set-Verdict -Status note -Observed "read the pictures: 'shapes: Shape[], digits: number' with the first one marked, and the signature with 'Adds up the areas'"
+    }
+
+    Invoke-Step -Id "T45.3" -Title "Go to declaration" -Expect "Ctrl+B on totalArea opens shapes.ts" -LimitSec 60 {
+        & $reset $main
+        Set-Caret "4:18"
+        Send-Keys "ctrl+b"
+        $there = Wait-Title "shapes\.ts" 15
+        Add-Picture "typescript-declaration"
+        Set-Checks @(New-Check "shapes.ts in the title" $there.Ok $there.Value) -Look "one line above each declaration, and no 'no usages' above the arrow function in totalArea"
+    }
+
+    Invoke-Step -Id "T45.4" -Title "Find Usages" -Expect "the three usages of totalArea in main.ts and fix.ts, without its declaration" -LimitSec 90 {
+        & $reset $shapes
+        Set-Caret "26:20"
+        Send-Keys "alt+f7"
+        Wait-ScreenSettled -TimeoutSec 15 -MinSec 3 -What "the usages are listed"
+        Add-Picture "typescript-usages"
+        # The app names neither the count nor the rows of the Find window.
+        Set-Verdict -Status note -Observed "read the picture: '3 usages in 2 files' as a tree by kind, file and line; no declaration among them, and no call under 'Unclassified'"
+    }
+
+    Invoke-Step -Id "T45.5" -Title "Rename at the declaration" -Expect "Shift+F6 renames in shapes.ts and in main.ts" -LimitSec 90 {
+        & $reset $shapes
+        Set-Caret "26:20"
+        Send-Keys "shift+f6"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the name can be edited"
+        Send-Text "sumOfAreas"
+        Add-Picture "typescript-rename-typing"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 15 -MinSec 2 -What "the project is renamed"
+        Add-Picture "typescript-renamed"
+        Send-Keys "ctrl+s"
+        $declared = Wait-GuestFile $shapes 'function sumOfAreas'
+        $used = Wait-GuestFile $main 'sumOfAreas\(shapes'
+        Send-Keys "ctrl+f4"
+        Set-Checks @((New-Check "the new name in shapes.ts" $declared.Ok $declared.Value), (New-Check "the new name in main.ts" $used.Ok $used.Value))
+    }
+
+    Invoke-Step -Id "T45.6" -Title "Rename at a use of an imported function" -Expect "the function gets the new name, no 'as' is added to the import" -LimitSec 90 {
+        & $reset $main
+        Set-Caret "4:18"
+        Send-Keys "shift+f6"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the name can be edited"
+        Send-Text "sumOfAreas"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 15 -MinSec 2 -What "the project is renamed"
+        Add-Picture "typescript-renamed-at-use"
+        Send-Keys "ctrl+s"
+        $declared = Wait-GuestFile $shapes 'function sumOfAreas'
+        Set-Checks @(New-Check "the declaration renamed, no alias" ($declared.Ok -and (Get-GuestText $main) -notmatch ' as sumOfAreas') `
+            ((Get-GuestText $main) -split "`r?`n" | Select-Object -First 1))
+        Send-Keys "ctrl+f4"
+    }
+
+    Invoke-Step -Id "T45.7" -Title "Problems, quick fix, Optimize Imports, reformat" -Expect "the row in Problems; Alt+Enter, Ctrl+Alt+O and Ctrl+Alt+L repair the file" -LimitSec 150 {
+        & $reset $fix
+        [void](Wait-Name "Project diagnostics: [1-9]*" 30)
+        Add-Picture "typescript-error-mark"
+        Send-Keys "alt+6"
+        $listed = Wait-Name "Cannot find name 'totalAera'*" 30
+        Add-Picture "typescript-problems"
+        Send-Keys "shift+esc"
+        Set-Caret "5:22"
+        Send-Keys "alt+enter"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 1 -What "the quick fixes"
+        Add-Picture "typescript-quick-fixes"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 1 -What "the fix is applied"
+        Send-Keys "ctrl+alt+o"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the imports are optimized"
+        Send-Keys "ctrl+alt+l"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the file is formatted"
+        Add-Picture "typescript-repaired"
+        Send-Keys "ctrl+s"
+        $repaired = Wait-GuestFile $fix '^import \{ Circle, totalArea \} from "\./shapes";\s+const circle = new Circle\(1\);\s+console\.log\(totalArea\(\[circle\], 2\)\);\s*$'
+        Set-Checks @((New-Check "the error in Problems" $listed.Ok $listed.Names), (New-Check "the repaired file" $repaired.Ok $repaired.Value))
+    }
+
+    Invoke-Step -Id "T45.8" -Title "File structure" -Expect "choosing 'totalArea' in Ctrl+F12 puts the caret on the function" -LimitSec 60 {
+        & $reset $shapes
+        Send-Keys "ctrl+f12"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 1 -What "the file structure popup"
+        Add-Picture "typescript-structure"
+        Send-Text "totalArea"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the symbol is filtered"
+        Send-Keys "enter", "end"
+        Send-Text " // VMSTRUCT"
+        Send-Keys "ctrl+s"
+        $marked = Wait-GuestFile $shapes 'function totalArea[^\r\n]*VMSTRUCT'
+        Set-Checks @(New-Check "the caret on totalArea" $marked.Ok $marked.Value)
+    }
+
+    Invoke-Step -Id "T45.9" -Title "Call hierarchy" -Expect "Ctrl+Alt+H lists the callers; opening a row raises no error" -LimitSec 90 {
+        & $reset $shapes
+        Set-Caret "26:20"
+        Send-Keys "ctrl+alt+h"
+        $callers = Wait-Name "Callers" 30
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 2 -What "the callers are listed"
+        Add-Picture "typescript-call-hierarchy"
+        $mark = Get-LogMark
+        Select-Named "Expand"
+        $failed = Wait-LogLine 'callHierarchy/incomingCalls|Cannot read properties' $mark 8
+        $onScreen = @(Get-AppElements -TimeoutSec 2 | ForEach-Object { $_.Name }) -like "*failed with message*"
+        Add-Picture "typescript-call-hierarchy-expanded"
+        Set-Checks @((New-Check "the Hierarchy window" $callers.Ok $callers.Names),
+            (New-Check "no error when a caller is opened" (-not $failed.Ok -and -not $onScreen) "$onScreen $($failed.Value)")) `
+            -Look "each caller named with its function or a short path, and no message of the server"
+    }
+
+    Invoke-Step -Id "T45.10" -Title "package.json: schema error and completion" -Expect "a wrong type is listed, 'scripts' is offered, no server fails to start and Windows shows no error of its own" -LimitSec 240 {
+        & $reset $main
+        $mark = Get-LogMark
+        $file = "$typeScript\package.json"
+        Set-GuestFile $file "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": `"yes`",`n`n}`n"
+        Open-InApp $file
+        Send-Keys "alt+6"
+        $typed = Wait-Name "Incorrect type*" 90
+        Add-Picture "json-schema-error"
+        Send-Keys "shift+esc"
+        Set-Caret "5"
+        Send-Keys "end"
+        Send-Text "`"scr"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 2 -What "the completion popup"
+        Add-Picture "json-completion"
+        Send-Keys "enter", "ctrl+s"
+        $written = Wait-GuestFile $file '"scripts"'
+        # The server of the versions of the packages is downloaded on the side, so its failure comes late.
+        # Windows does not show its own window each time.
+        [void](Wait-LogLine 'Failed to start language server|initialized.*package-version-server' $mark 60)
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 3 -What "the servers have started or failed"
+        $broken = @(Get-AppElements -TimeoutSec 2 | ForEach-Object { $_.Name }) -like "Failed to run *"
+        $windows = @(Get-SystemErrorWindows)
+        Add-Picture "json-after"
+        if ($windows) {
+            # OK of the window of Windows, which is in the middle of the screen.
+            $size = Get-GuestScreenSize
+            Send-Click -X ([int]($size.Width / 2 + 158)) -Y ([int]($size.Height / 2 + 61))
+        }
+        Set-Checks @((New-Check "'Incorrect type' in Problems" $typed.Ok $typed.Names), (New-Check "'scripts' written by completion" $written.Ok $written.Value),
+            (New-Check "no error window of Windows" (-not $windows) ($windows -join '; ')),
+            (New-Check "no server that fails to start" (-not $broken) ($broken -join '; ')))
+    }
+
+    Invoke-Step -Id "T45.11" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 480 {
+        $installer = Get-CachedDownload "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe" $cache `
+            -Sha256 "6151191BC5710E215E92EDD214056313415330105E563C8028B78054539DABAE"
+        Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+        $code = @'
+$process = Start-Process 'C:\vmtest\download\python-3.14.11-amd64.exe' -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0' -PassThru
+$null = $process.Handle
+if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
+"exit=$($process.ExitCode)"
+'@
+        $said = Invoke-GuestCode -Code $code -TimeoutSec 400
+        Set-Check ($said -match 'exit=0') $said.Trim()
+    }
+
+    Invoke-Step -Id "T45.12" -Title "Python: the server is downloaded; completion across files" -Expect "the unknown name is marked, 'Circle(2).rad' completes to radius" -LimitSec 240 {
+        $script:guestExtraPath = "$pythonHome;$pythonHome\Scripts"
+        $script:openProject = ""
+        $mark = Get-LogMark
+        Start-LanguageProject $python (Get-PythonFiles)
+        $script:stepProject = $python
+        Open-InApp "$python\main.py"
+        # ruff marks errors before the server that completes is there.
+        $started = Wait-LogLine 'starting language server process.*basedpyright' $mark 180
+        $marked = Wait-Name "Project diagnostics: [1-9]*" 60
+        Wait-ScreenSettled -TimeoutSec 30 -MinSec 8 -QuietMs 3000 -What "the server has read the project"
+        Add-Picture "python-ready"
+        Send-Keys "ctrl+end", "enter"
+        Send-Text "Circle(2).rad"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 2 -What "the completion popup"
+        Add-Picture "python-completion"
+        Send-Keys "enter", "ctrl+s"
+        $written = Wait-GuestFile "$python\main.py" 'Circle\(2\)\.radius'
+        [void](Get-GuestGit $python "checkout -q -- .")
+        Set-Checks @((New-Check "the Python server starts" $started.Ok "no such line in the log"), (New-Check "an error count" $marked.Ok $marked.Names),
+            (New-Check "Circle(2).radius written" $written.Ok (($written.Value -split "`r?`n")[-1]))) `
+            -Look "the navigation bar and the status bar whole, and no banner about other editors' servers"
+    }
+
+    Invoke-Step -Id "T45.13" -Title "A breakpoint by a click in the gutter" -Expect "a click at the left of line 7, or on its number, sets a red dot" -LimitSec 90 {
+        Open-InApp "$python\main.py"
+        Set-Caret "7"
+        $caret = Get-CaretPoint
+        # The dot is at the left of the line numbers, this far from the first column of the text.
+        $number = $caret.X - 29
+        $dot = $caret.X - 58
+        Set-Caret "1"
+        Send-Click -X $number -Y $caret.Y
+        Wait-ScreenSettled -TimeoutSec 3 -What "the click on the line number"
+        $byNumber = Test-BreakpointDot $dot $caret.Y
+        Add-Picture "python-click-on-line-number"
+        if (-not $byNumber) {
+            Set-Caret "1"
+            Move-Pointer -X $dot -Y $caret.Y
+            Send-Click -X $dot -Y $caret.Y
+            Wait-ScreenSettled -TimeoutSec 3 -What "the click left of the line number"
+        }
+        $byDot = Test-BreakpointDot $dot $caret.Y
+        Add-Picture "python-breakpoint"
+        Set-Checks @((New-Check "a breakpoint after the click left of the number" $byDot "no red dot"),
+            (New-Check "a breakpoint after the click on the number, as IntelliJ does" $byNumber "the click selected the line"))
+    }
+
+    Invoke-Step -Id "T45.14" -Title "Debug with debugpy: Shift+F9, variables, Evaluate, step over" -Expect "the program stops at the breakpoint; count is 1; F8 gives label" -LimitSec 240 {
+        Open-InApp "$python\main.py"
+        Send-Keys "shift+f9"
+        $stopped = Wait-Name "Add to Watches" 150
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the variables"
+        Add-Picture "python-stopped"
+        $count = Get-Evaluated "count"
+        Send-Keys "f8"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 4 -What "one line further"
+        Add-Picture "python-stepped"
+        $label = Get-Evaluated "label"
+        Set-Checks @((New-Check "a stop within 150 s" $stopped.Ok "after $($stopped.Seconds) s: $($stopped.Names)"),
+            (New-Check "count = 1" ($count.Name -eq "count = 1") $count.Name), (New-Check "label = '1 circles'" ($label.Name -eq "label = '1 circles'") $label.Name)) `
+            -Look "frames with their line numbers readable; values beside the code at the end of the lines, the code still readable, and still there after the step"
+    }
+
+    Invoke-Step -Id "T45.15" -Title "Debug Console: completion of a member" -Expect "after 'shapes[0].' the list offers the members of the circle" -LimitSec 90 {
+        Select-Named "Console"
+        $bar = Get-ControlPoint "Status bar" 8
+        if (-not $bar) { throw "there is no status bar to find the console's field from" }
+        # The field for the expression has no name: it is just above the status bar, in the right half.
+        Send-Click -X ([int]((Get-GuestScreenSize).Width * 0.62)) -Y ($bar.Y - 31)
+        Send-Text "shapes[0]."
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 2 -What "the completion list"
+        Add-Picture "python-console-completion"
+        Send-Keys "tab"
+        Wait-ScreenSettled -TimeoutSec 3 -What "the first offer is taken"
+        Set-GuestClipboard "nothing"
+        Send-Keys "ctrl+a", "ctrl+c"
+        $typed = Get-GuestClipboard
+        Send-Keys "delete"
+        Set-Checks @(New-Check "shapes[0].radius or shapes[0].area" ($typed -match '^shapes\[0\]\.(radius|area)') $typed)
+    }
+
+    Invoke-Step -Id "T45.16" -Title "A conditional breakpoint" -Expect "with 'count == 3', Resume stops when count is 3" -LimitSec 120 {
+        Send-Keys "ctrl+shift+f8"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the Breakpoints dialog"
+        Select-Named "main.py:7"
+        Send-Keys "right"
+        Send-Text "count == 3"
+        Add-Picture "python-condition"
+        Select-Named "Done"
+        Send-Keys "f9"
+        Wait-ScreenSettled -TimeoutSec 15 -MinSec 4 -What "the next stop"
+        Add-Picture "python-conditional-stop"
+        $count = Get-Evaluated "count"
+        Set-Checks @(New-Check "count = 3" ($count.Name -eq "count = 3") $count.Name)
+    }
+
+    Invoke-Step -Id "T45.17" -Title "An exception breakpoint" -Expect "with Raised Exceptions, the program stops in fail() and says that it is a KeyError" -LimitSec 120 {
+        Send-Keys "ctrl+shift+f8"
+        Wait-ScreenSettled -TimeoutSec 5 -What "the Breakpoints dialog"
+        $row = Get-ControlPoint "Raised Exceptions" 8
+        if (-not $row) { throw "the dialog has no 'Raised Exceptions'" }
+        # The row has the name; its check box is at its left.
+        Send-Click -X ($row.X - 137) -Y $row.Y
+        Add-Picture "python-exception-breakpoint"
+        Select-Named "Done"
+        Send-Keys "f9"
+        Wait-ScreenSettled -TimeoutSec 15 -MinSec 4 -What "the stop at the exception"
+        Add-Picture "python-exception-stop"
+        $said = @(Get-AppElements -TimeoutSec 2 | ForEach-Object { $_.Name }) -like "*KeyError*"
+        $values = Get-Evaluated "values"
+        Send-Keys "ctrl+f2"
+        Wait-ScreenSettled -TimeoutSec 8 -What "the session is stopped"
+        Set-Checks @((New-Check "a stop in fail()" ($values.Name -like "values = *'a': 1*") $values.Name),
+            (New-Check "the name of the exception on the screen" ([bool]$said) "no 'KeyError' in any control"))
+    }
+
+    Invoke-Step -Id "T45.18" -Title "Rust: rustup, rust-analyzer, completion" -Expect "rustup with a minimal toolchain; the type error is marked, 'circles[0].rad' completes" -LimitSec 420 {
+        $installer = Get-CachedDownload "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-gnu/rustup-init.exe" $cache
+        Stop-App
+        $script:openProject = ""
+        Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+        $code = @'
+$process = Start-Process 'C:\vmtest\download\rustup-init.exe' -ArgumentList '-y', '--default-host', 'x86_64-pc-windows-gnu', '--default-toolchain', 'stable', '--profile', 'minimal' -PassThru -WindowStyle Hidden
+$null = $process.Handle
+if (-not $process.WaitForExit(330000)) { throw 'rustup still installs' }
+"exit=$($process.ExitCode)"
+'@
+        if ((Invoke-GuestCode -Code $code -TimeoutSec 360) -notmatch 'exit=0') { throw "rustup was not installed" }
+        $script:guestExtraPath = "$guestHome\.cargo\bin"
+        Start-LanguageProject $rust (Get-RustFiles)
+        $script:stepProject = $rust
+        Open-InApp "$rust\src\main.rs"
+        $marked = Wait-Name "Project diagnostics: [1-9]*" 180
+        Add-Picture "rust-ready"
+        Set-Caret "14"
+        Send-Keys "end", "enter"
+        Send-Text "circles[0].rad"
+        Wait-ScreenSettled -TimeoutSec 15 -MinSec 3 -What "the completion popup"
+        Add-Picture "rust-completion"
+        Send-Keys "enter", "ctrl+s"
+        $written = Wait-GuestFile "$rust\src\main.rs" 'circles\[0\]\.radius'
+        Set-Checks @((New-Check "an error count" $marked.Ok $marked.Names), (New-Check "circles[0].radius written" $written.Ok $written.Value))
+    }
+
+    Invoke-Step -Id "T45.19" -Title "Rust: debug with CodeLLDB" -Expect "a stop at the breakpoint; total is 15.7" -LimitSec 300 {
+        [void](Get-GuestGit $rust "checkout -q -- .")
+        $file = "$rust\src\main.rs"
+        Set-GuestFile $file ((Get-GuestText $file) -replace 'let label: String', 'let label')
+        Open-InApp $file
+        Set-Caret "14"
+        Send-Keys "ctrl+f8", "shift+f9"
+        $stopped = Wait-Name "Add to Watches" 240
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the variables"
+        Add-Picture "rust-stopped"
+        $total = Get-Evaluated "total"
+        Send-Keys "ctrl+f2"
+        Wait-ScreenSettled -TimeoutSec 8 -What "the session is stopped"
+        Set-Checks @((New-Check "a stop" $stopped.Ok "after $($stopped.Seconds) s: $($stopped.Names)"),
+            (New-Check "total = 15.7..." ($total.Name -like "total = 15.7*") "$(if ($total.Name) { $total.Name } else { 'no value: read the picture evaluate-total' })"))
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:guestExtraPath = ""
+    $app.ExpectedErrors = $expected
+    Set-GuestSettings
+}
+
 # ---------------------------------------------------------------- the list
 
 $script:packageGroups = @(
@@ -5032,4 +5689,5 @@ $script:packageGroups = @(
     @{ Id = "T42"; Title = "Repairs that a user notices"; Body = { Invoke-LooksGroup } }
     @{ Id = "T43"; Title = "Scheduled jobs of agents"; Body = { Invoke-ScheduleGroup } }
     @{ Id = "T44"; Title = "Projects on other computers are off"; Body = { Invoke-RemoteOffGroup } }
+    @{ Id = "T45"; Title = "Language servers and debugger"; Body = { Invoke-LanguageGroup } }
 )
