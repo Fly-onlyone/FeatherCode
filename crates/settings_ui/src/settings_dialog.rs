@@ -11,9 +11,11 @@ use fs::{Fs, RemoveOptions};
 use futures::{FutureExt as _, channel::oneshot, future::LocalBoxFuture};
 use gpui::{AsyncApp, Entity, ReadGlobal as _, ScrollHandle, WeakEntity};
 use project::{Project, ProjectPath, Worktree, feather_file};
-use settings::{SettingsFileWriteObserver, SettingsStore};
+use settings::{Settings as _, SettingsFileWriteObserver, SettingsStore};
+use theme_settings::{DEFAULT_IDE_ZOOM, ThemeSettings};
 use ui::{TreeViewItem, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
+use workspace::feather_zoom::zoom_actions;
 
 use crate::{ProjectSettingsUpdateQueue, SettingsPage, SettingsWindow};
 
@@ -317,6 +319,7 @@ pub(crate) struct DialogState {
     collapsed_categories: HashSet<usize>,
     notice: Option<SharedString>,
     restoring: bool,
+    zoom_actions_before: usize,
     /// The pages that were shown, for the arrows of the banner.
     pub(crate) history: Vec<usize>,
     pub(crate) history_position: usize,
@@ -343,7 +346,8 @@ impl DialogState {
         self.notice.clone()
     }
 
-    pub(crate) fn observe_user_writes(&self, window: &Window, cx: &mut App) {
+    pub(crate) fn observe_user_writes(&mut self, window: &Window, cx: &mut App) {
+        self.zoom_actions_before = zoom_actions(cx);
         let settings_window = window.window_handle();
         let writes = self.writes.clone();
         cx.set_global(SettingsFileWriteObserver(Rc::new(
@@ -404,7 +408,11 @@ pub(crate) fn after_project_writes<T: 'static>(
 }
 
 /// Returns the reason when the file was left as it is.
-async fn restore_user_file(writes: SettingsWrites, cx: AsyncApp) -> Result<Option<String>> {
+async fn restore_user_file(
+    writes: SettingsWrites,
+    keeps_zoom: bool,
+    cx: AsyncApp,
+) -> Result<Option<String>> {
     let Some(file) = writes.0.borrow_mut().user.take() else {
         return Ok(None);
     };
@@ -425,6 +433,19 @@ async fn restore_user_file(writes: SettingsWrites, cx: AsyncApp) -> Result<Optio
             ));
         }
         Restoration::Revert(original) => original,
+    };
+    let original = if keeps_zoom {
+        Some(cx.update(|cx| {
+            let percent = ThemeSettings::get_global(cx).ide_zoom_percent();
+            SettingsStore::global(cx).new_text_for_update(
+                original.unwrap_or_else(|| "{}".to_string()),
+                |settings| {
+                    settings.theme.ide_zoom = (percent != DEFAULT_IDE_ZOOM).then_some(percent);
+                },
+            )
+        })?)
+    } else {
+        original
     };
     match &original {
         Some(text) => {
@@ -772,9 +793,11 @@ impl SettingsWindow {
         self.dialog.notice = None;
         cx.notify();
 
+        // Who zooms to read a page wants to keep the zoom, so it is no change of the dialog.
+        let keeps_zoom = zoom_actions(cx) != self.dialog.zoom_actions_before;
         let user = after_user_writes(cx, {
             let writes = self.dialog.writes.clone();
-            move |cx| restore_user_file(writes, cx).boxed_local()
+            move |cx| restore_user_file(writes, keeps_zoom, cx).boxed_local()
         });
         let files = after_user_writes(cx, {
             let writes = self.dialog.writes.clone();
@@ -986,6 +1009,23 @@ mod tests {
 
         assert_eq!(user_file(&fs).await.as_deref(), Some(INITIAL));
         assert_eq!(window_count(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn cancel_keeps_a_zoom_by_key(cx: &mut TestAppContext) {
+        let (fs, settings_window, cx) = open_dialog(Some(INITIAL), cx).await;
+        cx.update(|_, cx| workspace::feather_zoom::init(fs.clone(), cx));
+        set_vim_mode(true, &fs, cx);
+        cx.dispatch_action(zed_actions::ZoomIdeIn);
+        cx.run_until_parked();
+
+        cancel(&settings_window, cx);
+
+        let text = user_file(&fs).await.expect("the settings file");
+        let settings: serde_json::Value =
+            settings::parse_json_with_comments(&text).expect("settings");
+        assert_eq!(settings["vim_mode"], serde_json::json!(false));
+        assert_eq!(settings["ide_zoom"], serde_json::json!(110));
     }
 
     #[gpui::test]

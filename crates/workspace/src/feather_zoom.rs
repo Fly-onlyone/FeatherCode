@@ -29,8 +29,20 @@ struct ZoomBubble {
 
 impl Global for ZoomBubble {}
 
+#[derive(Default)]
+struct ZoomActions(usize);
+
+impl Global for ZoomActions {}
+
+/// How often a key, the menu or the bubble changed the zoom of the window. The settings window
+/// tells by it a zoom that is no change of its own.
+pub fn zoom_actions(cx: &App) -> usize {
+    cx.try_global::<ZoomActions>()
+        .map_or(0, |actions| actions.0)
+}
+
 /// The actions are not those of a workspace, so that they work in every window of the app.
-pub(crate) fn init(fs: Arc<dyn Fs>, cx: &mut App) {
+pub fn init(fs: Arc<dyn Fs>, cx: &mut App) {
     cx.on_action({
         let fs = fs.clone();
         move |_: &ZoomIdeIn, cx| step_ide_zoom(fs.clone(), larger_ide_zoom, cx)
@@ -46,6 +58,7 @@ pub(crate) fn init(fs: Arc<dyn Fs>, cx: &mut App) {
 }
 
 fn step_ide_zoom(fs: Arc<dyn Fs>, step: fn(u32) -> u32, cx: &mut App) {
+    cx.default_global::<ZoomActions>().0 += 1;
     update_settings_file(fs, cx, move |settings, _| {
         // From what the file holds, so that a second key finds what the first one wrote.
         let percent = clamp_ide_zoom(settings.theme.ide_zoom.unwrap_or(DEFAULT_IDE_ZOOM));
@@ -55,6 +68,7 @@ fn step_ide_zoom(fs: Arc<dyn Fs>, step: fn(u32) -> u32, cx: &mut App) {
 }
 
 pub fn reset_ide_zoom(fs: Arc<dyn Fs>, cx: &mut App) {
+    cx.default_global::<ZoomActions>().0 += 1;
     update_settings_file(fs, cx, |settings, _| settings.theme.ide_zoom = None);
 }
 
