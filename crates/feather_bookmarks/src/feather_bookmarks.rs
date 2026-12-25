@@ -1577,8 +1577,13 @@ impl Render for BookmarksPanel {
                             })),
                     )
                     // Feather: Options and Hide, as every tool window has them.
-                    .action(self.render_options(cx))
-                    .action(workspace::hide_tool_window_button(cx.entity_id())),
+                    .action(
+                        h_flex()
+                            .flex_none()
+                            .gap(Metrics::get(cx).action_gap.rems())
+                            .child(self.render_options(cx))
+                            .child(workspace::hide_tool_window_button(cx.entity_id())),
+                    ),
             )
             .children(self.notices().into_iter().map(|notice| {
                 div()

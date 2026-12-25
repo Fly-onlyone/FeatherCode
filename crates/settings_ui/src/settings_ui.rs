@@ -2985,6 +2985,8 @@ impl SettingsWindow {
             .role(Role::Group)
             .aria_label("Settings File")
             .w_full()
+            // Feather: a large zoom leaves no room for the button beside the files.
+            .flex_wrap()
             .gap_1()
             .justify_between()
             .track_focus(&self.files_focus_handle)
@@ -3061,21 +3063,25 @@ impl SettingsWindow {
                     }),
             )
             .child(
-                // Feather: names the file that is opened.
-                Button::new(
-                    edit_in_json_id,
-                    format!("Edit in {}", self.settings_file_name(cx)),
-                )
-                .tab_index(0_isize)
-                .style(ButtonStyle::OutlinedGhost)
-                .tooltip(Tooltip::for_action_title_in(
-                    format!("Edit in {}", self.settings_file_name(cx)),
-                    &OpenCurrentFile,
-                    &self.focus_handle,
-                ))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_current_settings_file(window, cx);
-                })),
+                h_flex()
+                    .debug_selector(|| "settings-edit-in-file".into())
+                    .child(
+                        // Feather: names the file that is opened.
+                        Button::new(
+                            edit_in_json_id,
+                            format!("Edit in {}", self.settings_file_name(cx)),
+                        )
+                        .tab_index(0_isize)
+                        .style(ButtonStyle::OutlinedGhost)
+                        .tooltip(Tooltip::for_action_title_in(
+                            format!("Edit in {}", self.settings_file_name(cx)),
+                            &OpenCurrentFile,
+                            &self.focus_handle,
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_current_settings_file(window, cx);
+                        })),
+                    ),
             )
     }
 
@@ -3941,6 +3947,8 @@ impl SettingsWindow {
             page_header = h_flex()
                 .w_full()
                 .min_w_0()
+                // Feather: a large zoom leaves no room for the button beside the path.
+                .flex_wrap()
                 .justify_between()
                 // Feather: Back and the path are in the banner.
                 .child(self.render_sub_page_breadcrumbs(window, cx))
@@ -8019,6 +8027,35 @@ pub mod test {
             ListState::new(0, gpui::ListAlignment::Top, px(0.)).measure_all();
         settings_window.reset_list_state();
         settings_window
+    }
+
+    #[gpui::test]
+    fn files_header_wraps_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            register_settings(cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+            });
+            let mut settings_window = settings_window_with_items(
+                vec![SettingsPageItem::SectionHeader("Appearance")],
+                window,
+                cx,
+            );
+            settings_window.files = vec![
+                (SettingsUiFile::User, cx.focus_handle()),
+                (SettingsUiFile::Server("Feather last"), cx.focus_handle()),
+            ];
+            settings_window
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(720.)));
+        cx.run_until_parked();
+
+        let button = cx
+            .debug_bounds("settings-edit-in-file")
+            .expect("the button");
+        assert!(button.right() <= px(1024.), "{button:?}");
     }
 
     fn test_action_link(title: &'static str, description: Option<String>) -> SettingsPageItem {

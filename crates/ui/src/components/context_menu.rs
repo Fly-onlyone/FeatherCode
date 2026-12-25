@@ -2,7 +2,7 @@ use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
     ListSeparator, ListSubHeader, Metrics, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
-    utils::{RetainedFocusExt as _, WithRemSize},
+    utils::{RetainedFocusExt as _, WithRemSize, platform_title_bar_height},
 };
 use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, AnyView, App, Bounds, DismissEvent, Entity,
@@ -2551,7 +2551,13 @@ impl Render for ContextMenu {
                                 .id("context-menu")
                                 .role(Role::Menu)
                                 // Feather: the whole window but the title bar, as in JetBrains IDEs.
-                                .max_h(window_size.height - px(48.))
+                                // The title bar grows with the zoom, and a menu that is higher than
+                                // the room below it would move up over the menu bar.
+                                .max_h(
+                                    window_size.height
+                                        - (platform_title_bar_height(window, cx) + px(8.))
+                                            .max(px(48.)),
+                                )
                                 .when(self.fixed_width.is_some(), |this| this.overflow_x_hidden())
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll_handle)
@@ -4099,6 +4105,33 @@ mod tests {
         });
         draw_frames(&mut visual);
         assert!(menu.read_with(&visual, |menu, _| menu.scroll_handle.offset().y) > before);
+    }
+
+    /// Feather
+    #[gpui::test]
+    fn a_tall_menu_leaves_the_title_bar_free_at_a_large_zoom(cx: &mut TestAppContext) {
+        let (menu, mut visual) = submenu_test_window(cx, |window, cx| {
+            ContextMenu::build(window, cx, |mut menu, _, _| {
+                for number in 0..40 {
+                    menu = menu.entry(format!("Entry {number}"), None, |_, _| {});
+                }
+                menu
+            })
+        });
+        let (window_height, title_bar_height) = visual.update(|window, cx| {
+            window.set_rem_size(px(32.));
+            window.refresh();
+            (
+                window.viewport_size().height,
+                platform_title_bar_height(window, cx),
+            )
+        });
+        draw_frames(&mut visual);
+        let shown = menu.read_with(&visual, |menu, _| menu.scroll_handle.bounds());
+        assert!(
+            shown.size.height <= window_height - title_bar_height - px(8.),
+            "{shown:?}"
+        );
     }
 
     #[gpui::test]
