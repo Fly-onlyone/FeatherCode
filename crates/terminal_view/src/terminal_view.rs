@@ -1089,7 +1089,9 @@ impl TerminalView {
 
         match clipboard.entries().first() {
             Some(ClipboardEntry::Image(image)) if !image.bytes.is_empty() => {
-                self.forward_ctrl_v(cx);
+                // Feather: the key depends on the program.
+                self.terminal
+                    .update(cx, |terminal, cx| terminal.forward_image_paste(cx));
             }
             Some(ClipboardEntry::ExternalPaths(paths)) => {
                 self.add_paths_to_terminal(paths.paths(), window, cx);
@@ -1128,14 +1130,6 @@ impl TerminalView {
             self.terminal
                 .update(cx, |terminal, _cx| terminal.paste(&text));
         }
-    }
-
-    /// Emits a raw Ctrl+V so TUI agents can read the OS clipboard directly
-    /// and attach images using their native workflows.
-    fn forward_ctrl_v(&self, cx: &mut Context<Self>) {
-        self.terminal.update(cx, |term, _| {
-            term.input(vec![0x16]);
-        });
     }
 
     pub fn add_paths_to_terminal(&self, paths: &[PathBuf], window: &mut Window, cx: &mut App) {

@@ -1,6 +1,7 @@
 mod mappings;
 
 mod alacritty;
+mod feather_image_paste;
 mod feather_piped_output;
 pub use feather_piped_output::{OutputFilter, OutputLine, OutputScreen};
 mod feather_sessions;

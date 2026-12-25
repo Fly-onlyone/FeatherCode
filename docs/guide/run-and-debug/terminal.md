@@ -14,7 +14,7 @@ To open or close the terminal, press `Alt+F12`.
 | Close the tab | `Ctrl+Shift+W` |
 | Search the output | `Ctrl+Shift+F` |
 | Copy | `Ctrl+Shift+C` |
-| Paste | `Ctrl+V` |
+| Paste text, or give an agent the image of the clipboard | `Ctrl+V` |
 | Clear | `Ctrl+Shift+L` |
 
 A new terminal starts in the folder of the current project.
