@@ -7,6 +7,7 @@ use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture}
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
 use super::{page::RowKey, *};
+use crate::releases::KnownReleases;
 
 #[derive(Default)]
 struct FakeState {
@@ -29,6 +30,8 @@ struct FakeState {
     opened: Vec<OpenTarget>,
     started: Vec<PreparedChange>,
     release_requests: usize,
+    /// Whether the last check is recent. `None` when there was none.
+    last_check_is_recent: Option<bool>,
     held_through: Option<&'static str>,
 }
 
@@ -73,6 +76,14 @@ fn project(name: &str, pinned: bool) -> Project {
 impl TrayBackend for FakeBackend {
     fn installed_version(&self) -> Result<Version> {
         Ok(self.installed_version.parse()?)
+    }
+
+    fn known_releases(&self) -> Option<KnownReleases> {
+        let is_recent = self.state().last_check_is_recent?;
+        Some(KnownReleases {
+            releases: vec![release("0.1.0-pre.3")],
+            is_recent,
+        })
     }
 
     fn releases(&self) -> BoxFuture<'static, Result<Vec<AvailableRelease>>> {
@@ -586,6 +597,37 @@ fn a_failed_check_can_be_repeated(cx: &mut TestAppContext) {
 
     popup.read_with(cx, |popup, _| assert!(popup.releases.loaded().is_some()));
     assert_eq!(backend.state().release_requests, 2);
+}
+
+#[gpui::test]
+fn opening_the_window_does_not_ask_github_every_time(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    backend.state().last_check_is_recent = Some(true);
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    let count = |popup: &TrayPopup, _: &App| popup.releases.loaded().map(Vec::len);
+    assert_eq!(popup.read_with(cx, count), Some(1));
+    assert_eq!(backend.state().release_requests, 0);
+
+    // The user asks for it.
+    popup.update(cx, |popup, cx| popup.fetch_releases_again(cx));
+    cx.run_until_parked();
+    assert_eq!(popup.read_with(cx, count), Some(3));
+    assert_eq!(backend.state().release_requests, 1);
+}
+
+#[gpui::test]
+fn an_old_check_is_shown_until_the_new_one_has_an_answer(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    {
+        let mut state = backend.state();
+        state.last_check_is_recent = Some(false);
+        state.releases_error = Some("no connection");
+    }
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    assert_eq!(backend.state().release_requests, 1);
+    popup.read_with(cx, |popup, _| {
+        assert_eq!(popup.releases.loaded().map(Vec::len), Some(1));
+    });
 }
 
 #[gpui::test]

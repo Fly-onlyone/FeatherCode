@@ -505,6 +505,9 @@ impl TrayPopup {
                     let menu = menu_entry(menu, "Show in Explorer", &popup, |popup, window, cx| {
                         popup.open(OpenTarget::InstallFolder, window, cx);
                     });
+                    let menu = menu_entry(menu, "Check for Updates", &popup, |popup, _, cx| {
+                        popup.fetch_releases_again(cx);
+                    });
                     let menu = menu.when(has_older_versions, |menu| {
                         menu_entry(menu, "Older Versions…", &popup, |popup, window, cx| {
                             popup.set_shows_older_versions(true, window, cx);

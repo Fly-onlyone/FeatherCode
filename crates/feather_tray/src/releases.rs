@@ -4,7 +4,7 @@ use std::{
     env::consts::ARCH,
     fs,
     io::{self, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -21,6 +21,11 @@ use crate::installation::Installation;
 
 const USER_AGENT: &str = concat!("FeatherCode-Tray/", env!("CARGO_PKG_VERSION"));
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often the icon looks for a new version.
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long the popup shows the releases of the last check without a new one. A little more than
+/// the time between two checks of the icon, so that the popup does not get ahead of it.
+const RECENT: Duration = Duration::from_secs(CHECK_INTERVAL.as_secs() + 30 * 60);
 
 pub fn http_client() -> Result<Arc<dyn HttpClient>> {
     let client = ReqwestClient::proxy_user_agent_and_read_timeout(
@@ -32,8 +37,60 @@ pub fn http_client() -> Result<Arc<dyn HttpClient>> {
     Ok(Arc::new(client))
 }
 
-pub async fn fetch(client: Arc<dyn HttpClient>) -> Result<Vec<AvailableRelease>> {
-    feather_update::fetch_releases(&*client, ARCH).await
+/// The releases that the last check found.
+pub struct KnownReleases {
+    pub releases: Vec<AvailableRelease>,
+    pub is_recent: bool,
+}
+
+/// Where the last check is kept, as the popup and each check are processes of their own.
+pub fn known_releases_file() -> PathBuf {
+    paths::data_dir().join("tray_releases.json")
+}
+
+/// Asks GitHub, and keeps the answer for [`known`].
+pub async fn fetch(client: Arc<dyn HttpClient>, file: &Path) -> Result<Vec<AvailableRelease>> {
+    let releases = feather_update::fetch_releases(&*client, ARCH).await?;
+    keep(&releases, file)
+        .with_context(|| format!("failed to write {}", file.display()))
+        .log_err();
+    Ok(releases)
+}
+
+fn keep(releases: &[AvailableRelease], file: &Path) -> Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let partial = file.with_extension("partial");
+    fs::write(&partial, serde_json::to_vec(releases)?)?;
+    fs::rename(&partial, file)?;
+    Ok(())
+}
+
+/// What the last check found. `None` before the first one.
+pub fn known(file: &Path) -> Option<KnownReleases> {
+    let contents = match fs::read(file) {
+        Ok(contents) => contents,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                log::warn!("failed to read {}: {error}", file.display());
+            }
+            return None;
+        }
+    };
+    let releases = serde_json::from_slice(&contents)
+        .with_context(|| format!("{} is not valid", file.display()))
+        .log_err()?;
+    // A clock that was set back makes the file look new for ever, so that does not count.
+    let age = fs::metadata(file)
+        .and_then(|metadata| metadata.modified())
+        .log_err()?
+        .elapsed()
+        .ok();
+    Some(KnownReleases {
+        releases,
+        is_recent: age.is_some_and(|age| age < RECENT),
+    })
 }
 
 /// Prints the version of the newest release when it is newer than the installed one. The icon
@@ -44,7 +101,7 @@ pub fn print_newer_version() -> Result<()> {
         return Ok(());
     }
     let installed_version = Installation::of_this_program()?.installed_version()?;
-    let releases = block_on(fetch(http_client()?))?;
+    let releases = block_on(fetch(http_client()?, &known_releases_file()))?;
     if let Some(release) = feather_update::newer_release(&releases, &installed_version) {
         let mut output = std::io::stdout();
         writeln!(output, "{}", release.version)?;
@@ -143,6 +200,34 @@ fn proxy(settings_file: &Path) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_check_is_known_and_grows_old() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = folder.path().join("data").join("releases.json");
+        assert!(known(&file).is_none());
+
+        let releases = vec![AvailableRelease {
+            version: "1.2.3".parse()?,
+            installer_name: "FeatherCode-x86_64.exe".into(),
+            installer_url: "https://test.example/1.2.3.exe".into(),
+            checksum: InstallerChecksum::Digest(Sha256Digest::of(b"installer")),
+        }];
+        keep(&releases, &file)?;
+        let last_check = known(&file).context("the check is known")?;
+        assert_eq!(last_check.releases, releases);
+        assert!(last_check.is_recent);
+
+        fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(std::time::SystemTime::now() - RECENT)?;
+        assert!(!known(&file).context("the check is known")?.is_recent);
+
+        fs::write(&file, "[{")?;
+        assert!(known(&file).is_none());
+        Ok(())
+    }
 
     #[test]
     fn automatic_updates_that_are_off_in_the_ide_stop_the_check() -> Result<()> {

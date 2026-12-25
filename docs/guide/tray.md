@@ -20,7 +20,7 @@ Click the icon. The window has two pages, **Tools** (`Ctrl+1`) and **Projects** 
 Click the Feather row to start Feather. A green dot on its icon shows that Feather runs.
 
 * **Update** appears in the row when there is a new version. See [Updating](getting-started/updating.md).
-* The **⋮** menu has **Open**, **IDE Settings**, **Show in Explorer**, **Older Versions…** and **Uninstall…**.
+* The **⋮** menu has **Open**, **IDE Settings**, **Show in Explorer**, **Check for Updates**, **Older Versions…** and **Uninstall…**.
 * **Running Sessions** lists the sessions whose agent works or waits for your answer. It also lists those whose agent is done but left commands running or waits for a scheduled job. Sessions that wait for your answer come first. **Window closed** marks a session whose window you closed. Click a session to open it, or click **Stop**. See [Closing the window while agents work](agents/closing.md).
 
 ![The tray window with the installed version and two running sessions](.gitbook/assets/tray-agents.png)
@@ -48,6 +48,6 @@ Right-click the icon. The menu is dark or light, as Windows is.
 
 ## Notifications
 
-The icon checks for a new release shortly after it starts and then every few hours, unless [automatic updates](getting-started/updating.md) are off. It tells you once about each new version. Click the notification to see it.
+The icon checks for a new release shortly after it starts and then every few hours, unless [automatic updates](getting-started/updating.md) are off. It tells you once about each new version. Click the notification to see it. The window shows the result of the last check. To look again at once, choose **Check for Updates** in the **⋮** menu.
 
 Every download is checked against its SHA-256 before it is installed.

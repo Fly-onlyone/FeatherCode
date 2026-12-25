@@ -56,6 +56,7 @@ use crate::{
     installation::{self, Installation},
     popup::Page,
     processes::{self, SingleInstance, allow_foreground},
+    releases::CHECK_INTERVAL,
     tray_settings::TraySettings,
 };
 
@@ -76,7 +77,6 @@ const WM_CHECK_FINISHED: u32 = WM_APP + 3;
 
 const CHECK_TIMER: usize = 1;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const ADD_TIMER: usize = 2;
 const ADD_INTERVAL: Duration = Duration::from_secs(5);
 

@@ -15,7 +15,7 @@ use crate::{
     install::{self, InstallRequest},
     installation::{self, IdeState, Installation, RunningSession},
     projects::{self, Project},
-    releases,
+    releases::{self, KnownReleases},
     tray_settings::{LoginStart, TraySettings},
 };
 
@@ -46,6 +46,9 @@ pub struct PreparedChange {
 /// The methods may block, so the popup calls them from background threads.
 pub trait TrayBackend: Send + Sync + 'static {
     fn installed_version(&self) -> Result<Version>;
+    /// What the last check found, without a connection.
+    fn known_releases(&self) -> Option<KnownReleases>;
+    /// Asks GitHub.
     fn releases(&self) -> BoxFuture<'static, Result<Vec<AvailableRelease>>>;
     /// Sends the downloaded part of the whole to `progress` until the download ends.
     fn download(
@@ -95,8 +98,13 @@ impl TrayBackend for SystemBackend {
         self.installation.installed_version()
     }
 
+    fn known_releases(&self) -> Option<KnownReleases> {
+        releases::known(&releases::known_releases_file())
+    }
+
     fn releases(&self) -> BoxFuture<'static, Result<Vec<AvailableRelease>>> {
-        releases::fetch(self.http_client.clone()).boxed()
+        let client = self.http_client.clone();
+        async move { releases::fetch(client, &releases::known_releases_file()).await }.boxed()
     }
 
     fn download(

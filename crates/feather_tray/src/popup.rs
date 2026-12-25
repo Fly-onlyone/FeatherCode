@@ -373,7 +373,7 @@ impl TrayPopup {
         let activation = cx.observe_window_activation(window, Self::window_activation_changed);
         let load_task = Self::load(backend.clone(), cx);
         let releases_task =
-            (page == Page::Tools).then(|| Self::fetch_releases(backend.clone(), cx));
+            (page == Page::Tools).then(|| Self::look_for_releases(backend.clone(), cx));
         let sessions_task = Self::watch_running_sessions(backend.clone(), cx);
         // The row of an agent that has finished takes the focus with it.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
@@ -425,6 +425,40 @@ impl TrayPopup {
                 this.projects = Loadable::from_result(projects);
                 this.starts_with_windows = starts_with_windows;
                 this.update_hold = update_hold;
+                cx.notify();
+            })
+            .log_err();
+        })
+    }
+
+    /// Shows what the last check found, and only asks GitHub when that is old.
+    fn look_for_releases(backend: Arc<dyn TrayBackend>, cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let known = cx
+                .background_spawn({
+                    let backend = backend.clone();
+                    async move { backend.known_releases() }
+                })
+                .await;
+            if let Some(known) = known {
+                let is_recent = known.is_recent;
+                let shown = this.update(cx, |this, cx| {
+                    this.releases = Loadable::Loaded(known.releases);
+                    cx.notify();
+                });
+                if is_recent || shown.is_err() {
+                    return;
+                }
+            }
+            let releases = cx.background_spawn(backend.releases()).await;
+            this.update(cx, |this, cx| {
+                match releases {
+                    // What is known stays when the connection fails.
+                    Err(error) if this.releases.loaded().is_some() => {
+                        log::warn!("failed to check for updates: {error:#}");
+                    }
+                    releases => this.releases = Loadable::from_result(releases),
+                }
                 cx.notify();
             })
             .log_err();
@@ -741,7 +775,7 @@ impl TrayPopup {
         }
         self.scroll_to_start();
         if page == Page::Tools && self.releases_task.is_none() {
-            self.releases_task = Some(Self::fetch_releases(self.backend.clone(), cx));
+            self.releases_task = Some(Self::look_for_releases(self.backend.clone(), cx));
         }
         cx.notify();
     }
