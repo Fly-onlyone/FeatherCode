@@ -1893,8 +1893,9 @@ impl Changes {
                     .collect()
             });
             cx.spawn(async move |_, _| {
-                futures::future::try_join_all(saves).await?;
-                Ok(())
+                // A file that cannot be written must not stop the others halfway.
+                let results = futures::future::join_all(saves).await;
+                results.into_iter().collect::<Result<()>>()
             })
         })
     }

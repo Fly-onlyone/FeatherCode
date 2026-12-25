@@ -1,14 +1,17 @@
 //! Feather: which trailing whitespace a save takes away.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
-use gpui::{AppContext as _, AsyncApp, Entity, WeakEntity};
+use gpui::{AppContext as _, AsyncApp, Entity, FutureExt as _, WeakEntity};
 use language::{Anchor, Buffer, Diff, Point, ToPoint as _, line_diff};
 use settings::TrailingWhitespaceOnSave;
 use util::ResultExt as _;
 
 use super::{FormatTrigger, LspStore};
 use crate::git_store::GitStore;
+
+/// A question to Git waits behind a push that runs, and a save must not.
+const COMMITTED_TEXT_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl LspStore {
     pub(crate) fn feather_set_git_store(&mut self, git_store: WeakEntity<GitStore>) {
@@ -96,7 +99,11 @@ async fn committed_text(
         git_store.repository_and_path_for_buffer_id(buffer.read(cx).remote_id(), cx)?;
         Some(git_store.open_uncommitted_diff(buffer.clone(), cx))
     })?;
-    let diff = diff.await.log_err()?;
+    let diff = diff
+        .with_timeout(COMMITTED_TEXT_TIMEOUT, cx.background_executor())
+        .await
+        .ok()?
+        .log_err()?;
     diff.read_with(cx, |diff, cx| diff.base_text_string(cx))
 }
 

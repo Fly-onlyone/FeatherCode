@@ -149,10 +149,10 @@ fn decide(
     let fs = project.read(cx).fs().clone();
     workspace.update(cx, |workspace, cx| {
         match workspace.active_modal::<FileQuestion>(cx) {
-            Some(question) if question.read(cx).change == change => {
-                question.update(cx, |question, cx| question.add(files, cx));
+            Some(question) => {
+                question.update(cx, |question, cx| question.add(change, files, cx));
             }
-            _ => {
+            None => {
                 let weak_workspace = cx.weak_entity();
                 workspace.toggle_modal(window, cx, |_, cx| {
                     FileQuestion::new(change, files, fs, weak_workspace, cx)
@@ -187,6 +187,8 @@ fn stage(change: UserFileChange, files: Files, workspace: &Entity<Workspace>, cx
 pub(crate) struct FileQuestion {
     change: UserFileChange,
     files: Files,
+    /// The files of the other question, which is asked after this one.
+    next: Files,
     fs: Arc<dyn Fs>,
     workspace: WeakEntity<Workspace>,
     remember: bool,
@@ -217,6 +219,7 @@ impl FileQuestion {
         Self {
             change,
             files,
+            next: Files::new(),
             fs,
             workspace,
             remember: false,
@@ -227,8 +230,27 @@ impl FileQuestion {
         }
     }
 
-    fn add(&mut self, files: Files, cx: &mut Context<Self>) {
-        self.files.extend(files);
+    fn add(&mut self, change: UserFileChange, files: Files, cx: &mut Context<Self>) {
+        if change == self.change {
+            self.files.extend(files);
+        } else {
+            self.next.extend(files);
+        }
+        cx.notify();
+    }
+
+    /// Goes on to the other question, or closes when there is none.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        if self.next.is_empty() {
+            cx.emit(DismissEvent);
+            return;
+        }
+        self.change = match self.change {
+            UserFileChange::Created => UserFileChange::Deleted,
+            UserFileChange::Deleted => UserFileChange::Created,
+        };
+        self.files = std::mem::take(&mut self.next);
+        self.remember = false;
         cx.notify();
     }
 
@@ -240,7 +262,6 @@ impl FileQuestion {
     }
 
     fn choose(&mut self, is_yes: bool, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
         let change = self.change;
         if self.remember {
             update_settings_file(self.fs.clone(), cx, move |settings, _| {
@@ -266,6 +287,7 @@ impl FileQuestion {
         if is_yes && let Some(workspace) = self.workspace.upgrade() {
             stage(change, std::mem::take(&mut self.files), &workspace, cx);
         }
+        self.go_on(cx);
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -298,7 +320,7 @@ impl Render for FileQuestion {
             .w(rems(30.))
             .elevation_3(cx)
             .overflow_hidden()
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.go_on(cx)))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
@@ -507,6 +529,40 @@ mod tests {
 
         test.say(UserFileChange::Deleted, &["kept.txt"], cx);
         test.wait_until(cx, |test, _| test.status().contains("D  kept.txt"));
+        assert!(test.question(cx).is_none());
+    }
+
+    #[gpui::test]
+    async fn test_the_other_question_is_asked_after_the_first(cx: &mut TestAppContext) {
+        let (test, cx) = Test::new(cx).await;
+        write(test.root(), "new.txt", "new\n");
+        test.say(UserFileChange::Created, &["new.txt"], cx);
+        test.wait_until(cx, |test, cx| test.question(cx).is_some());
+        let question = test.question(cx).unwrap();
+
+        std::fs::remove_file(test.root().join("kept.txt")).unwrap();
+        test.say(UserFileChange::Deleted, &["kept.txt"], cx);
+        test.wait_until(cx, |_, cx| {
+            question.read_with(cx, |question, _| !question.next.is_empty())
+        });
+        assert_eq!(
+            question.read_with(cx, |question, _| question.names()),
+            ["new.txt"]
+        );
+
+        question.update(cx, |question, cx| question.choose(true, cx));
+        cx.run_until_parked();
+        assert!(test.question(cx).is_some());
+        assert_eq!(
+            question.read_with(cx, |question, _| question.names()),
+            ["kept.txt"]
+        );
+
+        question.update(cx, |question, cx| question.choose(true, cx));
+        test.wait_until(cx, |test, _| {
+            let status = test.status();
+            status.contains("A  new.txt") && status.contains("D  kept.txt")
+        });
         assert!(test.question(cx).is_none());
     }
 

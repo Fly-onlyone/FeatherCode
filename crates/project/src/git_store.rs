@@ -8304,9 +8304,9 @@ impl Repository {
             },
             cx,
             async move |this, cx| {
-                for save_task in save_tasks {
-                    save_task.await?;
-                }
+                // Feather: a file that cannot be written must not stop the others halfway.
+                let results = futures::future::join_all(save_tasks).await;
+                results.into_iter().collect::<anyhow::Result<()>>()?;
 
                 this.update(cx, |this, cx| {
                     let weak_this = cx.weak_entity();
