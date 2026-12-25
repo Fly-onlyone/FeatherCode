@@ -529,6 +529,7 @@ impl Render for BringBackModal {
             .id("bring-session-back")
             .key_context("FeatherSession")
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()

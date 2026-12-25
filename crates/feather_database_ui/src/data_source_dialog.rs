@@ -2084,6 +2084,7 @@ impl Render for DataSourceDialog {
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(60.))
+            .max_w(modal_max_width(window))
             .h(rems(44.))
             .max_h(modal_max_height(window))
             .overflow_hidden()

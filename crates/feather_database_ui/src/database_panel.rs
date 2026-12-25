@@ -2151,28 +2151,29 @@ impl DatabasePanel {
                 Box::new(Refresh),
                 has_source,
             ))
-            .action(button(
+            // These four give way in a narrow tool window. The menu of the tree has them too.
+            .minor_action(button(
                 "open-database-console",
                 IconName::Terminal,
                 "Open Console",
                 Box::new(OpenConsole),
                 has_source,
             ))
-            .action(button(
+            .minor_action(button(
                 "open-database-table",
                 IconName::Table,
                 "Open Table",
                 Box::new(OpenTable),
                 self.selected_table().is_some(),
             ))
-            .action(button(
+            .minor_action(button(
                 "disconnect-database",
                 IconName::Disconnected,
                 "Disconnect",
                 Box::new(Disconnect),
                 has_source,
             ))
-            .action(button(
+            .minor_action(button(
                 "edit-data-source",
                 IconName::Settings,
                 "Properties…",

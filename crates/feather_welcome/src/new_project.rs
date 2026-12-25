@@ -649,7 +649,7 @@ impl ModalView for NewProjectDialog {
 }
 
 impl Render for NewProjectDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let templates =
             h_flex()
                 .flex_wrap()
@@ -699,6 +699,7 @@ impl Render for NewProjectDialog {
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(34.))
+            .max_w(modal_max_width(window))
             .p_4()
             .gap_3()
             .child(Label::new("New Project"))

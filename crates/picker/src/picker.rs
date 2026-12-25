@@ -714,6 +714,17 @@ impl<D: PickerDelegate> Picker<D> {
         self
     }
 
+    /// Feather: for a popup that holds an embedded picker and more below it: the most that the
+    /// picker may take of the window, so that the rest still fits.
+    pub fn limit_height(&mut self, limit: Pixels, window: &Window) {
+        let usual = shape::SizeBounds::default().max_height;
+        self.size_bounds.max_height = if limit < usual.as_pixels(window) {
+            RelativeHeight::from_pixels(limit, window)
+        } else {
+            usual
+        };
+    }
+
     /// Whether the live shape still reflects the hidden-layout default, i.e. it
     /// was not restored from a persisted size and currently opens with no
     /// preview. Only then may `initial_width`/`max_height` push their
@@ -2158,6 +2169,23 @@ mod tests {
                 persistence::load_last_preview_layout("test", cx).unwrap(),
                 Some(preview::Layout::Right)
             );
+        });
+    }
+
+    #[gpui::test]
+    fn test_a_window_smaller_than_the_picker_holds_it(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::uniform_list(TestDelegate::new(vec![true]), window, cx)
+                .initial_width(gpui::rems(44.))
+        });
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        picker.update_in(cx, |picker, window, _| {
+            let shape = picker
+                .shape
+                .clamped_position_and_size(None, &picker.size_bounds, window);
+            assert!(shape.width() <= px(500.), "{shape:?}");
+            assert!(shape.bottom - shape.top <= px(240.), "{shape:?}");
         });
     }
 

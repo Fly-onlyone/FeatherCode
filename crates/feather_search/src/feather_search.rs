@@ -212,6 +212,37 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_search_everywhere_stays_inside_a_small_zoomed_window(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_project(json!({ "one.txt": "" }), cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(1920.), gpui::px(1080.)));
+        open_search_everywhere(&workspace, cx);
+        let rem_size = cx.update(|window, _| window.rem_size());
+        let usual = cx.debug_bounds("search-everywhere").expect("the popup");
+        assert_eq!(usual.size.width, rem_size * 44.);
+
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let is_inside = |cx: &mut VisualTestContext| {
+            let bounds = cx.debug_bounds("search-everywhere").expect("the popup");
+            assert!(bounds.left() >= gpui::px(0.), "{bounds:?}");
+            assert!(bounds.right() <= gpui::px(1024.), "{bounds:?}");
+            assert!(bounds.bottom() <= gpui::px(768.), "{bounds:?}");
+        };
+        is_inside(cx);
+
+        // With the preview under the results.
+        let preview = cx.debug_bounds("ICON-Eye").expect("the preview button");
+        cx.simulate_click(preview.center(), Modifiers::none());
+        cx.run_until_parked();
+        is_inside(cx);
+    }
+
+    #[gpui::test]
     async fn test_newer_query_replaces_older_results(cx: &mut TestAppContext) {
         let (workspace, cx) = open_project(
             json!({ "alpha.txt": "", "beta.txt": "", "other.md": "" }),

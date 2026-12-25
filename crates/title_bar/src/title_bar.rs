@@ -1,5 +1,6 @@
 mod application_menu;
 pub mod collab;
+mod feather_room;
 mod onboarding_banner;
 mod plan_chip;
 mod update_version;
@@ -62,6 +63,7 @@ use workspace::{
 
 use zed_actions::OpenRemote;
 
+pub use feather_room::TitleBarRoom;
 pub use onboarding_banner::restore_banner;
 
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
@@ -271,6 +273,31 @@ impl Render for TitleBar {
                 .is_some_and(|menu| menu.update(cx, |menu, cx| menu.all_menus_shown(cx)));
 
         let mut children = <ArrayVec<_, 5>>::new();
+        let name_length = TitleBarRoom::of(window).name_length;
+
+        // Feather: the menu button is a part of its own, so that it stays in a window that has
+        // no room for the names. An open menu bar shrinks as they do.
+        let application_menu = self.application_menu.clone().filter(|_| !show_menus);
+        let are_all_menus_shown = application_menu
+            .as_ref()
+            .is_some_and(|menu| menu.update(cx, |menu, cx| menu.all_menus_shown(cx)));
+        if let Some(menu) = application_menu {
+            children.push(
+                h_flex()
+                    .h_full()
+                    .mr_0p5()
+                    .map(|this| {
+                        if are_all_menus_shown {
+                            this.min_w_0().overflow_x_hidden()
+                        } else {
+                            this.flex_none()
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(menu)
+                    .into_any_element(),
+            );
+        }
 
         // Feather: the welcome screen has its name here and nothing about a project.
         let is_welcome_screen = self
@@ -359,23 +386,14 @@ impl Render for TitleBar {
                 .min_w_0()
                 .overflow_x_hidden()
                 .map(|title_bar| {
-                    let mut render_project_items = !is_welcome_screen
+                    // Hide the project/branch items to make room when the menu bar is
+                    // expanded -- except in accessible mode, where the menu bar is always
+                    // expanded but those controls must still remain reachable.
+                    let render_project_items = !is_welcome_screen
                         && (title_bar_settings.show_branch_name
-                            || title_bar_settings.show_project_items);
+                            || title_bar_settings.show_project_items)
+                        && (!are_all_menus_shown || cx.accessible_mode());
                     title_bar
-                        .when_some(
-                            self.application_menu.clone().filter(|_| !show_menus),
-                            |title_bar, menu| {
-                                // Hide the project/branch items to make room when the
-                                // menu bar is expanded -- except in accessible mode,
-                                // where the menu bar is always expanded but those
-                                // controls must still remain reachable.
-                                render_project_items &= !menu
-                                    .update(cx, |menu, cx| menu.all_menus_shown(cx))
-                                    || cx.accessible_mode();
-                                title_bar.child(menu)
-                            },
-                        )
                         .children(self.render_restricted_mode(cx))
                         .when(is_welcome_screen, |title_bar| {
                             title_bar.child(
@@ -397,6 +415,7 @@ impl Render for TitleBar {
                                         title_bar.children(self.render_worktree_and_branch(
                                             repository,
                                             linked_worktree_name,
+                                            name_length,
                                             cx,
                                         ))
                                     },
@@ -901,7 +920,7 @@ impl TitleBar {
     fn render_project_name(
         &self,
         name: Option<SharedString>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let workspace = self.workspace.clone();
@@ -909,7 +928,9 @@ impl TitleBar {
         let is_project_selected = name.is_some();
 
         let display_name = if let Some(ref name) = name {
-            util::truncate_and_trailoff(name, MAX_PROJECT_NAME_LENGTH)
+            // Feather: shorter in a window that is narrow in rems.
+            let name_length = TitleBarRoom::of(window).name_length;
+            util::truncate_and_trailoff(name, MAX_PROJECT_NAME_LENGTH.min(name_length))
         } else {
             "Open Recent Project".to_string()
         };
@@ -1051,6 +1072,7 @@ impl TitleBar {
         &self,
         repository: Entity<project::git_store::Repository>,
         linked_worktree_name: Option<SharedString>,
+        name_length: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let workspace = self.workspace.upgrade()?;
@@ -1185,7 +1207,9 @@ impl TitleBar {
                                 .color(Color::Muted),
                         )
                 } else {
-                    Button::new("project_branch_trigger", branch_name)
+                    // Feather: shorter in a narrow window. The tooltip has the longer name.
+                    let shown_name = util::truncate_and_trailoff(&branch_name, name_length);
+                    Button::new("project_branch_trigger", shown_name)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         .for_main_toolbar(cx)
                         .color(Color::Muted)
@@ -1710,6 +1734,54 @@ mod tests {
         cx.simulate_click(menu_button.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(cx.debug_bounds("toolbar-of-the-test").is_none());
+    }
+
+    struct WideToolbar;
+
+    impl Render for WideToolbar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "wide-toolbar".into())
+                .flex_none()
+                .w(gpui::rems(40.))
+                .h_4()
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    async fn test_the_menu_button_stays_in_a_small_zoomed_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_menus([gpui::Menu {
+                name: "File".into(),
+                items: Vec::new(),
+                disabled: false,
+            }]);
+        });
+        let (workspace, cx) = init_test(TitleBarVisibility::Always, cx).await;
+        let title_bar = workspace
+            .read_with(cx, |workspace, _| workspace.titlebar_item())
+            .and_then(|item| item.downcast::<TitleBar>().ok())
+            .expect("the workspace has its title bar");
+        title_bar.update(cx, |title_bar, cx| {
+            let toolbar = cx.new(|_| WideToolbar);
+            title_bar.set_main_toolbar(toolbar.into(), cx);
+        });
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let menu_button = cx.debug_bounds("ICON-Menu").expect("the menu button");
+        let toolbar = cx.debug_bounds("wide-toolbar").expect("the toolbar");
+        assert!(menu_button.left() >= gpui::px(0.), "{menu_button:?}");
+        // The toolbar, which is wider than the window, does not take the place of the button.
+        assert!(
+            toolbar.left() >= menu_button.right(),
+            "{menu_button:?} {toolbar:?}"
+        );
     }
 
     #[gpui::test]

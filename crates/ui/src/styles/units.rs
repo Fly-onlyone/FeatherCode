@@ -1,4 +1,4 @@
-use gpui::{Length, Rems, Window, rems};
+use gpui::{Length, Pixels, Rems, Window, rems};
 
 /// The base size of a rem, in pixels.
 pub const BASE_REM_SIZE_IN_PX: f32 = 16.;
@@ -33,6 +33,17 @@ pub fn vh(percent: f32, window: &mut Window) -> Length {
 /// The modal layer puts a dialog 5 rems below the top of the window. One more rem stays free
 /// below it.
 pub fn modal_max_height(window: &Window) -> Length {
+    Length::from(modal_room_height(window))
+}
+
+/// Feather: [`modal_max_height`] in pixels, for a popup that shares it out among its parts.
+pub fn modal_room_height(window: &Window) -> Pixels {
     let rem_size = window.rem_size();
-    Length::from((window.viewport_size().height - rem_size * 6.).max(rem_size * 10.))
+    (window.viewport_size().height - rem_size * 6.).max(rem_size * 10.)
+}
+
+/// Feather: the widest that a popup or dialog may get, so that it stays inside the window. A
+/// large zoom makes a window narrow in rems. Pickers limit themselves to the same share.
+pub fn modal_max_width(window: &Window) -> Length {
+    Length::from(window.viewport_size().width * 0.95)
 }

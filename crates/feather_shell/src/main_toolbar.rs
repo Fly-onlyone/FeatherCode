@@ -7,10 +7,11 @@ use project::Project;
 use settings::{Settings as _, SettingsStore};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
-use title_bar::platform_title_bar::TitleBarSettings;
+use title_bar::{TitleBarRoom, platform_title_bar::TitleBarSettings};
 use ui::{ContextMenu, Metrics, PopoverMenu, Tooltip, prelude::*, right_click_menu};
 use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::Workspace;
+use zed_actions::feather_sessions::NewSession;
 
 use crate::customize_toolbar::{
     CustomizeToolbarDialog, MainToolbarSettings, NEW_SESSION, RUN_WIDGET, SEARCH_EVERYWHERE,
@@ -56,6 +57,47 @@ fn run_target_name(name: Option<&str>, fallback: &'static str) -> SharedString {
         Some(name) => truncate_and_trailoff(name, MAX_RUN_TARGET_NAME_LENGTH).into(),
         None => fallback.into(),
     }
+}
+
+/// Whether the title bar has room for an item of the toolbar. The run widget is always there.
+fn has_room(item: &str, room: TitleBarRoom) -> bool {
+    match item {
+        RUN_WIDGET => true,
+        NEW_SESSION => room.shows_new_session,
+        SEARCH_EVERYWHERE => room.shows_search,
+        _ => room.shows_settings,
+    }
+}
+
+/// What the items without room do, for the menu with three dots.
+fn items_without_room(window: &Window, cx: &App) -> Vec<(SharedString, Box<dyn Action>)> {
+    let room = TitleBarRoom::of(window);
+    let settings = MainToolbarSettings::get_global(cx);
+    ToolbarPart::ALL
+        .into_iter()
+        .flat_map(|part| settings.items(part))
+        .filter(|item| !has_room(item, room))
+        .filter_map(|item| {
+            let (title, action): (SharedString, _) = match item.as_str() {
+                NEW_SESSION => {
+                    // The toolbar has no such button while the AI features are off.
+                    if project::DisableAiSettings::get_global(cx).disable_ai {
+                        return None;
+                    }
+                    cx.try_global::<NewSessionSlot>()?;
+                    ("New Session".into(), Some(NewSession.boxed_clone()))
+                }
+                SEARCH_EVERYWHERE => ("Search Everywhere".into(), search_everywhere_action(cx)),
+                SETTINGS => ("Settings…".into(), settings_action(cx)),
+                SEPARATOR => return None,
+                name => (
+                    command_palette::action_title_and_group(name).0.into(),
+                    cx.build_action(name, None).ok(),
+                ),
+            };
+            Some((title, action?))
+        })
+        .collect()
 }
 
 fn shows_stop_button(has_running_task: bool, has_debug_session: bool) -> bool {
@@ -338,6 +380,7 @@ fn more_menu(
         .map(|workspace| workspace.read(cx).focus_handle(cx));
     let run_store = run_store.clone();
     let workspace = workspace.clone();
+    let without_room = items_without_room(window, cx);
     ContextMenu::build(window, cx, move |mut menu, _, _| {
         if let Some(focus_handle) = focus_handle {
             menu = menu.context(focus_handle);
@@ -359,17 +402,25 @@ fn more_menu(
             }
             menu = menu.separator();
         }
-        menu.action(
-            "Modify Run Configuration…",
-            Box::new(feather_run::ModifyContext),
-        )
-        .action("Run Task…", Box::new(zed_actions::Spawn::modal()))
+        menu = menu
+            .action(
+                "Modify Run Configuration…",
+                Box::new(feather_run::ModifyContext),
+            )
+            .action("Run Task…", Box::new(zed_actions::Spawn::modal()));
+        if !without_room.is_empty() {
+            menu = menu.separator();
+        }
+        for (title, action) in without_room {
+            menu = menu.action(title, action);
+        }
+        menu
     })
 }
 
 impl MainToolbar {
-    /// The buttons of the run widget.
-    fn render_run_widget(&self, cx: &App) -> AnyElement {
+    /// The buttons of the run widget. The name of what runs has at most `name_length` characters.
+    fn render_run_widget(&self, name_length: usize, cx: &App) -> AnyElement {
         let RunTarget {
             name,
             run,
@@ -378,6 +429,7 @@ impl MainToolbar {
             is_running,
             stop,
         } = self.run_target(cx);
+        let name: SharedString = truncate_and_trailoff(&name, name_length).into();
         let run_label = if is_running { "Rerun" } else { "Run" };
 
         h_flex()
@@ -442,7 +494,7 @@ impl MainToolbar {
             return None;
         }
         Some(match item {
-            RUN_WIDGET => self.render_run_widget(cx),
+            RUN_WIDGET => self.render_run_widget(TitleBarRoom::of(window).name_length, cx),
             NEW_SESSION => {
                 let draw = cx.try_global::<NewSessionSlot>().map(|slot| slot.0)?;
                 draw(self.workspace.clone(), window, cx)
@@ -554,9 +606,13 @@ impl Render for MainToolbar {
         if items.is_empty() && self.part != ToolbarPart::Right {
             return div();
         }
+        let room = TitleBarRoom::of(window);
         let mut rendered = Vec::new();
         for (position, item) in items.iter().enumerate() {
-            if let Some(element) = self.render_item(position, item, window, cx) {
+            // The position is that in the settings, also after an item that has no room.
+            if has_room(item, room)
+                && let Some(element) = self.render_item(position, item, window, cx)
+            {
                 rendered.push(self.with_menu(position, element));
             }
         }
@@ -744,6 +800,47 @@ mod tests {
         cx.run_until_parked();
 
         assert!(cx.debug_bounds("main-toolbar").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_the_toolbar_fits_a_small_window_zoomed_to_200_percent(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), serde_json::json!({}))
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.weak_entity();
+            let project = workspace.project().clone();
+            let main_toolbar = cx.new(|cx| MainToolbar::new(weak_workspace, project, cx));
+            workspace.set_titlebar_item(main_toolbar.into(), window, cx);
+        });
+        cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ICON-MagnifyingGlass").is_some());
+        assert!(cx.debug_bounds("ICON-Settings").is_some());
+
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let toolbar = cx.debug_bounds("main-toolbar").expect("the toolbar");
+        assert!(toolbar.size.width < px(1024.), "{toolbar:?}");
+        assert!(cx.debug_bounds("ICON-MagnifyingGlass").is_none());
+        assert!(cx.debug_bounds("ICON-Settings").is_none());
+
+        let more = cx.debug_bounds("ICON-Ellipsis").expect("the More button");
+        cx.simulate_click(more.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("MENU_ITEM-Settings…").is_some());
+        assert!(cx.debug_bounds("MENU_ITEM-Search Everywhere").is_some());
     }
 
     #[gpui::test]

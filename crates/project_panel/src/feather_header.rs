@@ -326,54 +326,61 @@ impl ProjectPanel {
                 .tooltip(move |_, cx| Tooltip::for_action_in(label, &*action, &focus_handle, cx))
         };
 
+        // The buttons show while the tool window is used or the pointer is over it.
+        let on_hover = |button: IconButton| match shows_actions {
+            true => button,
+            false => button.visible_on_hover(WINDOW_GROUP),
+        };
+        // These give way in a narrow tool window. The keys and the menu of a folder have them.
+        let select_opened = on_hover(
+            button(
+                "select-opened-file",
+                IconName::Crosshair,
+                "Select Opened File",
+                RevealInProjectPanel::default().boxed_clone(),
+                self.opened_entry(cx).is_some(),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.select_opened_file(window, cx))),
+        );
+        // Feather: a view with a longer name has no room for all buttons beside it, and keeps
+        // those that mean something there.
+        let expand_selected = (view == ProjectView::Project).then(|| {
+            on_hover(
+                button(
+                    "expand-selected",
+                    IconName::ExpandVertical,
+                    "Expand Selected",
+                    ExpandSelectedEntryAndChildren.boxed_clone(),
+                    has_entries && self.selection.is_some(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.expand_selected_entry_and_children(
+                        &ExpandSelectedEntryAndChildren,
+                        window,
+                        cx,
+                    )
+                })),
+            )
+        });
+        let collapse_all = (!view.expands_everything()).then(|| {
+            on_hover(
+                button(
+                    "collapse-all",
+                    IconName::ListCollapse,
+                    "Collapse All",
+                    CollapseAllEntries.boxed_clone(),
+                    has_entries,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.collapse_all_entries(&CollapseAllEntries, window, cx)
+                })),
+            )
+        });
+
         let actions = h_flex()
             .flex_none()
             .gap(Metrics::get(cx).action_gap.rems())
             .when(!shows_actions, |this| this.visible_on_hover(WINDOW_GROUP))
-            .child(
-                button(
-                    "select-opened-file",
-                    IconName::Crosshair,
-                    "Select Opened File",
-                    RevealInProjectPanel::default().boxed_clone(),
-                    self.opened_entry(cx).is_some(),
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.select_opened_file(window, cx))),
-            )
-            // Feather: a view with a longer name has no room for all buttons beside it, and keeps
-            // those that mean something there. The keys and the menu of a folder have both.
-            .when(view == ProjectView::Project, |this| {
-                this.child(
-                    button(
-                        "expand-selected",
-                        IconName::ExpandVertical,
-                        "Expand Selected",
-                        ExpandSelectedEntryAndChildren.boxed_clone(),
-                        has_entries && self.selection.is_some(),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.expand_selected_entry_and_children(
-                            &ExpandSelectedEntryAndChildren,
-                            window,
-                            cx,
-                        )
-                    })),
-                )
-            })
-            .when(!view.expands_everything(), |this| {
-                this.child(
-                    button(
-                        "collapse-all",
-                        IconName::ListCollapse,
-                        "Collapse All",
-                        CollapseAllEntries.boxed_clone(),
-                        has_entries,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.collapse_all_entries(&CollapseAllEntries, window, cx)
-                    })),
-                )
-            })
             .child(
                 PopoverMenu::new("project-options-menu")
                     .with_handle(self.options_menu_handle.clone())
@@ -437,6 +444,15 @@ impl ProjectPanel {
                             .pr(Metrics::get(cx).row_icon_gap.rems())
                             .child(self.render_view_switcher(cx)),
                     )
+                    .minor_action(select_opened)
+                    .map(|header| match expand_selected {
+                        Some(button) => header.minor_action(button),
+                        None => header,
+                    })
+                    .map(|header| match collapse_all {
+                        Some(button) => header.minor_action(button),
+                        None => header,
+                    })
                     .action(actions),
             )
     }

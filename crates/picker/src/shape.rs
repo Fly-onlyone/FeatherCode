@@ -287,9 +287,12 @@ impl SizeBounds {
         layout: Option<Layout>,
         window: &Window,
     ) -> Pixels {
+        let max_width = self.max_width.as_pixels(window);
         width
-            .min(self.max_width.as_pixels(window))
-            .max(self.min_width(layout, window))
+            .min(max_width)
+            // Feather: a small window at a large zoom has less room than the minimum, and the
+            // picker stays inside the window.
+            .max(self.min_width(layout, window).min(max_width))
     }
 
     /// Clamps a height in pixels to the configured min/max height.
@@ -299,9 +302,10 @@ impl SizeBounds {
         layout: Option<Layout>,
         window: &Window,
     ) -> Pixels {
+        let max_height = self.max_height.as_pixels(window);
         height
-            .min(self.max_height.as_pixels(window))
-            .max(self.min_height(layout, window))
+            .min(max_height)
+            .max(self.min_height(layout, window).min(max_height))
     }
 
     /// Clamps the picker's width by moving its left edge back into bounds.

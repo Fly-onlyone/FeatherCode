@@ -55,7 +55,7 @@ impl Render for FullValueDialog {
         v_flex()
             .key_context("FeatherFullValue")
             .w(rems(40.))
-            .max_w(ui::vw(0.96, window))
+            .max_w(ui::modal_max_width(window))
             .max_h(ui::modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()

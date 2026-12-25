@@ -16,7 +16,7 @@ use fuzzy_nucleo::StringMatch;
 use git_ui::commit_view::{CommitView, CommitViewOptions};
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Global, PromptLevel, Render, Task, WeakEntity, Window, rems,
+    Global, Pixels, PromptLevel, Render, Task, WeakEntity, Window, rems,
 };
 use language::{Anchor, Bias, Buffer, ToOffset as _};
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewBackend, PreviewLayout, PreviewUpdate};
@@ -46,6 +46,10 @@ use crate::{
 
 const WIDTH_REMS: f32 = 44.;
 const PREVIEW_HEIGHT_REMS: f32 = 16.;
+/// The most of the room below the header that the preview takes in a low window.
+const PREVIEW_SHARE_OF_ROOM: f32 = 0.4;
+/// The tabs and the options over the results.
+const HEADER_HEIGHT_REMS: f32 = 4.5;
 const MAX_SECTION_RESULTS_IN_ALL: usize = 8;
 const MIN_TEXT_QUERY_CHARS: usize = 2;
 const MAX_TEXT_MATCHES: usize = 200;
@@ -434,7 +438,7 @@ impl SearchEverywhere {
 }
 
 impl Render for SearchEverywhere {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (selected_tab, include_non_project, preview) = {
             let delegate = &self.picker.read(cx).delegate;
             (
@@ -495,10 +499,19 @@ impl Render for SearchEverywhere {
                         )
                     }),
             );
+        // A large zoom in a small window leaves less than the results and the preview ask for.
+        let rem_size = window.rem_size();
+        let room = modal_room_height(window) - rem_size * HEADER_HEIGHT_REMS;
+        let preview_height = preview.as_ref().map_or(Pixels::ZERO, |_| {
+            (rem_size * PREVIEW_HEIGHT_REMS).min(room * PREVIEW_SHARE_OF_ROOM)
+        });
+        self.picker.update(cx, |picker, _| {
+            picker.limit_height(room - preview_height, window)
+        });
         let preview = preview.map(|preview| {
             div()
                 .relative()
-                .h(rems(PREVIEW_HEIGHT_REMS))
+                .h(preview_height)
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(preview.render(PreviewLayout::Below, cx))

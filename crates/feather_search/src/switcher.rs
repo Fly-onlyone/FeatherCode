@@ -305,11 +305,13 @@ impl Switcher {
 }
 
 impl Render for Switcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = self.columns.render(Self::click, window, cx);
         v_flex()
             .key_context("FeatherSwitcher")
             .track_focus(&self.focus_handle)
             .w(rems(POPUP_WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::confirm))
@@ -324,6 +326,6 @@ impl Render for Switcher {
             .on_action(cx.listener(|this, _: &SelectRightColumn, _, cx| {
                 this.focus_column(Column::Files, cx)
             }))
-            .child(self.columns.render(Self::click, cx))
+            .child(columns)
     }
 }

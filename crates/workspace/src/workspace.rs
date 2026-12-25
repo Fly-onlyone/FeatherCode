@@ -9732,6 +9732,22 @@ impl Workspace {
                     let style = container.style();
                     style.flex_shrink = Some(1.0);
                 }
+                // Feather: a zoomed tool window is as wide as its header needs.
+                let mut min_size = min_size;
+                if flex_grow.is_none() {
+                    let size = size_state
+                        .and_then(|state| state.size)
+                        .unwrap_or_else(|| panel.default_size(window, cx));
+                    let open_side_windows = [&self.left_dock, &self.right_dock]
+                        .into_iter()
+                        .filter(|side| side.read(cx).visible_panel().is_some())
+                        .count();
+                    if let Some(floor) =
+                        feather_tool_window::least_side_width(size, open_side_windows, window)
+                    {
+                        min_size = Some(min_size.map_or(floor, |min| min.max(floor)));
+                    }
+                }
                 if let Some(min) = min_size {
                     container = container.min_w(min);
                 }

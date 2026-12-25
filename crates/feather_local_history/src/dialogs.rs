@@ -468,7 +468,7 @@ impl Focusable for RecentlyDeletedDialog {
 }
 
 impl Render for RecentlyDeletedDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty_text: SharedString = match (&self.problem, &self.files) {
             (Some(problem), _) => problem.clone(),
             (None, None) => "Reading the local history\u{2026}".into(),
@@ -513,6 +513,7 @@ impl Render for RecentlyDeletedDialog {
         v_flex()
             .key_context("LocalHistoryDeletedFiles")
             .w(rems(DELETED_WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .on_action(
                 cx.listener(|this, _: &menu::Confirm, window, cx| {
@@ -537,7 +538,11 @@ impl Render for RecentlyDeletedDialog {
                     .id("local-history-deleted-files")
                     .px(Metrics::get(cx).popup_inset.rems())
                     .py_1()
-                    .max_h(rems(LIST_MAX_HEIGHT_REMS))
+                    // Inside a small window, with room for the query over the list.
+                    .max_h(
+                        (window.rem_size() * LIST_MAX_HEIGHT_REMS)
+                            .min(modal_room_height(window) - window.rem_size() * 3.),
+                    )
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .children(rows)

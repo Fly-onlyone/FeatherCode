@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use gpui::{Anchor, Entity, EntityId, Focusable as _, Stateful, Subscription, WeakEntity};
+use gpui::{
+    Anchor, Entity, EntityId, Focusable as _, Stateful, Subscription, WeakEntity, container_query,
+};
 use settings::{Settings as _, SettingsStore};
 use ui::{
     ContextMenu, ContextMenuEntry, CountBadge, Metrics, PopoverMenu, TintColor, Tooltip,
@@ -34,6 +36,9 @@ const TOOL_WINDOWS: [(&str, IconName); 17] = [
     ("Hierarchy Panel", IconName::ListTree),
 ];
 
+/// The line with the name under a button, when the buttons have names.
+const NAME_HEIGHT_REMS: f32 = 1.05;
+
 /// The Git panel has no button of its own while the Commit window has one, so it is not offered
 /// among the other tool windows either.
 const REPLACED_PANEL: &str = "GitPanel";
@@ -51,6 +56,8 @@ pub struct ToolWindowStripe {
     side_dock: Entity<Dock>,
     bottom_dock: Entity<Dock>,
     workspace: WeakEntity<Workspace>,
+    /// The height that the buttons had room in when they were last drawn.
+    height: Pixels,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -59,6 +66,14 @@ struct ToolWindowButton {
     icon: IconName,
     title: &'static str,
     is_open: bool,
+}
+
+/// The buttons of one stripe, and the tool windows whose button has no room on it.
+struct StripeButtons {
+    upper: Vec<ToolWindowButton>,
+    lower: Vec<ToolWindowButton>,
+    bottom: Vec<ToolWindowButton>,
+    without_room: Vec<(Entity<Dock>, Arc<dyn PanelHandle>)>,
 }
 
 #[derive(Clone)]
@@ -101,6 +116,7 @@ impl ToolWindowStripe {
             side_dock,
             bottom_dock,
             workspace: workspace.weak_handle(),
+            height: Pixels::MAX,
             _subscriptions: subscriptions,
         }
     }
@@ -212,6 +228,7 @@ impl ToolWindowStripe {
         let (position, is_in_lower_half) = place;
         div()
             .id(name)
+            .debug_selector(move || format!("stripe-button-{name}"))
             .max_w_full()
             .on_drag(
                 DraggedToolWindow {
@@ -245,13 +262,13 @@ impl ToolWindowStripe {
         &self,
         id: &'static str,
         dock: &Entity<Dock>,
+        buttons: Vec<ToolWindowButton>,
         (position, is_in_lower_half): (DockPosition, bool),
         corners: (Anchor, Anchor),
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let metrics = Metrics::get(cx);
-        let buttons = dock_buttons(dock, is_in_lower_half, window, cx);
         let buttons: Vec<AnyElement> = buttons
             .into_iter()
             .map(|button| {
@@ -369,12 +386,51 @@ impl ToolWindowStripe {
         .collect()
     }
 
+    /// The buttons of this stripe in its height. The left one also lists the windows of the
+    /// right one that have no room, as only the left one has the More button.
+    fn buttons(&self, window: &Window, cx: &App) -> StripeButtons {
+        let has_hidden =
+            self.side == StripeSide::Left && !self.hidden_tool_windows(window, cx).is_empty();
+        let right = self
+            .workspace
+            .upgrade()
+            .filter(|_| self.side == StripeSide::Left)
+            .map(|workspace| {
+                let workspace = workspace.read(cx);
+                stripe_buttons(
+                    StripeSide::Right,
+                    workspace.right_dock(),
+                    workspace.bottom_dock(),
+                    self.height,
+                    None,
+                    window,
+                    cx,
+                )
+                .without_room
+            })
+            .unwrap_or_default();
+        let mut buttons = stripe_buttons(
+            self.side,
+            &self.side_dock,
+            &self.bottom_dock,
+            self.height,
+            (self.side == StripeSide::Left).then_some(has_hidden || !right.is_empty()),
+            window,
+            cx,
+        );
+        buttons.without_room.extend(right);
+        buttons
+    }
+
     fn render_more_button(
         &self,
+        has_windows_without_room: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if self.side != StripeSide::Left || self.hidden_tool_windows(window, cx).is_empty() {
+        if self.side != StripeSide::Left
+            || (!has_windows_without_room && self.hidden_tool_windows(window, cx).is_empty())
+        {
             return None;
         }
         let metrics = Metrics::get(cx);
@@ -391,14 +447,24 @@ impl ToolWindowStripe {
                 .anchor(Anchor::TopLeft)
                 .attach(Anchor::TopRight)
                 .menu(move |window, cx| {
-                    let hidden = stripe
-                        .update(cx, |stripe, cx| stripe.hidden_tool_windows(window, cx))
+                    let (without_room, hidden) = stripe
+                        .update(cx, |stripe, cx| {
+                            (
+                                stripe.buttons(window, cx).without_room,
+                                stripe.hidden_tool_windows(window, cx),
+                            )
+                        })
                         .log_err()?;
                     Some(ContextMenu::build(
                         window,
                         cx,
                         move |mut menu, window, cx| {
-                            for (dock, panel) in hidden {
+                            // A window that only has no room keeps its place in the layout.
+                            let entries = without_room
+                                .into_iter()
+                                .map(|tool_window| (tool_window, false))
+                                .chain(hidden.into_iter().map(|tool_window| (tool_window, true)));
+                            for ((dock, panel), is_hidden) in entries {
                                 let title = title_of(panel.as_ref(), window, cx);
                                 let icon = icon_of(panel.as_ref(), window, cx);
                                 menu = menu.item(
@@ -407,13 +473,15 @@ impl ToolWindowStripe {
                                         .icon_position(IconPosition::Start)
                                         .icon_color(Color::Muted)
                                         .handler(move |window, cx| {
-                                            ToolWindowLayout::set(
-                                                panel.panel_key(),
-                                                cx,
-                                                |preferences| {
-                                                    preferences.is_hidden_from_stripe = false
-                                                },
-                                            );
+                                            if is_hidden {
+                                                ToolWindowLayout::set(
+                                                    panel.panel_key(),
+                                                    cx,
+                                                    |preferences| {
+                                                        preferences.is_hidden_from_stripe = false
+                                                    },
+                                                );
+                                            }
                                             toggle_panel(&dock, panel.panel_id(), window, cx);
                                         }),
                                 );
@@ -426,12 +494,16 @@ impl ToolWindowStripe {
     }
 }
 
-impl Render for ToolWindowStripe {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !WorkspaceSettings::get_global(cx).tool_window_stripes {
-            return div();
-        }
-
+impl ToolWindowStripe {
+    /// The buttons that have room in `height`.
+    fn render_buttons(
+        &mut self,
+        height: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.height = height;
+        let buttons = self.buttons(window, cx);
         let (top_corners, bottom_corners) = match self.side {
             StripeSide::Left => (
                 (Anchor::TopLeft, Anchor::TopRight),
@@ -449,15 +521,17 @@ impl Render for ToolWindowStripe {
         let upper = self.render_group(
             "stripe-upper",
             &self.side_dock,
+            buttons.upper,
             (side_position, false),
             top_corners,
             window,
             cx,
         );
-        let lower_is_empty = dock_buttons(&self.side_dock, true, window, cx).is_empty();
+        let lower_is_empty = buttons.lower.is_empty();
         let lower = self.render_group(
             "stripe-lower",
             &self.side_dock,
+            buttons.lower,
             (side_position, true),
             top_corners,
             window,
@@ -466,32 +540,20 @@ impl Render for ToolWindowStripe {
         let bottom = self.render_group(
             "stripe-bottom",
             &self.bottom_dock,
+            buttons.bottom,
             (DockPosition::Bottom, self.side == StripeSide::Right),
             bottom_corners,
             window,
             cx,
         );
-        let more = self.render_more_button(window, cx);
+        let more = self.render_more_button(!buttons.without_room.is_empty(), window, cx);
 
         let metrics = Metrics::get(cx);
-        let width = if ToolWindowLayout::shows_names(cx) {
-            metrics.stripe_width.doubled()
-        } else {
-            metrics.stripe_width
-        };
         v_flex()
-            .flex_none()
-            .w(width.rems())
+            .size_full()
             .py(metrics.stripe_gap.halved().rems())
             .items_center()
             .justify_between()
-            .overflow_hidden()
-            .bg(cx.theme().colors().status_bar_background)
-            .border_color(cx.theme().colors().border)
-            .map(|this| match self.side {
-                StripeSide::Left => this.border_r_1(),
-                StripeSide::Right => this.border_l_1(),
-            })
             .child(
                 v_flex()
                     .w_full()
@@ -506,6 +568,41 @@ impl Render for ToolWindowStripe {
                     .children(more),
             )
             .child(bottom)
+    }
+}
+
+impl Render for ToolWindowStripe {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !WorkspaceSettings::get_global(cx).tool_window_stripes {
+            return div();
+        }
+        let metrics = Metrics::get(cx);
+        let width = if ToolWindowLayout::shows_names(cx) {
+            metrics.stripe_width.doubled()
+        } else {
+            metrics.stripe_width
+        };
+        let stripe = cx.entity();
+        v_flex()
+            .flex_none()
+            .w(width.rems())
+            .overflow_hidden()
+            .bg(cx.theme().colors().status_bar_background)
+            .border_color(cx.theme().colors().border)
+            .map(|this| match self.side {
+                StripeSide::Left => this.border_r_1(),
+                StripeSide::Right => this.border_l_1(),
+            })
+            // Which buttons have room is known once the window is laid out.
+            .child(
+                container_query(move |size, window, cx| {
+                    stripe.update(cx, |stripe, cx| {
+                        stripe.render_buttons(size.height, window, cx)
+                    })
+                })
+                .flex_1()
+                .min_h_0(),
+            )
     }
 }
 
@@ -579,6 +676,77 @@ fn dock_buttons(
         .collect();
     buttons.sort_by_key(|(place, _)| *place);
     buttons.into_iter().map(|(_, button)| button).collect()
+}
+
+/// Shares the buttons of the stripe of `side` out over its `height`. An open window keeps its
+/// button, so that a click can close it. The others give way from the end of the longer of the
+/// two groups, the one at the top and the one at the bottom.
+///
+/// `more_button` is `None` for a stripe without one, and says otherwise whether it is there
+/// also when every button has room.
+fn stripe_buttons(
+    side: StripeSide,
+    side_dock: &Entity<Dock>,
+    bottom_dock: &Entity<Dock>,
+    height: Pixels,
+    more_button: Option<bool>,
+    window: &Window,
+    cx: &App,
+) -> StripeButtons {
+    let mut buttons = StripeButtons {
+        upper: dock_buttons(side_dock, false, window, cx),
+        lower: dock_buttons(side_dock, true, window, cx),
+        bottom: dock_buttons(bottom_dock, side == StripeSide::Right, window, cx),
+        without_room: Vec::new(),
+    };
+
+    let metrics = Metrics::get(cx);
+    let rem_size = window.rem_size();
+    let gap = metrics.stripe_gap.rems().to_pixels(rem_size);
+    let mut button_height = metrics.stripe_button.rems().to_pixels(rem_size);
+    if ToolWindowLayout::shows_names(cx) {
+        button_height += rem_size * NAME_HEIGHT_REMS;
+    }
+    // The line between the two halves of a side.
+    let separator = if buttons.lower.is_empty() {
+        Pixels::ZERO
+    } else {
+        gap + px(1.)
+    };
+    // Half a gap lies over the first and under the last button.
+    let room = ((height - separator) / (button_height + gap))
+        .floor()
+        .max(0.) as usize;
+
+    let count = buttons.upper.len() + buttons.lower.len() + buttons.bottom.len();
+    if count + usize::from(more_button == Some(true)) <= room {
+        return buttons;
+    }
+    let kept = room.saturating_sub(usize::from(more_button.is_some()));
+    for _ in kept..count {
+        let top_count = buttons.upper.len() + buttons.lower.len();
+        let is_bottom_longer = buttons.bottom.len() >= top_count;
+        let removed = [is_bottom_longer, !is_bottom_longer]
+            .into_iter()
+            .find_map(|from_bottom| {
+                let (dock, groups) = if from_bottom {
+                    (bottom_dock, vec![&mut buttons.bottom])
+                } else {
+                    (side_dock, vec![&mut buttons.lower, &mut buttons.upper])
+                };
+                groups.into_iter().find_map(|group| {
+                    let index = group.iter().rposition(|button| !button.is_open)?;
+                    Some((dock.clone(), group.remove(index).panel))
+                })
+            });
+        let Some(removed) = removed else {
+            break;
+        };
+        buttons.without_room.push(removed);
+    }
+    // In the order of the stripe.
+    buttons.without_room.reverse();
+    buttons
 }
 
 fn is_shown(dock: &Dock, panel_id: EntityId) -> bool {

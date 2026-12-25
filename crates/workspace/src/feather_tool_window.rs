@@ -11,8 +11,8 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use ui::{
-    ContextMenu, ContextMenuEntry, DocumentationSide, Metrics, PopoverMenu, ToolWindowHeader,
-    Tooltip, prelude::*,
+    BASE_REM_SIZE_IN_PX, ContextMenu, ContextMenuEntry, DocumentationSide, Metrics, PopoverMenu,
+    ToolWindowHeader, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -21,6 +21,36 @@ use crate::{
     dock::{Dock, DockPosition, PanelHandle},
     feather_side_windows,
 };
+
+/// The width in rems that the headers of the tool windows at the sides need.
+const HEADER_WIDTH_REMS: f32 = 17.;
+const LEAST_EDITOR_WIDTH_REMS: f32 = 10.;
+/// Both stripes.
+const STRIPES_WIDTH_REMS: f32 = 4.625;
+
+/// The least width that a tool window at a side with the saved width `size` is drawn with. A
+/// width is in pixels and stays, while the texts of its header grow with the zoom. `None` at
+/// the usual font size.
+pub(crate) fn least_side_width(
+    size: Pixels,
+    open_side_windows: usize,
+    window: &Window,
+) -> Option<Pixels> {
+    let rem_size = window.rem_size();
+    let scale = rem_size / px(BASE_REM_SIZE_IN_PX);
+    if scale <= 1. {
+        return None;
+    }
+    // The editor keeps its own least width.
+    let room =
+        window.viewport_size().width - rem_size * (STRIPES_WIDTH_REMS + LEAST_EDITOR_WIDTH_REMS);
+    Some(
+        (size * scale)
+            .min(rem_size * HEADER_WIDTH_REMS)
+            .min(room / open_side_windows.max(1) as f32)
+            .max(Pixels::ZERO),
+    )
+}
 
 const LAYOUT_KEY: &str = "feather_tool_windows";
 

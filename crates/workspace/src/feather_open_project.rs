@@ -308,11 +308,12 @@ impl OpenProjectDialog {
 }
 
 impl Render for OpenProjectDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("FeatherOpenProjectDialog")
             .track_focus(&self.focus_handle)
             .w(rems(30.))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .overflow_hidden()
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))

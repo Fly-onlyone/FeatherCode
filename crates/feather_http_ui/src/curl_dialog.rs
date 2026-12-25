@@ -109,7 +109,7 @@ impl Focusable for CurlDialog {
 }
 
 impl Render for CurlDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
         v_flex()
             .key_context("HttpCurlDialog")
@@ -119,6 +119,7 @@ impl Render for CurlDialog {
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(40.))
+            .max_w(modal_max_width(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap_3()
