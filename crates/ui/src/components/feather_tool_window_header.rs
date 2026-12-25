@@ -245,14 +245,6 @@ fn fitting_actions(
     shown
 }
 
-impl IntoElement for HeaderRow {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for HeaderRow {
     type RequestLayoutState = ();
     type PrepaintState = ();

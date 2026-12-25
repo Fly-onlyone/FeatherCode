@@ -132,14 +132,6 @@ fn fitting_parts(
     (shown, widths)
 }
 
-impl IntoElement for FittingParts {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for FittingParts {
     /// The width of each part where there is room enough.
     type RequestLayoutState = Vec<Pixels>;
