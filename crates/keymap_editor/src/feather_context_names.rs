@@ -55,6 +55,11 @@ const PLACES: &[(&str, &str)] = &[
     ("EditPredictionContext", "Edit prediction context view"),
     ("Editor", "Editor"),
     ("Elicitation", "Question of an agent"),
+    ("FeatherBackgroundImage", "Background Image dialog"),
+    (
+        "FeatherBackgroundImageValue",
+        "Opacity and place in the Background Image dialog",
+    ),
     ("FeatherBranchesPopup", "Branches popup"),
     ("FeatherBreakpointList", "Breakpoints dialog"),
     ("FeatherDebugExpression", "Expression field of the debugger"),
