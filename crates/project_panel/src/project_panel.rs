@@ -728,7 +728,13 @@ fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
         default,
         hover: hover_state_layer(default, cx),
         pressed: pressed_state_layer(default, cx),
-        marked: default.blend(colors.ghost_element_selected),
+        // The color of the theme, because `blend` keeps the alpha that a background image takes away.
+        marked: if is_sticky {
+            default
+        } else {
+            cx.solid_theme().colors().panel_background
+        }
+        .blend(colors.ghost_element_selected),
         focused: focus_ring_color(cx),
         drag_over: colors.drop_target_background,
     }
@@ -6960,7 +6966,8 @@ impl ProjectPanel {
                         .px_2()
                         .border_1()
                         .border_color(color)
-                        .bg(cx.theme().colors().background)
+                        // Feather: over the rows, so no background image shows through it.
+                        .bg(cx.solid_theme().colors().background)
                         .child(
                             Label::new(message)
                                 .color(Color::from(color))

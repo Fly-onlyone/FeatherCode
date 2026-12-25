@@ -310,7 +310,8 @@ fn update_conflict_highlighting(
 
     editor.insert_gutter_highlight::<ConflictsOuter>(
         outer.start..theirs.end,
-        |cx| cx.theme().colors().editor_background,
+        // Feather: it hides the marks of the changes, also where a background image is.
+        |cx| cx.solid_theme().colors().editor_background,
         cx,
     );
 

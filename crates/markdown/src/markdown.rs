@@ -3389,6 +3389,15 @@ impl Element for MarkdownElement {
                         {
                             let copy_button_visibility = *copy_button_visibility;
                             let wrap_button_visibility = *wrap_button_visibility;
+                            // Feather: over the code, so no background image shows through it. The
+                            // preview can have a theme of its own.
+                            let buttons_background = if theme::backdrop_area(cx).is_some()
+                                && colors.editor_background == cx.theme().colors().editor_background
+                            {
+                                cx.solid_theme().colors().editor_background
+                            } else {
+                                colors.editor_background
+                            };
                             builder.modify_current_div(|el| {
                                 let any_hover = copy_button_visibility
                                     == CopyButtonVisibility::VisibleOnHover
@@ -3406,7 +3415,7 @@ impl Element for MarkdownElement {
                                     })
                                     .gap_0p5()
                                     .absolute()
-                                    .bg(colors.editor_background)
+                                    .bg(buttons_background)
                                     .when_else(
                                         use_hover,
                                         |this| {

@@ -1,3 +1,4 @@
+mod feather_menu;
 mod image_info;
 mod image_viewer_settings;
 
@@ -73,6 +74,8 @@ pub struct ImageView {
     image_size: Option<(u32, u32)>,
     pending_image: Option<Arc<gpui::Image>>,
     displayed_image: Option<DisplayedImage>,
+    // Feather: the right-click menu.
+    menu: Option<feather_menu::DeployedMenu>,
 }
 
 #[derive(Clone)]
@@ -193,6 +196,7 @@ impl ImageView {
             image_size,
             pending_image: Some(pending_image),
             displayed_image: None,
+            menu: None,
         }
     }
 
@@ -696,6 +700,7 @@ impl Item for ImageView {
                 image_size,
                 pending_image,
                 displayed_image,
+                menu: None,
             }
         })))
     }
@@ -830,6 +835,7 @@ impl Render for ImageView {
                     .on_pinch(cx.listener(Self::handle_pinch))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::handle_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::deploy_menu))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
                     .on_mouse_up(MouseButton::Middle, cx.listener(Self::handle_mouse_up))
                     .on_mouse_move(cx.listener(Self::handle_mouse_move))
@@ -837,6 +843,7 @@ impl Render for ImageView {
 
                 container
             })
+            .children(self.render_menu())
     }
 }
 

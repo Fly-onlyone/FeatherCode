@@ -111,6 +111,29 @@
     },
   },
   {
+    // Tab goes through the fields. An editor would take it for itself.
+    "context": "FeatherBackgroundImage > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "tab": "menu::SelectNext",
+      "shift-tab": "menu::SelectPrevious",
+      "escape": "menu::Cancel",
+    },
+  },
+  {
+    // The opacity and the place of a background image.
+    "context": "FeatherBackgroundImageValue",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "feather_backdrop::MoveLeft",
+      "right": "feather_backdrop::MoveRight",
+      "up": "feather_backdrop::MoveUp",
+      "down": "feather_backdrop::MoveDown",
+      "pagedown": "feather_backdrop::MoveFarDown",
+      "pageup": "feather_backdrop::MoveFarUp",
+    },
+  },
+  {
     // The dialogs of agent sessions. Enter starts, and Shift+Enter breaks a line.
     "context": "FeatherSession > Editor",
     "use_key_equivalents": true,

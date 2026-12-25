@@ -60,7 +60,8 @@ impl RenderOnce for GradientFade {
         let stop = self.gradient_stop;
 
         // Best-effort to flatten potentially-transparent colors to opaque ones.
-        let app_bg = cx.theme().colors().background;
+        // Feather: it covers text, so it is not see-through where a background image is.
+        let app_bg = cx.solid_theme().colors().background;
         let base_bg = app_bg.blend(self.base_bg);
         let hover_bg = app_bg.blend(self.hover_bg);
         let active_bg = app_bg.blend(self.active_bg);

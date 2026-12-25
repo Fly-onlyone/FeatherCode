@@ -25,7 +25,8 @@ impl RenderOnce for CountBadge {
         };
 
         let bg = cx
-            .theme()
+            // Feather: a background image does not show through it.
+            .solid_theme()
             .colors()
             .editor_background
             // Feather: light enough a tone for the count to read at 4.5:1.

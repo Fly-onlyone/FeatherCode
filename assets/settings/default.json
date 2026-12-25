@@ -18,6 +18,34 @@
     "light": "Material Lighter Contrast",
     "dark": "Material Oceanic Contrast",
   },
+  // Feather: a picture behind the code and the tool windows, changed by "Set Background Image".
+  "background_image": {
+    // Behind the editor and the tool windows.
+    "editor_and_tools": {
+      // The path of a picture, or its address on the web. Empty for none.
+      "image": "",
+      // How much of the picture is seen, from 0 to 100.
+      "opacity": 15,
+      // How it fills the window: "once" | "scale" | "tile".
+      "fill": "scale",
+      // Where it lies: "top_left" | "top" | "top_right" | "left" | "center" | "right" |
+      // "bottom_left" | "bottom" | "bottom_right".
+      "place": "center",
+      // Whether left and right are changed.
+      "mirror_horizontally": false,
+      // Whether top and bottom are changed.
+      "mirror_vertically": false,
+    },
+    // In the window while no file is open. The same keys.
+    "empty_frame": {
+      "image": "",
+      "opacity": 15,
+      "fill": "scale",
+      "place": "center",
+      "mirror_horizontally": false,
+      "mirror_vertically": false,
+    },
+  },
   // Feather: a color such as "#ff9800" that replaces the accent of the current theme, lightened
   // or darkened where it would be hard to read. null keeps the theme's own accent.
   "accent_color": null,

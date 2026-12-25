@@ -3544,7 +3544,7 @@ impl GitGraph {
                                         accent_color,
                                         is_head,
                                         selected_idx,
-                                        cx.theme().colors().editor_background,
+                                        cx.solid_theme().colors().editor_background,
                                         cx,
                                     )
                                 }),
@@ -3916,7 +3916,9 @@ impl GitGraph {
                 window.paint_layer(|window| {
                     let theme = cx.theme();
                     let accent_colors = theme.accents();
-                    let background = theme.colors().editor_background;
+                    // Feather: the rings around the commits hide the lines, also where a
+                    // background image is.
+                    let background = cx.solid_theme().colors().editor_background;
 
                     let current_branch_bg = current_branch_tint(cx);
                     // Feather: the Material state layer.
@@ -4208,7 +4210,7 @@ impl GitGraph {
         let head_branch_names = self.head_branch_names(cx);
 
         let show_connector = self.is_graph_column_visible();
-        let theme = cx.theme();
+        let theme = cx.solid_theme();
         let accent_colors = theme.accents().clone();
         let background = theme.colors().editor_background;
 

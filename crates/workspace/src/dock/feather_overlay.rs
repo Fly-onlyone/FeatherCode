@@ -590,9 +590,14 @@ impl Dock {
                         ),
                 )
             })
-            .child(div().size_full().flex().flex_col().overflow_hidden().child(
-                crate::pane_group::feather_cached_unless_read(panel.to_any(), window),
-            ))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(super::feather_split::panel_with_backdrop(panel, window)),
+            )
             .children(edges)
             .into_any_element()
     }

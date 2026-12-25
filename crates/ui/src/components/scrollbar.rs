@@ -1502,6 +1502,12 @@ impl<T: ScrollableHandle> Element for ScrollbarElement<T> {
                         .as_ref()
                         .map(|(_, track_colors)| track_colors.background)
                         .unwrap_or(colors.surface_background);
+                    // Feather: the thumb gets its alpha, which a background image takes away.
+                    let blend_color = if theme::backdrop_area(cx).is_some() {
+                        cx.solid_theme().colors().surface_background
+                    } else {
+                        blend_color
+                    };
 
                     let blending_color = if hovered || reserved_space.needs_scroll_track() {
                         blend_color

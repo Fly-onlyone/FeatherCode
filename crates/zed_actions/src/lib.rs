@@ -252,6 +252,41 @@ pub mod feather_clipboard {
     }
 }
 
+// Feather: the crate `feather_backdrop` handles these. The menus of a picture offer them.
+pub mod feather_backdrop {
+    use std::path::PathBuf;
+
+    use gpui::{Action, actions};
+
+    actions!(
+        feather_backdrop,
+        [
+            /// Chooses a picture that lies behind the code and the tool windows.
+            SetBackgroundImage,
+        ]
+    );
+
+    /// Opens the dialog of the background image with this picture in it.
+    #[derive(PartialEq, Clone, Debug, Action)]
+    #[action(namespace = feather_backdrop, no_json, no_register)]
+    pub struct SetBackgroundImageTo {
+        pub path: PathBuf,
+    }
+
+    /// Whether the background image can be a file of this name.
+    pub fn is_picture(path: &std::path::Path) -> bool {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                [
+                    "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "qoi",
+                ]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+            })
+    }
+}
+
 // Feather: the crate `feather_merge` handles this. The Commit window and the Git window offer it.
 pub mod feather_merge {
     use gpui::{Action, actions};

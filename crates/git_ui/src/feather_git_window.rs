@@ -769,7 +769,13 @@ impl GitWindow {
                                 ),
                         )
                     })
-                    .child(div().flex_1().min_h_0().w_full().child(log.graph.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(with_editor_background(&log.graph)),
+                    ),
             )
     }
 }
@@ -938,13 +944,18 @@ impl Panel for GitWindow {
     }
 }
 
+/// The commits have the background of the editor, also where a background image is.
+fn with_editor_background(graph: &Entity<GitGraph>) -> impl IntoElement + use<> {
+    theme::inner_backdrop_region(theme::BackdropArea::Editor, graph.clone())
+}
+
 impl Render for GitWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let history = self
             .active_history
             .and_then(|index| self.histories.get(index));
         let content = match (history, &self.log) {
-            (Some(graph), _) => graph.clone().into_any_element(),
+            (Some(graph), _) => with_editor_background(graph).into_any_element(),
             (None, Some(log)) => self.render_log(log, cx).into_any_element(),
             (None, None) => h_flex()
                 .size_full()

@@ -1,5 +1,6 @@
 mod action;
 mod agent;
+mod background_image;
 mod editor;
 mod extension;
 mod fallible_options;
@@ -16,6 +17,7 @@ mod workspace;
 pub use action::{ActionName, ActionWithArguments, CommandAliasTarget};
 pub use agent::*;
 use anyhow::Context;
+pub use background_image::*;
 pub use editor::*;
 pub use extension::*;
 pub use fallible_options::*;

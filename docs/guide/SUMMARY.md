@@ -11,6 +11,7 @@
   * [Project window](the-window/project-window.md)
   * [Search Everywhere and actions](the-window/search.md)
   * [Themes, fonts and density](the-window/themes-and-density.md)
+  * [Background image](the-window/background-image.md)
   * [Keyboard shortcuts](the-window/shortcuts.md)
   * [Accessibility](the-window/accessibility.md)
 * [Editing](editing/README.md)

@@ -522,7 +522,8 @@ impl SplitBufferHeadersElement {
             latest_selection_anchors,
         );
 
-        let editor_bg_color = cx.theme().colors().editor_background;
+        // Feather: it hides the code under it, also where a background image is.
+        let editor_bg_color = cx.solid_theme().colors().editor_background;
         let selected = selected_buffer_ids.contains(&excerpt.buffer_id());
 
         let mut header = v_flex()

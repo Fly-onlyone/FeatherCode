@@ -1681,7 +1681,7 @@ impl GitGraph {
             .theme()
             .accents()
             .color_for_index(commit.color_idx as u32);
-        let background = cx.theme().colors().editor_background;
+        let background = cx.solid_theme().colors().editor_background;
         let is_head = Self::is_head_ref(&first, &head_branch);
         let others = names.split_off(usize::from(has_named_reference));
         Some(

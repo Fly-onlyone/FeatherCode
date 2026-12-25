@@ -449,7 +449,8 @@ impl TerminalElement {
         Vec<BlockElementLayoutRect>,
     ) {
         let start_time = Instant::now();
-        let theme = cx.theme();
+        // Feather: the contrast is measured against the color of the theme.
+        let theme = cx.solid_theme();
         // A grid repeats few color pairs, and each contrast check costs several `powf` calls
         // (dozens when the color needs adjusting).
         let mut contrast_cache = HashMap::default();
@@ -1232,7 +1233,9 @@ impl Element for TerminalElement {
                         }),
                 };
 
-                let theme = cx.theme().clone();
+                // Feather: the container has the background, so a background image shows through all
+                // that is not painted here.
+                let theme = cx.solid_theme().clone();
 
                 let link_style = HighlightStyle {
                     color: Some(theme.colors().link_text_hover),

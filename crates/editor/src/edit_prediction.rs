@@ -2014,7 +2014,8 @@ impl Editor {
             .debug_selector(|| "edit_prediction_diff_popover".into())
             .child(
                 h_flex()
-                    .bg(cx.theme().colors().editor_background)
+                    // Feather: over the code, so no background image shows through it.
+                    .bg(cx.solid_theme().colors().editor_background)
                     .border(BORDER_WIDTH)
                     .shadow_xs()
                     .border_color(cx.theme().colors().border)
@@ -2359,13 +2360,13 @@ impl Editor {
 
     fn edit_prediction_line_popover_bg_color(cx: &App) -> Hsla {
         let accent_color = cx.theme().colors().text_accent;
-        let editor_bg_color = cx.theme().colors().editor_background;
+        let editor_bg_color = cx.solid_theme().colors().editor_background;
         editor_bg_color.blend(accent_color.opacity(0.1))
     }
 
     fn edit_prediction_callout_popover_border_color(cx: &App) -> Hsla {
         let accent_color = cx.theme().colors().text_accent;
-        let editor_bg_color = cx.theme().colors().editor_background;
+        let editor_bg_color = cx.solid_theme().colors().editor_background;
         editor_bg_color.blend(accent_color.opacity(0.6))
     }
 

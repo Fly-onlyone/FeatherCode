@@ -12,6 +12,7 @@ mod buffer_line_height;
 mod color_space;
 mod default_colors;
 mod fallback_themes;
+mod feather_backdrop;
 mod font_family_cache;
 mod icon_theme;
 mod icon_theme_schema;
@@ -36,6 +37,7 @@ pub use crate::buffer_line_height::*;
 pub use crate::color_space::*;
 pub use crate::default_colors::*;
 pub use crate::fallback_themes::{apply_status_color_defaults, apply_theme_color_defaults};
+pub use crate::feather_backdrop::*;
 pub use crate::font_family_cache::*;
 pub use crate::icon_theme::*;
 pub use crate::icon_theme_schema::*;
@@ -141,18 +143,27 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
             .unwrap()
     });
     let icon_theme = themes.default_icon_theme().unwrap();
-    cx.set_global(GlobalTheme { theme, icon_theme });
+    cx.set_global(GlobalTheme::new(theme, icon_theme));
 }
 
 /// Implementing this trait allows accessing the active theme.
 pub trait ActiveTheme {
     /// Returns the active theme.
     fn theme(&self) -> &Arc<Theme>;
+
+    /// Feather: the active theme with its own colors, also where a background image shows through
+    /// the backgrounds of [`Self::theme`]. For a color that has to hide something, that others are
+    /// mixed with or that text is measured against.
+    fn solid_theme(&self) -> &Arc<Theme>;
 }
 
 impl ActiveTheme for App {
     fn theme(&self) -> &Arc<Theme> {
         GlobalTheme::theme(self)
+    }
+
+    fn solid_theme(&self) -> &Arc<Theme> {
+        &self.global::<GlobalTheme>().theme
     }
 }
 
@@ -322,18 +333,34 @@ pub fn deserialize_icon_theme(bytes: &[u8]) -> anyhow::Result<IconThemeFamilyCon
 pub struct GlobalTheme {
     theme: Arc<Theme>,
     icon_theme: Arc<IconTheme>,
+    // Feather: the background images, and the colors of what lies on them.
+    backdrops: feather_backdrop::Backdrops,
 }
 impl Global for GlobalTheme {}
 
 impl GlobalTheme {
     /// Creates a new [`GlobalTheme`] with the given theme and icon theme.
     pub fn new(theme: Arc<Theme>, icon_theme: Arc<IconTheme>) -> Self {
-        Self { theme, icon_theme }
+        Self {
+            theme,
+            icon_theme,
+            backdrops: Default::default(),
+        }
     }
 
     /// Updates the active theme.
     pub fn update_theme(cx: &mut App, theme: Arc<Theme>) {
-        cx.update_global::<Self, _>(|this, _| this.theme = theme);
+        cx.update_global::<Self, _>(|this, _| {
+            this.backdrops.update_themes(&theme);
+            this.theme = theme;
+        });
+    }
+
+    fn update_backdrops(cx: &mut App, update: impl FnOnce(&mut feather_backdrop::Backdrops)) {
+        cx.update_global::<Self, _>(|this, _| {
+            update(&mut this.backdrops);
+            this.backdrops.update_themes(&this.theme);
+        });
     }
 
     /// Updates the active icon theme.
@@ -343,7 +370,8 @@ impl GlobalTheme {
 
     /// Returns the active theme.
     pub fn theme(cx: &App) -> &Arc<Theme> {
-        &cx.global::<Self>().theme
+        let this = cx.global::<Self>();
+        this.backdrops.active_theme().unwrap_or(&this.theme)
     }
 
     /// Returns the active icon theme.

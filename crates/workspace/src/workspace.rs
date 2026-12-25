@@ -9899,13 +9899,29 @@ impl Workspace {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
-            .child(self.center.render(
-                self.zoomed.as_ref(),
-                self.maximized_pane.as_ref(),
-                render_cx,
-                window,
-                cx,
-            ))
+            .map(|this| {
+                // Feather: the background image of a window without an open file.
+                let is_empty = self
+                    .center
+                    .panes()
+                    .iter()
+                    .all(|pane| pane.read(cx).items_len() == 0);
+                let center = self.center.render(
+                    self.zoomed.as_ref(),
+                    self.maximized_pane.as_ref(),
+                    render_cx,
+                    window,
+                    cx,
+                );
+                if is_empty {
+                    this.child(theme::backdrop_region(
+                        theme::BackdropArea::EmptyFrame,
+                        div().size_full().child(center),
+                    ))
+                } else {
+                    this.child(center)
+                }
+            })
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -10856,6 +10872,11 @@ impl Render for Workspace {
                     .w(relative(size))
                     .bg(cx.theme().colors().editor_background)
                     .border_color(cx.theme().colors().pane_group_border)
+                    // Feather: the background image beside the code.
+                    .child(theme::backdrop_region(
+                        theme::BackdropArea::Editor,
+                        div().size_full(),
+                    ))
             })
         };
         let render_centered_paddings = |enabled: bool| {
@@ -10976,6 +10997,9 @@ impl Render for Workspace {
                                 let this = cx.entity();
                                 canvas(
                                     move |bounds, window, cx| {
+                                        // Feather: the background image spans the editor and
+                                        // the tool windows.
+                                        theme::set_backdrop_frame(bounds, window, cx);
                                         this.update(cx, |this, cx| {
                                             let bounds_changed = this.bounds != bounds;
                                             this.bounds = bounds;
@@ -11295,7 +11319,15 @@ impl Render for Workspace {
                                 }
                             })
                             .children(self.zoomed.as_ref().and_then(|view| {
-                                let zoomed_view = view.upgrade()?;
+                                // Feather: with the background image.
+                                let zoomed_view = theme::backdrop_region(
+                                    if self.zoomed_position.is_some() {
+                                        theme::BackdropArea::ToolWindow
+                                    } else {
+                                        theme::BackdropArea::Editor
+                                    },
+                                    view.upgrade()?,
+                                );
                                 let zoomed_element = match zoomed_paddings {
                                     (None, None) => zoomed_view.into_any_element(),
                                     (left, right) => h_flex()

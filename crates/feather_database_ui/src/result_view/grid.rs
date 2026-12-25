@@ -404,7 +404,9 @@ impl ResultView {
         let gutter = self.gutter_width();
         let colors = cx.theme().colors();
         let border = colors.border_variant;
-        let background = colors.surface_background;
+        // The cells of a table that is scrolled sideways are under it, so no background image shows
+        // through it.
+        let background = cx.solid_theme().colors().surface_background;
         let can_sort = self.can_run_again(cx);
         let cells: Vec<AnyElement> = self
             .visible_fields(window)
@@ -519,8 +521,9 @@ impl ResultView {
         let scrolled = self.viewport_left();
         let is_transposed = self.is_transposed;
         let tint = (!is_transposed).then(|| self.row_tint(line, cx)).flatten();
-        let gutter_background =
-            tonal_fill(tint.unwrap_or(cx.theme().colors().surface_background), cx);
+        // The same for the numbers of the rows.
+        let surface = cx.solid_theme().colors().surface_background;
+        let gutter_background = tonal_fill(tint.unwrap_or(surface), cx);
         let gutter_label = if is_transposed {
             Label::new(self.column_name(line))
                 .size(LabelSize::Small)

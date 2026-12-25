@@ -6692,6 +6692,7 @@ mod tests {
                 "editor",
                 "encoding_selector",
                 "feather_agent_sessions",
+                "feather_backdrop",
                 "feather_bookmarks",
                 "feather_database",
                 "feather_debug",
