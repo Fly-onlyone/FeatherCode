@@ -1,6 +1,6 @@
 # Plan for the next release
 
-What was found while 1.0.0 was tested and did not go into it. Planned as **1.0.1**, a release with repairs only. Tick an item when its change is on `feather`, and move what does not fit to [Later](#later).
+What was found while 1.0.0 was tested and did not go into it. Planned as **1.0.1**, a release with repairs and a few small improvements. Tick an item when its change is on `feather`, and move what does not fit to [Later](#later).
 
 What Feather does not do at all is in the guide, in [Known limits](guide/reference/known-limits.md).
 
@@ -10,6 +10,9 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
   When one of the last three files stays locked for more than two seconds, for example by a virus scanner, the update is undone. That removes the folder `x64` or `arm64`, also when it was there before. The old `OpenConsole.exe` then has no place to go back to, the undoing stops, and `feathercode.exe` stays in the folder `old`. Feather has to be installed again. Read in the code, not seen; the same in the original editor.
   - Where: `Job::mkdir_if_exists` and `perform_update` in `crates/auto_update_helper/src/updater.rs`. The tests use a short list of steps of their own, so they do not cover it.
   - Done when: undoing removes only a folder that the update made, goes on after a step that fails, and a test with the real list of steps lets each step fail once and finds the old files in their places.
+- [ ] **Accept Yours and Accept Theirs overwrite hand edits in a very long file without a question.** In files of normal size Feather asks first. Read in the code, not seen.
+  - Where: `check_file` in `crates/feather_merge/src/conflicts_dialog.rs`. For a file that is too long to compare it answers "not edited".
+  - Done when: such a file always gets the question, with a test.
 - [ ] **The offer to restart for an update disappears** when the next automatic check fails, for example without a network. The same version is downloaded again later.
   - Where: `AutoUpdater::poll` in `crates/auto_update/src/auto_update.rs`. A failed automatic check sets the state to `Idle`, also after an update was installed.
   - Done when: an update that waits for the restart stays offered after a failed check, with a test.
@@ -35,6 +38,12 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
 
 ## Small improvements
 
+- [ ] **A switch for the sessions of `claude -p`** in the list of agent sessions, wanted by the owner. Today they are left out, because Claude Code leaves them out of its own list and a script can make very many.
+  - **View Options**, **Sessions of claude -p**, off by default, with a setting beside `agent.show_outside_sessions`. When it is on, these sessions are listed, opened and continued like the others.
+  - Where: `ran_without_terminal` in `crates/feather_terminal_agents/src/claude_sessions.rs` drops them while the file is read. The entry of the list has to keep the mark instead, so that the switch works without reading all files again.
+  - Many sessions must not bury the others: the number of rows for each project still holds.
+  - Until then: with the environment variable `CLAUDE_CODE_ENTRYPOINT=sdk-ts`, `claude -p` marks its session like one of the Agent SDK, and Feather lists it (tried with Claude Code 2.1.358, not documented by Anthropic).
+  - Done when: a test turns the switch on and off, and the page Agent sessions of the guide names it.
 - [ ] **Open the guide on its own site**, <https://fly-3.gitbook.io/feather/>. The program still opens GitHub:
   - Pages of the guide: the Learn page (`GUIDE_URL` in `crates/feather_welcome/src/feather_welcome.rs`), the Debug window (`crates/debugger_ui/src/debugger_panel.rs`, line 68) and the edit prediction menu (`crates/edit_prediction_ui/src/edit_prediction_button.rs`, line 55).
   - The README instead of the guide: **Help**, **Documentation** (`crates/zed/src/zed/app_menus.rs`, `DOCS_URL` in `crates/zed/src/zed.rs`, `docs_url` in `crates/client/src/zed_urls.rs`, `ZED_DOCS_URL` in `crates/release_channel/src/lib.rs`).
