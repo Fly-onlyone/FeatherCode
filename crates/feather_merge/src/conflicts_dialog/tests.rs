@@ -3,7 +3,10 @@ use crate::test_support::{
     active_repository, commit_all, dialog, diverged, init_test, open_workspace, read, run_git,
     run_into_conflict, show_dialog, start, wait_for, write,
 };
-use gpui::{Modifiers, MouseUpEvent, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, Modifiers, MouseUpEvent, TestAppContext, UpdateGlobal as _, VisualTestContext, point,
+    size,
+};
 use pretty_assertions::assert_eq;
 
 const FILES: &[(&str, [Option<&str>; 3])] = &[
@@ -38,6 +41,31 @@ fn click(modifiers: Modifiers) -> ClickEvent {
         },
         ..gpui::MouseClickEvent::default()
     })
+}
+
+#[gpui::test]
+async fn the_dialog_fits_a_small_window_at_a_large_zoom(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = diverged(FILES);
+    let (workspace, cx) = open_workspace(directory.path(), cx).await;
+    start(&workspace, merge_topic(), cx);
+    wait_for(cx, "the dialog", |cx| dialog(&workspace, cx));
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+        });
+    });
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    cx.run_until_parked();
+
+    let window = Bounds::new(point(px(0.), px(0.)), size(px(1024.), px(768.)));
+    for selector in ["conflicts-title", "conflicts-buttons"] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert!(
+            window.contains(&bounds.origin) && window.contains(&bounds.bottom_right()),
+            "{selector} is at {bounds:?}"
+        );
+    }
 }
 
 #[gpui::test]

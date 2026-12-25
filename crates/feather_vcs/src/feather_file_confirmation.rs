@@ -10,7 +10,7 @@ use git_ui::feather_git_settings::FeatherGitSettings;
 use git_ui_core::notifications::show_error_toast;
 use gpui::{
     AnyWindowHandle, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Render, Task, TaskExt as _, WeakEntity, Window,
+    Render, ScrollHandle, Task, TaskExt as _, WeakEntity, Window,
 };
 use project::{Project, ProjectPath, git_store::Repository};
 use settings::{CreatedFiles, DeletedFiles, Settings as _, update_settings_file};
@@ -196,6 +196,7 @@ pub(crate) struct FileQuestion {
     remember_focus_handle: FocusHandle,
     yes_focus_handle: FocusHandle,
     no_focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
 }
 
 impl ModalView for FileQuestion {}
@@ -227,6 +228,7 @@ impl FileQuestion {
             remember_focus_handle: cx.focus_handle(),
             yes_focus_handle: cx.focus_handle(),
             no_focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
         }
     }
 
@@ -303,7 +305,7 @@ impl FileQuestion {
 }
 
 impl Render for FileQuestion {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, question, yes) = match self.change {
             UserFileChange::Created => ("Add to Git", "Add these files to Git?", "Add"),
             UserFileChange::Deleted => (
@@ -318,6 +320,8 @@ impl Render for FileQuestion {
             .key_context("FeatherFileQuestion")
             .track_focus(&self.focus_handle)
             .w(rems(30.))
+            .max_w(vw(0.95, window))
+            .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| this.go_on(cx)))
@@ -325,7 +329,7 @@ impl Render for FileQuestion {
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .child(
-                Modal::new("feather-file-question", None)
+                Modal::new("feather-file-question", Some(self.scroll_handle.clone()))
                     .header(ModalHeader::new().headline(title).show_dismiss_button(true))
                     .section(
                         Section::new().child(
@@ -334,12 +338,9 @@ impl Render for FileQuestion {
                                 .child(Label::new(question))
                                 .child(
                                     v_flex()
-                                        .children(
-                                            names
-                                                .into_iter()
-                                                .take(NAMED_FILES)
-                                                .map(|name| Label::new(name).color(Color::Muted)),
-                                        )
+                                        .children(names.into_iter().take(NAMED_FILES).map(|name| {
+                                            Label::new(name).color(Color::Muted).truncate_start()
+                                        }))
                                         .when(unnamed > 0, |list| {
                                             list.child(
                                                 Label::new(format!("and {unnamed} more"))
@@ -366,6 +367,7 @@ impl Render for FileQuestion {
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
+                                .debug_selector(|| "file-question-buttons".into())
                                 .gap(Metrics::get(cx).dialog_button_gap.rems())
                                 .child(
                                     Button::new("file-question-yes", yes)
@@ -516,6 +518,34 @@ mod tests {
             status.contains("A  new.txt") && status.contains("A  folder/other.txt")
         });
         assert!(test.question(cx).is_none());
+    }
+
+    #[gpui::test]
+    async fn test_the_buttons_of_a_long_question_stay_in_a_small_window(cx: &mut TestAppContext) {
+        let (test, cx) = Test::new(cx).await;
+        for number in 0..NAMED_FILES + 2 {
+            write(test.root(), &format!("folder/new{number}.txt"), "new\n");
+        }
+        test.say(UserFileChange::Created, &["folder"], cx);
+        test.wait_until(cx, |test, cx| test.question(cx).is_some());
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |settings, cx| {
+                settings.update_user_settings(cx, |settings| {
+                    settings.theme.ide_zoom = Some(200);
+                });
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        cx.run_until_parked();
+
+        let buttons = cx
+            .debug_bounds("file-question-buttons")
+            .expect("the buttons are painted");
+        assert!(
+            buttons.top() >= px(0.) && buttons.bottom() <= px(768.),
+            "{buttons:?}"
+        );
+        assert!(buttons.left() >= px(0.) && buttons.right() <= px(1024.));
     }
 
     #[gpui::test]

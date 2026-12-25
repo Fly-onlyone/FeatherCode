@@ -1,6 +1,7 @@
 use super::*;
 use crate::feather_history::tests::{
-    COMMITS, git, open, read, repository_with, subjects, wait_for, write,
+    COMMITS, assert_in_window, git, let_git_end, open, read, repository_with,
+    small_window_at_a_large_zoom, subjects, wait_for, write,
 };
 use gpui::TestAppContext;
 use pretty_assertions::assert_eq;
@@ -175,4 +176,20 @@ async fn test_a_changed_plan_is_only_discarded_after_a_question(cx: &mut TestApp
     cx.run_until_parked();
     assert!(project.modal::<RebaseDialog>(cx).is_none());
     assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+}
+
+#[gpui::test]
+async fn test_the_rebase_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let directory = repository_with(&COMMITS);
+    let root = directory.path();
+    let (project, cx) = open(root, cx).await;
+    let oldest = git(root, &["rev-parse", "HEAD~2"]).parse().unwrap();
+    project.act(cx, |actions, repository, window, cx| {
+        actions.rebase_from(oldest, repository, window, cx);
+    });
+    project.wait_for_modal::<RebaseDialog>(cx);
+    small_window_at_a_large_zoom(cx);
+    assert_in_window("rebase-title", cx);
+    assert_in_window("rebase-buttons", cx);
+    let_git_end(cx);
 }

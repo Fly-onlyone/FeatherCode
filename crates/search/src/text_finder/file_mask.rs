@@ -558,44 +558,40 @@ impl Delegate {
             "Find in Files"
         };
         let find_window_focus_handle = self.focus_handle.clone();
-        let header = h_flex()
-            .h_9()
-            .px_2p5()
-            .gap_2()
-            .flex_none()
-            .overflow_hidden()
-            .child(Label::new(title))
-            .children(self.match_summary().map(|summary| {
-                Label::new(summary)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-            }))
-            .child(div().flex_1())
-            .children(self.file_mask.clone().map(|file_mask| {
-                h_flex()
-                    // Feather: the field gives way, so that the buttons after it stay whole.
-                    .min_w_0()
-                    .gap_1p5()
-                    .child(
+        // Feather: the row wraps in a small window or at a large zoom. The mask and the buttons
+        // move below the title, and the buttons below the mask.
+        let mask = self.file_mask.clone().map(|file_mask| {
+            h_flex()
+                .debug_selector(|| "text-finder-mask".into())
+                .min_w_0()
+                .gap_1p5()
+                .child(
+                    div().flex_none().child(
                         Label::new("File mask")
                             .size(LabelSize::Small)
                             .color(Color::Muted),
-                    )
-                    .child(
-                        div()
-                            .w_48()
-                            .min_w_0()
-                            .px_1()
-                            .border_1()
-                            .rounded_sm()
-                            .border_color(if self.file_mask_error.is_some() {
-                                Color::Error.color(cx)
-                            } else {
-                                cx.theme().colors().border
-                            })
-                            .child(file_mask),
-                    )
-            }))
+                    ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "text-finder-mask-field".into())
+                        .w_48()
+                        .min_w(rems(6.))
+                        .px_1()
+                        .border_1()
+                        .rounded_sm()
+                        .border_color(if self.file_mask_error.is_some() {
+                            Color::Error.color(cx)
+                        } else {
+                            cx.theme().colors().border
+                        })
+                        .child(file_mask),
+                )
+        });
+        let buttons = h_flex()
+            .debug_selector(|| "text-finder-find-window".into())
+            .flex_none()
+            .gap_2()
             .child(
                 Button::new("text-finder-open-in-find-window", "Open in Find Window")
                     .label_size(LabelSize::Small)
@@ -625,6 +621,44 @@ impl Delegate {
                     .on_click(|_, window, cx| {
                         window.dispatch_action(ToProjectSearch.boxed_clone(), cx);
                     }),
+            );
+        let header = h_flex()
+            .debug_selector(|| "text-finder-title-row".into())
+            .min_h_9()
+            .px_2p5()
+            .py_0p5()
+            .gap_x_2()
+            .gap_y_1()
+            .flex_wrap()
+            .flex_none()
+            .overflow_hidden()
+            .child(
+                div()
+                    .debug_selector(|| "text-finder-title".into())
+                    .flex_none()
+                    .child(Label::new(title)),
+            )
+            .children(self.match_summary().map(|summary| {
+                div()
+                    .debug_selector(|| "text-finder-summary".into())
+                    .min_w_0()
+                    .child(
+                        Label::new(summary)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+            }))
+            .child(
+                h_flex()
+                    .ml_auto()
+                    .min_w_0()
+                    .max_w_full()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .children(mask)
+                    .child(buttons),
             );
 
         let query_row = h_flex()

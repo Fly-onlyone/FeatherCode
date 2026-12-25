@@ -440,7 +440,7 @@ impl Focusable for UpdateDialog {
 }
 
 impl Render for UpdateDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
         v_flex()
             .key_context("FeatherUpdateProject")
@@ -451,61 +451,76 @@ impl Render for UpdateDialog {
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.toggle(cx)))
             .elevation_2(cx)
             .w(rems(34.))
+            .max_w(vw(0.95, window))
+            .max_h(modal_max_height(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap_2()
-            .child(Headline::new("Update Project").size(HeadlineSize::XSmall))
-            .child(self.render_choice(
-                self.method == UpdateMethod::Merge,
-                "Merge incoming changes into the current branch",
-                |this| this.method = UpdateMethod::Merge,
-                cx,
-            ))
-            .child(self.render_choice(
-                self.method == UpdateMethod::Rebase,
-                "Rebase the current branch on top of incoming changes",
-                |this| this.method = UpdateMethod::Rebase,
-                cx,
-            ))
             .child(
-                Label::new(
-                    "Uncommitted changes wait and come back afterwards. Clean the files with:",
-                )
-                .size(LabelSize::Small)
-                .color(Color::Muted),
+                div()
+                    .debug_selector(|| "update-title".into())
+                    .flex_none()
+                    .child(Headline::new("Update Project").size(HeadlineSize::XSmall)),
             )
-            .child(self.render_choice(
-                self.place == WaitingPlace::Stash,
-                "Stash",
-                |this| this.place = WaitingPlace::Stash,
-                cx,
-            ))
-            .when(self.has_shelf, |this| {
-                this.child(self.render_choice(
-                    self.place == WaitingPlace::Shelf,
-                    "Shelve",
-                    |this| this.place = WaitingPlace::Shelf,
-                    cx,
-                ))
-            })
             .child(
-                Checkbox::new("update-silent", ToggleState::from(self.is_silent))
-                    .label("Do not ask again")
-                    .label_size(LabelSize::Small)
-                    .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                        this.is_silent = state.selected();
-                        cx.notify();
-                    })),
+                // What a small window cannot hold scrolls, between the title and the buttons.
+                v_flex()
+                    .id("update-choices")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .child(self.render_choice(
+                        self.method == UpdateMethod::Merge,
+                        "Merge incoming changes into the current branch",
+                        |this| this.method = UpdateMethod::Merge,
+                        cx,
+                    ))
+                    .child(self.render_choice(
+                        self.method == UpdateMethod::Rebase,
+                        "Rebase the current branch on top of incoming changes",
+                        |this| this.method = UpdateMethod::Rebase,
+                        cx,
+                    ))
+                    .child(
+                        Label::new("Uncommitted changes wait and come back afterwards. Clean the files with:")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(self.render_choice(
+                        self.place == WaitingPlace::Stash,
+                        "Stash",
+                        |this| this.place = WaitingPlace::Stash,
+                        cx,
+                    ))
+                    .when(self.has_shelf, |this| {
+                        this.child(self.render_choice(
+                            self.place == WaitingPlace::Shelf,
+                            "Shelve",
+                            |this| this.place = WaitingPlace::Shelf,
+                            cx,
+                        ))
+                    })
+                    .child(
+                        Checkbox::new("update-silent", ToggleState::from(self.is_silent))
+                            .label("Do not ask again")
+                            .label_size(LabelSize::Small)
+                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                                this.is_silent = state.selected();
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.is_silent, |this| {
+                        this.child(
+                            Label::new("To see this dialog again, choose Git | Update Project Options…")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                    }),
             )
-            .when(self.is_silent, |this| {
-                this.child(
-                    Label::new("To see this dialog again, choose Git | Update Project Options…")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-            })
             .child(
                 h_flex()
+                    .debug_selector(|| "update-buttons".into())
+                    .flex_none()
                     .justify_end()
                     .gap(metrics.dialog_button_gap.rems())
                     .child(
@@ -1143,7 +1158,7 @@ impl CommitListView {
                         Label::new(path.clone())
                             .size(LabelSize::Small)
                             .color(color)
-                            .truncate(),
+                            .truncate_start(),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open(position, Some(&path), window, cx);
