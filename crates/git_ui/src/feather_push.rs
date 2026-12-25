@@ -8,6 +8,7 @@ use crate::{
     },
     feather_git_settings::FeatherGitSettings,
     feather_git_window::git_actions,
+    feather_history::check_box_row,
     feather_update::{project_repositories, update_repository},
     git_panel::GitPanel,
 };
@@ -222,7 +223,7 @@ impl PushDialog {
             })
             .collect::<Vec<_>>();
         let mut this = Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
             actions,
             rows,
             selected: (0, None),
@@ -674,6 +675,13 @@ impl PushDialog {
                         h_flex()
                             .flex_1()
                             .min_w_0()
+                            // An editor is no tab stop by itself.
+                            .track_focus(
+                                &row.target_editor
+                                    .focus_handle(cx)
+                                    .tab_index(0)
+                                    .tab_stop(true),
+                            )
                             .min_h(metrics.control_height.rems())
                             .px(metrics.control_inset.rems())
                             .map(|this| field_shape(this, is_focused, cx))
@@ -911,12 +919,16 @@ impl Render for PushDialog {
                     .py(metrics.dialog_inset_y.rems())
                     .gap(metrics.dialog_button_gap.rems())
                     .child(
-                        Checkbox::new("push-tags", self.pushes_tags.into())
-                            .label("Push tags")
-                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                                this.pushes_tags = state.selected();
-                                cx.notify();
-                            })),
+                        check_box_row(
+                            "push-tags",
+                            Checkbox::new("push-tags-box", self.pushes_tags.into())
+                                .label("Push tags"),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pushes_tags = !this.pushes_tags;
+                            cx.notify();
+                        })),
                     )
                     .child(
                         Button::new(

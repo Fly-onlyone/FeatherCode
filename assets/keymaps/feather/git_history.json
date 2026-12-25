@@ -88,7 +88,7 @@
   },
   {
     // Tab goes through the fields and buttons.
-    "context": "GitMessageDialog || GitRebaseDialog || GitStashDialog",
+    "context": "GitMessageDialog || GitRebaseDialog || GitStashDialog || GitFieldsModal || FeatherUpdateProject",
     "use_key_equivalents": true,
     "bindings": {
       "tab": "git_graph::FocusNextTabStop",
@@ -97,7 +97,7 @@
   },
   {
     // An editor would take it for itself. Here ">" binds less than "||", so the brackets are needed.
-    "context": "(GitMessageDialog || GitRebaseDialog || GitStashDialog) > Editor",
+    "context": "(GitMessageDialog || GitRebaseDialog || GitStashDialog || GitFieldsModal) > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "tab": "git_graph::FocusNextTabStop",

@@ -355,7 +355,9 @@ impl Form {
                 .into_iter()
                 .map(|field| {
                     cx.new(|cx| {
-                        let input = InputField::new(window, cx, &field.label).label(field.label);
+                        let input = InputField::new(window, cx, &field.label)
+                            .label(field.label)
+                            .tab_index(0);
                         input.set_text(&field.value, window, cx);
                         input
                     })
@@ -412,20 +414,12 @@ impl Form {
         }));
     }
 
-    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.fields.len();
-        if count == 0 {
-            return;
-        }
-        let focused = self
-            .fields
-            .iter()
-            .position(|field| field.focus_handle(cx).contains_focused(window, cx))
-            .unwrap_or(0);
-        let step = if forward { 1 } else { count - 1 };
-        if let Some(field) = self.fields.get((focused + step) % count) {
-            window.focus(&field.focus_handle(cx), cx);
-        }
+    fn is_on_form(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.is_focused(window)
+            || self
+                .fields
+                .iter()
+                .any(|field| field.focus_handle(cx).contains_focused(window, cx))
     }
 }
 
@@ -448,20 +442,27 @@ impl Render for Form {
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            .on_action(
-                cx.listener(|this, _: &menu::Confirm, window, cx| this.submit(false, window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                // Enter on a button presses that button and nothing else.
+                if this.is_on_form(window, cx) {
+                    this.submit(false, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &menu::SecondaryConfirm, window, cx| {
                 this.submit(true, window, cx)
             }))
+            .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             // Captured, as the field would otherwise take Tab for indentation.
-            .capture_action(cx.listener(|this, _: &Tab, window, cx| {
+            .capture_action(cx.listener(|_, _: &Tab, window, cx| {
                 cx.stop_propagation();
-                this.move_focus(true, window, cx);
+                window.focus_next(cx);
             }))
-            .capture_action(cx.listener(|this, _: &Backtab, window, cx| {
+            .capture_action(cx.listener(|_, _: &Backtab, window, cx| {
                 cx.stop_propagation();
-                this.move_focus(false, window, cx);
+                window.focus_prev(cx);
             }))
             .child(
                 Modal::new("feather-template-form", None)
@@ -478,11 +479,13 @@ impl Render for Form {
                                 .child(
                                     Button::new("form-cancel", "Cancel")
                                         .for_dialog()
+                                        .tab_index(0isize)
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                                 )
                                 .children(self.second_label.clone().map(|label| {
                                     Button::new("form-second", label)
                                         .for_dialog()
+                                        .tab_index(0isize)
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit(true, window, cx)
@@ -491,6 +494,7 @@ impl Render for Form {
                                 .child(
                                     Button::new("form-confirm", self.confirm_label.clone())
                                         .for_dialog()
+                                        .tab_index(0isize)
                                         .style(ButtonStyle::Filled)
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, window, cx| {

@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     feather_branches_dialogs::{GitOptionsDialog, MergeBranch},
+    feather_fields_modal::{FieldsModal, ModalField},
     feather_git_window::{GitWindow, git_actions},
     feather_history::tests::{assert_in_window, small_window_at_a_large_zoom},
     feather_update::{
@@ -11,13 +12,15 @@ use crate::{
     },
 };
 use ::fs::RealFs;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use pretty_assertions::assert_eq;
 use project::Project;
-use settings::SettingsStore;
+use settings::{DEFAULT_KEYMAP_PATH, KeymapFile, SettingsStore};
 use std::{
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 use workspace::{MultiWorkspace, NotificationLog, feather_side_windows::open_for_test};
 
@@ -819,4 +822,169 @@ async fn test_an_operation_ends_after_its_window_was_closed(cx: &mut TestAppCont
     finish.send(()).unwrap();
     wait_until_idle(&actions, cx);
     assert!(cx.has_pending_prompt());
+}
+
+/// The keys of the dialogs, as far as this crate knows their actions.
+fn bind_keys(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        for path in [
+            DEFAULT_KEYMAP_PATH,
+            "keymaps/feather/default.json",
+            "keymaps/feather/git_history.json",
+        ] {
+            cx.bind_keys(KeymapFile::load_asset_allow_partial_failure(path, cx).unwrap());
+        }
+    });
+}
+
+/// A focused button is pressed when the key is let go.
+fn press_enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_of_a_form(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    bind_keys(cx);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let open_form = |cx: &mut VisualTestContext| {
+        let pressed = pressed.clone();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |window, cx| {
+                FieldsModal::new(
+                    "Form",
+                    vec![ModalField {
+                        label: "Name",
+                        placeholder: "name",
+                        initial_text: String::new(),
+                    }],
+                    vec!["Go"],
+                    move |_, button, _, _| {
+                        pressed.borrow_mut().push(button);
+                        Ok(())
+                    },
+                    window,
+                    cx,
+                )
+            });
+        });
+        cx.run_until_parked();
+    };
+
+    // Enter on "Cancel" cancels and does not use the form.
+    open_form(cx);
+    cx.simulate_keystrokes("tab");
+    press_enter(cx);
+    assert!(!has_dialog::<FieldsModal>(&workspace, cx));
+    assert_eq!(*pressed.borrow(), Vec::<usize>::new());
+
+    open_form(cx);
+    cx.simulate_keystrokes("tab tab");
+    press_enter(cx);
+    assert!(!has_dialog::<FieldsModal>(&workspace, cx));
+    assert_eq!(*pressed.borrow(), [0]);
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_of_the_push_dialog(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    write(&repositories.work(), "c.txt", "two\n");
+    commit(&repositories.work(), "second");
+    let before = git(&repositories.origin(), &["rev-parse", "main"]);
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    bind_keys(cx);
+
+    // The field of the target, "Push tags" and then "Cancel".
+    open_dialog_of_push(&workspace, cx);
+    cx.simulate_keystrokes("tab tab tab");
+    press_enter(cx);
+    assert!(!has_dialog::<PushDialog>(&workspace, cx));
+    assert_eq!(git(&repositories.origin(), &["rev-parse", "main"]), before);
+
+    open_dialog_of_push(&workspace, cx);
+    cx.simulate_keystrokes("tab tab tab tab");
+    press_enter(cx);
+    let head = git(&repositories.work(), &["rev-parse", "HEAD"]);
+    wait_for(cx, "the push", |_| {
+        git(&repositories.origin(), &["rev-parse", "main"]) == head
+    });
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_of_the_merge_dialog(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let work = repositories.work();
+    git(&work, &["checkout", "--quiet", "-b", "feature"]);
+    write(&work, "c.txt", "feature\n");
+    commit(&work, "feature");
+    git(&work, &["checkout", "--quiet", "main"]);
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    bind_keys(cx);
+    let actions = actions(&workspace, cx);
+    let open_merge = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<GitWindow>(window, cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(MergeBranch);
+        cx.run_until_parked();
+        let dialog = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<GitOptionsDialog>(cx)
+            })
+            .expect("the Merge dialog is not open");
+        let editor = dialog.read_with(cx, |dialog, _| dialog.branch_editor());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_text("feature", window, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    // Seven check boxes come between the field and "Cancel".
+    open_merge(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+    press_enter(cx);
+    assert!(!has_dialog::<GitOptionsDialog>(&workspace, cx));
+    wait_until_idle(&actions, cx);
+    assert!(!work.join("c.txt").exists());
+
+    open_merge(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+    press_enter(cx);
+    wait_for(cx, "the merge", |_| work.join("c.txt").exists());
+    wait_until_idle(&actions, cx);
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_of_update_project(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let work = repositories.work();
+    repositories.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    bind_keys(cx);
+    let actions = actions(&workspace, cx);
+    let open_update = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            open_update_project(workspace, window, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    // Merge, Rebase, Stash and "Do not ask again" come before "Cancel".
+    open_update(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    press_enter(cx);
+    assert!(!has_dialog::<UpdateDialog>(&workspace, cx));
+    assert!(!work.join("c.txt").exists());
+
+    open_update(cx);
+    cx.simulate_keystrokes("tab tab tab tab tab tab");
+    press_enter(cx);
+    wait_for(cx, "the update", |_| work.join("c.txt").exists());
+    wait_until_idle(&actions, cx);
 }

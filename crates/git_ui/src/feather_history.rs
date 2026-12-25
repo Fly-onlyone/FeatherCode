@@ -24,8 +24,8 @@ use git::{
 };
 use gpui::{
     Action, App, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, PromptLevel, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    actions,
+    Focusable, PromptLevel, ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity,
+    Window, actions,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use notifications::status_toast::StatusToast;
@@ -1583,4 +1583,21 @@ pub(crate) fn tab_stops(dialog: Div) -> Div {
     dialog
         .on_action(|_: &FocusNextTabStop, window, cx| window.focus_next(cx))
         .on_action(|_: &FocusPreviousTabStop, window, cx| window.focus_prev(cx))
+}
+
+/// A check box in a row that Tab reaches and that Enter or Space presses: `Checkbox` has no tab
+/// index of its own.
+pub(crate) fn check_box_row(
+    id: impl Into<ElementId>,
+    check_box: Checkbox,
+    cx: &App,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .tab_index(0)
+        .gap(Metrics::get(cx).checkbox_gap.rems())
+        .focus_visible(|style| style.border_color(focus_ring_color(cx)))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .child(check_box.visualization_only(true))
 }

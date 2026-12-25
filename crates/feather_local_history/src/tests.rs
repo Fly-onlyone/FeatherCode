@@ -7,18 +7,21 @@ use editor::Editor;
 use fs::{FakeFs, Fs as _, MTime};
 use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
 use git::repository::repo_path;
-use gpui::{Entity, TestAppContext, UpdateGlobal as _, VisualTestContext, px, size};
+use gpui::{
+    Entity, KeyBinding, KeyUpEvent, Keystroke, TestAppContext, UpdateGlobal as _,
+    VisualTestContext, px, size,
+};
 use language::Buffer;
 use project::{Project, ProjectPath, trusted_worktrees};
 use serde_json::json;
 use settings::{ExtendingVec, SettingsContent, SettingsStore, SplicingVec};
 use util::{path, rel_path::rel_path};
 use workspace::{AppState, MultiWorkspace, Workspace};
-use zed_actions::local_history::{RecentlyDeleted, ShowHistory, ShowProjectHistory};
+use zed_actions::local_history::{PutLabel, RecentlyDeleted, ShowHistory, ShowProjectHistory};
 
 use crate::{
     LocalHistory,
-    dialogs::RecentlyDeletedDialog,
+    dialogs::{PutLabelDialog, RecentlyDeletedDialog},
     history_view::{ChangeKind, LocalHistoryView, changed_files, revisions_of_rows, tree_rows},
     recorder::{BATCH_DELAY, now, read_unchanged},
     revert::{self, FileRevert},
@@ -796,6 +799,41 @@ async fn test_a_deleted_file_comes_back_after_a_question(cx: &mut TestAppContext
     settle(cx);
     assert!(!cx.has_pending_prompt());
     assert_eq!(fs.load_bytes(file.as_ref()).await.unwrap(), b"other");
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_of_put_label(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_workspace(json!({ "a.txt": "one" }), cx).await;
+    cx.update(|_, cx| {
+        cx.bind_keys([
+            KeyBinding::new("tab", menu::SelectNext, None),
+            KeyBinding::new("enter", menu::Confirm, None),
+        ]);
+    });
+    settle(cx);
+    let is_open = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<PutLabelDialog>(cx).is_some()
+        })
+    };
+    // A focused button is pressed when the key is let go.
+    let put = |label: &str, keys: &str, cx: &mut VisualTestContext| {
+        cx.dispatch_action(PutLabel);
+        cx.run_until_parked();
+        cx.simulate_input(label);
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        settle(cx);
+    };
+
+    put("Unwanted", "tab", cx);
+    assert!(!is_open(cx));
+    put("Wanted", "tab tab", cx);
+    assert!(!is_open(cx));
+    assert_eq!(labels(&store(cx), path!("/project")), ["Wanted"]);
 }
 
 #[gpui::test]
