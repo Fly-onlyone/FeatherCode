@@ -1271,8 +1271,8 @@ impl AgentSessionsPanel {
                 let options = this
                     .read_with(cx, |this, cx| this.list.read(cx).options())
                     .log_err()?;
-                let shows_outside = OutsideSessionsSettings::get_global(cx).is_on;
-                Some(view_menu(this.clone(), options, shows_outside, window, cx))
+                let outside = *OutsideSessionsSettings::get_global(cx);
+                Some(view_menu(this.clone(), options, outside, window, cx))
             })
     }
 }
@@ -1280,10 +1280,12 @@ impl AgentSessionsPanel {
 fn view_menu(
     this: WeakEntity<AgentSessionsPanel>,
     options: ViewOptions,
-    shows_outside: bool,
+    outside: OutsideSessionsSettings,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
+    let shows_outside = outside.is_on;
+    let shows_print_runs = outside.shows_print_runs;
     ContextMenu::build(window, cx, move |mut menu, _, _| {
         menu = menu.header("Show");
         for (label, scope) in [
@@ -1310,6 +1312,16 @@ fn view_menu(
                 None,
                 handler(&this, move |this, _, cx| {
                     this.set_shows_outside(!shows_outside, cx)
+                }),
+            )
+            .toggleable_entry_disabled_when(
+                "Sessions of claude -p",
+                shows_print_runs,
+                !shows_outside,
+                IconPosition::Start,
+                None,
+                handler(&this, move |this, _, cx| {
+                    this.set_shows_print_runs(!shows_print_runs, cx)
                 }),
             )
             .toggleable_entry(

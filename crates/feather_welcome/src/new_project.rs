@@ -10,7 +10,7 @@ use fs::Fs;
 use futures::{FutureExt as _, StreamExt as _, future::BoxFuture};
 use gpui::{
     DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global, PathPromptOptions,
-    PromptLevel, Subscription, WeakEntity,
+    PromptLevel, Subscription, Task, WeakEntity,
 };
 use ui::{SwitchField, TintColor, ToggleState, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
@@ -323,6 +323,9 @@ pub struct NewProjectDialog {
     location: Entity<InputField>,
     with_git: bool,
     python: &'static str,
+    /// Whether the folder of the project is there, which decides the commands.
+    folder_exists: bool,
+    folder_check: Task<()>,
     error: Option<SharedString>,
     is_creating: bool,
     focus_handle: FocusHandle,
@@ -360,6 +363,7 @@ impl NewProjectDialog {
                             dialog
                                 .update(cx, |this, cx| {
                                     this.error = None;
+                                    this.check_folder(cx);
                                     cx.notify();
                                 })
                                 .log_err();
@@ -377,7 +381,7 @@ impl NewProjectDialog {
             window,
             cx,
         );
-        Self {
+        let mut this = Self {
             workspace,
             fs,
             template: ProjectTemplate::Empty,
@@ -385,11 +389,31 @@ impl NewProjectDialog {
             location,
             with_git: true,
             python: python_program(),
+            folder_exists: false,
+            folder_check: Task::ready(()),
             error: None,
             is_creating: false,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
-        }
+        };
+        this.check_folder(cx);
+        this
+    }
+
+    fn check_folder(&mut self, cx: &mut Context<Self>) {
+        let Ok((name, location)) = self.answers(cx) else {
+            return;
+        };
+        let folder = location.join(name);
+        let fs = self.fs.clone();
+        self.folder_check = cx.spawn(async move |this, cx| {
+            let folder_exists = fs.is_dir(&folder).await;
+            this.update(cx, |this, cx| {
+                this.folder_exists = folder_exists;
+                cx.notify();
+            })
+            .log_err();
+        });
     }
 
     fn name_text(&self, cx: &App) -> String {
@@ -487,6 +511,8 @@ impl NewProjectDialog {
                     }
                     Some(Err(error)) => {
                         this.error = Some(error.into());
+                        // The folder can have been made before the failure.
+                        this.check_folder(cx);
                         None
                     }
                     None => None,
@@ -538,8 +564,9 @@ impl NewProjectDialog {
         .detach();
     }
 
-    fn render_preview(&self, cx: &App) -> impl IntoElement + use<> {
-        let lines: Vec<String> = match self.answers(cx) {
+    /// What Create will do, as far as it can be said before.
+    fn preview_lines(&self, cx: &App) -> Vec<String> {
+        match self.answers(cx) {
             Err(_) => Vec::new(),
             Ok((name, location)) => {
                 let project = plan(
@@ -547,7 +574,7 @@ impl NewProjectDialog {
                     &name,
                     &location,
                     self.with_git,
-                    false,
+                    self.folder_exists,
                     self.python,
                 );
                 let mut lines = vec![format!("Creates {}", project.folder.display())];
@@ -568,9 +595,12 @@ impl NewProjectDialog {
                 }
                 lines
             }
-        };
+        }
+    }
+
+    fn render_preview(&self, cx: &App) -> impl IntoElement + use<> {
         v_flex().gap_0p5().children(
-            lines
+            self.preview_lines(cx)
                 .into_iter()
                 .map(|line| Label::new(line).size(LabelSize::Small).color(Color::Muted)),
         )

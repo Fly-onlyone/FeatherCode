@@ -95,6 +95,7 @@ impl SessionList {
         {
             return;
         }
+        let is_left_out = |is_print_run: bool| is_print_run && !outside.shows_print_runs();
         let found = outside
             .found()
             .iter()
@@ -112,6 +113,7 @@ impl SessionList {
                 // that the user archived stays there. A thread that was open once has a time at
                 // which it was created.
                 let is_only_imported = session.archived
+                    && !is_left_out(found.is_print_run)
                     && matches!(session.conversation, SessionConversation::Thread(thread_id)
                     if threads.entry(thread_id).is_some_and(|thread| {
                         thread.created_at.is_none() && thread.interacted_at.is_none()
@@ -147,7 +149,8 @@ impl SessionList {
                 continue;
             }
             let extras = store.extras(session.conversation);
-            if extras.hidden {
+            // One that was opened in Feather has an entry there and stays.
+            if extras.hidden || is_left_out(found.is_print_run) {
                 continue;
             }
             let is_local_claude = is_claude(session.agent_id.as_ref()) && session.remote.is_none();
@@ -401,6 +404,14 @@ impl AgentSessionsPanel {
         let fs = self.project.read(cx).fs().clone();
         settings::update_settings_file(fs, cx, move |settings, _| {
             settings.agent.get_or_insert_default().show_outside_sessions = Some(shows);
+        });
+    }
+
+    pub(crate) fn set_shows_print_runs(&mut self, shows: bool, cx: &mut Context<Self>) {
+        let fs = self.project.read(cx).fs().clone();
+        settings::update_settings_file(fs, cx, move |settings, _| {
+            let agent = settings.agent.get_or_insert_default();
+            agent.show_claude_print_sessions = Some(shows);
         });
     }
 }

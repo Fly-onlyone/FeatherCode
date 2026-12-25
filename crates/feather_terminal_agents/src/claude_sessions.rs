@@ -35,6 +35,9 @@ pub struct SavedSession {
     pub branch: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
     pub last_message_at: Option<DateTime<Utc>>,
+    /// Only `claude -p` wrote it. Claude Code leaves such a session out of its own list, and a
+    /// script can make very many.
+    pub is_print_run: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -139,8 +142,8 @@ pub fn session_id_of(file: &Path) -> Option<String> {
     is_uuid.then(|| id.to_string())
 }
 
-/// Reads a session file. `None` for one without a conversation, for the work of a subagent, for a run
-/// of `claude -p`, and for content that is not known.
+/// Reads a session file. `None` for one without a conversation, for the work of a subagent, and for
+/// content that is not known.
 pub fn read_session(file: &mut (impl Read + Seek + ?Sized)) -> io::Result<Option<SavedSession>> {
     let length = file.seek(SeekFrom::End(0))?;
     file.rewind()?;
@@ -168,10 +171,6 @@ fn session_of(head: &str, tail: &str) -> Option<SavedSession> {
         .filter(|line| line.contains("\"isSidechain\""))
         .find_map(parse);
     if first_message.is_some_and(|line| line.is_sidechain == Some(true)) {
-        return None;
-    }
-
-    if ran_without_terminal(head, tail) {
         return None;
     }
 
@@ -229,11 +228,11 @@ fn session_of(head: &str, tail: &str) -> Option<SavedSession> {
         branch,
         created_at,
         last_message_at,
+        is_print_run: ran_without_terminal(head, tail),
     })
 }
 
-/// Claude Code leaves these sessions out of its own list, and a script can make very many. One that
-/// the user went on with in a terminal, or began there, is theirs.
+/// A session that the user went on with in a terminal, or began there, is theirs.
 fn ran_without_terminal(head: &str, tail: &str) -> bool {
     let first = head
         .lines()
@@ -566,8 +565,8 @@ mod tests {
     }
 
     #[test]
-    fn test_a_run_of_claude_without_a_terminal_shows_nothing() {
-        let is_shown = |marks: [Option<&str>; 2]| {
+    fn test_a_run_of_claude_without_a_terminal_is_marked() {
+        let is_print_run = |marks: [Option<&str>; 2]| {
             let mut values = conversation();
             for (value, mark) in values.iter_mut().zip(marks) {
                 if let Some(mark) = mark {
@@ -579,33 +578,33 @@ mod tests {
                 0,
                 json!({ "type": "queue-operation", "operation": "enqueue" }),
             );
-            read(&lines(&values)).is_some()
+            read(&lines(&values)).unwrap().is_print_run
         };
-        assert!(!is_shown([Some("sdk-cli"), Some("sdk-cli")]));
-        assert!(!is_shown([Some("sdk-cli"), None]));
+        assert!(is_print_run([Some("sdk-cli"), Some("sdk-cli")]));
+        assert!(is_print_run([Some("sdk-cli"), None]));
         for mark in ["cli", "claude-vscode", "sdk-ts", "sdk-py", "new"] {
-            assert!(is_shown([Some(mark), Some(mark)]), "{mark}");
+            assert!(!is_print_run([Some(mark), Some(mark)]), "{mark}");
         }
-        assert!(is_shown([None, None]));
+        assert!(!is_print_run([None, None]));
         // A script asked something in a session of the user, and the user went on with one of a
         // script.
-        assert!(is_shown([Some("cli"), Some("sdk-cli")]));
-        assert!(is_shown([Some("sdk-cli"), Some("cli")]));
+        assert!(!is_print_run([Some("cli"), Some("sdk-cli")]));
+        assert!(!is_print_run([Some("sdk-cli"), Some("cli")]));
 
         // The mark counts where it stands in the line, and not in a text.
         let mut values = conversation();
         values[0]["message"]["content"] = json!("What is \"entrypoint\":\"sdk-cli\"?");
-        assert!(read(&lines(&values)).is_some());
+        assert!(!read(&lines(&values)).unwrap().is_print_run);
     }
 
     #[test]
-    fn test_a_long_run_without_a_terminal_shows_nothing() {
+    fn test_a_long_run_without_a_terminal_is_marked() {
         let mut first = message("user", "", "2026-03-01T10:00:00.000Z");
         first["message"]["content"] = json!("A".repeat(2 * WINDOW as usize));
         let first = first
             .to_string()
             .replacen('{', "{\"entrypoint\":\"sdk-cli\",", 1);
-        assert_eq!(read(&format!("{first}\n")), None);
+        assert!(read(&format!("{first}\n")).unwrap().is_print_run);
     }
 
     #[test]

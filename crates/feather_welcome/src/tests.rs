@@ -173,6 +173,40 @@ async fn test_project_groups_are_listed_and_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_groups_that_cannot_be_read_are_not_written_over(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_window(cx).await;
+    let screen = workspace
+        .read_with(cx, |workspace, _| workspace.welcome_screen())
+        .and_then(|view| view.downcast::<WelcomeScreen>().ok())
+        .expect("the welcome screen");
+    let store = cx.update(|_, cx| KeyValueStore::global(cx));
+    store
+        .write_kvp(STORE_KEY.to_string(), "not groups".to_string())
+        .await
+        .unwrap();
+    screen.update(cx, |screen, cx| screen.load_recent_projects(cx));
+    cx.run_until_parked();
+
+    screen.update_in(cx, |screen, window, cx| {
+        screen.start_naming(Naming::New(None), window, cx);
+    });
+    cx.run_until_parked();
+    screen.update_in(cx, |screen, window, cx| {
+        let field = screen.name_field.clone().expect("the name field");
+        field.update(cx, |field, cx| field.set_text("Work", window, cx));
+        screen.confirm_name(window, cx);
+    });
+    cx.run_until_parked();
+
+    let saved = store.read_kvp(STORE_KEY).unwrap();
+    assert_eq!(saved.as_deref(), Some("not groups"));
+    screen.read_with(cx, |screen, _| {
+        let error = screen.error.as_ref().expect("a message");
+        assert!(error.contains("not kept"), "{error}");
+    });
+}
+
+#[gpui::test]
 async fn test_tab_leaves_the_search_field(cx: &mut TestAppContext) {
     let (workspace, cx) = init_window(cx).await;
     let screen = workspace

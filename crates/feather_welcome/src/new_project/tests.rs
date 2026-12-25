@@ -210,6 +210,36 @@ async fn test_cancelling_at_a_folder_with_files_changes_nothing(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn test_the_preview_names_the_command_that_will_run(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/work/shop"), serde_json::json!({}))
+        .await;
+    let (dialog, cx) = init_dialog(fs, cx).await;
+    let preview = |name: &str, cx: &mut VisualTestContext| {
+        dialog.update_in(cx, |dialog, window, cx| {
+            let location = dialog.location.read(cx).editor().clone();
+            location.set_text(path!("/work"), window, cx);
+            let field = dialog.name.read(cx).editor().clone();
+            field.set_text(name, window, cx);
+            dialog.template = ProjectTemplate::Rust;
+        });
+        cx.run_until_parked();
+        dialog.read_with(cx, |dialog, cx| dialog.preview_lines(cx))
+    };
+
+    let lines = preview("shop", cx);
+    assert!(
+        lines.contains(&"Runs: cargo init --vcs git --name shop".to_string()),
+        "{lines:?}"
+    );
+    let lines = preview("blog", cx);
+    assert!(
+        lines.contains(&"Runs: cargo new --vcs git blog".to_string()),
+        "{lines:?}"
+    );
+}
+
+#[gpui::test]
 async fn test_the_dialog_stays_and_shows_an_error(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/work"), serde_json::json!({})).await;

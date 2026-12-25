@@ -281,6 +281,12 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub show_outside_sessions: Option<bool>,
+    /// Whether that list also shows the sessions of `claude -p`, such as those of a script, which
+    /// Claude Code leaves out of its own list. They are sessions of other programs, so this has no
+    /// effect without `show_outside_sessions`.
+    ///
+    /// Default: false
+    pub show_claude_print_sessions: Option<bool>,
     /// Ready-made choices for new agent sessions, which the New Session menus list by name.
     ///
     /// Default: []

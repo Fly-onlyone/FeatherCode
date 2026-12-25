@@ -5,7 +5,8 @@
 //! zed.dev in development).
 //!
 //! Feather: the configured server URL is the Feather repository on GitHub, so
-//! every link here lands on that repository instead of a Zed host.
+//! those links land on that repository instead of a Zed host. The links to
+//! documentation lead to the guide of Feather.
 
 use gpui::App;
 use settings::Settings;
@@ -16,8 +17,8 @@ fn server_url(cx: &App) -> &str {
     &ClientSettings::get_global(cx).server_url
 }
 
-fn docs_url(cx: &App) -> String {
-    format!("{}#readme", server_url(cx))
+fn docs_url(_cx: &App) -> String {
+    util::feather_guide::GUIDE_URL.to_string()
 }
 
 /// Returns the URL to the account page on zed.dev.
@@ -42,7 +43,7 @@ pub fn edit_prediction_docs(cx: &App) -> String {
 
 /// Returns the URL to Zed's Agent sandboxing documentation.
 ///
-/// Feather: there is one README for all docs, so `section` is not used.
+/// Feather: the guide has no page about it, so `section` is not used.
 pub fn sandboxing_docs(_section: Option<&str>, cx: &App) -> String {
     docs_url(cx)
 }

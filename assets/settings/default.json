@@ -1399,6 +1399,10 @@
     // Claude Code, Feather reads the beginning and the end of its session files, while the list is
     // shown. It never changes or deletes them.
     "show_outside_sessions": true,
+    // Feather: whether that list also shows the sessions of `claude -p`, such as those of a script.
+    // Claude Code leaves them out of its own list, and a script can make very many. They are
+    // sessions of other programs, so this has no effect without `show_outside_sessions`.
+    "show_claude_print_sessions": false,
     // Feather: ready-made choices for new agent sessions, which the New Session menus list by name.
     // Only `name` and `agent` are needed. An agent that runs in a terminal has `in_terminal` set,
     // and the names of `model`, `effort` and `mode` are those of the agent. For example:

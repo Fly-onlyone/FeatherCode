@@ -68,7 +68,9 @@ use std::{
 use theme::{ActiveTheme, GlobalTheme, ThemeRegistry};
 use theme_settings::load_user_theme;
 use util::{
-    ResultExt, maybe,
+    ResultExt,
+    feather_guide::{TROUBLESHOOTING, guide_url},
+    maybe,
     paths::{PathStyle, SanitizedPath},
 };
 use uuid::Uuid;
@@ -167,7 +169,8 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
 
 fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
     eprintln!(
-        "Feather failed to open a window: {e:?}. See https://github.com/Fly-onlyone/FeatherCode#readme for troubleshooting steps."
+        "Feather failed to open a window: {e:?}. See {} for troubleshooting steps.",
+        guide_url(TROUBLESHOOTING)
     );
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
@@ -190,7 +193,8 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
                     Notification::new("Feather failed to launch")
                         .body(Some(
                             format!(
-                                "{e:?}. See https://github.com/Fly-onlyone/FeatherCode#readme for troubleshooting steps."
+                                "{e:?}. See {} for troubleshooting steps.",
+                                guide_url(TROUBLESHOOTING)
                             )
                             .as_str(),
                         ))
