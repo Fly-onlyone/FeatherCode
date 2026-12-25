@@ -962,7 +962,7 @@ async fn test_the_tray_reads_the_agents_and_can_open_and_stop_them(cx: &mut Test
     ));
     let left_behind = BackgroundStatus {
         process_id: 1,
-        agents: Vec::new(),
+        ..BackgroundStatus::default()
     };
     feather_background::write_status(&path, &left_behind).unwrap();
     let fixture = Fixture::with_status(Some(path.clone()), cx);
@@ -983,7 +983,9 @@ async fn test_the_tray_reads_the_agents_and_can_open_and_stop_them(cx: &mut Test
         .await;
     cx.run_until_parked();
     assert!(!project.is_hidden(cx));
-    assert_eq!(feather_background::read_status(&path).unwrap(), None);
+    let status = feather_background::read_status(&path).unwrap().unwrap();
+    assert!(status.agents.is_empty());
+    assert_eq!(status.open_agents.len(), 1);
 
     project.close(cx);
     cx.spawn(async move |mut cx| handle_request(BackgroundRequest::Stop(id), &mut cx).await)
@@ -993,6 +995,126 @@ async fn test_the_tray_reads_the_agents_and_can_open_and_stop_them(cx: &mut Test
     wait(Duration::from_secs(10), cx);
     assert!(!project.is_open(cx));
     assert_eq!(feather_background::read_status(&path).unwrap(), None);
+}
+
+/// A status file of its own.
+fn status_file() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "feather-background-agents-{}.json",
+        uuid::Uuid::new_v4()
+    ))
+}
+
+/// The ids in the file, of closed windows and of open ones, after the changes were gathered.
+fn listed(path: &std::path::Path, cx: &mut TestAppContext) -> (Vec<u64>, Vec<u64>) {
+    cx.executor().advance_clock(STATUS_DELAY);
+    cx.run_until_parked();
+    let status = feather_background::read_status(path)
+        .unwrap()
+        .unwrap_or_default();
+    let ids = |agents: Vec<BackgroundAgent>| agents.into_iter().map(|agent| agent.id).collect();
+    (ids(status.agents), ids(status.open_agents))
+}
+
+fn session_id_of(conversation: SessionConversation, cx: &mut TestAppContext) -> u64 {
+    cx.update(|cx| cx.global::<BackgroundWindows>().session_ids[&conversation])
+}
+
+#[gpui::test]
+async fn test_the_tray_lists_the_sessions_of_open_and_of_closed_windows(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let connection = StubAgentConnection::new();
+    let session_id = project.send(&connection, cx);
+    let (closed, open) = listed(&path, cx);
+    assert_eq!((closed.len(), open.len()), (0, 1));
+    let id = open[0];
+    assert_eq!(id, session_id_of(project.active_thread(cx), cx));
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    assert_eq!(listed(&path, cx), (vec![id], Vec::new()));
+
+    cx.spawn(async move |mut cx| handle_request(BackgroundRequest::Open(id), &mut cx).await)
+        .await;
+    cx.run_until_parked();
+    assert!(!project.is_hidden(cx));
+    assert_eq!(listed(&path, cx), (Vec::new(), vec![id]));
+
+    // A session whose agent is done and left nothing is not listed.
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    assert_eq!(listed(&path, cx), (Vec::new(), Vec::new()));
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+async fn test_stopping_a_session_of_an_open_window_leaves_the_window(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let connection = StubAgentConnection::new();
+    project.send(&connection, cx);
+    let (_, open) = listed(&path, cx);
+    let id = open[0];
+
+    cx.spawn(async move |mut cx| handle_request(BackgroundRequest::Stop(id), &mut cx).await)
+        .await;
+    cx.run_until_parked();
+    assert_eq!(connection.take_cancel_calls().len(), 1);
+    assert_eq!(listed(&path, cx), (Vec::new(), Vec::new()));
+    wait(Duration::from_secs(70), cx);
+    assert!(project.is_open(cx));
+    assert!(!project.is_hidden(cx));
+    assert!(fixture.changes().is_empty());
+}
+
+#[gpui::test]
+async fn test_a_command_left_in_an_open_window_is_listed_while_it_runs(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let connection = StubAgentConnection::new();
+    let session_id = project.send(&connection, cx);
+    connection.set_running_commands(vec![RunningCommand {
+        process_id: NO_PROCESS,
+        name: "npm run dev".into(),
+    }]);
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    assert_eq!(listed(&path, cx).1.len(), 1);
+    let status = feather_background::read_status(&path).unwrap().unwrap();
+    assert_eq!(
+        status.open_agents[0].state,
+        BackgroundAgentState::CommandsLeft {
+            commands: vec!["npm run dev".into()],
+            jobs: Vec::new(),
+        }
+    );
+
+    // No event tells that it ended.
+    connection.set_running_commands(Vec::new());
+    wait(CHECK_INTERVAL * 2, cx);
+    assert_eq!(listed(&path, cx), (Vec::new(), Vec::new()));
+    cx.update(|cx| {
+        assert!(cx.global::<BackgroundWindows>().command_watcher.is_none());
+    });
+}
+
+#[gpui::test]
+async fn test_a_status_that_could_not_be_written_is_written_again(cx: &mut TestAppContext) {
+    let folder = status_file();
+    let path = folder.join("background_agents.json");
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    project.send(&StubAgentConnection::new(), cx);
+    assert_eq!(listed(&path, cx), (Vec::new(), Vec::new()));
+
+    std::fs::create_dir(&folder).unwrap();
+    wait(CHECK_INTERVAL, cx);
+    assert_eq!(listed(&path, cx).1.len(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[gpui::test]

@@ -1,5 +1,5 @@
 ---
-description: The icon in the notification area that opens projects, installs updates and shows agents that still work.
+description: The icon in the notification area that opens projects, installs updates and shows the sessions that run.
 icon: inbox
 ---
 
@@ -21,9 +21,9 @@ Click the Feather row to start Feather. A green dot on its icon shows that Feath
 
 * **Update** appears in the row when there is a new version. See [Updating](getting-started/updating.md).
 * The **⋮** menu has **Open**, **IDE Settings**, **Show in Explorer**, **Older Versions…** and **Uninstall…**.
-* **Working in the background** lists agents that still work after you closed their window. Click one to open it, or click **Stop**. See [Closing the window while agents work](agents/closing.md).
+* **Running Sessions** lists the sessions whose agent works or waits for your answer. It also lists those whose agent is done but left commands running or waits for a scheduled job. Sessions that wait for your answer come first. **Window closed** marks a session whose window you closed. Click a session to open it, or click **Stop**. See [Closing the window while agents work](agents/closing.md).
 
-![The tray window with the installed version and two agents that work in the background](.gitbook/assets/tray-agents.png)
+![The tray window with the installed version and two running sessions](.gitbook/assets/tray-agents.png)
 
 ### Projects
 

@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use feather_background::{BackgroundAgent, BackgroundRequest};
+use feather_background::{BackgroundAgent, BackgroundRequest, BackgroundStatus};
 use feather_update::DatabaseBackups;
 use semver::Version;
 use util::command::new_std_command;
@@ -35,6 +35,14 @@ const SETTINGS_LINK: &str = "feathercode://settings";
 const CLOSE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How long its windows may stay open without a dialog, which is how a cancelled one looks.
 const CLOSE_QUIET_LIMIT: Duration = Duration::from_secs(30);
+
+/// A session whose agent works, waits for an answer, or left something running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningSession {
+    pub agent: BackgroundAgent,
+    /// Its window is closed, so closing Feather waits for it.
+    pub is_window_closed: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installation {
@@ -144,6 +152,14 @@ impl Installation {
         agents_in_status_file(&feather_background::status_path(), || {
             self.ide_process_ids()
         })
+    }
+
+    /// The sessions that run in the IDE, in closed windows and in open ones.
+    pub fn running_sessions(&self) -> Result<Vec<RunningSession>> {
+        let status = status_of_running_ide(&feather_background::status_path(), || {
+            self.ide_process_ids()
+        })?;
+        Ok(sessions_of_status(status))
     }
 
     pub fn send_to_ide(&self, request: BackgroundRequest) -> Result<()> {
@@ -313,17 +329,25 @@ fn visible_windows(process_ids: &[u32]) -> Result<Vec<HWND>> {
     Ok(windows)
 }
 
-/// The agents that the status file names, when the IDE that wrote it is still running. The
-/// processes are only listed when the file names an agent.
+/// The agents of closed windows that the status file names.
 fn agents_in_status_file(
     path: &Path,
     ide_process_ids: impl FnOnce() -> Result<Vec<u32>>,
 ) -> Result<Vec<BackgroundAgent>> {
+    Ok(status_of_running_ide(path, ide_process_ids)?.agents)
+}
+
+/// What the status file says, when the IDE that wrote it is still running. The processes are only
+/// listed when the file names an agent.
+fn status_of_running_ide(
+    path: &Path,
+    ide_process_ids: impl FnOnce() -> Result<Vec<u32>>,
+) -> Result<BackgroundStatus> {
     let Some(status) = feather_background::read_status(path)? else {
-        return Ok(Vec::new());
+        return Ok(BackgroundStatus::default());
     };
-    if status.agents.is_empty() {
-        return Ok(Vec::new());
+    if status.agents.is_empty() && status.open_agents.is_empty() {
+        return Ok(BackgroundStatus::default());
     }
     ensure!(
         ide_process_ids()?.contains(&status.process_id),
@@ -331,7 +355,22 @@ fn agents_in_status_file(
         path.display(),
         status.process_id
     );
-    Ok(status.agents)
+    Ok(status)
+}
+
+fn sessions_of_status(status: BackgroundStatus) -> Vec<RunningSession> {
+    let session = |is_window_closed: bool| {
+        move |agent: BackgroundAgent| RunningSession {
+            agent,
+            is_window_closed,
+        }
+    };
+    status
+        .agents
+        .into_iter()
+        .map(session(true))
+        .chain(status.open_agents.into_iter().map(session(false)))
+        .collect()
 }
 
 /// What can be seen of the IDE from outside.
@@ -447,7 +486,7 @@ fn file_version(program: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use feather_background::{BackgroundAgentState, BackgroundStatus};
+    use feather_background::BackgroundAgentState;
 
     use super::*;
 
@@ -692,6 +731,7 @@ mod tests {
                 project: "shop".into(),
                 state: BackgroundAgentState::Working,
             }],
+            open_agents: Vec::new(),
         }
     }
 
@@ -709,10 +749,32 @@ mod tests {
 
         let empty = BackgroundStatus {
             process_id: 42,
-            agents: Vec::new(),
+            ..BackgroundStatus::default()
         };
         feather_background::write_status(&path, &empty)?;
         assert!(agents_in_status_file(&path, || bail!("nothing to check"))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn sessions_of_open_windows_are_listed_and_not_waited_for() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("background_agents.json");
+        let open = BackgroundStatus {
+            process_id: 42,
+            agents: Vec::new(),
+            open_agents: status(42).agents,
+        };
+        feather_background::write_status(&path, &open)?;
+        assert!(agents_in_status_file(&path, || Ok(vec![42]))?.is_empty());
+        assert_eq!(
+            sessions_of_status(status_of_running_ide(&path, || Ok(vec![42]))?),
+            [RunningSession {
+                agent: status(42).agents.remove(0),
+                is_window_closed: false,
+            }]
+        );
+        assert!(status_of_running_ide(&path, || Ok(vec![7])).is_err());
         Ok(())
     }
 

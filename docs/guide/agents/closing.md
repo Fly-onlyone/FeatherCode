@@ -24,7 +24,7 @@ A program from the Microsoft Store that you started from a terminal, such as Not
 
 ## Get the window back
 
-Open the project again. The window returns with the running session. You can also use the [tray application](../tray.md), which lists the agents that work and can stop them.
+Open the project again. The window returns with the running session. You can also use the [tray application](../tray.md). It lists the sessions that run, whether their window is open or closed, and can stop them.
 
 ## When an agent needs an answer
 

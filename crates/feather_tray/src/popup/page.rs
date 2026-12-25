@@ -1,4 +1,4 @@
-use feather_background::{BackgroundAgent, BackgroundAgentState, BackgroundRequest};
+use feather_background::{BackgroundAgentState, BackgroundRequest};
 use feather_update::AvailableRelease;
 use gpui::{
     Action, Anchor, Entity, FocusHandle, FontWeight, Hsla, Role, Stateful, WeakEntity, img, point,
@@ -14,7 +14,7 @@ use util::ResultExt as _;
 use super::{
     Activity, Loadable, Page, ShowProjects, ShowTools, StartSearch, TrayPopup, VersionChange,
 };
-use crate::{backend::OpenTarget, projects::Project};
+use crate::{backend::OpenTarget, installation::RunningSession, projects::Project};
 
 /// Tab stops with the same index follow the order in which they are drawn.
 const TAB_INDEX: isize = 0;
@@ -308,7 +308,7 @@ impl TrayPopup {
             .collect()
     }
 
-    /// The installed IDE and the agents, or the older versions. `download` is the version that
+    /// The installed IDE and the running sessions, or the older versions. `download` is the version that
     /// is on its way, and the part of it that has arrived.
     fn render_tools(
         &mut self,
@@ -322,18 +322,18 @@ impl TrayPopup {
             return vec![self.render_older_versions(previous_rows, query, window, cx)];
         }
         let shows_ide = matches_query(query, &["Feather"]);
-        let agents: Vec<BackgroundAgent> = if download.is_some() {
+        let sessions: Vec<RunningSession> = if download.is_some() {
             Vec::new()
         } else {
-            self.background_agents
+            self.running_sessions
                 .iter()
-                .filter(|agent| {
+                .filter(|RunningSession { agent, .. }| {
                     matches_query(query, &[&agent.session, &agent.agent, &agent.project])
                 })
                 .cloned()
                 .collect()
         };
-        if !shows_ide && agents.is_empty() {
+        if !shows_ide && sessions.is_empty() {
             return vec![render_note(
                 format!("No tool matches “{query}”.").into(),
                 Color::Muted,
@@ -354,16 +354,16 @@ impl TrayPopup {
                     .into_any_element(),
             );
         }
-        if !agents.is_empty() {
-            let rows = agents
+        if !sessions.is_empty() {
+            let rows = sessions
                 .iter()
                 .enumerate()
-                .map(|(index, agent)| self.render_agent(previous_rows, index, agent, cx))
+                .map(|(index, session)| self.render_session(previous_rows, index, session, cx))
                 .collect::<Vec<_>>();
             cards.push(
                 card(cx)
                     .min_h(rems_from_px(104_f32))
-                    .child(section_title("Working in the background"))
+                    .child(section_title("Running Sessions"))
                     .child(
                         v_flex()
                             .id("agents")
@@ -592,13 +592,14 @@ impl TrayPopup {
         )
     }
 
-    fn render_agent(
+    fn render_session(
         &mut self,
         previous_rows: &[Row],
         index: usize,
-        agent: &BackgroundAgent,
+        running: &RunningSession,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let agent = &running.agent;
         let id = agent.id;
         let row = self.row(previous_rows, RowKey::Agent(id), Some(index), cx);
         let session = SharedString::from(agent.session.clone());
@@ -609,11 +610,20 @@ impl TrayPopup {
             format!("{} · {}", agent.agent, agent.project).into()
         };
         let state: SharedString = state_in_words(&agent.state).into();
-        let label = format!(
+        let window_line = running
+            .is_window_closed
+            .then(|| SharedString::from("Window closed"));
+        let mut label = format!(
             "Open {}, {} in {}, {state}",
             agent.session, agent.agent, agent.project
         );
-        let meta: SharedString = format!("{origin}\n{state}").into();
+        let mut meta = format!("{origin}\n{state}");
+        if let Some(window_line) = &window_line {
+            label.push_str(&format!(", {window_line}"));
+            meta.push_str(&format!("\n{window_line}"));
+        }
+        let meta = SharedString::from(meta);
+        let lines = std::iter::once(origin).chain(window_line);
         row_frame(cx)
             .child(
                 row_button(("background-agent", id), &row.main, label, cx)
@@ -625,7 +635,7 @@ impl TrayPopup {
                         this.send_to_ide(BackgroundRequest::Open(id), window, cx);
                     }))
                     .child(
-                        row_text(name_label(session), [origin]).child(
+                        row_text(name_label(session), lines).child(
                             Label::new(state)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
