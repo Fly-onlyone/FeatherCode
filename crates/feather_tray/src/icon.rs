@@ -53,7 +53,7 @@ use windows::{
 
 use crate::{
     ICON_MUTEX, install,
-    installation::{self, Installation},
+    installation::{self, CloseStep, CloseWait, Installation},
     popup::Page,
     processes::{self, SingleInstance, allow_foreground},
     releases::CHECK_INTERVAL,
@@ -79,11 +79,14 @@ const CHECK_TIMER: usize = 1;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 const ADD_TIMER: usize = 2;
 const ADD_INTERVAL: Duration = Duration::from_secs(5);
+const EXIT_TIMER: usize = 3;
+const EXIT_INTERVAL: Duration = Duration::from_millis(500);
+/// As above, while agents finish, which can take hours.
+const EXIT_AGENTS_INTERVAL: Duration = Duration::from_secs(3);
 
 const MENU_OPEN: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_EXIT: usize = 3;
-const MENU_EXIT_FEATHER: usize = 4;
 
 const POPUP_CLOSE_LIMIT: Duration = Duration::from_millis(400);
 const POPUP_CLOSED_BY_CLICK: Duration = Duration::from_millis(500);
@@ -195,6 +198,8 @@ struct TrayIcon {
     icon_dpi: Cell<u32>,
     popup: RefCell<Option<Child>>,
     is_checking: Cell<bool>,
+    /// Set while the icon waits for Feather to close, to go after it.
+    closing: RefCell<Option<CloseWait>>,
     check_sender: mpsc::Sender<Result<Option<Version>>>,
     check_receiver: mpsc::Receiver<Result<Option<Version>>>,
 }
@@ -213,6 +218,7 @@ impl TrayIcon {
             icon_dpi: Cell::new(icon_dpi),
             popup: RefCell::new(None),
             is_checking: Cell::new(false),
+            closing: RefCell::new(None),
             check_sender,
             check_receiver,
         })
@@ -243,13 +249,18 @@ impl TrayIcon {
                 self.stop_timer(ADD_TIMER);
                 self.add_or_retry();
             }
+            WM_TIMER if wparam.0 == EXIT_TIMER => {
+                if let Err(error) = self.follow_exit() {
+                    log::error!("failed to see whether Feather has closed: {error:#}");
+                    self.stay();
+                }
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
                 self.update_icon_size().log_err();
                 return None;
             }
             WM_CLOSE => {
-                // SAFETY: the window belongs to this thread.
-                unsafe { DestroyWindow(self.window) }.log_err();
+                self.remove().log_err();
             }
             WM_DESTROY => {
                 self.notify_shell(NIM_DELETE, &self.icon_data(NOTIFY_ICON_DATA_FLAGS(0)))
@@ -387,19 +398,52 @@ impl TrayIcon {
         Ok(())
     }
 
-    fn show_menu(&self) -> Result<()> {
-        let ide_is_running = match Installation::of_this_program()
+    /// Closes Feather, which asks about unsaved files and working agents, and then removes the
+    /// icon. When the user cancels there, both stay.
+    fn exit(&self) -> Result<()> {
+        let ide_is_running = Installation::of_this_program()
             .and_then(|installation| installation.ide_process_ids())
-        {
-            Ok(process_ids) => !process_ids.is_empty(),
-            Err(error) => {
-                log::warn!("failed to find out whether Feather is open: {error:#}");
-                false
-            }
+            .context("failed to find out whether Feather is open")
+            .log_err()
+            .is_some_and(|process_ids| !process_ids.is_empty());
+        if !ide_is_running {
+            return self.remove();
+        }
+        Installation::of_this_program()?.send_to_ide(BackgroundRequest::Exit)?;
+        self.closing.replace(Some(CloseWait::new(Instant::now())));
+        self.set_timer(EXIT_TIMER, EXIT_INTERVAL);
+        Ok(())
+    }
+
+    fn follow_exit(&self) -> Result<()> {
+        let ide = Installation::of_this_program()?.ide_state()?;
+        let step = match self.closing.borrow_mut().as_mut() {
+            Some(closing) => closing.step(Instant::now(), &ide),
+            None => CloseStep::StayedOpen,
         };
+        match step {
+            CloseStep::Closing => self.set_timer(EXIT_TIMER, EXIT_INTERVAL),
+            CloseStep::WaitingForAgents(_) => self.set_timer(EXIT_TIMER, EXIT_AGENTS_INTERVAL),
+            CloseStep::Closed => self.remove()?,
+            CloseStep::StayedOpen => self.stay(),
+        }
+        Ok(())
+    }
+
+    fn stay(&self) {
+        self.stop_timer(EXIT_TIMER);
+        self.closing.replace(None);
+    }
+
+    fn remove(&self) -> Result<()> {
+        // SAFETY: the window belongs to this thread.
+        unsafe { DestroyWindow(self.window) }.context("failed to remove the icon")
+    }
+
+    fn show_menu(&self) -> Result<()> {
         // SAFETY: takes nothing. The menu gets an owner that destroys it.
         let menu = Menu(unsafe { CreatePopupMenu() }?);
-        for entry in menu_entries(ide_is_running) {
+        for entry in MENU_ENTRIES {
             // SAFETY: the menu is open, and it copies the text, which outlives the call.
             unsafe {
                 match entry {
@@ -440,13 +484,7 @@ impl TrayIcon {
                 installation::start(&mut installation.open_command())?;
             }
             MENU_SETTINGS => self.open_popup(Page::Settings),
-            MENU_EXIT_FEATHER => {
-                Installation::of_this_program()?.send_to_ide(BackgroundRequest::Exit)?;
-            }
-            MENU_EXIT => {
-                // SAFETY: the window belongs to this thread.
-                unsafe { DestroyWindow(self.window) }?;
-            }
+            MENU_EXIT => self.exit()?,
             _ => {}
         }
         Ok(())
@@ -544,18 +582,12 @@ impl Drop for TrayIcon {
 }
 
 /// The entries of the icon's menu from the top, with `None` for a separator.
-fn menu_entries(ide_is_running: bool) -> Vec<Option<(usize, &'static str)>> {
-    let mut entries = vec![
-        Some((MENU_OPEN, "Open Feather")),
-        Some((MENU_SETTINGS, "Settings")),
-        None,
-    ];
-    if ide_is_running {
-        entries.push(Some((MENU_EXIT_FEATHER, "Exit Feather")));
-    }
-    entries.push(Some((MENU_EXIT, "Exit Tray Icon")));
-    entries
-}
+const MENU_ENTRIES: [Option<(usize, &str)>; 4] = [
+    Some((MENU_OPEN, "Open Feather")),
+    Some((MENU_SETTINGS, "Settings")),
+    None,
+    Some((MENU_EXIT, "Exit")),
+];
 
 struct Menu(HMENU);
 
@@ -731,25 +763,6 @@ mod tests {
     #[test]
     fn windows_has_the_functions_for_a_dark_menu() {
         follow_dark_mode().unwrap();
-    }
-
-    #[test]
-    fn the_menu_exits_feather_only_while_it_runs() {
-        let titles = |ide_is_running| {
-            menu_entries(ide_is_running)
-                .into_iter()
-                .flatten()
-                .map(|(_, title)| title)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            titles(false),
-            ["Open Feather", "Settings", "Exit Tray Icon"]
-        );
-        assert_eq!(
-            titles(true),
-            ["Open Feather", "Settings", "Exit Feather", "Exit Tray Icon"]
-        );
     }
 
     #[test]

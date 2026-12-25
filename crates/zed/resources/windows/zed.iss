@@ -102,7 +102,7 @@ Source: "{#ResourcesDir}\extensions\*"; DestDir: "{app}\extensions"; Flags: igno
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID: "{#AppUserId}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserId}"
-; Feather: the way back to the tray application after "Exit Tray Icon".
+; Feather: the way back to the tray application after its "Exit".
 Name: "{group}\{#AppName} Tray"; Filename: "{app}\tools\feathercode-tray.exe"
 
 [Run]

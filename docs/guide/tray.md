@@ -43,8 +43,9 @@ Right-click the icon. The menu is dark or light, as Windows is.
 | --- | --- |
 | **Open Feather** | Starts Feather. |
 | **Settings** | Opens the settings of the tray application. |
-| **Exit Feather** | Closes Feather. Shown only while it runs. |
-| **Exit Tray Icon** | Removes the icon. |
+| **Exit** | Closes Feather and removes the icon. |
+
+**Exit** asks about unsaved files and working agents first, as **File**, **Exit** does. If you cancel there, Feather and the icon stay. If you let the agents finish in the background, the icon goes when they are done.
 
 ## Notifications
 
