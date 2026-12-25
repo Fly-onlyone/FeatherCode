@@ -812,6 +812,53 @@ impl FeatherGit {
     }
 
     /// The files of the last commit with Git's status letters, for a commit that is amended.
+    /// The files at or below `paths` that Git does not have and does not ignore.
+    pub async fn files_not_added(
+        &self,
+        paths: &[RepoPath],
+        environment: &HashMap<String, String>,
+    ) -> Result<Vec<RepoPath>> {
+        self.listed_files(&["--others", "--exclude-standard"], paths, environment)
+            .await
+    }
+
+    /// The files at or below `paths` that Git's index has and the disk has not.
+    pub async fn files_deleted(
+        &self,
+        paths: &[RepoPath],
+        environment: &HashMap<String, String>,
+    ) -> Result<Vec<RepoPath>> {
+        self.listed_files(&["--deleted"], paths, environment).await
+    }
+
+    async fn listed_files(
+        &self,
+        kind: &[&str],
+        paths: &[RepoPath],
+        environment: &HashMap<String, String>,
+    ) -> Result<Vec<RepoPath>> {
+        let git = self.git(environment, None);
+        let mut files = BTreeSet::new();
+        for paths in paths.chunks(MAXIMUM_PATH_ARGUMENTS) {
+            let mut arguments = vec!["--literal-pathspecs", "ls-files", "-z"];
+            arguments.extend_from_slice(kind);
+            arguments.push("--");
+            // The root of the repository has an empty path.
+            arguments.extend(paths.iter().map(|path| match path.as_unix_str() {
+                "" => ".",
+                path => path,
+            }));
+            let output = run(&git, &arguments, None).await?;
+            files.extend(
+                records(&output)
+                    // A repository inside the repository is listed as a folder.
+                    .filter(|file| !file.ends_with(b"/"))
+                    .map(|file| String::from_utf8_lossy(file).into_owned()),
+            );
+        }
+        files.iter().map(|file| RepoPath::new(file)).collect()
+    }
+
     pub async fn files_of_last_commit(
         &self,
         environment: &HashMap<String, String>,

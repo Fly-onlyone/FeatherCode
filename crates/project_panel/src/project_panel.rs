@@ -102,6 +102,7 @@ use workspace::{
     SelectedEntry, SplitDirection, Workspace, WorkspaceSettings, copy_file_permalink,
     dock::{DockPosition, Panel, PanelEvent},
     feather_side_windows::{leave_side_window, pass_on_to},
+    feather_user_files::{UserFileChange, user_changed_files},
     focus_follows_mouse::FocusFollowsMouse as _,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
     open_file_permalink,
@@ -2141,6 +2142,9 @@ impl ProjectPanel {
         let edited_entry_id;
         let new_project_path: ProjectPath;
         let changes: Vec<Change>;
+        // Feather: a new file, which is said once it is there. A new folder holds nothing yet.
+        let new_file: Option<ProjectPath> =
+            (is_new_entry && !is_dir).then(|| (worktree_id, entry.path.join(&filename)).into());
 
         if is_new_entry {
             self.selection = Some(SelectedEntry {
@@ -2239,6 +2243,13 @@ impl ProjectPanel {
                         // methods that rely on `EntryId` to now rely on the actual
                         // paths.
                         project_panel.undo_manager.record(changes).log_err();
+                        user_changed_files(
+                            &project_panel.project,
+                            UserFileChange::Created,
+                            new_file.into_iter().collect(),
+                            window.window_handle(),
+                            cx,
+                        );
 
                         if let Some(selection) = &mut project_panel.selection
                             && selection.entry_id == edited_entry_id
@@ -2914,6 +2925,11 @@ impl ProjectPanel {
             if file_paths.is_empty() {
                 return None;
             }
+            // Feather: said after the deletion, when the entries are gone.
+            let deleted_paths = file_paths
+                .iter()
+                .filter_map(|(entry_id, _, _)| project.path_for_entry(*entry_id, cx))
+                .collect::<Vec<_>>();
             let answer = if !skip_prompt {
                 let names = file_paths
                     .iter()
@@ -2983,6 +2999,13 @@ impl ProjectPanel {
                     if trash {
                         panel.undo_manager.record(changes).log_err();
                     }
+                    user_changed_files(
+                        &panel.project,
+                        UserFileChange::Deleted,
+                        deleted_paths,
+                        window.window_handle(),
+                        cx,
+                    );
 
                     if failed_count > 0 {
                         panel.show_remove_failure_toast(trash, total_count, failed_count, cx);
@@ -3789,7 +3812,8 @@ impl ProjectPanel {
                 }
 
                 project_panel
-                    .update(cx, |this, _| {
+                    .update_in(cx, |this, window, cx| {
+                        feather_transfer::report_created(&this.project, &changes, window, cx);
                         this.undo_manager.record(changes).log_err();
                     })
                     .ok();
@@ -5221,6 +5245,7 @@ impl ProjectPanel {
                         })
                         .collect();
 
+                    feather_transfer::report_created(&this.project, &changes, window, cx);
                     this.undo_manager.record(changes).log_err();
                 })
             }

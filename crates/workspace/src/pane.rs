@@ -2568,6 +2568,10 @@ impl Pane {
                         pane.remove_item(item.item_id(), false, false, window, cx);
                     }
                 })?;
+                // Feather: a file that was not there before is one that the user makes.
+                let is_new_file = project.read_with(cx, |project, cx| {
+                    project.entry_for_path(&new_path, cx).is_none()
+                });
                 let is_saved = feather_unsaved_characters::ask_until_saved(
                     &pane,
                     item,
@@ -2579,6 +2583,17 @@ impl Pane {
                 .await?;
                 if !is_saved {
                     return Ok(false);
+                }
+                if is_new_file {
+                    cx.update(|window, cx| {
+                        crate::feather_user_files::user_changed_files(
+                            &project,
+                            crate::feather_user_files::UserFileChange::Created,
+                            vec![new_path.clone()],
+                            window.window_handle(),
+                            cx,
+                        )
+                    })?;
                 }
                 if should_format {
                     pane.update(cx, |pane, _| pane.unpreview_item_if_preview(item.item_id()));

@@ -175,6 +175,7 @@ fn request(plan: &PushPlan) -> PushRequest {
         set_upstream: !plan.has_upstream,
         force_from: None,
         tags: None,
+        protected_branches: vec!["main".into(), "master".into()],
     }
 }
 
@@ -302,6 +303,27 @@ async fn a_forced_push_overwrites_only_what_was_shown(cx: &mut TestAppContext) {
     );
 }
 
+#[test]
+fn protected_branches_are_named_or_matched_by_a_pattern() {
+    let patterns: Vec<String> = ["main", "release/*", "*-stable", "v*.x*"]
+        .map(String::from)
+        .to_vec();
+    for name in [
+        "main",
+        "release/1.0",
+        "release/a/b",
+        "1.2-stable",
+        "v1.x",
+        "v2.x-old",
+    ] {
+        assert!(is_protected_branch(name, &patterns), "{name}");
+    }
+    for name in ["mains", "release", "releases/1", "stable-1", "v1", "topic"] {
+        assert!(!is_protected_branch(name, &patterns), "{name}");
+    }
+    assert!(!is_protected_branch("main", &[]));
+}
+
 #[gpui::test]
 async fn a_protected_branch_is_never_force_pushed(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
@@ -314,6 +336,7 @@ async fn a_protected_branch_is_never_force_pushed(cx: &mut TestAppContext) {
         set_upstream: false,
         force_from: Some(pushed.clone()),
         tags: None,
+        protected_branches: vec!["ma*".into()],
     };
     let error = fixture.push(forced, cx).await.unwrap_err();
     assert!(error.to_string().contains("protected"), "{error}");
@@ -331,6 +354,7 @@ async fn a_protected_branch_is_never_force_pushed(cx: &mut TestAppContext) {
         set_upstream: false,
         force_from: None,
         tags: Some(PushTags::All),
+        protected_branches: Vec::new(),
     };
     fixture.push(with_tags, cx).await.unwrap();
     assert_eq!(fixture.run_in(&fixture.origin(), &["tag"]), "v1");

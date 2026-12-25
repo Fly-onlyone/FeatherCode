@@ -22005,7 +22005,8 @@ async fn test_document_format_manual_trigger(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_multiple_formatters(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
-        settings.defaults.remove_trailing_whitespace_on_save = Some(true);
+        settings.defaults.remove_trailing_whitespace_on_save =
+            Some(settings::TrailingWhitespaceOnSave::On);
         settings.defaults.formatter = Some(FormatterList::Vec(vec![
             Formatter::LanguageServer(settings::LanguageServerFormatterSpecifier::Current),
             Formatter::CodeAction("code-action-1".into()),
@@ -22269,7 +22270,7 @@ async fn test_markdown_save_respects_disabled_trailing_whitespace_removal(cx: &m
         settings.languages.0.insert(
             "Markdown".into(),
             LanguageSettingsContent {
-                remove_trailing_whitespace_on_save: Some(false),
+                remove_trailing_whitespace_on_save: Some(settings::TrailingWhitespaceOnSave::Off),
                 ..Default::default()
             },
         );

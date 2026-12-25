@@ -5,6 +5,7 @@ mod changelists;
 mod changes;
 mod commit_diff;
 mod commit_panel;
+mod feather_file_confirmation;
 mod file_text;
 mod git_menu;
 mod messages;
@@ -150,4 +151,5 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| commit_panel::register(workspace))
         .detach();
     update_shelf::init(cx);
+    feather_file_confirmation::init(cx);
 }

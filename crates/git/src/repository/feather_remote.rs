@@ -11,17 +11,33 @@ use util::command::Stdio;
 #[cfg(test)]
 mod tests;
 
-/// A forced push to one of these is refused.
-pub const PROTECTED_BRANCHES: [&str; 2] = ["main", "master"];
-
 /// The commits of a longer list are left out of the dialogs. They are pushed and pulled anyway.
 pub const MOST_LISTED_COMMITS: usize = 1000;
 
 const MOST_SHOWN_DIFF_BYTES: usize = 200_000;
 const STASHED_FOR_UPDATE: &str = "Uncommitted changes before Update Project";
 
-pub fn is_protected_branch(name: &str) -> bool {
-    PROTECTED_BRANCHES.contains(&name)
+/// Whether one of `patterns` names the branch. `*` in a pattern stands for any text.
+pub fn is_protected_branch(name: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pattern| {
+        let Some((start, rest)) = pattern.split_once('*') else {
+            return pattern == name;
+        };
+        let Some(mut left) = name.strip_prefix(start) else {
+            return false;
+        };
+        let mut parts = rest.split('*').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                return left.ends_with(part);
+            }
+            match left.split_once(part) {
+                Some((_, after)) => left = after,
+                None => return false,
+            }
+        }
+        true
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +94,8 @@ pub struct PushRequest {
     pub set_upstream: bool,
     /// Overwrites the destination, but only while it still is at this commit.
     pub force_from: Option<String>,
+    /// The branches that are never overwritten, as `is_protected_branch` reads them.
+    pub protected_branches: Vec<String>,
     pub tags: Option<PushTags>,
 }
 
@@ -533,7 +551,7 @@ impl FeatherGit {
         if let Some(expected) = &request.force_from {
             if let Some(branch) = request.destination.strip_prefix("refs/heads/") {
                 ensure!(
-                    !is_protected_branch(branch),
+                    !is_protected_branch(branch, &request.protected_branches),
                     "{branch} is protected: a force push to it is not allowed."
                 );
             }

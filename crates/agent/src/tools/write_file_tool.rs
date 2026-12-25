@@ -786,7 +786,8 @@ mod tests {
                         .project
                         .all_languages
                         .defaults
-                        .remove_trailing_whitespace_on_save = Some(true);
+                        .remove_trailing_whitespace_on_save =
+                        Some(settings::TrailingWhitespaceOnSave::On);
                 });
             });
         });
@@ -827,7 +828,8 @@ mod tests {
                         .project
                         .all_languages
                         .defaults
-                        .remove_trailing_whitespace_on_save = Some(false);
+                        .remove_trailing_whitespace_on_save =
+                        Some(settings::TrailingWhitespaceOnSave::Off);
                 });
             });
         });

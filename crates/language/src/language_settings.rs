@@ -14,7 +14,10 @@ use ec4rs::{
 use globset::{Glob, GlobMatcher, GlobSet, GlobSetBuilder};
 use gpui::{App, Hsla, Modifiers, Rgba, SharedString};
 use itertools::Itertools;
-use settings::{DelayMs, DocumentFoldingRanges, DocumentSymbols, IntoGpui, SemanticTokens};
+use settings::{
+    DelayMs, DocumentFoldingRanges, DocumentSymbols, IntoGpui, SemanticTokens,
+    TrailingWhitespaceOnSave,
+};
 
 pub use settings::{
     AutoIndentMode, CompletionSettingsContent, ConfiguredLanguageServer,
@@ -82,9 +85,8 @@ pub struct LanguageSettings {
     pub indent_guides: IndentGuideSettings,
     /// Whether or not to perform a buffer format before saving.
     pub format_on_save: FormatOnSave,
-    /// Whether or not to remove any trailing whitespace from lines of a buffer
-    /// before saving it.
-    pub remove_trailing_whitespace_on_save: bool,
+    /// Which lines lose their trailing whitespace when a file is saved.
+    pub remove_trailing_whitespace_on_save: TrailingWhitespaceOnSave,
     /// Whether or not to ensure there's a single newline at the end of a buffer
     /// when saving it.
     pub ensure_final_newline_on_save: bool,
@@ -819,7 +821,7 @@ fn merge_with_editorconfig(settings: &mut LanguageSettings, cfg: &EditorconfigPr
     let remove_trailing_whitespace_on_save = cfg
         .get::<TrimTrailingWs>()
         .map(|v| match v {
-            TrimTrailingWs::Value(b) => b,
+            TrimTrailingWs::Value(b) => TrailingWhitespaceOnSave::from(b),
         })
         .ok();
     let line_ending = cfg.get::<EndOfLine>().ok().and_then(|v| match v {
@@ -835,8 +837,8 @@ fn merge_with_editorconfig(settings: &mut LanguageSettings, cfg: &EditorconfigPr
     settings.hard_tabs.merge_from_option(hard_tabs.as_ref());
     // Avoid re-enabling destructive whitespace trimming when Zed settings have
     // disabled it, e.g. for Markdown hard breaks.
-    if !matches!(remove_trailing_whitespace_on_save, Some(true))
-        || settings.remove_trailing_whitespace_on_save
+    if remove_trailing_whitespace_on_save != Some(TrailingWhitespaceOnSave::On)
+        || settings.remove_trailing_whitespace_on_save != TrailingWhitespaceOnSave::Off
     {
         settings
             .remove_trailing_whitespace_on_save

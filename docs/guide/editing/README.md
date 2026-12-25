@@ -11,6 +11,8 @@ The editor colors brackets and indentation levels, and marks wrong indentation. 
 
 Feather saves your files by itself when you switch to another program. It also saves them before a run, a commit or a Git operation, and when you close a file or the window. These saves do not format your code. `Ctrl+S` saves and formats.
 
+`Ctrl+S` also removes the spaces at the ends of the lines that you changed. Git says which lines those are; for a file that Git does not have, they are the lines changed since it was opened or last saved. The line with the caret keeps its spaces. To remove them on every line, or on none, open **Settings**, **Editor**, **Code Style**, **All Languages** and set **Remove Trailing Whitespace On Save**.
+
 A file that changed on disk is not saved this way. Feather asks what to keep.
 
 A file's encoding can lack a character that you typed. `Ctrl+S` then asks whether to **Save as UTF-8** or to **Save anyway**, which writes a code such as `&#8594;` in place of the character. An automatic save leaves the file unsaved and says why.

@@ -10,11 +10,16 @@ use anyhow::{Context as _, Result};
 use collections::HashSet;
 use git::repository::{LogSource, RepoPath};
 use git_ui::git_graph::open_or_reuse_graph;
-use gpui::{App, ClipboardItem, Context, Entity, Focusable as _, PromptLevel, Task, Window};
+use gpui::{
+    AnyWindowHandle, App, ClipboardItem, Context, Entity, Focusable as _, PromptLevel, Task, Window,
+};
 use project::git_store::Repository;
 use ui::ContextMenu;
 use util::ResultExt as _;
-use workspace::feather_side_windows::with_editors;
+use workspace::{
+    feather_side_windows::with_editors,
+    feather_user_files::{UserFileChange, user_changed_files},
+};
 use zed_actions::feather_merge::MergeConflictedFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,13 +360,24 @@ impl CommitPanel {
             &["Delete", "Cancel"],
             cx,
         );
-        self.run_after(answer, move |this, cx| this.delete_files(files, cx), cx);
+        let window = window.window_handle();
+        self.run_after(
+            answer,
+            move |this, cx| this.delete_files(files, window, cx),
+            cx,
+        );
     }
 
-    pub(super) fn delete_files(&mut self, files: Vec<ChangedFile>, cx: &mut Context<Self>) {
+    pub(super) fn delete_files(
+        &mut self,
+        files: Vec<ChangedFile>,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
         let project = self.project.clone();
         let changes = self.changes.clone();
         let task = cx.spawn(async move |_, cx| {
+            let mut deleted_paths = Vec::new();
             for file in files {
                 let name = file.repo_path.as_unix_str().to_string();
                 let deleted = project.update(cx, |project, cx| {
@@ -371,13 +387,18 @@ impl CommitPanel {
                         .repo_path_to_project_path(&file.repo_path, cx)?;
                     let entry_id = project.entry_for_path(&path, cx)?.id;
                     // Local History keeps the content before the file goes to the recycle bin.
-                    project.trash_entry(entry_id, cx)
+                    Some((path, project.trash_entry(entry_id, cx)?))
                 });
+                let (path, deleted) =
+                    deleted.with_context(|| format!("{name} is not in the open project"))?;
                 deleted
-                    .with_context(|| format!("{name} is not in the open project"))?
                     .await
                     .with_context(|| format!("{name} cannot be deleted"))?;
+                deleted_paths.push(path);
             }
+            cx.update(|cx| {
+                user_changed_files(&project, UserFileChange::Deleted, deleted_paths, window, cx)
+            });
             changes.update(cx, |changes, cx| changes.refresh_everything(cx));
             Ok(())
         });

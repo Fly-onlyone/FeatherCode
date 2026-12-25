@@ -287,11 +287,8 @@ impl Editor {
                     let file = buffer.read(cx).file()?;
                     let worktree_id = file.worktree_id(cx);
                     let dir_rel_path = file.path().parent()?.into_arc();
-                    let worktree = self
-                        .project
-                        .as_ref()?
-                        .read(cx)
-                        .worktree_for_id(worktree_id, cx)?;
+                    let project = self.project.clone()?;
+                    let worktree = project.read(cx).worktree_for_id(worktree_id, cx)?;
 
                     let extension = image.format.extension();
                     let snapshot = worktree.read(cx).snapshot();
@@ -300,12 +297,26 @@ impl Editor {
                             snapshot.entry_for_path(path).is_some()
                         })?;
 
+                    let image_path = project::ProjectPath {
+                        worktree_id,
+                        path: file_path.clone(),
+                    };
                     let create_task = worktree.update(cx, |worktree, cx| {
                         worktree.create_entry(file_path, false, Some(image.bytes.clone()), cx)
                     });
 
                     cx.spawn_in(window, async move |editor, cx| {
                         create_task.await?;
+                        // Feather: the pasted picture is a file that the user made.
+                        cx.update(|window, cx| {
+                            workspace::feather_user_files::user_changed_files(
+                                &project,
+                                workspace::feather_user_files::UserFileChange::Created,
+                                vec![image_path],
+                                window.window_handle(),
+                                cx,
+                            )
+                        })?;
                         editor.update_in(cx, |editor, window, cx| {
                             editor.insert_image_snippet(&filename, window, cx)
                         })

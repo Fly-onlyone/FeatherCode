@@ -9,6 +9,7 @@ mod feather_live_templates;
 mod feather_pages;
 pub mod feather_quick_switch;
 mod feather_search_hits;
+mod feather_version_control;
 mod idea_settings;
 mod page_data;
 pub mod pages;
@@ -630,6 +631,10 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::ProjectPanelSortOrder>(render_dropdown)
         .add_basic_renderer::<settings::RewrapBehavior>(render_dropdown)
         .add_basic_renderer::<settings::FormatOnSave>(render_dropdown)
+        .add_basic_renderer::<settings::TrailingWhitespaceOnSave>(render_dropdown)
+        .add_basic_renderer::<settings::CreatedFiles>(render_dropdown)
+        .add_basic_renderer::<settings::DeletedFiles>(render_dropdown)
+        .add_basic_renderer::<settings::ProtectedBranches>(render_text_field)
         .add_basic_renderer::<settings::LineEndingSetting>(render_dropdown)
         .add_basic_renderer::<settings::IndentGuideColoring>(render_dropdown)
         .add_basic_renderer::<settings::IndentGuideBackgroundColoring>(render_dropdown)

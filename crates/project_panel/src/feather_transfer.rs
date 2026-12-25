@@ -11,7 +11,8 @@ use std::{
 
 use editor::{Editor, MultibufferSelectionMode};
 use gpui::{
-    AsyncWindowContext, Context, DismissEvent, Entity, PromptLevel, SharedString, Window, actions,
+    App, AsyncWindowContext, Context, DismissEvent, Entity, PromptLevel, SharedString, Window,
+    actions,
 };
 use language::{Bias, Buffer, Point, SymbolKind, ToPoint as _};
 use notifications::status_toast::StatusToast;
@@ -22,7 +23,10 @@ use project::{
 use settings::{Settings as _, update_settings_file};
 use ui::prelude::*;
 use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
-use workspace::notifications::NotifyResultExt as _;
+use workspace::{
+    feather_user_files::{UserFileChange, user_changed_files},
+    notifications::NotifyResultExt as _,
+};
 use worktree::CreatedEntry;
 
 use crate::{
@@ -31,6 +35,29 @@ use crate::{
     project_panel_settings::ProjectPanelSettings,
     undo::{Change, missing_parent_dirs},
 };
+
+/// Says which files and folders these changes made at the user's request.
+pub(crate) fn report_created(
+    project: &Entity<Project>,
+    changes: &[Change],
+    window: &Window,
+    cx: &mut App,
+) {
+    let created = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Created(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    user_changed_files(
+        project,
+        UserFileChange::Created,
+        created,
+        window.window_handle(),
+        cx,
+    );
+}
 
 actions!(
     project_panel,
@@ -834,6 +861,7 @@ impl ProjectPanel {
                 last = Some((to.worktree_id, entry.id));
             }
             this.update_in(cx, |this, window, cx| {
+                report_created(&this.project, &changes, window, cx);
                 this.undo_manager.record(changes).log_err();
                 let Some((worktree_id, entry_id)) = last else {
                     return;

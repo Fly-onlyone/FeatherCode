@@ -1891,9 +1891,14 @@
     // Default: false
     "prefill_query_from_selection": false,
   },
-  // Whether or not to remove any trailing whitespace from lines of a buffer
-  // before saving it.
-  "remove_trailing_whitespace_on_save": true,
+  // Which lines lose their trailing whitespace when a file is saved. The line with the caret
+  // keeps it.
+  //
+  // - "modified_lines": the lines that were changed, as Git sees them; in a file that Git does
+  //   not have, the lines changed since it was opened or last saved
+  // - "on" (or true): every line
+  // - "off" (or false): no line
+  "remove_trailing_whitespace_on_save": "modified_lines",
   // Whether to start a new line with a comment when a previous line is a comment as well.
   "extend_comment_on_newline": true,
   // Whether to continue markdown lists when pressing enter.
@@ -2175,6 +2180,22 @@
   "read_only_files": [],
   // Git gutter behavior configuration.
   "git": {
+    // What happens with a file that you make in Feather (New File, a template, a pasted file), in
+    // a Git repository. Ignored files are left out.
+    //
+    // - "ask": Feather asks whether to add it to Git
+    // - "add_silently": it is added to Git
+    // - "do_not_add": it stays unversioned
+    "when_files_are_created": "ask",
+    // What happens with a file that you delete in Feather and that Git has.
+    //
+    // - "ask": Feather asks whether to remove it from Git
+    // - "remove_silently": the removal is added to Git
+    // - "do_not_remove": Git shows it as deleted
+    "when_files_are_deleted": "ask",
+    // The branches that a forced push must not overwrite. "*" stands for any text, as in
+    // "release/*".
+    "protected_branches": ["main", "master"],
     // Format for absolute Git dates: "locale", "iso", or a strftime format
     // such as "%Y-%m-%d %H:%M". Tooltips and commit views always show absolute dates.
     "date_format": "locale",

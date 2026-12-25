@@ -10242,6 +10242,7 @@ fn version_control_page() -> SettingsPage {
             git_graph_section(),
             git_hunks_section(),
             local_history_section(),
+            crate::feather_version_control::sections(),
         ],
     }
 }
@@ -11673,7 +11674,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Remove Trailing Whitespace On Save",
-                description: "Remove the spaces at the ends of lines when a file is saved.",
+                description: "Remove the spaces at the ends of lines when a file is saved: on every line, or only on the lines you changed. The line with the caret keeps them.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).remove_trailing_whitespace_on_save"),

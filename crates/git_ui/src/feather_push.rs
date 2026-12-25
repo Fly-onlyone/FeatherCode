@@ -6,6 +6,7 @@ use crate::{
     feather_git_actions::{
         Finished, GitActions, NOT_TRUSTED, UpdateGitActions as _, is_restricted,
     },
+    feather_git_settings::FeatherGitSettings,
     feather_git_window::git_actions,
     feather_update::{project_repositories, update_repository},
     git_panel::GitPanel,
@@ -24,6 +25,7 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::git_store::Repository;
+use settings::Settings as _;
 use std::{ops::Range, time::Duration};
 use ui::{
     Checkbox, ListItem, ListItemSpacing, Metrics, Tooltip, WithScrollbar as _, field_shape,
@@ -165,6 +167,8 @@ pub(crate) struct PushDialog {
     pushes_tags: bool,
     tags: PushTags,
     difference_scroll_handle: UniformListScrollHandle,
+    /// The setting as it was when the dialog opened.
+    protected_branches: Vec<String>,
 }
 
 impl EventEmitter<DismissEvent> for PushDialog {}
@@ -228,6 +232,9 @@ impl PushDialog {
             pushes_tags: false,
             tags: PushTags::CurrentBranch,
             difference_scroll_handle: UniformListScrollHandle::new(),
+            protected_branches: FeatherGitSettings::get_global(cx)
+                .protected_branches
+                .clone(),
         };
         for index in 0..this.rows.len() {
             this.load_plan(index, None, false, window, cx);
@@ -378,9 +385,9 @@ impl PushDialog {
             && self.chosen().any(overwrites)
             && !self.chosen().any(|row| {
                 overwrites(row)
-                    && row
-                        .plan()
-                        .is_some_and(|plan| is_protected_branch(&plan.target.branch))
+                    && row.plan().is_some_and(|plan| {
+                        is_protected_branch(&plan.target.branch, &self.protected_branches)
+                    })
             })
     }
 
@@ -397,6 +404,7 @@ impl PushDialog {
                         source: format!("refs/heads/{}", plan.branch),
                         destination: format!("refs/heads/{}", plan.target.branch),
                         set_upstream: !plan.has_upstream,
+                        protected_branches: self.protected_branches.clone(),
                         force_from: (is_forced && !plan.overwritten.is_empty())
                             .then(|| plan.remote_commit.clone())
                             .flatten(),
@@ -593,7 +601,7 @@ impl PushDialog {
             Some(Err(error)) => Some((error.clone(), Color::Error)),
             None => Some(("Reading the commits…".into(), Color::Muted)),
             Some(Ok(plan)) if !plan.overwritten.is_empty() => {
-                if is_protected_branch(&plan.target.branch) {
+                if is_protected_branch(&plan.target.branch, &self.protected_branches) {
                     Some((
                         format!(
                             "{} has commits that are not here. It is protected: update the project before pushing.",

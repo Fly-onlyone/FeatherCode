@@ -56,6 +56,7 @@ pub mod feather_branches_dialogs;
 mod feather_branches_everywhere;
 mod feather_fields_modal;
 mod feather_git_actions;
+pub mod feather_git_settings;
 pub mod feather_git_window;
 mod feather_history;
 mod feather_history_rebase;

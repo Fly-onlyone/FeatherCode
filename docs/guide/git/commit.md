@@ -87,6 +87,12 @@ At the last difference, press `F7` twice to go to the next file. The toolbar swi
 
 A file with conflicts opens the [merge window](conflicts.md#merge-a-file).
 
+## New and deleted files
+
+When you make a file in Feather, in a Git repository, Feather asks whether to add it to Git. When you delete a file that Git has, it asks whether to remove it from Git as well. This is about **New File**, templates, pasted files and pasted pictures, and about deleting in the Project tool window or the list of changes. Files that agents or other programs make and ignored files get no question.
+
+Choose **Remember, do not ask again** to keep your answer. To change it, open **Settings**, **Version Control**, **Confirmation**.
+
 ## Shelf
 
 To put changes aside, right-click them and choose **Shelve Changes…**. `Ctrl+Shift+H` shelves the ticked changes without a question. Open the shelf with `Ctrl+2`, select an entry and press **Unshelve…** to choose a changelist. `Ctrl+Alt+U` puts the changes back without a question. `Ctrl+1` goes back to the changes.

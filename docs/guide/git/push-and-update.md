@@ -25,7 +25,7 @@ Press `Ctrl+Shift+K`. **Push Commits** lists the commits of each repository. Sel
 * **Cancel** changes nothing.
 
 {% hint style="warning" %}
-**Force Push** replaces commits on the remote. Feather names them and asks first. It pushes only while the remote branch is as you last fetched it, and never to `main` or `master`.
+**Force Push** replaces commits on the remote. Feather names them and asks first. It pushes only while the remote branch is as you last fetched it, and never to a protected branch. Those are `main` and `master`; to change them, open **Settings**, **Version Control**, **Protected Branches**. `*` stands for any text, as in `release/*`.
 {% endhint %}
 
 If the remote has new commits, a push is rejected. Feather then offers to **Merge** or **Rebase** and push again.
