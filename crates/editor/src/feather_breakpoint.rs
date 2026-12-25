@@ -1,14 +1,19 @@
 //! Feather: breakpoints as in JetBrains IDEs. The small editor of a mark in the gutter, temporary
 //! and logging breakpoints, and running to a line from the gutter.
 
-use crate::{Anchor, DisplayPoint, DisplayRow, Editor, SelectionEffects, actions::RunToCursor};
+use crate::{
+    Anchor, DisplayPoint, DisplayRow, Editor, EditorSettings, SelectionEffects,
+    actions::RunToCursor,
+};
 use dap::Capabilities;
 use gpui::{
     AnyView, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ManagedView,
     Modifiers, Pixels, Point as WindowPoint, Subscription, WeakEntity, Window, actions, point,
 };
-use language::Point;
+use language::{Point, language_settings::LanguageSettings};
 use project::debugger::breakpoint_store::{Breakpoint, BreakpointEditAction, BreakpointState};
+use settings::{BaseKeymap, Settings as _};
+use text::Bias;
 use ui::{Checkbox, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 
@@ -20,6 +25,19 @@ actions!(
         ToggleTemporaryBreakpoint
     ]
 );
+
+/// A press on a line number, which is a click on the breakpoint of the line when the button goes up
+/// there, and the start of a selection when the pointer leaves the line first.
+#[derive(Clone, Copy)]
+pub(crate) struct LineNumberPress {
+    pub(crate) row: DisplayRow,
+    pub(crate) modifiers: Modifiers,
+}
+
+/// With the JetBrains keymap the line numbers are for breakpoints, as in those IDEs.
+pub(crate) fn line_numbers_set_breakpoints(cx: &App) -> bool {
+    *BaseKeymap::get_global(cx) == BaseKeymap::JetBrains
+}
 
 /// A view that floats at a place of the text until it is dismissed.
 pub(crate) struct FeatherPopup {
@@ -122,6 +140,74 @@ impl Editor {
         let snapshot = self.snapshot(window, cx);
         let buffer_row = DisplayPoint::new(row, 0).to_point(&snapshot).row;
         self.breakpoint_at_row(buffer_row, &snapshot, cx)
+    }
+
+    /// Whether a click on the number of a row is about its breakpoint.
+    pub(crate) fn line_number_is_for_breakpoints(
+        &mut self,
+        row: DisplayRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let gutter = EditorSettings::get_global(cx).gutter;
+        if !line_numbers_set_breakpoints(cx)
+            || self.breakpoint_store.is_none()
+            || !self.mode.is_full()
+            || !self.buffer.read(cx).is_singleton()
+            || !self.show_breakpoints.unwrap_or(gutter.breakpoints)
+            || !self.show_line_numbers.unwrap_or(gutter.line_numbers)
+        {
+            return false;
+        }
+        // What is there can be removed, whatever the file is.
+        if self.breakpoint_of_display_row(row, window, cx).is_some() {
+            return true;
+        }
+
+        let snapshot = self.snapshot(window, cx);
+        let anchor = snapshot.display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);
+        let multibuffer = self.buffer.read(cx);
+        let Some(buffer) = multibuffer
+            .snapshot(cx)
+            .anchor_to_buffer_anchor(anchor)
+            .and_then(|(position, _)| multibuffer.buffer(position.buffer_id))
+        else {
+            return false;
+        };
+        let buffer = buffer.read(cx);
+        let Some(language) = buffer.language() else {
+            return false;
+        };
+        // Breakpoints are kept by path. The debugger that JSON names is for the run
+        // configurations written in it: no program stops in such a file.
+        project::File::from_dyn(buffer.file()).is_some()
+            && !matches!(language.name().as_ref(), "JSON" | "JSONC")
+            && (!language.config().debuggers.is_empty()
+                || !LanguageSettings::for_buffer(buffer, cx)
+                    .debuggers
+                    .is_empty())
+    }
+
+    /// Sets or removes the breakpoint of a row, as a click on its mark does.
+    pub(crate) fn click_line_number(
+        &mut self,
+        press: LineNumberPress,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let LineNumberPress { row, modifiers } = press;
+        if let Some((anchor, breakpoint)) = self.breakpoint_of_display_row(row, window, cx) {
+            self.click_breakpoint_mark(anchor, breakpoint, modifiers, window, cx);
+            return;
+        }
+        let snapshot = self.snapshot(window, cx);
+        let anchor = snapshot.display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);
+        self.edit_breakpoint_at_anchor(
+            anchor,
+            breakpoint_for_click(modifiers),
+            BreakpointEditAction::Toggle,
+            cx,
+        );
     }
 
     /// Opens the small editor of the breakpoint in a row. `false` when the row has none.

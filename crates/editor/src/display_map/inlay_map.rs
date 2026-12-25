@@ -344,7 +344,16 @@ impl<'a> Iterator for InlayChunks<'a> {
                         }
                     }),
                     InlayId::Hint(_) => self.highlight_styles.inlay_hint,
-                    InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
+                    // Feather: grey and italic, as in JetBrains IDEs.
+                    InlayId::DebuggerValue(_) => {
+                        self.highlight_styles
+                            .inlay_hint
+                            .map(|style| gpui::HighlightStyle {
+                                font_style: Some(gpui::FontStyle::Italic),
+                                background_color: None,
+                                ..style
+                            })
+                    }
                     InlayId::ReplResult(_) => {
                         let text = inlay.text().to_string();
                         renderer = Some(ChunkRenderer {

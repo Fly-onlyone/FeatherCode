@@ -92,6 +92,12 @@
   condition: (identifier) @debug-variable
   (#not-match? @debug-variable "^[A-Z]"))
 
-(block) @debug-scope
+; A block of an `if` or a loop is no scope in Python: its names live as long as those of the
+; function around it.
+(function_definition
+  body: (block) @debug-scope)
+
+(class_definition
+  body: (block) @debug-scope)
 
 (module) @debug-scope

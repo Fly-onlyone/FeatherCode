@@ -239,9 +239,9 @@ use parking_lot::Mutex;
 use persistence::EditorDb;
 use project::{
     BreakpointWithPosition, CodeAction, Completion, CompletionDisplayOptions, CompletionIntent,
-    CompletionResponse, CompletionSource, DisableAiSettings, DocumentHighlight, InlayHint, InlayId,
-    InvalidationStrategy, Location, LocationLink, LspAction, PrepareRenameResponse, Project,
-    ProjectItem, ProjectPath, ProjectTransaction,
+    CompletionResponse, CompletionSource, DisableAiSettings, DocumentHighlight, InlayHint,
+    InlayHintTooltip, InlayId, InvalidationStrategy, Location, LocationLink, LspAction,
+    PrepareRenameResponse, Project, ProjectItem, ProjectPath, ProjectTransaction,
     bookmark_store::BookmarkStore,
     debugger::{
         breakpoint_store::{
@@ -1213,6 +1213,8 @@ pub struct Editor {
     // Feather: a popup at a place of the text, and the row that offers "Run to Cursor".
     feather_popup: Option<feather_breakpoint::FeatherPopup>,
     run_to_cursor_row: Option<DisplayRow>,
+    // Feather: a press on a line number that has not become a click or a selection yet.
+    line_number_press: Option<feather_breakpoint::LineNumberPress>,
     pub(crate) gutter_diff_review_indicator: (Option<PhantomDiffReviewIndicator>, Option<Task<()>>),
     pub(crate) diff_review_drag_state: Option<DiffReviewDragState>,
     /// Active diff review overlays. Multiple overlays can be open simultaneously
@@ -2600,6 +2602,7 @@ impl Editor {
             // Feather
             feather_popup: None,
             run_to_cursor_row: None,
+            line_number_press: None,
             gutter_diff_review_indicator: (None, None),
             diff_review_drag_state: None,
             diff_review_overlays: Vec::new(),
@@ -10184,14 +10187,16 @@ impl Editor {
 
         if !self.inline_value_cache.enabled {
             let inlays = std::mem::take(&mut self.inline_value_cache.inlays);
+            self.inline_value_cache.tooltips.clear();
             self.splice_inlays(&inlays, Vec::new(), cx);
             return;
         }
 
+        // Feather: the values stand up to the line at which the program stands.
         let current_execution_position = self
             .highlighted_rows
             .get(&TypeId::of::<ActiveDebugLine>())
-            .and_then(|lines| lines.last().map(|line| line.range.end));
+            .and_then(|lines| lines.last().map(|line| line.range.start));
 
         self.inline_value_cache.refresh_task = cx.spawn(async move |editor, cx| {
             let inline_values = editor
@@ -10235,6 +10240,7 @@ impl Editor {
                 .update(cx, |editor, cx| {
                     let snapshot = editor.buffer.read(cx).snapshot(cx);
                     let mut new_inlays = Vec::default();
+                    let mut tooltips = HashMap::default();
 
                     for (_buffer_id, inline_values) in buffer_inline_values {
                         for hint in inline_values {
@@ -10247,6 +10253,9 @@ impl Editor {
                                 hint.text(),
                             );
                             if !inlay.text().chars().contains(&'\n') {
+                                if let Some(InlayHintTooltip::String(text)) = hint.tooltip {
+                                    tooltips.insert(inlay.id, text);
+                                }
                                 new_inlays.push(inlay);
                             }
                         }
@@ -10254,6 +10263,7 @@ impl Editor {
 
                     let mut inlay_ids = new_inlays.iter().map(|inlay| inlay.id).collect();
                     std::mem::swap(&mut editor.inline_value_cache.inlays, &mut inlay_ids);
+                    editor.inline_value_cache.tooltips = tooltips;
 
                     editor.splice_inlays(&inlay_ids, new_inlays, cx);
                 })

@@ -6,8 +6,8 @@ use anyhow::Result;
 use collections::HashMap;
 use dap::{CompletionItem, CompletionItemType, OutputEvent};
 use editor::{
-    Bias, CompletionProvider, Editor, EditorElement, EditorMode, EditorStyle, HighlightKey,
-    MultiBufferOffset, SizingBehavior,
+    Bias, CompletionProvider, ContextMenuOptions, ContextMenuPlacement, Editor, EditorElement,
+    EditorMode, EditorStyle, HighlightKey, MultiBufferOffset, SizingBehavior,
 };
 use fuzzy::StringMatchCandidate;
 use gpui::{
@@ -98,6 +98,13 @@ impl Console {
             editor.set_show_wrap_guides(false, cx);
             editor.set_show_indent_guides(false, cx);
             editor.set_completion_provider(Some(Rc::new(ConsoleQueryBarCompletionProvider(this))));
+            // Feather: the field is one line at the bottom of the window, so the list only gets
+            // its smallest height. The default of three lines of text cuts off the third entry.
+            editor.set_context_menu_options(ContextMenuOptions {
+                min_entries_visible: 8,
+                max_entries_visible: 12,
+                placement: Some(ContextMenuPlacement::Above),
+            });
 
             editor
         });
@@ -705,6 +712,25 @@ impl ConsoleQueryBarCompletionProvider {
         snapshot.anchor_before(start)..buffer_position
     }
 
+    /// The range of `length` UTF-16 code units before the cursor.
+    fn replace_range_of_length(
+        buffer_text: &str,
+        buffer_position: Anchor,
+        length: u64,
+        snapshot: &TextBufferSnapshot,
+    ) -> Range<Anchor> {
+        let mut start = buffer_position.to_offset(snapshot);
+        let mut remaining = length;
+        for character in buffer_text.get(..start).unwrap_or_default().chars().rev() {
+            if remaining == 0 {
+                break;
+            }
+            remaining = remaining.saturating_sub(character.len_utf16() as u64);
+            start -= character.len_utf8();
+        }
+        snapshot.anchor_before(start)..buffer_position
+    }
+
     const fn completion_type_score(completion_type: CompletionItemType) -> usize {
         match completion_type {
             CompletionItemType::Field | CompletionItemType::Property => 0,
@@ -764,13 +790,25 @@ impl ConsoleQueryBarCompletionProvider {
                         .unwrap_or(&completion.label)
                         .to_owned();
 
-                    project::Completion {
-                        replace_range: Self::replace_range_for_completion(
+                    // Feather: the adapter knows how much of the typed text the entry replaces,
+                    // such as the part after a dot.
+                    let replace_range = match completion.length {
+                        Some(length) => Self::replace_range_of_length(
+                            &buffer_text,
+                            buffer_position,
+                            length,
+                            &snapshot,
+                        ),
+                        None => Self::replace_range_for_completion(
                             &buffer_text,
                             buffer_position,
                             new_text.as_bytes(),
                             &snapshot,
                         ),
+                    };
+
+                    project::Completion {
+                        replace_range,
                         new_text,
                         label: CodeLabel::plain(completion.label, None),
                         icon_path: None,
@@ -869,6 +907,45 @@ mod tests {
 
             assert_eq!(color, gpui::red());
         });
+    }
+
+    #[gpui::test]
+    async fn an_entry_replaces_as_much_as_the_adapter_says(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let mut cx = EditorTestContext::new(cx).await;
+        for (input, length, replacement, expected) in [
+            ("shapes[0].ˇ", 0, "area", "shapes[0].area"),
+            ("shapes[0].raˇ", 2, "radius", "shapes[0].radius"),
+            // Lengths are in UTF-16 code units, of which the last character is two.
+            ("x.𝑎ˇ", 2, "area", "x.area"),
+        ] {
+            cx.set_state(input);
+            let position = cx.editor(|editor, _, cx| {
+                editor
+                    .selections
+                    .newest::<Point>(&editor.display_snapshot(cx))
+                    .start
+            });
+            let snapshot = &cx.buffer_snapshot();
+            let range = ConsoleQueryBarCompletionProvider::replace_range_of_length(
+                &cx.buffer_text(),
+                snapshot.anchor_before(position),
+                length,
+                snapshot,
+            );
+            cx.update_editor(|editor, _, cx| {
+                editor.edit(
+                    [(
+                        MultiBufferOffset(snapshot.offset_for_anchor(&range.start))
+                            ..MultiBufferOffset(snapshot.offset_for_anchor(&range.end)),
+                        replacement,
+                    )],
+                    cx,
+                );
+            });
+            pretty_assertions::assert_eq!(expected, cx.display_text());
+        }
     }
 
     #[gpui::test]

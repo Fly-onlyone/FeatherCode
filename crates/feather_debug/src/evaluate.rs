@@ -109,12 +109,7 @@ impl EvaluateDialog {
         self.history_position = None;
         self.result.update(cx, |result, cx| result.set_waiting(cx));
         let response = self.target.session.update(cx, |session, cx| {
-            session.evaluate_for_result(
-                expression.clone(),
-                dap::EvaluateArgumentsContext::Repl,
-                Some(frame_id),
-                cx,
-            )
+            session.evaluate_for_result(expression.clone(), Some(frame_id), cx)
         });
         let result = self.result.downgrade();
         self._evaluation = cx.spawn(async move |_, cx| {

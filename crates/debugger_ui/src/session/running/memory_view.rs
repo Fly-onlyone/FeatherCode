@@ -548,7 +548,7 @@ impl MemoryView {
         else {
             return;
         };
-        let expr = format!("?${{{expr}}}");
+        let expr = format!("${{{expr}}}");
         let reference = self.session.update(cx, |this, cx| {
             this.memory_reference_of_expr(selected_frame, expr, cx)
         });

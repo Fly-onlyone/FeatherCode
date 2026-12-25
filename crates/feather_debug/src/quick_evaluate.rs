@@ -34,12 +34,7 @@ impl QuickEvaluatePopup {
             Some(frame_id) => {
                 result.update(cx, |result, cx| result.set_waiting(cx));
                 let response = target.session.update(cx, |session, cx| {
-                    session.evaluate_for_result(
-                        expression.clone(),
-                        dap::EvaluateArgumentsContext::Repl,
-                        Some(frame_id),
-                        cx,
-                    )
+                    session.evaluate_for_result(expression.clone(), Some(frame_id), cx)
                 });
                 let result = result.downgrade();
                 let name = expression.clone();
