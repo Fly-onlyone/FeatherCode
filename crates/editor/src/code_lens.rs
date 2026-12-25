@@ -5,8 +5,13 @@ use futures::{StreamExt as _, stream::FuturesUnordered};
 use gpui::{MouseButton, SharedString, Task, TaskExt, WeakEntity};
 use itertools::Itertools;
 use language::{BufferId, ClientCommand};
+use lsp::LanguageServerId;
 use multi_buffer::{Anchor, BufferOffset, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
-use project::{CodeAction, TaskSourceKind, lsp_store::code_lens::CodeLensActions};
+use project::{
+    CodeAction, TaskSourceKind, lsp_store::code_lens::CodeLensActions,
+    project_settings::ProjectSettings,
+};
+use settings::{Settings as _, SettingsLocation};
 use task::TaskContext;
 use text::ToOffset as _;
 
@@ -289,6 +294,8 @@ impl Editor {
         snapshot: &MultiBufferSnapshot,
         cx: &mut Context<Self>,
     ) {
+        // Feather: see `hide_usage_count_lenses`.
+        let hides_counts = crate::feather_usages::hides_usage_count_lenses(cx);
         let mut all_lenses = Vec::new();
         for (_, action) in actions.iter().sorted_by_key(|(id, _)| **id) {
             let Some(position) = snapshot.anchor_in_excerpt(action.range.start) else {
@@ -300,6 +307,17 @@ impl Editor {
                     .as_ref()
                     .filter(|cmd| !cmd.title.is_empty())
                     .map(|cmd| SharedString::from(&cmd.title));
+                // A lens that stays without a title would be shown as "0 references".
+                let only_counts = match &title {
+                    Some(title) => crate::feather_usages::only_counts_usages(title),
+                    None => action.resolved,
+                };
+                if hides_counts
+                    && only_counts
+                    && !self.user_asks_for_lenses(action.server_id, buffer_id, cx)
+                {
+                    continue;
+                }
                 all_lenses.push((
                     position,
                     CodeLensItem {
@@ -407,6 +425,41 @@ impl Editor {
             code_lens.blocks.insert(buffer_id, kept_blocks);
         }
         cx.notify();
+    }
+
+    /// Feather: whether the user's settings of a server switch a lens on. Feather's own switch off
+    /// those that only count, so one that the user asked for is shown.
+    fn user_asks_for_lenses(
+        &self,
+        server_id: LanguageServerId,
+        buffer_id: BufferId,
+        cx: &ui::App,
+    ) -> bool {
+        let Some(project) = &self.project else {
+            return false;
+        };
+        let lsp_store = project.read(cx).lsp_store();
+        let Some(adapter) = lsp_store.read(cx).language_server_adapter_for_id(server_id) else {
+            return false;
+        };
+        let file = self
+            .buffer
+            .read(cx)
+            .buffer(buffer_id)
+            .and_then(|buffer| buffer.read(cx).file().cloned());
+        let location = file.as_ref().map(|file| SettingsLocation {
+            worktree_id: file.worktree_id(cx),
+            path: file.path(),
+        });
+        ProjectSettings::get(location, cx)
+            .lsp
+            .get(&adapter.name)
+            .is_some_and(|server| {
+                [&server.settings, &server.initialization_options]
+                    .into_iter()
+                    .flatten()
+                    .any(switches_a_lens_on)
+            })
     }
 
     pub fn supports_code_lens(&self, cx: &ui::App) -> bool {
@@ -582,6 +635,28 @@ impl Editor {
     }
 }
 
+/// Whether a setting with "lens" in its name, such as `referencesCodeLens`, has a `true` in it.
+fn switches_a_lens_on(settings: &serde_json::Value) -> bool {
+    fn has_true(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Bool(value) => *value,
+            serde_json::Value::Object(entries) => entries.values().any(has_true),
+            _ => false,
+        }
+    }
+
+    let serde_json::Value::Object(entries) = settings else {
+        return false;
+    };
+    entries.iter().any(|(name, value)| {
+        if name.to_ascii_lowercase().contains("lens") {
+            has_true(value)
+        } else {
+            switches_a_lens_on(value)
+        }
+    })
+}
+
 /// Whether two lens lines would render the same on screen — same indent
 /// and same titles in the same order. Used to skip recreating a renderer
 /// (and thus a click handler) when nothing about the displayed line
@@ -749,7 +824,7 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
     use indoc::indoc;
     use language::{Capability, FakeLspAdapter, rust_lang};
-    use settings::CodeLens;
+    use settings::{CodeLens, LspSettings};
     use util::path;
 
     use multi_buffer::{MultiBuffer, MultiBufferRow, PathKey, ToPoint as _};
@@ -759,10 +834,127 @@ mod tests {
     use crate::{
         DisplayRow, Editor, LSP_REQUEST_DEBOUNCE_TIMEOUT,
         display_map::Block,
-        editor_tests::{init_test, update_test_editor_settings, use_upstream_line_spacing},
+        editor_tests::{
+            init_test, update_test_editor_settings, update_test_project_settings,
+            use_upstream_line_spacing,
+        },
         scroll::ScrollAnchor,
         test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
     };
+
+    #[gpui::test]
+    async fn test_code_lenses_that_only_count_are_left_out(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(CodeLens::On);
+        });
+        cx.update(crate::hide_usage_count_lenses);
+
+        let mut cx = EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: None,
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+
+        let mut code_lens_request =
+            cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(move |_, _, _| async {
+                let lens = |line, title: &str| lsp::CodeLens {
+                    range: lsp::Range::new(
+                        lsp::Position::new(line, 0),
+                        lsp::Position::new(line, 19),
+                    ),
+                    command: Some(lsp::Command {
+                        title: title.to_owned(),
+                        command: "lens_cmd".to_owned(),
+                        arguments: None,
+                    }),
+                    data: None,
+                };
+                Ok(Some(vec![
+                    lens(0, "3 references"),
+                    lens(0, "Run"),
+                    lens(1, "0 implementations"),
+                    lens(1, "99+ references"),
+                ]))
+            });
+
+        cx.set_state("ˇfunction hello() {}\nfunction world() {}");
+        assert!(code_lens_request.next().await.is_some());
+        cx.run_until_parked();
+
+        cx.editor(|editor, _, cx| {
+            assert_eq!(
+                code_lens_assertion_text(editor, cx),
+                indoc! {r#"
+                    Lenses: Run
+                    Line 1: function hello() {}
+                "#},
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_count_lenses_that_the_user_asked_for_are_shown(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(CodeLens::On);
+        });
+        update_test_project_settings(cx, &|settings| {
+            settings.lsp.0.insert(
+                "the-fake-language-server".into(),
+                LspSettings {
+                    settings: Some(serde_json::json!({
+                        "typescript": { "referencesCodeLens": { "enabled": true } }
+                    })),
+                    ..LspSettings::default()
+                },
+            );
+        });
+        cx.update(crate::hide_usage_count_lenses);
+
+        let mut cx = EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: None,
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+
+        let mut code_lens_request =
+            cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(move |_, _, _| async {
+                Ok(Some(vec![lsp::CodeLens {
+                    range: lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 19)),
+                    command: Some(lsp::Command {
+                        title: "3 references".to_owned(),
+                        command: "lens_cmd".to_owned(),
+                        arguments: None,
+                    }),
+                    data: None,
+                }]))
+            });
+
+        cx.set_state("ˇfunction hello() {}");
+        assert!(code_lens_request.next().await.is_some());
+        cx.run_until_parked();
+
+        cx.editor(|editor, _, cx| {
+            assert_eq!(
+                code_lens_assertion_text(editor, cx),
+                indoc! {r#"
+                    Lenses: 3 references
+                    Line 1: function hello() {}
+                "#},
+            );
+        });
+    }
 
     #[gpui::test]
     async fn test_code_lens_blocks(cx: &mut TestAppContext) {

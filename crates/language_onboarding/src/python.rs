@@ -24,9 +24,10 @@ impl BasedPyrightBanner {
                 this.have_basedpyright = true;
             }
         });
-        let dismissed = Self::dismissed(cx);
         Self {
-            dismissed,
+            // Feather: the banner tells of a change of the original editor, which never happened
+            // here, so it counts as closed from the start.
+            dismissed: true,
             have_basedpyright: false,
             _subscriptions: [subscription],
         }

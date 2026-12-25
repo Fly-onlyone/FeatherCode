@@ -195,6 +195,22 @@ pub fn end_started_processes_with_this_one() {
     }
 }
 
+/// Feather: from now on Windows shows no box of its own when this process, or one that it starts
+/// from now on, cannot do something, such as start a program whose library is missing. The start
+/// fails instead, and the failure can be logged. A child takes over the error mode of its parent
+/// unless it is started with `CREATE_DEFAULT_ERROR_MODE`.
+#[cfg(windows)]
+pub fn hide_system_error_boxes() {
+    use windows::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode, THREAD_ERROR_MODE,
+    };
+
+    // SAFETY: both calls only read and write the error mode of this process.
+    unsafe {
+        SetErrorMode(THREAD_ERROR_MODE(GetErrorMode()) | SEM_FAILCRITICALERRORS);
+    }
+}
+
 /// Feather: makes a process, and everything it starts from now on, end with this process. Does
 /// nothing unless `end_started_processes_with_this_one` was called.
 ///
@@ -850,6 +866,17 @@ mod windows_tests {
                 .map(|name| name.to_string())
                 .collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn test_system_error_boxes_are_switched_off_for_the_process() {
+        use windows::Win32::System::Diagnostics::Debug::{GetErrorMode, SEM_FAILCRITICALERRORS};
+
+        hide_system_error_boxes();
+
+        // SAFETY: only reads the error mode of this process.
+        let mode = unsafe { GetErrorMode() };
+        assert_eq!(mode & SEM_FAILCRITICALERRORS.0, SEM_FAILCRITICALERRORS.0);
     }
 
     #[test]

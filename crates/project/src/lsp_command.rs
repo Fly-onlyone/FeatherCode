@@ -6,17 +6,22 @@ use crate::{
     InlayHintLabel, InlayHintLabelPart, InlayHintLabelPartTooltip, InlayHintTextEdits,
     InlayHintTooltip, Location, LocationLink, LspAction, LspPullDiagnostics, MarkupContent,
     PrepareRenameResponse, ProjectPath, ProjectTransaction, PulledDiagnostics, ResolveState,
-    lsp_store::{LanguageServerToQuery, LocalLspStore, LspDocumentLink, LspFoldingRange, LspStore},
+    lsp_store::{
+        LanguageServerToQuery, LocalLspStore, LspDocumentLink, LspFoldingRange, LspStore,
+        OpenLspBufferHandle,
+    },
+    project_settings::ProjectSettings,
 };
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use client::proto::{self, PeerId};
 use clock::Global;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use gpui::{App, AsyncApp, Entity, SharedString, Task, TaskExt, prelude::FluentBuilder};
 use language::{
     Anchor, Bias, Buffer, BufferSnapshot, CachedLspAdapter, CharKind, CharScopeContext,
-    OffsetRangeExt, PointUtf16, SymbolKind, ToOffset, ToPointUtf16, Transaction, Unclipped,
+    LocalFile as _, OffsetRangeExt, PointUtf16, SymbolKind, ToOffset, ToPointUtf16, Transaction,
+    Unclipped,
     language_settings::{InlayHintKind, LanguageSettings},
     lsp_to_symbol_kind, point_from_lsp, point_to_lsp,
     proto::{
@@ -32,14 +37,17 @@ use lsp::{
     OneOf, RenameOptions, ServerCapabilities,
 };
 use serde_json::Value;
+use settings::Settings as _;
 
 use signature_help::{lsp_to_proto_signature, proto_to_lsp_signature};
 use std::{
     cmp::Reverse, collections::hash_map, fmt, ops::Range, path::Path, str::FromStr, sync::Arc,
+    time::Duration,
 };
 use text::{BufferId, LineEnding};
 use util::rel_path::RelPath;
 use util::{ResultExt as _, debug_panic};
+use worktree::File;
 
 pub use signature_help::SignatureHelp;
 
@@ -214,6 +222,8 @@ pub(crate) struct GetImplementations {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GetReferences {
     pub position: PointUtf16,
+    /// Feather: a search for usages asks a server to leave the declaration out.
+    pub include_declaration: bool,
 }
 
 #[derive(Debug)]
@@ -1185,6 +1195,17 @@ impl LspCommand for PerformRename {
         if let Some(edit) = message {
             let (_, lsp_server) =
                 language_server_for_buffer(&lsp_store, &buffer, server_id, &mut cx)?;
+            // Feather: see `rename_at_declaration`. The handles keep the files that it read open
+            // until the edit is made.
+            let renamed =
+                rename_at_declaration(&self, &edit, &lsp_store, &buffer, &lsp_server, &mut cx)
+                    .await
+                    .log_err()
+                    .flatten();
+            let (edit, _open_files) = match renamed {
+                Some(renamed) => renamed,
+                None => (edit, Vec::new()),
+            };
             LocalLspStore::deserialize_workspace_edit(
                 lsp_store,
                 edit,
@@ -1891,6 +1912,279 @@ impl LspCommand for GetEditPredictionTypeDefinitions {
     }
 }
 
+/// Feather: the changes of an edit as one list, or `None` when it does more than change text.
+fn text_edits(edit: &lsp::WorkspaceEdit) -> Option<Vec<(lsp::Uri, lsp::TextEdit)>> {
+    let documents = match &edit.document_changes {
+        Some(lsp::DocumentChanges::Edits(documents)) => documents.iter().collect::<Vec<_>>(),
+        Some(lsp::DocumentChanges::Operations(operations)) => operations
+            .iter()
+            .map(|operation| match operation {
+                lsp::DocumentChangeOperation::Edit(document) => Some(document),
+                lsp::DocumentChangeOperation::Op(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?,
+        None => {
+            return Some(
+                edit.changes
+                    .iter()
+                    .flatten()
+                    .flat_map(|(uri, edits)| {
+                        edits.iter().map(move |edit| (uri.clone(), edit.clone()))
+                    })
+                    .collect(),
+            );
+        }
+    };
+    let mut edits = Vec::new();
+    for document in documents {
+        for edit in &document.edits {
+            let edit = match edit {
+                lsp::Edit::Plain(edit) => edit.clone(),
+                lsp::Edit::Annotated(edit) => edit.text_edit.clone(),
+                lsp::Edit::Snippet(_) => return None,
+            };
+            edits.push((document.text_document.uri.clone(), edit));
+        }
+    }
+    Some(edits)
+}
+
+fn workspace_edit_of(edits: Vec<(lsp::Uri, lsp::TextEdit)>) -> lsp::WorkspaceEdit {
+    // One entry a file: all places of a file are meant in the text as it is before any change.
+    let mut documents = Vec::<lsp::TextDocumentEdit>::new();
+    for (uri, edit) in edits {
+        let edit = lsp::Edit::Plain(edit);
+        match documents
+            .iter_mut()
+            .find(|document| document.text_document.uri == uri)
+        {
+            Some(document) => document.edits.push(edit),
+            None => documents.push(lsp::TextDocumentEdit {
+                text_document: lsp::OptionalVersionedTextDocumentIdentifier { uri, version: None },
+                edits: vec![edit],
+            }),
+        }
+    }
+    lsp::WorkspaceEdit {
+        document_changes: Some(lsp::DocumentChanges::Edits(documents)),
+        ..Default::default()
+    }
+}
+
+/// The name that an edit gives another one, `old` where it writes `old as new`.
+fn aliased_name(edits: &[(lsp::Uri, lsp::TextEdit)], new_name: &str) -> Option<String> {
+    let alias = format!(" as {new_name}");
+    edits.iter().find_map(|(_, edit)| {
+        let old_name = edit.new_text.strip_suffix(&alias)?;
+        (!old_name.is_empty() && !old_name.contains(char::is_whitespace))
+            .then(|| old_name.to_string())
+    })
+}
+
+/// A rename at a place of a file that need not be shown. The server renames only in a file that it
+/// has open, for which the returned handle stands.
+async fn rename_in(
+    file: &Entity<Buffer>,
+    position: lsp::Position,
+    new_name: &str,
+    lsp_store: &Entity<LspStore>,
+    language_server: &Arc<LanguageServer>,
+    timeout: Duration,
+    cx: &mut AsyncApp,
+) -> Result<(OpenLspBufferHandle, Vec<(lsp::Uri, lsp::TextEdit)>)> {
+    let (path, without_language) = file.read_with(cx, |buffer, cx| {
+        let path = File::from_dyn(buffer.file()).map(|file| file.abs_path(cx));
+        let registry = buffer
+            .language()
+            .is_none()
+            .then(|| buffer.language_registry())
+            .flatten();
+        (path, registry)
+    });
+    let path = path.context("a renamed file is not on this computer")?;
+    if let Some(languages) = without_language {
+        let language = languages.load_language_for_file_path(&path).await?;
+        lsp_store.update(cx, |lsp_store, cx| {
+            lsp_store.set_language_for_buffer(file, language, cx)
+        });
+    }
+    let handle = lsp_store.update(cx, |lsp_store, cx| {
+        lsp_store.register_buffer_with_language_servers(file, HashSet::default(), cx)
+    });
+    let edit = language_server
+        .request::<lsp::request::Rename>(
+            lsp::RenameParams {
+                text_document_position: lsp::TextDocumentPositionParams {
+                    text_document: make_text_document_identifier(&path)?,
+                    position,
+                },
+                new_name: new_name.to_string(),
+                work_done_progress_params: Default::default(),
+            },
+            timeout,
+        )
+        .await
+        .into_response()?;
+    let edits = edit
+        .as_ref()
+        .and_then(text_edits)
+        .context("the rename at the declaration does more than change text")?;
+    Ok((handle, edits))
+}
+
+/// Feather: at the use of an imported name, vtsls leaves the declaration alone and writes
+/// `old as new` into the import or the export. As in JetBrains IDEs the declaration is renamed
+/// instead, and with it the imports, the exports and every use. `None` leaves the edit of the
+/// server as it is: it writes no alias, the declaration is in a library, or renaming it would not
+/// rename the name at the caret.
+async fn rename_at_declaration(
+    rename: &PerformRename,
+    edit: &lsp::WorkspaceEdit,
+    lsp_store: &Entity<LspStore>,
+    buffer: &Entity<Buffer>,
+    language_server: &Arc<LanguageServer>,
+    cx: &mut AsyncApp,
+) -> Result<Option<(lsp::WorkspaceEdit, Vec<OpenLspBufferHandle>)>> {
+    let new_name = rename.new_name.as_str();
+    let Some(old_name) = text_edits(edit).and_then(|edits| aliased_name(&edits, new_name)) else {
+        return Ok(None);
+    };
+    let path = buffer
+        .read_with(cx, |buffer, cx| {
+            File::from_dyn(buffer.file()).map(|file| file.abs_path(cx))
+        })
+        .context("the file is not on this computer")?;
+    let timeout = cx.update(|cx| {
+        ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout()
+    });
+    let definitions = language_server
+        .request::<lsp::request::GotoDefinition>(
+            lsp::GotoDefinitionParams {
+                text_document_position_params: make_lsp_text_document_position(
+                    &path,
+                    rename.position,
+                )?,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            },
+            timeout,
+        )
+        .await
+        .into_response()?;
+    let definitions = location_links_from_lsp(
+        definitions,
+        lsp_store.clone(),
+        buffer.clone(),
+        language_server.server_id(),
+        cx.clone(),
+    )
+    .await?;
+    let Some(declaration) = definitions.into_iter().next().map(|link| link.target) else {
+        return Ok(None);
+    };
+    let (in_a_library, start) = declaration.buffer.read_with(cx, |buffer, cx| {
+        let in_a_library = File::from_dyn(buffer.file()).is_none_or(|file| {
+            !file.worktree.read(cx).is_visible()
+                || file
+                    .path
+                    .components()
+                    .any(|folder| folder == "node_modules")
+        });
+        let start = declaration.range.start.to_point_utf16(buffer);
+        (in_a_library, point_to_lsp(start))
+    });
+    if in_a_library {
+        return Ok(None);
+    }
+
+    let (handle, mut edits) = rename_in(
+        &declaration.buffer,
+        start,
+        new_name,
+        lsp_store,
+        language_server,
+        timeout,
+        cx,
+    )
+    .await?;
+    let mut open_files = vec![handle];
+    // An export that passes the name on keeps the public one, as `new as old`. That one is
+    // renamed as well, and so on through every file that passes it on.
+    let kept = format!("{new_name} as {old_name}");
+    let mut kept_names = edits
+        .iter()
+        .filter(|(_, edit)| edit.new_text == kept)
+        .map(|(uri, edit)| (uri.clone(), edit.range))
+        .collect::<Vec<_>>();
+    while let Some((uri, range)) = kept_names.pop() {
+        let file = lsp_store
+            .update(cx, |lsp_store, cx| {
+                lsp_store.open_local_buffer_via_lsp(uri.clone(), language_server.server_id(), cx)
+            })
+            .await?;
+        let (handle, more) = rename_in(
+            &file,
+            range.start,
+            new_name,
+            lsp_store,
+            language_server,
+            timeout,
+            cx,
+        )
+        .await?;
+        open_files.push(handle);
+        for (other_uri, other) in more {
+            let known = edits.iter().position(|(known_uri, known)| {
+                *known_uri == other_uri && known.range == other.range
+            });
+            if let Some(index) = known {
+                if other_uri == uri
+                    && other.range == range
+                    && let Some((_, edit)) = edits.get_mut(index)
+                {
+                    edit.new_text = new_name.to_string();
+                }
+            } else {
+                if other.new_text == kept {
+                    kept_names.push((other_uri.clone(), other.range));
+                }
+                edits.push((other_uri, other));
+            }
+        }
+    }
+
+    let caret = point_to_lsp(rename.position);
+    let renames_the_caret = edits.iter().any(|(uri, edit)| {
+        edit.new_text == new_name
+            && edit.range.start <= caret
+            && caret <= edit.range.end
+            && uri
+                .to_file_path()
+                .is_ok_and(|file| file.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+    });
+    Ok(renames_the_caret.then(|| (workspace_edit_of(edits), open_files)))
+}
+
+/// Feather: vtsls up to 0.3.0 sends the numbers that VS Code has for the kinds of a highlight,
+/// which are one lower than those of the protocol: a read arrives as "text" and a write as a read.
+fn counts_highlight_kinds_from_zero(server_name: &str, version: Option<&str>) -> bool {
+    server_name == "vtsls"
+        && version.is_some_and(|version| version == "0.3.0" || version.starts_with("0.2."))
+}
+
+fn highlight_kind(
+    kind: Option<lsp::DocumentHighlightKind>,
+    is_one_low: bool,
+) -> lsp::DocumentHighlightKind {
+    match kind {
+        Some(lsp::DocumentHighlightKind::TEXT) if is_one_low => lsp::DocumentHighlightKind::READ,
+        Some(lsp::DocumentHighlightKind::READ) if is_one_low => lsp::DocumentHighlightKind::WRITE,
+        kind => kind.unwrap_or(lsp::DocumentHighlightKind::READ),
+    }
+}
+
 fn language_server_for_buffer(
     lsp_store: &Entity<LspStore>,
     buffer: &Entity<Buffer>,
@@ -2300,7 +2594,7 @@ impl LspCommand for GetReferences {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
             context: lsp::ReferenceContext {
-                include_declaration: true,
+                include_declaration: self.include_declaration,
             },
         })
     }
@@ -2375,6 +2669,9 @@ impl LspCommand for GetReferences {
             .await?;
         Ok(Self {
             position: buffer.read_with(&cx, |buffer, _| position.to_point_utf16(buffer)),
+            // Feather: the message has no field for it. A search for usages leaves the
+            // declaration out on the side that asks, which knows the definition.
+            include_declaration: true,
         })
     }
 
@@ -2482,11 +2779,17 @@ impl LspCommand for GetDocumentHighlights {
     async fn response_from_lsp(
         self,
         lsp_highlights: Option<Vec<lsp::DocumentHighlight>>,
-        _: Entity<LspStore>,
+        lsp_store: Entity<LspStore>,
         buffer: Entity<Buffer>,
-        _: LanguageServerId,
-        cx: AsyncApp,
+        server_id: LanguageServerId,
+        mut cx: AsyncApp,
     ) -> Result<Vec<DocumentHighlight>> {
+        let server = language_server_for_buffer(&lsp_store, &buffer, server_id, &mut cx)
+            .ok()
+            .map(|(_, server)| (server.name(), server.version()));
+        let kinds_are_one_low = server.is_some_and(|(name, version)| {
+            counts_highlight_kinds_from_zero(&name.0, version.as_deref())
+        });
         Ok(buffer.read_with(&cx, |buffer, _| {
             let mut lsp_highlights = lsp_highlights.unwrap_or_default();
             lsp_highlights.sort_unstable_by_key(|h| (h.range.start, Reverse(h.range.end)));
@@ -2498,9 +2801,7 @@ impl LspCommand for GetDocumentHighlights {
                     let end = buffer.clip_point_utf16(range.end, Bias::Left);
                     DocumentHighlight {
                         range: buffer.anchor_after(start)..buffer.anchor_before(end),
-                        kind: lsp_highlight
-                            .kind
-                            .unwrap_or(lsp::DocumentHighlightKind::READ),
+                        kind: highlight_kind(lsp_highlight.kind, kinds_are_one_low),
                     }
                 })
                 .collect()
@@ -6470,6 +6771,22 @@ fn process_full_diagnostics_report(
 mod tests {
     use super::*;
     use gpui::AppContext as _;
+
+    #[test]
+    fn test_the_highlight_kinds_of_vtsls_are_read_one_higher() {
+        use lsp::DocumentHighlightKind as Kind;
+
+        assert!(counts_highlight_kinds_from_zero("vtsls", Some("0.3.0")));
+        assert!(!counts_highlight_kinds_from_zero("vtsls", Some("0.4.0")));
+        assert!(!counts_highlight_kinds_from_zero(
+            "rust-analyzer",
+            Some("0.3.0")
+        ));
+        assert_eq!(highlight_kind(Some(Kind::TEXT), true), Kind::READ);
+        assert_eq!(highlight_kind(Some(Kind::READ), true), Kind::WRITE);
+        assert_eq!(highlight_kind(Some(Kind::TEXT), false), Kind::TEXT);
+        assert_eq!(highlight_kind(None, false), Kind::READ);
+    }
 
     #[gpui::test]
     fn test_parse_completion_text_edit(cx: &mut gpui::TestAppContext) {

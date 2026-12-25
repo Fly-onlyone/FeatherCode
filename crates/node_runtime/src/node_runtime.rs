@@ -764,16 +764,16 @@ impl ManagedNodeRuntime {
 
         if fs::metadata(&node_binary).await.is_ok() {
             authorize_command(self.version_command()).await?;
-            let result = util::command::new_command(&node_binary)
+            let mut command = util::command::new_command(&node_binary);
+            command
                 .kill_on_drop(true)
                 .env(NODE_CA_CERTS_ENV_VAR, node_ca_certs)
                 .arg(npm_file)
                 .arg("--version")
                 .args(["--cache".into(), node_dir.join("cache")])
                 .args(["--userconfig".into(), node_dir.join("blank_user_npmrc")])
-                .args(["--globalconfig".into(), node_dir.join("blank_global_npmrc")])
-                .output()
-                .await;
+                .args(["--globalconfig".into(), node_dir.join("blank_global_npmrc")]);
+            let result = probe_output(command).await;
             match result {
                 Ok(output) => {
                     if output.status.success() {
@@ -889,6 +889,23 @@ fn path_with_node_binary_prepended(node_binary: &Path) -> Option<OsString> {
     }
 }
 
+/// Feather: `Command::output`, but with the start on a thread of its own. Windows looks through a
+/// program before it starts it for the first time, which takes more than a second for Node.js, and
+/// these commands are run from the main thread.
+#[cfg(windows)]
+async fn probe_output(mut command: util::command::Command) -> std::io::Result<Output> {
+    command
+        .stdin(util::command::Stdio::null())
+        .stdout(util::command::Stdio::piped())
+        .stderr(util::command::Stdio::piped());
+    smol::unblock(move || command.spawn()).await?.output().await
+}
+
+#[cfg(not(windows))]
+async fn probe_output(mut command: util::command::Command) -> std::io::Result<Output> {
+    command.output().await
+}
+
 #[async_trait::async_trait]
 impl NodeRuntimeTrait for ManagedNodeRuntime {
     fn boxed_clone(&self) -> Box<dyn NodeRuntimeTrait> {
@@ -913,7 +930,7 @@ impl NodeRuntimeTrait for ManagedNodeRuntime {
             command.args(npm_command.args);
             command.envs(npm_command.env);
             command.current_dir(npm_command.current_dir);
-            command.output().await.map_err(|e| anyhow!("{e}"))
+            probe_output(command).await.map_err(|e| anyhow!("{e}"))
         };
 
         let mut output = attempt().await;
@@ -1086,8 +1103,7 @@ impl SystemNode {
         if let Some(search_path) = search_path {
             command.env("PATH", search_path);
         }
-        let output = command
-            .output()
+        let output = probe_output(command)
             .await
             .map_err(|source| NodeDiscoveryError::Probe {
                 path: path.clone(),
@@ -1238,7 +1254,7 @@ impl NodeRuntimeTrait for SystemNodeRuntime {
         command.args(npm_command.args);
         command.envs(npm_command.env);
         command.current_dir(npm_command.current_dir);
-        let output = command.output().await?;
+        let output = probe_output(command).await?;
         anyhow::ensure!(
             output.status.success(),
             "failed to execute npm {subcommand} subcommand:\nstdout: {:?}\nstderr: {:?}",

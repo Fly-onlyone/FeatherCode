@@ -127,6 +127,39 @@ pub fn text_kind(snapshot: &BufferSnapshot, offset: usize) -> TextKind {
     }
 }
 
+/// Whether the name at `offset` is called there, as `name` in `name()` and in `value.name()`. A
+/// language server does not tell a call from another read.
+pub fn is_call(snapshot: &BufferSnapshot, offset: usize) -> bool {
+    let end = (offset + 1).min(snapshot.len());
+    snapshot
+        .syntax_layers_for_range(offset..end, true)
+        .any(|layer| {
+            let Some(mut node) = layer.node().descendant_for_byte_range(offset, end) else {
+                return false;
+            };
+            while let Some(parent) = node.parent() {
+                let is_field = |field: &str| parent.child_by_field_name(field) == Some(node);
+                match parent.kind() {
+                    "call_expression" | "invocation_expression" => return is_field("function"),
+                    "call" => return is_field("function") || is_field("method"),
+                    "method_invocation" => return is_field("name"),
+                    "new_expression" => return is_field("constructor"),
+                    // The last part of a path or of a member, and a name with type arguments,
+                    // stand for the whole of it.
+                    "member_expression" if is_field("property") => {}
+                    "field_expression" | "selector_expression" if is_field("field") => {}
+                    "scoped_identifier" | "qualified_identifier" | "member_access_expression"
+                        if is_field("name") => {}
+                    "attribute" if is_field("attribute") => {}
+                    "generic_function" if is_field("function") => {}
+                    _ => return false,
+                }
+                node = parent;
+            }
+            false
+        })
+}
+
 /// The syntax of a buffer, with the text at the same moment, whose offsets it shares. A buffer
 /// that was just opened gets its language only once that is loaded, so the text of such a buffer
 /// is parsed in a copy, and the project's buffer is left to whoever sets its language.

@@ -422,7 +422,7 @@ impl HierarchyPanel {
                     self.expand(id, last, cx);
                 }
             }
-            Err(error) => tab.notice = Some(format!("{error:#}").into()),
+            Err(error) => tab.notice = Some(notice_of(&error)),
         }
         cx.notify();
     }
@@ -490,7 +490,7 @@ impl HierarchyPanel {
                 if let Some(node) = tab.nodes.get_mut(parent) {
                     node.expanded = false;
                 }
-                tab.notice = Some(format!("{error:#}").into());
+                tab.notice = Some(notice_of(&error));
             }
         }
         cx.notify();
@@ -811,6 +811,13 @@ impl HierarchyPanel {
             })
             .unwrap_or_default()
     }
+}
+
+/// What the tool window says about an error. Its causes, among them the text of a server, are for
+/// the log.
+fn notice_of(error: &anyhow::Error) -> SharedString {
+    log::warn!("the hierarchy could not be loaded: {error:#}");
+    error.to_string().into()
 }
 
 fn in_scope(

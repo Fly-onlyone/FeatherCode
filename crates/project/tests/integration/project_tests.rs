@@ -13631,6 +13631,158 @@ async fn test_rename(cx: &mut gpui::TestAppContext) {
     );
 }
 
+// Feather: vtsls renames the use of an imported name to `old as new`. The answers of the fake
+// server are those of vtsls 0.3.0.
+#[gpui::test]
+async fn test_rename_of_an_imported_name_renames_the_declaration(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            "main.ts": "import { make } from './barrel';\nmake();\n",
+            "barrel.ts": "export { make } from './shapes';\n",
+            "shapes.ts": "export function make() {}\n",
+            "node_modules": { "lib": { "index.ts": "export function make() {}\n" } },
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(typescript_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "TypeScript",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                definition_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/main.ts"), cx)
+        })
+        .await
+        .expect("main.ts opens");
+    let fake_server = fake_servers.next().await.expect("the server starts");
+    cx.executor().run_until_parked();
+
+    fn uri(path: &str) -> lsp::Uri {
+        lsp::Uri::from_file_path(path).expect("an absolute path")
+    }
+    fn edit(line: u32, start: u32, end: u32, text: &str) -> lsp::TextEdit {
+        lsp::TextEdit::new(
+            lsp::Range::new(
+                lsp::Position::new(line, start),
+                lsp::Position::new(line, end),
+            ),
+            text.to_string(),
+        )
+    }
+    let declared_in_a_library = Arc::new(Mutex::new(true));
+    fake_server.set_request_handler::<lsp::request::GotoDefinition, _, _>({
+        let declared_in_a_library = declared_in_a_library.clone();
+        move |_, _| {
+            let path = if *declared_in_a_library.lock() {
+                path!("/dir/node_modules/lib/index.ts")
+            } else {
+                path!("/dir/shapes.ts")
+            };
+            async move {
+                Ok(Some(lsp::GotoDefinitionResponse::Scalar(lsp::Location {
+                    uri: uri(path),
+                    range: edit(0, 16, 20, "").range,
+                })))
+            }
+        }
+    });
+    fake_server.set_request_handler::<lsp::request::Rename, _, _>(|params, _| async move {
+        let file = params.text_document_position.text_document.uri;
+        let changes = if file == uri(path!("/dir/main.ts")) {
+            vec![(
+                file,
+                vec![edit(0, 9, 13, "make as renamed"), edit(1, 0, 4, "renamed")],
+            )]
+        } else if file == uri(path!("/dir/shapes.ts")) {
+            vec![
+                (file, vec![edit(0, 16, 20, "renamed")]),
+                (
+                    uri(path!("/dir/barrel.ts")),
+                    vec![edit(0, 9, 13, "renamed as make")],
+                ),
+            ]
+        } else {
+            vec![
+                (file, vec![edit(0, 9, 13, "make as renamed")]),
+                (
+                    uri(path!("/dir/main.ts")),
+                    vec![edit(0, 9, 13, "renamed"), edit(1, 0, 4, "renamed")],
+                ),
+            ]
+        };
+        Ok(Some(lsp::WorkspaceEdit {
+            changes: Some(changes.into_iter().collect()),
+            ..Default::default()
+        }))
+    });
+
+    // A declaration in a library stays as it is, and the import gets the new name.
+    let transaction = project
+        .update(cx, |project, cx| {
+            project.perform_rename(
+                buffer.clone(),
+                PointUtf16::new(1, 0),
+                "renamed".to_string(),
+                None,
+                cx,
+            )
+        })
+        .await
+        .expect("the rename");
+    assert_eq!(transaction.0.len(), 1);
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(
+            buffer.text(),
+            "import { make as renamed } from './barrel';\nrenamed();\n"
+        );
+    });
+    buffer.update(cx, |buffer, cx| buffer.undo(cx));
+    cx.executor().run_until_parked();
+
+    *declared_in_a_library.lock() = false;
+    let transaction = project
+        .update(cx, |project, cx| {
+            project.perform_rename(
+                buffer.clone(),
+                PointUtf16::new(1, 0),
+                "renamed".to_string(),
+                None,
+                cx,
+            )
+        })
+        .await
+        .expect("the rename");
+    let mut texts = transaction
+        .0
+        .into_keys()
+        .map(|buffer| buffer.read_with(cx, |buffer, _| buffer.text()))
+        .collect::<Vec<_>>();
+    texts.sort();
+    assert_eq!(
+        texts,
+        [
+            "export function renamed() {}\n",
+            "export { renamed } from './shapes';\n",
+            "import { renamed } from './barrel';\nrenamed();\n",
+        ]
+    );
+}
+
 // Regression test for https://github.com/zed-industries/zed/issues/59077:
 // a "rename symbol" whose workspace edit also renames the file used to swap the
 // two files' contents. The edited content must end up in the renamed file, and

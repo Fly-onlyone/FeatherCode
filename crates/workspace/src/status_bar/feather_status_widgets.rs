@@ -201,6 +201,13 @@ impl StatusBar {
     }
 
     pub(super) fn render_widgets(&self, is_right: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let giving_way = self
+            .left_items
+            .iter()
+            .chain(&self.right_items)
+            .filter(|item| item.gives_way(cx))
+            .map(|item| item.feather_name())
+            .collect::<Vec<_>>();
         self.ordered_widgets(is_right, cx)
             .into_iter()
             .filter(|(name, _)| !StatusWidgets::is_hidden(name, cx))
@@ -209,6 +216,13 @@ impl StatusBar {
                     .id(name)
                     .flex()
                     .items_center()
+                    .map(|widget| {
+                        if giving_way.contains(&name) {
+                            widget.min_w_0()
+                        } else {
+                            widget.flex_shrink_0()
+                        }
+                    })
                     .on_drag(DraggedWidget { name, is_right }, |dragged, _, _, cx| {
                         cx.new(|_| dragged.clone())
                     })

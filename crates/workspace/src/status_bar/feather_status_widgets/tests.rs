@@ -109,3 +109,70 @@ fn test_widgets_have_readable_names() {
     );
     assert_eq!(widget_label("some_crate::NewWidget"), "NewWidget");
 }
+
+struct LongMessage;
+
+impl Render for LongMessage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "long-message".into())
+            .min_w_0()
+            .overflow_x_hidden()
+            .whitespace_nowrap()
+            .child("a long message of a language server ".repeat(100))
+    }
+}
+
+impl StatusItemView for LongMessage {
+    fn set_active_pane_item(
+        &mut self,
+        _: Option<&dyn ItemHandle>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
+        None
+    }
+
+    fn gives_way(&self) -> bool {
+        true
+    }
+}
+
+#[gpui::test]
+async fn test_a_long_message_is_cut_and_the_other_widgets_stay(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let fs = FakeFs::new(cx.executor());
+    let project = Project::test(fs, [], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let status_bar = workspace.read_with(cx, |workspace, _| workspace.status_bar().clone());
+    status_bar.update_in(cx, |status_bar, window, cx| {
+        // The first one added stands at the right end.
+        let widget = cx.new(|_| FirstWidget);
+        let message = cx.new(|_| LongMessage);
+        status_bar.add_right_item(widget, window, cx);
+        status_bar.add_right_item(message, window, cx);
+    });
+    cx.run_until_parked();
+
+    let window_width = cx.update(|window, _| window.viewport_size().width);
+    let widget = cx.debug_bounds("first-widget").expect("the widget");
+    let message = cx.debug_bounds("long-message").expect("the message");
+    assert!(
+        widget.right() <= window_width,
+        "{widget:?} in {window_width:?}"
+    );
+    assert!(widget.size.width > px(0.));
+    assert!(message.right() <= widget.left(), "{message:?} {widget:?}");
+    assert!(message.size.width < window_width);
+}

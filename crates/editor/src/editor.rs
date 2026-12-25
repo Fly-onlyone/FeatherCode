@@ -135,7 +135,7 @@ pub use feather_hooks::{
 pub use feather_review::{ReviewComment, ReviewLocation};
 pub use feather_run_marks::{RunMark, RunMarkState};
 pub use feather_run_menu::{RunnableAction, RunnableFiles};
-pub use feather_usages::{Usages, UsagesKind, UsagesPresenter};
+pub use feather_usages::{Usages, UsagesKind, UsagesPresenter, hide_usage_count_lenses};
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,

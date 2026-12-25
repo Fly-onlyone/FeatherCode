@@ -83,15 +83,18 @@ impl Render for DiagnosticIndicator {
             } else {
                 "Next Diagnostic"
             };
+            // Feather: the message in full, which the bar may cut.
+            let full_message = SharedString::new(message);
             Some(
                 Button::new("diagnostic_message", SharedString::new(message))
                     .label_size(ui::Metrics::get(cx).bar_label_size())
                     .truncate(true)
                     .tab_index(0isize)
                     .tooltip(move |_window, cx| {
-                        Tooltip::for_action(
+                        Tooltip::with_meta(
                             tooltip,
-                            &editor::actions::GoToDiagnostic::default(),
+                            Some(&editor::actions::GoToDiagnostic::default()),
+                            full_message.clone(),
                             cx,
                         )
                     })
@@ -99,6 +102,8 @@ impl Render for DiagnosticIndicator {
                         cx.listener(|this, _, window, cx| this.go_to_next_diagnostic(window, cx)),
                     ),
             )
+            // Feather: a button keeps its width, unless something around it is narrower.
+            .map(|button| div().min_w_0().child(button))
         } else {
             None
         };
@@ -257,6 +262,10 @@ impl DiagnosticIndicator {
 impl EventEmitter<ToolbarItemEvent> for DiagnosticIndicator {}
 
 impl StatusItemView for DiagnosticIndicator {
+    fn gives_way(&self) -> bool {
+        true
+    }
+
     fn set_active_pane_item(
         &mut self,
         active_pane_item: Option<&dyn ItemHandle>,

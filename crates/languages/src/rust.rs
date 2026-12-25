@@ -633,6 +633,18 @@ impl LspAdapter for RustLspAdapter {
         ))
     }
 
+    // Feather: the line above a declaration says how often it is used, so the server gives none
+    // of its own that only counts. It does not count references unless it is told to.
+    async fn initialization_options(
+        self: Arc<Self>,
+        _: &Arc<dyn LspAdapterDelegate>,
+        _: &mut AsyncApp,
+    ) -> Result<Option<serde_json::Value>> {
+        Ok(Some(
+            json!({ "lens": { "implementations": { "enable": false } } }),
+        ))
+    }
+
     fn prepare_initialize_params(
         &self,
         mut original: InitializeParams,

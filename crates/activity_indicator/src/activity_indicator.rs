@@ -739,6 +739,8 @@ impl Render for ActivityIndicator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let result = h_flex()
             .id("activity-indicator")
+            // Feather: see `StatusItemView::gives_way` below.
+            .min_w_0()
             .on_action(cx.listener(Self::show_error_message))
             .on_action(cx.listener(Self::dismiss_message));
 
@@ -754,54 +756,62 @@ impl Render for ActivityIndicator {
             .then(|| self.render_progress_bar(cx))
             .flatten();
 
-        // Feather: the bar stands beside the message.
-        result.items_center().gap_2().children(progress_bar).child(
-            PopoverMenu::new("activity-indicator-popover")
-                .trigger(
-                    Button::new("activity-indicator-trigger", {
-                        if truncate_content {
-                            truncate_and_trailoff(&content.message, MAX_MESSAGE_LEN)
-                        } else {
-                            content.message.clone()
-                        }
-                    })
-                    .label_size(ui::Metrics::get(cx).bar_label_size())
-                    .tab_index(0isize)
-                    .map(|this| match content.icon {
-                        ActivityIcon::LoadingSpinner => this.loading(true),
-                        ActivityIcon::Icon(icon_name) => this.start_icon(
-                            Icon::new(icon_name)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    })
-                    .map(|button| {
-                        if truncate_content {
-                            button.tooltip(Tooltip::text(content.message))
-                        } else {
-                            button.when_some(content.tooltip_message, |this, tooltip_message| {
-                                this.tooltip(Tooltip::text(tooltip_message))
-                            })
-                        }
-                    })
-                    .when_some(content.on_click, |this, handler| {
-                        this.on_click(cx.listener(move |this, _, window, cx| {
-                            handler(this, window, cx);
-                        }))
-                    }),
-                )
-                .anchor(gpui::Anchor::BottomLeft)
-                .when(!has_click_handler, |this| {
-                    // Feather: every background task, with Cancel where there is one.
-                    this.menu(move |window, cx| {
-                        Self::processes_menu(&activity_indicator, window, cx)
-                    })
+        // Feather: the message in full, which the bar may cut.
+        let tooltip_text = if truncate_content {
+            content.message.clone()
+        } else {
+            content
+                .tooltip_message
+                .unwrap_or_else(|| content.message.clone())
+        };
+        let menu = PopoverMenu::new("activity-indicator-popover")
+            .trigger(
+                Button::new("activity-indicator-trigger", {
+                    if truncate_content {
+                        truncate_and_trailoff(&content.message, MAX_MESSAGE_LEN)
+                    } else {
+                        content.message.clone()
+                    }
+                })
+                .label_size(ui::Metrics::get(cx).bar_label_size())
+                .truncate(true)
+                .tab_index(0isize)
+                .map(|this| match content.icon {
+                    ActivityIcon::LoadingSpinner => this.loading(true),
+                    ActivityIcon::Icon(icon_name) => this.start_icon(
+                        Icon::new(icon_name)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    ),
+                })
+                .tooltip(Tooltip::text(tooltip_text))
+                .when_some(content.on_click, |this, handler| {
+                    this.on_click(cx.listener(move |this, _, window, cx| {
+                        handler(this, window, cx);
+                    }))
                 }),
-        )
+            )
+            .anchor(gpui::Anchor::BottomLeft)
+            .when(!has_click_handler, |this| {
+                // Feather: every background task, with Cancel where there is one.
+                this.menu(move |window, cx| Self::processes_menu(&activity_indicator, window, cx))
+            });
+
+        // Feather: the bar stands beside the message. A button keeps its width, unless something
+        // around it is narrower.
+        result
+            .items_center()
+            .gap_2()
+            .children(progress_bar)
+            .child(div().min_w_0().child(menu))
     }
 }
 
 impl StatusItemView for ActivityIndicator {
+    fn gives_way(&self) -> bool {
+        true
+    }
+
     fn set_active_pane_item(
         &mut self,
         _: Option<&dyn ItemHandle>,

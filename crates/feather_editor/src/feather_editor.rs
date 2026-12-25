@@ -95,6 +95,8 @@ pub fn init(cx: &mut App) {
     });
     cx.set_global(TabBarEnd(inspections::tab_bar_end));
     add_editor_menu_entries(context_menu::run_entries, cx);
+    // Code Vision says how often a declaration is used.
+    editor::hide_usage_count_lenses(cx);
     cx.observe_new(|editor: &mut Editor, window, cx| {
         if let Some(window) = window {
             inspections::attach(editor, window, cx);
@@ -1009,7 +1011,20 @@ mod tests {
                 ),
                 children: None,
             };
-            Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![symbol])))
+            // A function without a name, as TypeScript lists the callback of a call.
+            #[allow(deprecated)]
+            let callback = lsp::DocumentSymbol {
+                name: "items.map() callback".to_string(),
+                range: lsp::Range::new(lsp::Position::new(2, 4), lsp::Position::new(2, 10)),
+                selection_range: lsp::Range::new(
+                    lsp::Position::new(2, 4),
+                    lsp::Position::new(2, 10),
+                ),
+                ..symbol.clone()
+            };
+            Ok(Some(lsp::DocumentSymbolResponse::Nested(vec![
+                symbol, callback,
+            ])))
         });
         let requests = Arc::new(AtomicUsize::new(0));
         cx.set_request_handler::<lsp::request::References, _, _>({

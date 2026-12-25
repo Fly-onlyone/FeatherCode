@@ -416,6 +416,9 @@ fn main() {
     // Feather: before anything is started that has to end with this process.
     #[cfg(windows)]
     util::process::end_started_processes_with_this_one();
+    // Feather: no language server or other helper may put a box of Windows in front of the user.
+    #[cfg(windows)]
+    util::process::hide_system_error_boxes();
 
     let session_id = Uuid::new_v4().to_string();
     let session = app.background_executor().spawn(Session::new(

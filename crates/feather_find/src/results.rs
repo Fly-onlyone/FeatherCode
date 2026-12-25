@@ -21,6 +21,7 @@ const LINE_LEAD: usize = 40;
 pub(crate) enum UsageType {
     Write,
     Read,
+    Call,
     Import,
     Comment,
     StringLiteral,
@@ -32,6 +33,7 @@ impl UsageType {
         match self {
             Self::Write => "Value write",
             Self::Read => "Value read",
+            Self::Call => "Function call",
             Self::Import => "Usage in import",
             Self::Comment => "Usage in comments",
             Self::StringLiteral => "Usage in string constants",
@@ -167,7 +169,8 @@ impl Default for Filters {
 impl Filters {
     fn allows(&self, usage_type: UsageType) -> bool {
         match usage_type {
-            UsageType::Read => self.read,
+            // A call reads what it calls.
+            UsageType::Read | UsageType::Call => self.read,
             UsageType::Write => self.write,
             UsageType::Import => self.import,
             UsageType::Comment | UsageType::StringLiteral | UsageType::Unclassified => true,

@@ -19,6 +19,8 @@ Support for twenty more languages installs itself when you open the first file o
 
 The language server itself is often downloaded on first use. You need a network connection then. If a server needs Node.js and you have no recent version, Feather downloads it.
 
+Versions in `package.json` need the Microsoft Visual C++ Redistributable.
+
 ## What you install yourself
 
 Some languages need their own tools for completion and navigation.
