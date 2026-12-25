@@ -740,7 +740,7 @@ async fn the_dialog_fits_a_low_window(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let dialog_view = dialog(&setup, cx).expect("the dialog");
 
-    cx.simulate_resize(size(px(1024.), px(700.)));
+    cx.simulate_resize(size(px(1024.), px(620.)));
     cx.run_until_parked();
     let preview = cx
         .debug_bounds("background-image-preview")
