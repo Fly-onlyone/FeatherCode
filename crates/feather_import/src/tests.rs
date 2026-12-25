@@ -690,9 +690,8 @@ async fn test_dialog_by_keyboard(cx: &mut TestAppContext) {
 async fn test_dialog_buttons_by_keyboard(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = fake_computer(cx, CHILD_KEYMAP).await;
-    let (modal, cx) = cx.add_window_view({
-        let fs = fs.clone();
-        move |_, cx| ImportModal::new(fs, places(), WeakEntity::new_invalid(), cx)
+    let (modal, cx) = cx.add_window_view(move |_, cx| {
+        ImportModal::new(fs, places(), WeakEntity::new_invalid(), cx)
     });
     modal.update_in(cx, |modal, window, cx| {
         let focus_handle = modal.focus_handle(cx);
