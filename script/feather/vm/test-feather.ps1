@@ -1025,7 +1025,7 @@ $global:LASTEXITCODE = 0
 
     Invoke-FeatureGroups
 
-    Test-Case "H1" "Close the app" "Alt+F4 on every window ends all its processes" {
+    Test-Case "H1" "Close the app" "Alt+F4 on every window ends all its processes; only the tray program stays when it ran" {
         if ($starved) {
             Close-AppByKeyboard
         } else {
@@ -1036,8 +1036,9 @@ $global:LASTEXITCODE = 0
             [void](Wait-GuestProcessGone -Name $app.Process -TimeoutSec 20 -What "the closed app's processes end")
         }
         $facts = Get-Facts "closed"
-        Add-Result -Id "H1" -Title "Close the app" -Expect "Alt+F4 on every window ends all its processes" `
-            -Status $(if (@($facts.processes).Count) { "fail" } else { "pass" }) -Shots @(Shot "after-close") `
+        $left = @($facts.processes | Where-Object { $_.name -ne "feathercode-tray.exe" })
+        Add-Result -Id "H1" -Title "Close the app" -Expect "Alt+F4 on every window ends all its processes; only the tray program stays when it ran" `
+            -Status $(if ($left.Count) { "fail" } else { "pass" }) -Shots @(Shot "after-close") `
             -Observed "processes left: $((@($facts.processes) | ForEach-Object { $_.name }) -join ', ')"
         Stop-App
     }
@@ -1051,6 +1052,11 @@ $global:LASTEXITCODE = 0
         $a = Shot "after-restart"
         $facts = Get-Facts "after-restart"
         $tray = @($facts.processes | Where-Object { $_.name -eq "feathercode-tray.exe" }).Count
+        if ($tray -eq 2) {
+            # A minute after its start the tray program looks for updates in a second process that ends by itself.
+            Hold-For 25 -Reason "I1: the update check of the tray program ends"
+            $tray = @((Get-Facts "after-restart-again").processes | Where-Object { $_.name -eq "feathercode-tray.exe" }).Count
+        }
         $others = @($facts.processes | Where-Object { $_.name -ne "feathercode-tray.exe" }).Count
         $atLogin = "tray icon processes right after the restart: $tray; others of the app: $others"
         $search = Start-FromStartMenu
@@ -1123,7 +1129,8 @@ $global:LASTEXITCODE = 0
         $script:starved = $false
         $script:errorMark = $null
         Start-FreshGuest
-        $app = New-AppSettings $guestHome "Feather IDE"
+        # The first test version was still called "Feather IDE".
+        $app = New-AppSettings $guestHome $(if ($oldVersion -eq [semver]"0.1.0-pre.1") { "Feather IDE" } else { "Feather" })
         $newVersion = "$($updateRelease.Version)"
         $guestOld = "$guestHome\Downloads\older\$(Split-Path -Leaf $UpdateFrom)"
         $marker = "$guestHome\Documents\Feather update\marker.txt"
@@ -1149,7 +1156,7 @@ New-Item -ItemType Directory -Force (Split-Path -Parent '__MARKER__'), (Split-Pa
             $written = Invoke-GuestScript -TimeoutSec 120 -Script $fixture
             if (-not $written.Completed -or $written.ExitCode -ne 0) { throw "could not write the user's files: $($written.Output) $($written.Stderr)" }
             $entries = @($facts.entries)
-            $ok = $facts.files -contains "feathercode.exe" -and @($facts.shortcuts | Where-Object { $_.path -like "*\Feather IDE.lnk" }).Count -eq 1 -and $entries.Count -eq 1
+            $ok = $facts.files -contains "feathercode.exe" -and @($facts.shortcuts | Where-Object { $_.path -like "*\$($app.Name).lnk" }).Count -eq 1 -and $entries.Count -eq 1
             Add-UpdateResult "UP1" $(if ($ok) { "pass" } else { "fail" }) `
                 "files: $(@($facts.files).Count); shortcuts: $(@($facts.shortcuts.path) -join ', '); uninstall entry: $(($entries | ForEach-Object { "$($_.name) $($_.version), $($_.publisher)" }) -join '; ')" `
                 -Output "$($run.Output)`n$(@($facts.files) -join "`n")"
@@ -1270,7 +1277,8 @@ $global:LASTEXITCODE = 0
             if ($freshFiles) {
                 $stale = @($files | Where-Object { $oldFiles -contains $_ -and $freshFiles -notcontains $_ -and $_ -notlike "unins*" })
             }
-            $kept = $files -contains "feathercode.exe" -and @($facts.programs) -notcontains "Feather"
+            $otherName = if ($app.Name -eq "Feather") { "Feather IDE" } else { "Feather" }
+            $kept = $files -contains "feathercode.exe" -and @($facts.programs) -notcontains $otherName
             $status = if (-not $kept -or $temporary -or $stale) { "fail" } elseif (-not $freshFiles) { "note" } else { "pass" }
             Add-UpdateResult "UP8" $status "folders under Programs: $(@($facts.programs) -join ', '); temporary files left: $($temporary.Count); stale files: $(if ($freshFiles) { $stale.Count } else { 'not compared, C3 did not run' })" `
                 -Output (@($temporary) + @($stale) -join "`n")
