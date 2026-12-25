@@ -43,6 +43,15 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
   - Done when: a hidden hit loses the selection, with a test.
 - [ ] **Comments of a review can go to another session of the same folder**, when both started from the same commit.
   - Where: `review_key` in `crates/feather_sessions/src/session_changes.rs` knows only the folder and the commit.
+- [ ] **Vim mode: writing a part of a file crashes Feather in a window without a folder.** Type a line in a new file, then `:1w x.txt`. The text that was not saved is gone.
+  - Where: `VimSave` with a range in `crates/vim/src/command.rs`, two `unwrap()` on the project and its first folder.
+  - Done when: a message says why it cannot be written there, with a test.
+- [ ] **Go to File misses files that are there.** Read in the code, not seen.
+  - `cafe` does not find `café.txt`: a check of the letters drops the name before the search that ignores accents (`match_string_helper` in `crates/fuzzy_nucleo/src/strings.rs` and `path_match_helper` in `paths.rs`).
+  - In a project with two folders, `backend/main` does not find `backend\main.rs`: the name of the folder is joined with `\`, the rest of the path with `/` (`path_match_helper`).
+  - Done when: a test finds both.
+- [ ] **Switching an exception breakpoint in the Breakpoints pane loses the choice at the next start**, also the one made in the Breakpoints dialog. The pane is shown only through **Pane Layout** of the Debug window.
+  - Where: `serialize_exception_breakpoints` in `crates/debugger_ui/src/session/running/breakpoint_list.rs`. A `;` in the closure makes it save `null`.
 
 ### Smaller ones
 
@@ -54,6 +63,44 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
 | The snippets of a deleted snippet file stay until a restart. | `process_updates` in `crates/snippet_provider/src/lib.rs` |
 | In the list of toolchains, the trash button takes the wrong row off the list while a search is typed. | `render_match` in `crates/toolchain_selector/src/toolchain_selector.rs` |
 | In Feather's own question window, the keys for the first and the last button are swapped. | `select_first` and `select_last` in `crates/ui_prompt/src/ui_prompt.rs` |
+| Debug console: accepting a completion for a name that is typed whole already doubles it, `countcount`. | `replace_range_for_completion` in `crates/debugger_ui/src/session/running/console.rs` |
+| A data breakpoint set in the Memory View watches one byte less than selected. | `toggle_data_breakpoint` in `crates/debugger_ui/src/session/running/memory_view.rs` |
+| Debug Adapter Logs keep the 9 oldest ended sessions and drop the newest. | `clean_sessions` in `crates/debugger_tools/src/dap_log.rs` |
+| A web page given to an agent as `text/plain; charset=utf-8` is read as HTML: its lines are joined, and text in `<` `>` is lost. | `fetch_url_content` in `crates/agent_ui/src/mention_set.rs` |
+| An Ollama model that is also in the settings, with only a name and a size, loses tools, images and thinking. | `merge_settings_into_models` in `crates/language_models/src/provider/ollama.rs` |
+| Copilot Chat started without a network looks signed in, but shows no models until a restart. | `CopilotChat::new` in `crates/copilot_chat/src/copilot_chat.rs` |
+| Links to Azure DevOps are wrong for the old address `vs-ssh.visualstudio.com`. | `parse_visualstudio_com_url` in `crates/git_hosting_providers/src/providers/azure.rs` |
+| Markdown preview: escaped tags inside `<pre>` become real tags, and a link or style in HTML ends at the first inner tag. | `minify_node` in `crates/markdown/src/html/html_minifier.rs`, `parse_paragraph` in `html_parser.rs` |
+| Vim mode: `dsb` and `dsB` remove the inner spaces, `ds)` and `ds}` keep them. | `delete_surrounds` in `crates/vim/src/surrounds.rs` |
+| The SVG preview that follows the editor goes blank when the tab changes. | `subscribe_to_workspace` in `crates/svg_preview/src/svg_preview_view.rs` |
+| Zooming out of an image more than 10 times as large as its tab makes it bigger. | `compute_fit_to_view_zoom` and `set_zoom` in `crates/image_viewer/src/image_viewer.rs` |
+| "Clear current output" of the REPL leaves the results that stand in the line. | `clear_output_at_position` in `crates/repl/src/session.rs` |
+| Closing the window with the keyboard can write two harmless error lines, "window not found". Seen in the virtual machine. | The library GPUI 0.3.0, `src/window.rs` |
+| The list of licences is built without `--fail`, so a package without a known licence would go unnoticed. The log of the 1.0.0 build shows no complaint. | `$failFlag` in `script/generate-licenses.ps1`, the two values are swapped |
+
+### Rare ones
+
+Read in the code; each needs an unusual setup or another failure first.
+
+| Area | What is wrong |
+| --- | --- |
+| Debugger | After an adapter died, a later request waits for ever (`TransportDelegate::connect` in `crates/dap/src/transport.rs`). |
+| Debugger | Python: the old debugpy is deleted before the new one is downloaded, and attaching with only a port loses the port (`crates/dap_adapters/src/python.rs`). |
+| Debugger | Go: Delve is installed although a running one is given. JavaScript: "up to date" is printed after a failed check (`go.rs`, `javascript.rs` there). |
+| Debugger | Page Up below address 4096 jumps to the top of the memory; arrow keys stop on label rows of the frames and can leave a list that got shorter (`crates/debugger_ui/src/session/running`). |
+| Models | A key that Windows could not store is shown as stored (`ApiKeyState::store` in `crates/language_model/src/api_key.rs`). |
+| Models | Late refusals and error texts of the ChatGPT and Grok sign-ins, an unused setting for Grok, an untyped error of OpenCode, no streaming for names with `o1-` (`crates/openai_subscribed`, `x_ai_subscribed`, `x_ai`, `opencode`, `open_ai`). |
+| Models | Reasoning entries after a repeated one are dropped (`crates/copilot_chat/src/model.rs`); marks of the inline assistant can be wrong while it writes (`crates/streaming_diff`). |
+| Network | A proxy address that is refused goes into the log with its password (`proxy_user_agent_and_read_timeout` in `crates/reqwest_client/src/reqwest_client.rs`). |
+| Network | The network rule `*.com` is accepted against its description (`HostPattern::parse` in `crates/http_proxy/src/allowlist.rs`). |
+| Git | A failed `git init` says nothing (`crates/fs/src/fs.rs`); an error while saving hides what was pushed already (`push_commits` in `crates/git_ui/src/feather_push.rs`). |
+| Git | A remote with a slash in its name is split wrongly (`crates/git_ui_core/src/worktree_service.rs`); no picture for a GitLab address with `+`. |
+| Merge | Two quick clicks on a file with conflicts open two merge windows (`crates/feather_merge/src/merge_window.rs`). |
+| Start page | After the saved groups could not be read, the next new group replaces them (`crates/feather_welcome/src/feather_welcome.rs`). |
+| Python | A failed `venv` for PyLsp is taken for a good one; Pyrefly ignores a `pythonPath` from the settings (`crates/languages/src/python.rs`). |
+| Files | A folder link inside another one is no longer watched when the outer one is deleted (`crates/fs/src/fs_watcher.rs`). |
+| Crash reports | A full disk can replace a crash file by half a one (`crates/crashes/src/crashes.rs`). |
+| Look | Sizes of the preview in search lists, icon theme pair after closing its list, tab list after closing a tab in it, dates in the future (`crates/picker`, `theme_selector`, `tab_switcher`, `time_format`). |
 
 ## Small improvements
 
@@ -77,11 +124,6 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
 - [ ] **Codex.** Only Claude Code was tested with the real program.
 - [ ] **A JetBrains IDE that opens what Feather wrote:** run configurations, changelists and shelves in RustRover.
 - [ ] **Language servers and debug adapters in the virtual machine.** It has neither, so completion, usages and a debug session were tested only by the automatic tests.
-
-## Tests
-
-- [ ] **Bring the newest scripts of the virtual machine to `feather`.** They are on the branch `feather-vm`.
-- [ ] **A short run without group T8 reports two errors that are its own.** `script/feather/vm/feature-groups.ps1` opens a folder before case H1 that only T8 makes.
 
 ## Later
 
