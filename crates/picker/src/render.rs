@@ -30,37 +30,14 @@ impl<D: PickerDelegate> Render for Picker<D> {
         // toggle between BelowForced and Right based on whether it'd clamp if
         // horizontal
         let rendered_layout = self.preview_layout_rendered(window);
-        let content = match &self.preview {
-            Some(
-                preview @ Preview {
-                    layout: Layout::Below,
-                    ..
-                },
-            ) => self
+        let content = match (&self.preview, rendered_layout) {
+            (Some(preview), Some(Layout::Below)) => self
                 .render_with_preview_below(preview, window, cx)
                 .into_any_element(),
-            // render sideways based on bounds
-            Some(
-                preview @ Preview {
-                    layout: Layout::Right,
-                    ..
-                },
-            ) if rendered_layout == Some(Layout::Below) => self
-                .render_with_preview_below(preview, window, cx)
-                .into_any_element(),
-            Some(
-                preview @ Preview {
-                    layout: Layout::Right,
-                    ..
-                },
-            ) => self
+            (Some(preview), Some(Layout::Right)) => self
                 .render_with_preview_right(preview, window, cx)
                 .into_any_element(),
-            Some(Preview {
-                layout: Layout::Hidden,
-                ..
-            })
-            | None => self.render_results(window, cx).into_any_element(),
+            _ => self.render_results(window, cx).into_any_element(),
         };
 
         // The border, background and rounding wrap the whole picker (results and

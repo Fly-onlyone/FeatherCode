@@ -714,8 +714,8 @@ impl<D: PickerDelegate> Picker<D> {
         self
     }
 
-    /// Feather: for a popup that holds an embedded picker and more below it: the most that the
-    /// picker may take of the window, so that the rest still fits.
+    /// Feather: for a popup that holds an embedded picker without a preview and more below it: the
+    /// most that the picker may take of the window, so that the rest still fits.
     pub fn limit_height(&mut self, limit: Pixels, window: &Window) {
         let usual = shape::SizeBounds::default().max_height;
         self.size_bounds.max_height = if limit < usual.as_pixels(window) {
@@ -1609,10 +1609,18 @@ impl<D: PickerDelegate> Picker<D> {
                 ..
             })
         ) && self.is_auto_vertical(window);
-        if would_clamp {
+        let layout = if would_clamp {
             Some(preview::Layout::Below)
         } else {
             self.preview_layout()
+        };
+        // Feather: see `has_room_for_preview_below`.
+        if layout == Some(preview::Layout::Below)
+            && !self.size_bounds.has_room_for_preview_below(window)
+        {
+            Some(preview::Layout::Hidden)
+        } else {
+            layout
         }
     }
 
@@ -2187,6 +2195,53 @@ mod tests {
             assert!(shape.width() <= px(500.), "{shape:?}");
             assert!(shape.bottom - shape.top <= px(240.), "{shape:?}");
         });
+    }
+
+    #[gpui::test]
+    fn test_the_preview_never_takes_the_room_of_the_results(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::uniform_list_with_preview(
+                TestDelegate::new(vec![true]),
+                Arc::new(TestPreview(Arc::default())),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(1024.), px(720.)));
+        for (rem_size, shown) in [
+            (16., preview::Layout::Below),
+            (20., preview::Layout::Below),
+            (24., preview::Layout::Hidden),
+            (32., preview::Layout::Hidden),
+        ] {
+            picker.update_in(cx, |picker, window, cx| {
+                window.set_rem_size(px(rem_size));
+                picker.set_preview_layout(preview::Layout::Below, window, cx);
+                let layout = picker.preview_layout_rendered(window);
+                assert_eq!(layout, Some(shown), "at {rem_size}");
+
+                let full =
+                    picker
+                        .shape
+                        .clamped_position_and_size(layout, &picker.size_bounds, window);
+                let results =
+                    picker
+                        .shape
+                        .results_position_and_size(shown, &picker.size_bounds, window);
+                let results_height = results.bottom - results.top;
+                assert!(
+                    results_height >= px(rem_size * 16.),
+                    "at {rem_size} the results are {results_height:?} high"
+                );
+                assert!(
+                    full.bottom - full.top <= px(720. - rem_size * 6.),
+                    "at {rem_size} {full:?}"
+                );
+                assert!(full.width() <= px(1024.), "at {rem_size} {full:?}");
+            });
+        }
     }
 
     #[test]

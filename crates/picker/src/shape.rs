@@ -234,6 +234,11 @@ pub struct SizeBounds {
     pub(crate) min_preview: Size<Rems>,
 }
 
+/// Feather: in rems, see [`SizeBounds::max_height`].
+const LOW_WINDOW_MAX_HEIGHT: f32 = 30.;
+/// Feather: in rems, see [`SizeBounds::clamp_width`].
+const NARROW_WINDOW_WIDTH: f32 = 48.;
+
 impl Default for SizeBounds {
     fn default() -> Self {
         Self {
@@ -254,6 +259,22 @@ impl Default for SizeBounds {
 }
 
 impl SizeBounds {
+    /// Feather: the most that a picker may take of the window's height. In a low window, such as a
+    /// small one with a large zoom, the usual share is too little for results beside a preview.
+    fn max_height(&self, layout: Option<Layout>, window: &Window) -> Pixels {
+        let usual = self.max_height.as_pixels(window);
+        if layout.is_none() {
+            return usual;
+        }
+        usual.max(ui::modal_room_height(window).min(window.rem_size() * LOW_WINDOW_MAX_HEIGHT))
+    }
+
+    /// Feather: whether results and a preview below them both fit. A preview that takes the room
+    /// of the results also covers the search field.
+    pub(crate) fn has_room_for_preview_below(&self, window: &Window) -> bool {
+        self.max_height(Some(Layout::Below), window) >= self.min_height(Some(Layout::Below), window)
+    }
+
     /// Minimum total picker width for the given layout, composed from the
     /// results and preview minimums (they stack along the split axis and share
     /// the cross axis).
@@ -288,6 +309,13 @@ impl SizeBounds {
         window: &Window,
     ) -> Pixels {
         let max_width = self.max_width.as_pixels(window);
+        // Feather: in a narrow window the rows over the results wrap and take their room, so a
+        // picker with a preview uses the whole width.
+        if layout.is_some()
+            && window.viewport_size().width < window.rem_size() * NARROW_WINDOW_WIDTH
+        {
+            return max_width;
+        }
         width
             .min(max_width)
             // Feather: a small window at a large zoom has less room than the minimum, and the
@@ -302,7 +330,7 @@ impl SizeBounds {
         layout: Option<Layout>,
         window: &Window,
     ) -> Pixels {
-        let max_height = self.max_height.as_pixels(window);
+        let max_height = self.max_height(layout, window);
         height
             .min(max_height)
             .max(self.min_height(layout, window).min(max_height))
