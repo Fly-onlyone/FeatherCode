@@ -1248,6 +1248,11 @@ async fn test_showing_a_window_starts_no_language_server_of_a_project_in_the_bac
 
     assert!(cx.update(show_latest));
     cx.run_until_parked();
+    let has_focus = shop
+        .window
+        .update(cx, |_, window, cx| window.focused(cx).is_some())
+        .unwrap();
+    assert!(has_focus, "the window reacts to the keyboard");
     assert!(shop.starts_language_servers(cx));
     assert!(!starts_language_servers(&api_workspace, cx));
     // The next start does not restore a project that the user never opened.

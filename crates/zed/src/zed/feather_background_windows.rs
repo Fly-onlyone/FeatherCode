@@ -885,6 +885,14 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
                     }
                 })
                 .log_err();
+            // Hiding took the focus away. Without one the window would not react to the keyboard.
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    if window.focused(cx).is_none() {
+                        multi_workspace.focus_active_workspace(window, cx);
+                    }
+                })
+                .log_err();
         });
     })
     .detach();
