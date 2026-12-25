@@ -1,10 +1,47 @@
 //! Feather: what a search in the settings finds first. Every hit has a rank, from a word in the name
 //! of an option down to its description, and Enter and F3 walk through the hits.
 
+use std::collections::BTreeSet;
+
+use fuzzy::StringMatchCandidate;
 use gpui::{Context, ListOffset, ScrollStrategy, px};
 use release_channel::brand_text;
 
-use crate::{SettingsPageItem, SettingsWindow};
+use crate::{
+    SearchDocument, SearchKeyLUTEntry, SettingsPageItem, SettingsWindow, SubPage,
+    feather_code_style,
+};
+
+/// The page and item of a hit, and for a setting behind the button of all languages its place on
+/// that page.
+pub(crate) type Hit = (usize, usize, Option<usize>);
+
+/// The hits that stand on the page behind a button.
+#[derive(Default)]
+pub(crate) struct BehindHits {
+    /// The page and item of the button.
+    place: Option<(usize, usize)>,
+    items: BTreeSet<usize>,
+    /// Whether the search matched the button by its own words too.
+    button_matched: bool,
+}
+
+impl BehindHits {
+    /// From the matches of a search: the page and item of each, and its place behind that item.
+    pub(crate) fn of(matches: impl Iterator<Item = Hit> + Clone) -> Self {
+        let mut hits = Self::default();
+        for (page_index, item_index, behind) in matches.clone() {
+            if let Some(behind) = behind {
+                hits.place = Some((page_index, item_index));
+                hits.items.insert(behind);
+            }
+        }
+        hits.button_matched = matches.into_iter().any(|(page_index, item_index, behind)| {
+            behind.is_none() && hits.place == Some((page_index, item_index))
+        });
+        hits
+    }
+}
 
 /// The words that users of other editors type for an option: its page, its section (empty for any),
 /// its name, and the words. Only what the name itself does not say belongs here.
@@ -68,11 +105,43 @@ const KNOWN_WORDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Code Style",
-        "Code Style",
-        "All Languages",
-        "word wrap tabs spaces indentation whitespace line endings separator eol crlf lf trim \
-         insert format reformat",
+        "Indentation",
+        "Tab Size",
+        "indent indentation tabs spaces width",
     ),
+    (
+        "Code Style",
+        "Indentation",
+        "Hard Tabs",
+        "indent tab character spaces",
+    ),
+    ("Code Style", "Wrapping", "Soft Wrap", "word"),
+    (
+        "Code Style",
+        "Wrapping",
+        "Preferred Line Length",
+        "right margin hard column",
+    ),
+    ("Code Style", "Wrapping", "Wrap Guides", "ruler rulers"),
+    (
+        "Code Style",
+        "Formatting",
+        "Remove Trailing Whitespace On Save",
+        "trim",
+    ),
+    (
+        "Code Style",
+        "Formatting",
+        "Ensure Final Newline On Save",
+        "insert eof",
+    ),
+    (
+        "Code Style",
+        "Formatting",
+        "Line Ending",
+        "endings separator eol crlf lf",
+    ),
+    ("Code Style", "Formatting", "Formatter", "reformat"),
     (
         "Editor Appearance",
         "Cursor",
@@ -84,7 +153,7 @@ const KNOWN_WORDS: &[(&str, &str, &str, &str)] = &[
         "Editor Appearance",
         "Guides",
         "Show Wrap Guides",
-        "ruler rulers right margin column",
+        "ruler rulers column",
     ),
     (
         "Editor Appearance",
@@ -180,6 +249,8 @@ pub(crate) struct SearchWords {
     /// Other words it is known by.
     known: Vec<String>,
     description: Vec<String>,
+    /// The button of one language, which counts only when the search names the language.
+    needs_name: bool,
 }
 
 /// The order of the hits; less is better.
@@ -230,7 +301,18 @@ impl SearchWords {
             };
             rank.outside_section += u32::from(!in_section);
         }
+        if self.needs_name
+            && !query
+                .iter()
+                .any(|query_word| starts(&self.name, query_word))
+        {
+            return None;
+        }
         Some(rank)
+    }
+
+    pub(crate) fn needs_name(&self) -> bool {
+        self.needs_name
     }
 }
 
@@ -238,6 +320,7 @@ impl SearchWords {
 pub(crate) fn words_of(page: &str, section: &str, item: &SettingsPageItem) -> SearchWords {
     let mut names: Vec<&str> = Vec::new();
     let mut known: Vec<&str> = Vec::new();
+    let mut needs_name = false;
     let (name, description) = match item {
         SettingsPageItem::SectionHeader(header) => {
             return SearchWords {
@@ -270,9 +353,17 @@ pub(crate) fn words_of(page: &str, section: &str, item: &SettingsPageItem) -> Se
             .map(|(_, _, _, words)| *words),
     );
     names.push(name);
-    // The settings of all languages stand behind one button.
-    if let SettingsPageItem::SubPageLink(link) = item {
-        names.extend(crate::feather_code_style::option_names(page, &link.title));
+    if let SettingsPageItem::SubPageLink(link) = item
+        && feather_code_style::is_language_button(page, &link.title)
+    {
+        needs_name = true;
+        known.extend(feather_code_style::option_names());
+        known.extend(
+            KNOWN_WORDS
+                .iter()
+                .filter(|(known_page, ..)| *known_page == page)
+                .map(|(_, _, _, words)| *words),
+        );
     }
     let names: Vec<_> = names.into_iter().map(brand_text).collect();
     let names: Vec<&str> = names.iter().map(|name| name.as_ref()).collect();
@@ -282,6 +373,54 @@ pub(crate) fn words_of(page: &str, section: &str, item: &SettingsPageItem) -> Se
         section: split_into_words(&[page, section]),
         known: split_into_words(&known),
         description: split_into_words(&[&description]),
+        needs_name,
+    }
+}
+
+/// Adds the settings behind the button `item_index` to the search, each as a hit of its own.
+pub(crate) fn index_behind_button(
+    page_title: &'static str,
+    (page_index, header_index, item_index): (usize, usize, usize),
+    documents: &mut Vec<SearchDocument>,
+    key_lut: &mut Vec<SearchKeyLUTEntry>,
+    fuzzy_match_candidates: &mut Vec<StringMatchCandidate>,
+) {
+    let mut section = "";
+    for (behind, item) in feather_code_style::items().iter().enumerate() {
+        let (setting, json_path) = match item {
+            SettingsPageItem::SectionHeader(header) => {
+                section = *header;
+                continue;
+            }
+            SettingsPageItem::SettingItem(setting) => (setting, setting.field.json_path()),
+            SettingsPageItem::DynamicItem(dynamic) => (
+                &dynamic.discriminant,
+                dynamic.discriminant.field.json_path(),
+            ),
+            _ => continue,
+        };
+        let key_index = key_lut.len();
+        for text in [setting.title, setting.description, section] {
+            fuzzy_match_candidates.extend(
+                brand_text(text)
+                    .split_ascii_whitespace()
+                    .map(|word| StringMatchCandidate::new(key_index, word)),
+            );
+        }
+        let mut words = words_of(page_title, section, item);
+        // With the title of the page here, "code style" would hit every one of them.
+        words.section = split_into_words(&[section]);
+        documents.push(SearchDocument {
+            id: key_index,
+            words,
+        });
+        key_lut.push(SearchKeyLUTEntry {
+            page_index,
+            header_index,
+            item_index,
+            json_path: json_path.map(|path| path.trim_end_matches('$')),
+            behind: Some(behind),
+        });
     }
 }
 
@@ -313,14 +452,16 @@ impl SettingsWindow {
             .filter_map(|(position, &key_index)| {
                 let key = search_index.key_lut.get(key_index)?;
                 let document = search_index.documents.get(key_index)?;
-                let hit = (key.page_index, key.item_index);
-                self.is_hit(hit).then(|| {
+                let hit = (key.page_index, key.item_index, key.behind);
+                self.is_listed(hit).then(|| {
                     let rank = document.words.rank(&query_words).unwrap_or(Rank::FUZZY);
-                    (rank, position, hit)
+                    // Of equally good hits, one of all languages comes first: "indent" asks
+                    // for the code style before it asks for the guides.
+                    (rank, key.behind.is_none(), position, hit)
                 })
             })
             .min()
-            .map(|(_, _, hit)| hit);
+            .map(|(_, _, _, hit)| hit);
     }
 
     /// Whether this is an option that the search found, and not the title of a section.
@@ -330,18 +471,48 @@ impl SettingsWindow {
             .get(page_index)
             .and_then(|page| page.items.get(item_index))
             .is_some_and(|item| !matches!(item, SettingsPageItem::SectionHeader(_)));
-        is_option && self.search_match(page_index, item_index) == Some(true)
+        is_option
+            && self.search_match(page_index, item_index) == Some(true)
+            && (self.dialog.behind.place != Some((page_index, item_index))
+                || self.dialog.behind.button_matched)
+    }
+
+    /// The hits on the page behind the button `item_index`.
+    fn hits_behind(&self, page_index: usize, item_index: usize) -> impl Iterator<Item = usize> {
+        let shown = self.dialog.behind.place == Some((page_index, item_index))
+            && self.search_match(page_index, item_index) == Some(true);
+        shown
+            .then(|| self.dialog.behind.items.iter().copied())
+            .into_iter()
+            .flatten()
+    }
+
+    fn is_listed(&self, (page_index, item_index, behind): Hit) -> bool {
+        match behind {
+            Some(behind) => self
+                .hits_behind(page_index, item_index)
+                .any(|hit| hit == behind),
+            None => self.is_hit((page_index, item_index)),
+        }
     }
 
     /// The hits in the order of the tree.
-    pub(crate) fn search_hits(&self) -> Vec<(usize, usize)> {
+    pub(crate) fn search_hits(&self) -> Vec<Hit> {
         self.pages
             .iter()
             .enumerate()
             .flat_map(|(page_index, page)| {
                 (0..page.items.len()).map(move |item_index| (page_index, item_index))
             })
-            .filter(|&hit| self.is_hit(hit))
+            .flat_map(|(page_index, item_index)| {
+                self.is_hit((page_index, item_index))
+                    .then_some((page_index, item_index, None))
+                    .into_iter()
+                    .chain(
+                        self.hits_behind(page_index, item_index)
+                            .map(move |behind| (page_index, item_index, Some(behind))),
+                    )
+            })
             .collect()
     }
 
@@ -358,13 +529,78 @@ impl SettingsWindow {
             .take_while(|(_, item)| {
                 section.is_none() || !matches!(item, SettingsPageItem::SectionHeader(_))
             })
-            .filter(|&(item_index, _)| self.is_hit((page_index, item_index)))
-            .count()
+            .map(|(item_index, _)| {
+                usize::from(self.is_hit((page_index, item_index)))
+                    + self.hits_behind(page_index, item_index).count()
+            })
+            .sum()
+    }
+
+    /// How a search marks the item `index` of the open page behind a button. `None` where it
+    /// marks nothing.
+    pub(crate) fn mark_behind_button(
+        &self,
+        items: &[(usize, &SettingsPageItem)],
+        index: usize,
+    ) -> Option<(bool, bool)> {
+        let (page_index, item_index) = self.dialog.behind.place?;
+        let [sub_page] = self.sub_page_stack.as_slice() else {
+            return None;
+        };
+        let is_open = self.has_query
+            && self.current_page_index() == page_index
+            && matches!(
+                self.pages.get(page_index)?.items.get(item_index)?,
+                SettingsPageItem::SubPageLink(link) if *link == sub_page.link
+            );
+        if !is_open {
+            return None;
+        }
+        let &(actual_index, item) = items.get(index)?;
+        let matched = if matches!(item, SettingsPageItem::SectionHeader(_)) {
+            items
+                .iter()
+                .skip(index + 1)
+                .take_while(|(_, item)| !matches!(item, SettingsPageItem::SectionHeader(_)))
+                .any(|(index, _)| self.dialog.behind.items.contains(index))
+        } else {
+            self.dialog.behind.items.contains(&actual_index)
+        };
+        let is_current =
+            self.dialog.current_hit == Some((page_index, item_index, Some(actual_index)));
+        Some((matched, is_current))
+    }
+
+    /// Opens the page behind the button and scrolls to the setting. `open` is what was open
+    /// before, so that a step on the same page keeps it.
+    fn show_behind_button(
+        &mut self,
+        (page_index, item_index): (usize, usize),
+        behind: usize,
+        open: Vec<SubPage>,
+    ) {
+        let Some(page) = self.pages.get(page_index) else {
+            return;
+        };
+        let Some(SettingsPageItem::SubPageLink(link)) = page.items.get(item_index) else {
+            return;
+        };
+        // Not `push_sub_page`, which would take the focus from the search field.
+        let sub_page = open
+            .into_iter()
+            .next()
+            .filter(|sub_page| sub_page.link == *link)
+            .unwrap_or_else(|| SubPage::new(link.clone(), page.title.into()));
+        // The item above the hit is shown too.
+        sub_page
+            .scroll_handle
+            .scroll_to_top_of_item(behind.saturating_sub(1));
+        self.sub_page_stack.push(sub_page);
     }
 
     /// Opens the page of the current hit and scrolls to it.
     pub(crate) fn show_current_hit(&mut self) {
-        let Some((page_index, item_index)) = self.dialog.current_hit else {
+        let Some((page_index, item_index, behind)) = self.dialog.current_hit else {
             // What is open below a page would hide that there is nothing.
             self.sub_page_stack.clear();
             self.reset_list_state();
@@ -388,6 +624,7 @@ impl SettingsWindow {
         else {
             return;
         };
+        let open = std::mem::take(&mut self.sub_page_stack);
         self.open_navbar_entry_page(entry_index);
         self.reset_list_state();
 
@@ -409,6 +646,9 @@ impl SettingsWindow {
             self.navbar_scroll_handle
                 .scroll_to_item(row + 1, ScrollStrategy::Top);
         }
+        if let Some(behind) = behind {
+            self.show_behind_button((page_index, item_index), behind, open);
+        }
     }
 
     /// Goes to the hit after or before the current one, from page to page and around.
@@ -422,12 +662,16 @@ impl SettingsWindow {
         let current = self
             .dialog
             .current_hit
-            .filter(|(hit_page, _)| *hit_page == page_index);
+            .filter(|(hit_page, ..)| *hit_page == page_index);
         let next = if forward {
-            let from = current.map_or((page_index, 0), |(page, item)| (page, item + 1));
-            hits.iter().find(|&&hit| hit >= from).or(hits.first())
+            hits.iter()
+                .find(|&&hit| match current {
+                    Some(current) => hit > current,
+                    None => hit >= (page_index, 0, None),
+                })
+                .or(hits.first())
         } else {
-            let before = current.unwrap_or((page_index, 0));
+            let before = current.unwrap_or((page_index, 0, None));
             hits.iter().rev().find(|&&hit| hit < before).or(hits.last())
         };
         let Some(&next) = next else {
@@ -465,20 +709,24 @@ mod tests {
         }
     }
 
-    /// The page, section and name of an item.
+    /// The page, section and name of a hit.
     fn place_of(
         settings_window: &SettingsWindow,
-        (page_index, item_index): (usize, usize),
+        (page_index, item_index, behind): Hit,
     ) -> (&'static str, &'static str, String) {
         let page = &settings_window.pages[page_index];
-        let section = page
-            .items
+        let behind_items = feather_code_style::items();
+        let (items, item_index) = match behind {
+            Some(behind) => (behind_items.as_slice(), behind),
+            None => (&page.items[..], item_index),
+        };
+        let section = items
             .iter()
             .take(item_index)
             .rev()
             .find_map(|item| item.header_text())
             .unwrap_or_default();
-        (page.title, section, name_of(&page.items[item_index]).into())
+        (page.title, section, name_of(&items[item_index]).into())
     }
 
     fn current_place(settings_window: &SettingsWindow) -> (&'static str, &'static str, String) {
@@ -494,6 +742,7 @@ mod tests {
             section: split_into_words(&[section]),
             known: split_into_words(&[known]),
             description: split_into_words(&[description]),
+            ..SearchWords::default()
         };
         let query = split_into_words(&["zoom"]);
         let ranks: Vec<Rank> = [
@@ -556,8 +805,6 @@ mod tests {
         for (query, page, name) in [
             ("dark mode", "Appearance", "Theme Mode"),
             ("keyboard shortcut", "Keymap", "Base Keymap"),
-            ("word wrap", "Code Style", "All Languages"),
-            ("tab size", "Code Style", "All Languages"),
             ("autosave", "System Settings", "Auto Save Mode"),
             ("proxy", "System Settings", "Proxy"),
             ("full screen", "Appearance", "Show Title Bar"),
@@ -570,6 +817,105 @@ mod tests {
                 let place = current_place(this);
                 assert_eq!((place.0, place.2.as_str()), (page, name), "{query}");
             });
+        }
+    }
+
+    #[gpui::test]
+    async fn the_settings_of_all_languages_are_shown_behind_their_button(cx: &mut TestAppContext) {
+        let (_, settings_window, cx) = open_dialog(cx).await;
+        settings_window.update_in(cx, |this, window, cx| {
+            this.search_bar.focus_handle(cx).focus(window, cx);
+        });
+        for (query, name) in [
+            ("soft wrap", "Soft Wrap"),
+            ("word wrap", "Soft Wrap"),
+            ("tab size", "Tab Size"),
+            ("indent", "Auto Indent"),
+            ("trailing", "Remove Trailing Whitespace On Save"),
+            ("format on save", "Format On Save"),
+            ("right margin", "Preferred Line Length"),
+        ] {
+            search(query, &settings_window, cx);
+            settings_window.update_in(cx, |this, window, cx| {
+                let place = current_place(this);
+                assert_eq!((place.0, place.2.as_str()), ("Code Style", name), "{query}");
+                let open: Vec<_> = this
+                    .sub_page_stack
+                    .iter()
+                    .map(|sub_page| sub_page.link.title.to_string())
+                    .collect();
+                assert_eq!(open, ["All Languages"], "{query}");
+
+                let items = feather_code_style::items();
+                let items: Vec<_> = items.iter().enumerate().collect();
+                let (_, _, behind) = this.dialog.current_hit.expect("a hit");
+                let behind = behind.expect("a hit behind the button");
+                assert_eq!(
+                    this.mark_behind_button(&items, behind),
+                    Some((true, true)),
+                    "{query}"
+                );
+                assert!(this.search_bar.focus_handle(cx).is_focused(window));
+            });
+        }
+
+        search("inlay", &settings_window, cx);
+        settings_window.read_with(cx, |this, _| {
+            assert_eq!(current_place(this).0, "Inlay Hints");
+            assert!(this.sub_page_stack.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn enter_walks_the_settings_behind_the_button(cx: &mut TestAppContext) {
+        let (_, settings_window, cx) = open_dialog(cx).await;
+        search("soft wrap", &settings_window, cx);
+        settings_window.update_in(cx, |this, window, cx| {
+            this.search_bar.focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        settings_window.read_with(cx, |this, _| {
+            assert_eq!(current_place(this).2, "Soft Wrap Indent");
+            assert_eq!(this.sub_page_stack.len(), 1);
+            let page_index = this.current_page_index();
+            let behind = this
+                .search_hits()
+                .into_iter()
+                .filter(|hit| hit.0 == page_index)
+                .count();
+            assert_eq!(this.hit_count(page_index, None), behind);
+        });
+    }
+
+    #[gpui::test]
+    async fn code_style_stands_once_in_the_tree(cx: &mut TestAppContext) {
+        let (_, settings_window, cx) = open_dialog(cx).await;
+        settings_window.read_with(cx, |this, _| {
+            let rows = this
+                .navbar_entries
+                .iter()
+                .filter(|entry| entry.title == "Code Style")
+                .count();
+            assert_eq!(rows, 1);
+        });
+    }
+
+    #[test]
+    fn the_button_of_one_language_counts_when_the_language_is_named() {
+        let page = feather_code_style::page(vec!["Rust".into()]);
+        let rust = page
+            .items
+            .iter()
+            .find(|item| name_of(item) == "Rust")
+            .expect("the button of the language");
+        let words = words_of(page.title, page.title, rust);
+        for query in ["rust", "rust tab size", "rust word wrap"] {
+            assert!(words.rank(&split_into_words(&[query])).is_some(), "{query}");
+        }
+        for query in ["tab size", "indent", "word wrap", "code style"] {
+            assert!(words.rank(&split_into_words(&[query])).is_none(), "{query}");
         }
     }
 
@@ -633,9 +979,19 @@ mod tests {
                 .iter()
                 .enumerate()
                 .flat_map(|(page_index, page)| {
-                    (0..page.items.len()).map(move |item_index| (page_index, item_index))
+                    (0..page.items.len()).map(move |item_index| (page_index, item_index, None))
                 })
-                .map(|item| place_of(this, item))
+                .chain(
+                    this.pages
+                        .iter()
+                        .position(|page| page.title == "Code Style")
+                        .into_iter()
+                        .flat_map(|page_index| {
+                            (0..feather_code_style::items().len())
+                                .map(move |behind| (page_index, 0, Some(behind)))
+                        }),
+                )
+                .map(|hit| place_of(this, hit))
                 .collect();
             let missing: Vec<_> = KNOWN_WORDS
                 .iter()

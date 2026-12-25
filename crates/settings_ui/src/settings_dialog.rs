@@ -325,8 +325,10 @@ pub(crate) struct DialogState {
     pub(crate) view_scroll: ScrollHandle,
     /// The items that the search matched, by page.
     pub(crate) matches: Vec<Vec<bool>>,
-    /// The page and item of the hit that the search went to.
-    pub(crate) current_hit: Option<(usize, usize)>,
+    /// The hit that the search went to.
+    pub(crate) current_hit: Option<crate::feather_search_hits::Hit>,
+    /// The hits on the page behind a button.
+    pub(crate) behind: crate::feather_search_hits::BehindHits,
 }
 
 impl DialogState {

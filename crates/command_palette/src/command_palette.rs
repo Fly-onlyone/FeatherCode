@@ -877,6 +877,61 @@ pub fn action_title_and_group(name: &str) -> (String, String) {
     (title_case(title), title_case(&group.replace(": ", " ")))
 }
 
+/// Feather: words of action names that are not written with small letters.
+const WRITTEN_WORDS: &[(&str, &str)] = &[
+    ("acp", "ACP"),
+    ("api", "API"),
+    ("cli", "CLI"),
+    ("csv", "CSV"),
+    ("curl", "cURL"),
+    ("ddl", "DDL"),
+    ("etw", "ETW"),
+    ("fps", "FPS"),
+    ("grpc", "gRPC"),
+    ("http", "HTTP"),
+    ("id", "ID"),
+    ("jetbrains", "JetBrains"),
+    ("json", "JSON"),
+    ("livekit", "LiveKit"),
+    ("lsp", "LSP"),
+    ("repl", "REPL"),
+    ("rot13", "ROT13"),
+    ("rot47", "ROT47"),
+    ("sha", "SHA"),
+    ("sql", "SQL"),
+    ("svg", "SVG"),
+    ("ui", "UI"),
+    ("url", "URL"),
+    ("uuid", "UUID"),
+    ("vcs", "VCS"),
+    ("wsl", "WSL"),
+];
+
+fn as_written(humanized: &str) -> String {
+    humanized
+        .split(' ')
+        .map(|word| {
+            let (bare, colon) = word
+                .strip_suffix(':')
+                .map_or((word, ""), |bare| (bare, ":"));
+            match WRITTEN_WORDS.iter().find(|(plain, _)| *plain == bare) {
+                Some((_, written)) => format!("{written}{colon}"),
+                None => word.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        // Names of two words.
+        .replace("vs code", "VS Code")
+        .replace("open API", "OpenAPI")
+}
+
+/// Feather: `v4` and `v7` are written small, as are the versions of anything.
+fn is_version(word: &str) -> bool {
+    word.strip_prefix('v')
+        .is_some_and(|number| number.starts_with(|digit: char| digit.is_ascii_digit()))
+}
+
 fn title_case(text: &str) -> String {
     const SMALL_WORDS: &[&str] = &[
         "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to",
@@ -887,7 +942,12 @@ fn title_case(text: &str) -> String {
         .map(|(index, word)| {
             let mut characters = word.chars();
             match characters.next() {
-                Some(first) if index == 0 || !SMALL_WORDS.contains(&word) => {
+                // A word with a capital of its own, such as `gRPC`, stays as it is.
+                Some(first)
+                    if (index == 0 || !SMALL_WORDS.contains(&word))
+                        && !is_version(word)
+                        && !word.chars().any(char::is_uppercase) =>
+                {
                     first.to_uppercase().chain(characters).collect::<String>()
                 }
                 _ => word.to_string(),
@@ -991,7 +1051,7 @@ pub fn humanize_action_name(name: &str) -> String {
         }
     }
 
-    result
+    as_written(&result)
 }
 
 impl std::fmt::Debug for Command {
@@ -1049,6 +1109,48 @@ mod tests {
         assert_eq!(
             named("feather_search::ToggleSearchEverywhere"),
             pair("Toggle Search Everywhere", "Search")
+        );
+    }
+
+    #[test]
+    fn abbreviations_are_written_as_people_write_them() {
+        for (action, title, group) in [
+            ("editor::InsertUuidV7", "Insert UUID v7", "Editor"),
+            ("editor::InsertUuidV4", "Insert UUID v4", "Editor"),
+            (
+                "zed::IncreaseUiFontSize",
+                "Increase UI Font Size",
+                "Feather",
+            ),
+            ("feather_database::CopyAsJson", "Copy as JSON", "Database"),
+            ("feather_http::CopyAsCurl", "Copy as cURL", "HTTP"),
+            (
+                "feather_http::LoadGrpcServices",
+                "Load gRPC Services",
+                "HTTP",
+            ),
+            (
+                "feather_http::CreateRequestFromOpenApi",
+                "Create Request from OpenAPI",
+                "HTTP",
+            ),
+            ("svg::OpenPreview", "Open Preview", "SVG"),
+            (
+                "zed::ImportVsCodeSettings",
+                "Import VS Code Settings",
+                "Feather",
+            ),
+            ("collab::CopyRoomId", "Copy Room ID", "Collab"),
+        ] {
+            assert_eq!(
+                action_title_and_group(action),
+                (title.to_string(), group.to_string()),
+                "{action}"
+            );
+        }
+        assert_eq!(
+            humanize_action_name("lsp_tool::ToggleMenu"),
+            "LSP tool: toggle menu"
         );
     }
 

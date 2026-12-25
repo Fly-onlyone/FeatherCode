@@ -6367,6 +6367,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_jetbrains_find_action_opens_from_a_terminal(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+        cx.update(|cx| {
+            let mut bindings = Vec::new();
+            for (asset, source) in [
+                (
+                    "keymaps/default-windows.json",
+                    settings::KeybindSource::Default,
+                ),
+                (
+                    "keymaps/linux/jetbrains.json",
+                    settings::KeybindSource::Base,
+                ),
+                (
+                    "keymaps/feather/jetbrains.json",
+                    settings::KeybindSource::Base,
+                ),
+            ] {
+                let mut loaded =
+                    settings::KeymapFile::load_asset_allow_partial_failure(asset, cx).unwrap();
+                for binding in &mut loaded {
+                    binding.set_meta(source.meta());
+                }
+                bindings.extend(loaded);
+            }
+            let contexts = ["Workspace", "Dock", "Pane", "Terminal"]
+                .map(|context| gpui::KeyContext::parse(context).unwrap());
+            let keystroke =
+                gpui::Keystroke::parse_with_os("ctrl-shift-a", cx.platform_info().os).unwrap();
+            let matched = gpui::Keymap::new(bindings)
+                .bindings_for_input(&[keystroke], &contexts)
+                .0;
+            assert_eq!(
+                matched.first().map(|binding| binding.action().name()),
+                Some("command_palette::Toggle")
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn test_base_keymap(cx: &mut gpui::TestAppContext) {
         let executor = cx.executor();
         let app_state = init_keymap_test(cx);
