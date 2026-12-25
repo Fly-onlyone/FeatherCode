@@ -22,7 +22,7 @@ Feather only lists packages, under **External Libraries**, and completes version
   | pip and uv | `pyproject.toml`, `requirements.txt`, the environment | `uv add`, `uv remove`, `pip install`, `pip uninstall` | PyPI, which has no search: look up by name |
   | NuGet and Go | `.csproj`, `Directory.Packages.props`, `go.mod` | `dotnet add package`, `go get` | nuget.org, the Go module proxy, which has no search |
 
-- [ ] **Privacy:** Feather asks a registry only while the window is open, and the page [Privacy](guide/reference/privacy.md) names the four hosts. Registries of a company from the settings of the package manager must work or be left out, never replaced by the public one.
+- [ ] **Privacy:** Feather asks a registry only while the window or a manifest is open, and the page [Privacy](guide/reference/privacy.md) names the four hosts. Registries of a company from the settings of the package manager must work or be left out, never replaced by the public one.
 
 ## Faults to repair
 
