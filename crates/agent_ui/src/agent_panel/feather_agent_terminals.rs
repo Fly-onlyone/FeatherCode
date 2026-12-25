@@ -744,7 +744,7 @@ impl AgentPanel {
         let previous = session.state;
         session.state = match report.state {
             ReportedState::Ready => Some(TerminalAgentState::Ready),
-            ReportedState::Working => Some(TerminalAgentState::Working),
+            ReportedState::Working | ReportedState::Answered => Some(TerminalAgentState::Working),
             ReportedState::Waiting => Some(TerminalAgentState::Waiting),
             ReportedState::Done | ReportedState::Failed => Some(TerminalAgentState::Done),
             ReportedState::Ended => None,
@@ -796,11 +796,15 @@ impl AgentPanel {
                 store.report_total_cost(SessionConversation::Terminal(terminal_id), total, cx);
             });
         }
-        if matches!(report.state, ReportedState::Done | ReportedState::Failed) {
+        if matches!(
+            report.state,
+            ReportedState::Answered | ReportedState::Done | ReportedState::Failed
+        ) {
             self.agent_finished(terminal_id, window, cx);
         }
         let message = match report.state {
             ReportedState::Waiting if previous != state => Some("Waiting for your answer"),
+            ReportedState::Answered => Some("Answered, background agents still work"),
             ReportedState::Done => Some("Finished"),
             ReportedState::Failed => Some("Agent stopped because of an error"),
             _ => None,

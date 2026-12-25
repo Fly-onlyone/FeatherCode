@@ -463,6 +463,17 @@ async fn test_the_state_is_shown_with_one_toast_for_each_event(cx: &mut TestAppC
         assert!(info.has_notification);
     });
 
+    // Each answer is news, also while background agents of the session still work.
+    for _ in 0..2 {
+        report(&panel, hidden, ReportedState::Working, cx);
+        assert!(toasts(cx).is_empty());
+        report(&panel, hidden, ReportedState::Answered, cx);
+        assert!(toasts(cx).pop().unwrap().contains("Answered"));
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.agent_state(hidden), Some(TerminalAgentState::Working));
+        });
+    }
+
     report(&panel, hidden, ReportedState::Working, cx);
     assert!(toasts(cx).is_empty());
     report(&panel, hidden, ReportedState::Done, cx);

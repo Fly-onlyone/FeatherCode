@@ -27,6 +27,8 @@ pub enum ReportedState {
     /// The agent has started, or a turn ended without news for the user.
     Ready,
     Working,
+    /// The turn has ended. The agent goes on by itself when its background agents are done.
+    Answered,
     Waiting,
     Done,
     Failed,
@@ -157,13 +159,12 @@ impl AgentReport {
                     Some("idle_prompt") => ReportedState::Ready,
                     _ => return Ok(None),
                 },
-                // The agent goes on by itself when these are done.
                 "Stop"
                     if event.background_tasks.iter().flatten().any(|task| {
                         matches!(task.kind.as_deref(), Some("subagent" | "workflow"))
                     }) =>
                 {
-                    ReportedState::Working
+                    ReportedState::Answered
                 }
                 "Stop" => ReportedState::Done,
                 "StopFailure" => ReportedState::Failed,
@@ -364,7 +365,7 @@ mod tests {
         assert_eq!(state(notification("auth_success"), Some(Working)), None);
 
         let stop = |kind: &str| json!({ "hook_event_name": "Stop", "background_tasks": [{ "type": kind }] });
-        assert_eq!(state(stop("subagent"), Some(Working)), Some(Working));
+        assert_eq!(state(stop("subagent"), Some(Working)), Some(Answered));
         assert_eq!(state(stop("shell"), Some(Working)), Some(Done));
     }
 
