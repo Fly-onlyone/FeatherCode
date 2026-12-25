@@ -996,15 +996,6 @@ async fn open_workspaces(
         && diff_paths.is_empty()
         && !matches!(open_behavior, cli::OpenBehavior::AlwaysNew)
     {
-        // Feather: who starts Feather again, as a click in the tray does, wants the window that
-        // there is, and not a new one with the welcome screen. One that hides comes first.
-        if cx.update(super::feather_background_windows::show_latest) {
-            return Ok(());
-        }
-        if let Some(window) = workspace::activate_any_workspace_window(cx) {
-            // It can still count as active while another program has come to the front.
-            return window.update(cx, |_, window, _| window.activate_window());
-        }
         return restore_or_create_workspace(app_state, cx).await;
     }
 
