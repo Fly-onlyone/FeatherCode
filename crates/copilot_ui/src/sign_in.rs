@@ -12,6 +12,7 @@ use gpui::{
 use project::project_settings::ProjectSettings;
 use release_channel::ReleaseChannel;
 use settings::Settings as _;
+use std::sync::Arc;
 use ui::{ButtonLike, CommonAnimationExt, ConfiguredApiCard, Vector, VectorName, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, Toast, Workspace, notifications::NotificationId};
@@ -1010,6 +1011,47 @@ impl ConfigurationView {
         }
     }
 
+    fn render_load_error(message: Arc<str>) -> impl IntoElement {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                Label::new(SharedString::from(message))
+                    .size(LabelSize::Small)
+                    .color(Color::Error),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("copilot-chat-try-again", "Try Again")
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Outlined)
+                            .tab_index(0isize)
+                            .on_click(|_, _, cx| {
+                                if let Some(copilot_chat) = CopilotChat::global(cx) {
+                                    copilot_chat
+                                        .update(cx, |copilot_chat, cx| copilot_chat.retry(cx));
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("copilot-chat-sign-out", "Sign Out")
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Outlined)
+                            .tab_index(0isize)
+                            .on_click(|_, _, cx| {
+                                if let Some(copilot_chat) = CopilotChat::global(cx) {
+                                    copilot_chat
+                                        .update(cx, |copilot_chat, cx| copilot_chat.sign_out(cx))
+                                        .detach_and_log_err(cx);
+                                }
+                            }),
+                    ),
+            )
+    }
+
     fn render_for_chat(&self) -> impl IntoElement {
         // Feather: name the product the user runs.
         let start_label = "To use Feather's agent with GitHub Copilot Chat, you need to be logged in to GitHub. Note that your GitHub account must have an active Copilot Chat subscription.";
@@ -1050,6 +1092,10 @@ impl Render for ConfigurationView {
         let edit_prediction = self.edit_prediction;
 
         if is_authenticated(cx) {
+            if !edit_prediction && let Some(CopilotChatStatus::Error(message)) = &self.chat_status {
+                return Self::render_load_error(message.clone()).into_any_element();
+            }
+
             return ConfiguredApiCard::new("copilot-authorized", "Authorized")
                 .button_label("Sign Out")
                 .on_click(move |_, window, cx| {

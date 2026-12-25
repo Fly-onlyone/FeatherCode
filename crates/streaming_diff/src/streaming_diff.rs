@@ -431,7 +431,7 @@ impl LineDiff {
 
         let new_chars = self.buffered_insert.chars().rev();
         let old_chars = old_text
-            .chunks_in_range(old_start_offset..old_end_offset)
+            .reversed_chunks_in_range(old_start_offset..old_end_offset)
             .flat_map(|chunk| chunk.chars().rev());
 
         let mut common_suffix_len = 0;
@@ -919,6 +919,30 @@ mod tests {
         assert_eq!(
             new_text,
             apply_line_operations(old_text, &new_text, &line_ops)
+        );
+    }
+
+    #[test]
+    fn test_common_suffix_of_a_deletion_longer_than_a_chunk() {
+        let old_text = Rope::from(format!("{}keep\n", "a\n".repeat(100)).as_str());
+        let mut diff = LineDiff::default();
+        diff.push_char_operations(
+            &[
+                CharOperation::Insert {
+                    text: "keep".into(),
+                },
+                CharOperation::Delete { bytes: 204 },
+                CharOperation::Keep { bytes: 1 },
+            ],
+            &old_text,
+        );
+        diff.finish(&old_text);
+        assert_eq!(
+            diff.line_operations(),
+            vec![
+                LineOperation::Delete { lines: 100 },
+                LineOperation::Keep { lines: 2 },
+            ]
         );
     }
 

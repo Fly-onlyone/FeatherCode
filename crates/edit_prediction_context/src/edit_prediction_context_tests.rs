@@ -906,6 +906,47 @@ async fn test_definitions_ranked_by_cursor_proximity(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn test_tsx_identifiers_leave_out_only_tag_names(cx: &mut TestAppContext) {
+    init_test(cx);
+    let language = Arc::new(
+        language::Language::new(
+            language::LanguageConfig {
+                name: "TSX".into(),
+                jsx_tag_auto_close: Some(language::JsxTagAutoCloseConfig {
+                    open_tag_node_name: "jsx_opening_element".into(),
+                    close_tag_node_name: "jsx_closing_element".into(),
+                    jsx_element_node_name: "jsx_element".into(),
+                    tag_name_node_name: "identifier".into(),
+                    tag_name_node_name_alternates: vec!["member_expression".into()],
+                    erroneous_close_tag_node_name: None,
+                    erroneous_close_tag_name_node_name: None,
+                }),
+                ..Default::default()
+            },
+            Some(language::tree_sitter_typescript::LANGUAGE_TSX.into()),
+        )
+        .with_highlights_query("(identifier) @variable")
+        .expect("valid query"),
+    );
+    let text = indoc! {r#"
+        function App() {
+            const value = compute();
+            return <div><span>{value}</span><br /><Widget /></div>;
+        }
+    "#};
+    let buffer = cx.new(|cx| language::Buffer::local(text, cx).with_language(language, cx));
+    cx.run_until_parked();
+    let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+
+    let names = identifiers_for_position(&snapshot, snapshot.anchor_before(0), 10)
+        .into_iter()
+        .map(|identifier| identifier.name)
+        .collect::<Vec<_>>();
+
+    assert_eq!(names, ["App", "value", "compute", "value", "Widget"]);
+}
+
 fn init_test(cx: &mut TestAppContext) {
     let settings_store = cx.update(|cx| SettingsStore::test(cx));
     cx.set_global(settings_store);

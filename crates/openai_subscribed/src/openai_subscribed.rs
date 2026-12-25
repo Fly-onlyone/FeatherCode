@@ -1033,24 +1033,31 @@ async fn get_fresh_credentials(
                 }
                 Err(RefreshError::Fatal(e)) => {
                     log::error!("ChatGPT subscription token refresh failed fatally: {e:?}");
-                    state_clone
-                        .update(cx, |s, cx| {
-                            s.refresh_task = None;
-                            s.credentials = None;
-                            s.last_auth_error =
-                                Some("Your session has expired. Please sign in again.".into());
-                            s.reset_model_catalog();
-                            cx.notify();
-                        })
-                        .ok();
-                    // Also clear the keychain so stale credentials aren't loaded next time.
-                    if let Ok(credentials_provider) =
-                        state_clone.read_with(&*cx, |s, _| s.credentials_provider.clone())
-                    {
-                        credentials_provider
-                            .delete_credentials(CREDENTIALS_KEY, &*cx)
-                            .await
-                            .log_err();
+                    // The refusal is about the session that started this refresh, not about
+                    // one that was signed in while it was on its way.
+                    let still_current_generation = state_clone
+                        .read_with(&*cx, |s, _| s.auth_generation == generation)
+                        .unwrap_or(false);
+                    if still_current_generation {
+                        state_clone
+                            .update(cx, |s, cx| {
+                                s.refresh_task = None;
+                                s.credentials = None;
+                                s.last_auth_error =
+                                    Some("Your session has expired. Please sign in again.".into());
+                                s.reset_model_catalog();
+                                cx.notify();
+                            })
+                            .ok();
+                        // Also clear the keychain so stale credentials aren't loaded next time.
+                        if let Ok(credentials_provider) =
+                            state_clone.read_with(&*cx, |s, _| s.credentials_provider.clone())
+                        {
+                            credentials_provider
+                                .delete_credentials(CREDENTIALS_KEY, &*cx)
+                                .await
+                                .log_err();
+                        }
                     }
                     Err(Arc::new(e))
                 }
@@ -1210,12 +1217,27 @@ async fn exchange_code(
 
     if !response.status().is_success() {
         return Err(anyhow!(
-            "Token exchange failed (HTTP {}): {body}",
-            response.status()
+            "Token exchange failed (HTTP {}): {}",
+            response.status(),
+            redact_token_body(&body, &[code, verifier])
         ));
     }
 
     serde_json::from_str::<TokenResponse>(&body).context("Failed to parse token response")
+}
+
+/// The body of a refused token request, for the log. A server can quote what was sent to it.
+fn redact_token_body(body: &str, secrets: &[&str]) -> String {
+    const MAX_LEN: usize = 240;
+    let mut body = body.to_string();
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        body = body.replace(secret, "[redacted]");
+    }
+    if body.len() > MAX_LEN {
+        body.truncate(body.floor_char_boundary(MAX_LEN));
+        body.push('…');
+    }
+    body
 }
 
 /// Waits up to [`MODEL_CATALOG_WAIT_TIMEOUT`] for a model catalog refresh.
@@ -1271,7 +1293,11 @@ async fn refresh_token(
         .map_err(|e| RefreshError::Transient(e.into()))?;
 
     if !status.is_success() {
-        let err = anyhow!("Token refresh failed (HTTP {}): {body}", status);
+        let err = anyhow!(
+            "Token refresh failed (HTTP {}): {}",
+            status,
+            redact_token_body(&body, &[refresh_token])
+        );
         // 400/401/403 indicate a revoked or invalid refresh token.
         // 5xx and other errors are treated as transient.
         if status == http_client::StatusCode::BAD_REQUEST
@@ -1687,6 +1713,70 @@ mod tests {
                 "sign-out should have cleared credentials"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_fatal_refresh_after_sign_out_keeps_new_session(cx: &mut TestAppContext) {
+        let (gate_tx, gate_rx) = futures::channel::oneshot::channel::<()>();
+        let gate_rx = Arc::new(Mutex::new(Some(gate_rx)));
+
+        let http_client = FakeHttpClient::create(move |_request| {
+            let gate_rx = gate_rx.clone();
+            async move {
+                let receiver = gate_rx.lock().take();
+                if let Some(receiver) = receiver {
+                    receiver.await?;
+                }
+                Ok(http_client::Response::builder()
+                    .status(401)
+                    .body(http_client::AsyncBody::from(r#"{"error":"invalid_grant"}"#))?)
+            }
+        });
+
+        let credentials_provider = Arc::new(FakeCredentialsProvider::new());
+        let http: Arc<dyn HttpClient> = http_client;
+        let state = make_state_with_credentials_provider(
+            http.clone(),
+            Some(make_expired_credentials()),
+            credentials_provider.clone(),
+            cx,
+        );
+        let weak_state = cx.read(|_cx| state.downgrade());
+        let refresh_task =
+            cx.spawn(async move |mut cx| get_fresh_credentials(&weak_state, &http, &mut cx).await);
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| state.sign_out(cx).detach());
+        cx.run_until_parked();
+
+        credentials_provider
+            .storage
+            .lock()
+            .replace(("Bearer".to_string(), b"new-session".to_vec()));
+        state.update(cx, |state, _| {
+            state.auth_generation = state.auth_generation.wrapping_add(1);
+            state.credentials = Some(make_fresh_credentials());
+        });
+
+        gate_tx.send(()).expect("the refresh is waiting");
+        cx.run_until_parked();
+
+        assert!(refresh_task.await.is_err());
+        cx.read(|cx| {
+            let state = state.read(cx);
+            assert!(state.is_authenticated());
+            assert!(state.last_auth_error.is_none());
+        });
+        assert!(credentials_provider.storage.lock().is_some());
+    }
+
+    #[test]
+    fn redacted_token_body_hides_what_was_sent_and_cuts_between_characters() {
+        let body = format!("bad token old_refresh {}", "é".repeat(200));
+        let redacted = redact_token_body(&body, &["old_refresh"]);
+        assert!(redacted.starts_with("bad token [redacted] é"), "{redacted}");
+        assert!(redacted.ends_with("é…"), "{redacted}");
+        assert!(!redacted.contains("old_refresh"), "{redacted}");
     }
 
     #[gpui::test]

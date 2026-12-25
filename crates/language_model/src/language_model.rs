@@ -644,16 +644,12 @@ impl SubPageProviderSettings {
 }
 
 impl ApiKeyConfiguration {
-    pub fn new(
-        has_key: bool,
-        is_from_env_var: bool,
-        env_var_name: SharedString,
-        api_key_url: SharedString,
-    ) -> Self {
+    pub fn new(api_key_state: &ApiKeyState, api_key_url: SharedString) -> Self {
         Self {
-            has_key,
-            is_from_env_var,
-            env_var_name,
+            has_key: api_key_state.has_key(),
+            is_from_env_var: api_key_state.is_from_env_var(),
+            env_var_name: api_key_state.env_var_name().clone(),
+            store_error: api_key_state.store_error(),
             api_key_url,
         }
     }
@@ -667,6 +663,7 @@ pub struct ApiKeyConfiguration {
     pub is_from_env_var: bool,
     pub env_var_name: SharedString,
     pub api_key_url: SharedString,
+    pub store_error: Option<SharedString>,
 }
 
 /// The subtitle rendered beneath a provider's name when its configuration is

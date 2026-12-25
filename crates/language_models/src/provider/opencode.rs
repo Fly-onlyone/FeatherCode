@@ -849,6 +849,8 @@ impl Render for ConfigurationView {
                 .into_any_element()
         };
 
+        let store_error = self.state.read(cx).api_key_state.store_error();
+
         let api_key_section = v_flex()
             .on_action(cx.listener(Self::save_api_key))
             .child(Label::new(
@@ -872,6 +874,11 @@ impl Render for ConfigurationView {
                     }),
             )
             .child(api_key_control)
+            .children(store_error.map(|error| {
+                Label::new(error)
+                    .size(LabelSize::Small)
+                    .color(Color::Error)
+            }))
             .child(
                 Label::new(format!(
                     // Feather: name the product the user runs.

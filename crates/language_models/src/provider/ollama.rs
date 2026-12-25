@@ -920,6 +920,11 @@ impl ConfigurationView {
         v_flex()
           .on_action(cx.listener(Self::save_api_key))
           .child(api_key_control)
+          .children(state.api_key_state.store_error().map(|error| {
+              Label::new(error)
+                  .size(LabelSize::Small)
+                  .color(Color::Error)
+          }))
           .gap_1p5()
           .mb_2()
           .child(
@@ -1136,11 +1141,22 @@ fn merge_settings_into_models(
             if context_window.is_none() {
                 model.max_tokens = setting_model.max_tokens;
             }
-            model.display_name = setting_model.display_name.clone();
-            model.keep_alive = setting_model.keep_alive.clone();
-            model.supports_tools = setting_model.supports_tools;
-            model.supports_vision = setting_model.supports_images;
-            model.supports_thinking = setting_model.supports_thinking;
+            // What the settings leave out keeps what Ollama reported.
+            if setting_model.display_name.is_some() {
+                model.display_name = setting_model.display_name.clone();
+            }
+            if setting_model.keep_alive.is_some() {
+                model.keep_alive = setting_model.keep_alive.clone();
+            }
+            if setting_model.supports_tools.is_some() {
+                model.supports_tools = setting_model.supports_tools;
+            }
+            if setting_model.supports_images.is_some() {
+                model.supports_vision = setting_model.supports_images;
+            }
+            if setting_model.supports_thinking.is_some() {
+                model.supports_thinking = setting_model.supports_thinking;
+            }
         } else {
             models.insert(
                 setting_model.name.clone(),
@@ -1428,6 +1444,45 @@ mod tests {
             thinking: Some(ollama::Thinking { values, default }),
             disabled: None,
         }
+    }
+
+    #[test]
+    fn test_merge_settings_keeps_what_settings_leave_out() {
+        let mut models: HashMap<String, ollama::Model> = HashMap::default();
+        models.insert(
+            "found".to_string(),
+            ollama::Model {
+                name: "found".to_string(),
+                display_name: Some("Found".to_string()),
+                max_tokens: 4096,
+                keep_alive: Some(ollama::KeepAlive::indefinite()),
+                supports_tools: Some(true),
+                supports_vision: Some(true),
+                supports_thinking: Some(true),
+                thinking: None,
+                disabled: None,
+            },
+        );
+        let expected = ollama::Model {
+            max_tokens: 5000,
+            ..models["found"].clone()
+        };
+
+        merge_settings_into_models(
+            &mut models,
+            &[AvailableModel {
+                name: "found".to_string(),
+                display_name: None,
+                max_tokens: 5000,
+                keep_alive: None,
+                supports_tools: None,
+                supports_images: None,
+                supports_thinking: None,
+            }],
+            None,
+        );
+
+        assert_eq!(models["found"], expected);
     }
 
     #[test]

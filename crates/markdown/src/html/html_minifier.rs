@@ -72,7 +72,8 @@ where
                     });
 
                 if skip_collapse_whitespace {
-                    return self.w.write_all(contents.as_bytes());
+                    // The parser unescaped this text, and the result is parsed again.
+                    return self.write(contents.as_bytes(), reserved_entity);
                 }
 
                 if contains_code {

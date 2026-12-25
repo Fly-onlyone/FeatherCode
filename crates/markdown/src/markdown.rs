@@ -8059,6 +8059,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_clicking_image_inside_html_link_opens_link_url(cx: &mut TestAppContext) {
+        let cx = open_markdown_image_test_window(
+            "<p><a href=\"https://example.com/link\">\
+             <img src=\"https://example.com/image.png\"></a></p>",
+            loaded_image_source(),
+            cx,
+        );
+
+        cx.simulate_click(point(px(8.), px(8.)), gpui::Modifiers::default());
+        assert_eq!(
+            cx.opened_url(),
+            Some("https://example.com/link".to_string())
+        );
+    }
+
+    #[gpui::test]
     fn test_clicking_loaded_image_inside_link_opens_link_url(cx: &mut TestAppContext) {
         let cx = open_markdown_image_test_window(
             "[![alt text](https://example.com/image.png)](https://example.com/link)",
@@ -9562,7 +9578,13 @@ mod tests {
 
         let source = source.to_string();
         let (_, cx) = cx.add_window_view(|_, cx| ImageTestView {
-            markdown: cx.new(|cx| Markdown::new(source.into(), None, None, cx)),
+            markdown: cx.new(|cx| {
+                let options = MarkdownOptions {
+                    parse_html: true,
+                    ..Default::default()
+                };
+                Markdown::new_with_options(source.into(), None, None, options, cx)
+            }),
             image_source,
         });
         cx.run_until_parked();

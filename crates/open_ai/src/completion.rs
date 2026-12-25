@@ -87,7 +87,6 @@ pub fn into_open_ai(
         ));
     }
 
-    let stream = !model_id.starts_with("o1-");
     let service_tier = service_tier_for(request.speed);
 
     let mut messages = Vec::new();
@@ -209,12 +208,9 @@ pub fn into_open_ai(
     Ok(crate::Request {
         model: model_id.into(),
         messages,
-        stream,
-        stream_options: if stream {
-            Some(crate::StreamOptions::default())
-        } else {
-            None
-        },
+        // The reader takes server-sent events only, so every model has to stream.
+        stream: true,
+        stream_options: Some(crate::StreamOptions::default()),
         stop: request.stop,
         temperature: temperature_for_model(
             model_id,
@@ -283,7 +279,6 @@ pub fn into_open_ai_response(
     compaction_state_owner: &LanguageModelProviderId,
 ) -> Result<ResponseRequest> {
     let max_output_tokens = request.effective_max_output_tokens(max_output_tokens);
-    let stream = !model_id.starts_with("o1-");
     let deferred_tools = request.deferred_tool_names();
 
     let LanguageModelRequest {
@@ -412,7 +407,7 @@ pub fn into_open_ai_response(
         input,
         store: Some(false),
         include,
-        stream,
+        stream: true,
         temperature: temperature_for_model(model_id, temperature, reasoning_effort),
         top_p: None,
         max_output_tokens,
@@ -1742,6 +1737,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_model_named_o1_streams_like_every_other() -> Result<()> {
+        let provider_id = LanguageModelProviderId::new("openai");
+        let chat = into_open_ai(
+            LanguageModelRequest::default(),
+            "o1-custom",
+            false,
+            false,
+            None,
+            ChatCompletionMaxTokensParameter::MaxCompletionTokens,
+            None,
+            false,
+        )?;
+        let response = into_open_ai_response(
+            LanguageModelRequest::default(),
+            "o1-custom",
+            false,
+            false,
+            None,
+            None,
+            false,
+            &provider_id,
+        )?;
+        assert!(chat.stream);
+        assert!(response.stream);
+        Ok(())
+    }
 
     #[test]
     fn prompt_cache_key_respects_override_fallback_and_capability() -> Result<()> {

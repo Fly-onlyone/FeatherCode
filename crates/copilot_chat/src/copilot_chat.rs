@@ -690,7 +690,7 @@ impl CopilotChat {
             })?;
 
             if configuration_is_current && token.is_some() {
-                Self::update_models(&this, cx).await?;
+                Self::load_models(&this, cx).await?;
             }
             anyhow::Ok(())
         });
@@ -797,6 +797,31 @@ impl CopilotChat {
                 .context("deleting Copilot agent credentials from the keychain")?;
             anyhow::Ok(())
         })
+    }
+
+    /// Fetches the models. A failure becomes the status, so that the settings can say so and
+    /// offer [`Self::retry`].
+    async fn load_models(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<()> {
+        if let Err(error) = Self::update_models(this, cx).await {
+            log::error!("Failed to load Copilot Chat models: {error:#}");
+            this.update(cx, |this, cx| {
+                this.status = CopilotChatStatus::Error(
+                    format!("Copilot Chat could not load its models: {error:#}").into(),
+                );
+                cx.notify();
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Fetches the models again after that failed.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if !self.is_authenticated() || !matches!(self.status, CopilotChatStatus::Error(_)) {
+            return;
+        }
+        self.status = CopilotChatStatus::Authorized;
+        cx.notify();
+        self.load_task = Some(cx.spawn(async move |this, cx| Self::load_models(&this, cx).await));
     }
 
     async fn update_models(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<()> {
@@ -993,12 +1018,7 @@ impl CopilotChat {
                 })?;
 
                 if configuration_is_current && token.is_some() {
-                    if let Err(error) = Self::update_models(&this, cx).await {
-                        this.update(cx, |this, cx| {
-                            this.status = CopilotChatStatus::Error(error.to_string().into());
-                            cx.notify();
-                        })?;
-                    }
+                    Self::load_models(&this, cx).await?;
                 }
                 Ok::<_, anyhow::Error>(())
             }));
@@ -1325,6 +1345,7 @@ mod tests {
     use credentials_provider::test_support::FakeCredentialsProvider;
     use gpui::TestAppContext;
     use http_client::FakeHttpClient;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn test_github_urls() {
@@ -2168,6 +2189,59 @@ mod tests {
             let expected = vec!["https://enterprise.example/copilot-agent"; usize::from(!sign_out)];
             assert_eq!(credentials.take_reads(), expected);
         }
+    }
+
+    #[gpui::test]
+    async fn test_failed_model_load_is_an_error_until_a_retry(cx: &mut TestAppContext) {
+        let offline = Arc::new(AtomicBool::new(true));
+        let models = serde_json::json!({
+            "data": [test_model("gpt-4.1", true, "chat", None, true)]
+        })
+        .to_string();
+        let client = FakeHttpClient::create({
+            let offline = offline.clone();
+            move |request| {
+                let is_offline = offline.load(Ordering::SeqCst);
+                let body = if request.uri().path().ends_with("/models") {
+                    models.clone()
+                } else {
+                    r#"{"data":{"viewer":{"copilotEndpoints":{"api":"https://api.example"}}}}"#
+                        .to_string()
+                };
+                async move {
+                    anyhow::ensure!(!is_offline, "no network");
+                    Ok(http_client::Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from(body))?)
+                }
+            }
+        });
+        let chat = cx.new(|cx| {
+            let mut chat = CopilotChat::new(
+                client,
+                Arc::new(FakeCredentialsProvider::default()),
+                CopilotChatConfiguration::default(),
+                cx,
+            );
+            chat.oauth_token = Some("token".to_string());
+            chat
+        });
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, _| {
+            assert!(chat.models().is_none());
+            let CopilotChatStatus::Error(message) = chat.status() else {
+                panic!("expected an error, got {:?}", chat.status());
+            };
+            assert!(message.contains("no network"), "{message}");
+        });
+
+        offline.store(false, Ordering::SeqCst);
+        chat.update(cx, |chat, cx| chat.retry(cx));
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, _| {
+            assert!(matches!(chat.status(), CopilotChatStatus::Authorized));
+            assert_eq!(chat.models().map(<[Model]>::len), Some(1));
+        });
     }
 
     fn test_model(

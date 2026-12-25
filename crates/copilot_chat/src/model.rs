@@ -757,7 +757,7 @@ fn append_reasoning_details_to_response_items(
             if let Some(index) = replayed_reasoning_item_indexes.get(id) {
                 input_items[*index] =
                     copilot_responses::ResponseInputItem::Reasoning(reasoning_item);
-                return;
+                continue;
             }
 
             replayed_reasoning_item_indexes.insert(id.clone(), input_items.len());
@@ -1305,6 +1305,33 @@ mod tests {
             assert_eq!(model.max_input_tokens, input);
             assert_eq!(model.max_output_tokens, output);
         }
+    }
+
+    #[test]
+    fn reasoning_after_a_repeated_item_is_replayed() {
+        let item = |id: &str, content: &str| json!({ "id": id, "encrypted_content": content });
+        let first = json!({ "reasoning_items": [item("one", "old")] });
+        let second = json!({ "reasoning_items": [item("one", "new"), item("two", "other")] });
+        let mut indexes = HashMap::default();
+        let mut input_items = Vec::new();
+        for details in [first, second] {
+            append_reasoning_details_to_response_items(
+                Some(&details),
+                &mut indexes,
+                &mut input_items,
+            );
+        }
+
+        let replayed = input_items
+            .iter()
+            .filter_map(|input_item| match input_item {
+                responses::ResponseInputItem::Reasoning(reasoning) => {
+                    reasoning.encrypted_content.as_deref()
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replayed, ["new", "other"]);
     }
 
     fn map_events(events: Vec<responses::StreamEvent>) -> Vec<LanguageModelCompletionEvent> {

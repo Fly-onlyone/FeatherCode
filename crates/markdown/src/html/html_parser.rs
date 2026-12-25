@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, mem, ops::Range};
+use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 use gpui::{DefiniteLength, FontWeight, SharedString, TextAlign, px, relative};
 use html5ever::{Attribute, LocalName, local_name};
@@ -150,6 +150,7 @@ pub(crate) struct HtmlImage {
     pub alt_text: Option<SharedString>,
     pub width: Option<DefiniteLength>,
     pub height: Option<DefiniteLength>,
+    pub link: Option<SharedString>,
 }
 
 impl HtmlImage {
@@ -160,6 +161,7 @@ impl HtmlImage {
             alt_text: None,
             width: None,
             height: None,
+            link: None,
         }
     }
 
@@ -372,70 +374,72 @@ fn parse_paragraph(
 
                 text.highlights.extend(items_with_range(
                     text.contents.len()..new_text.len(),
-                    mem::take(highlights),
+                    highlights.iter().cloned(),
                 ));
                 text.links.extend(items_with_range(
                     text.contents.len()..new_text.len(),
-                    mem::take(links),
+                    links.iter().cloned(),
                 ));
                 text.contents = SharedString::from(new_text);
             } else {
                 let contents = contents.borrow().to_string();
                 paragraph.push(HtmlParagraphChunk::Text(ParsedHtmlText {
                     source_range,
-                    highlights: items_with_range(0..contents.len(), mem::take(highlights)),
-                    links: items_with_range(0..contents.len(), mem::take(links)),
+                    highlights: items_with_range(0..contents.len(), highlights.iter().cloned()),
+                    links: items_with_range(0..contents.len(), links.iter().cloned()),
                     contents: contents.into(),
                 }));
             }
         }
         NodeData::Element { name, attrs, .. } => {
             if name.local == local_name!("img") {
-                if let Some(image) = extract_image(source_range, attrs) {
+                if let Some(mut image) = extract_image(source_range, attrs) {
+                    image.link = links.last().cloned();
                     paragraph.push(HtmlParagraphChunk::Image(image));
                 }
-            } else if name.local == local_name!("b") || name.local == local_name!("strong") {
+                return;
+            }
+
+            // The style and the link of an element last until its end.
+            let outer_highlights = highlights.len();
+            let outer_links = links.len();
+            if name.local == local_name!("b") || name.local == local_name!("strong") {
                 highlights.push(HtmlHighlightStyle {
                     weight: FontWeight::BOLD,
                     ..Default::default()
                 });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
             } else if name.local == local_name!("i") {
                 highlights.push(HtmlHighlightStyle {
                     italic: true,
                     ..Default::default()
                 });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
             } else if name.local == local_name!("em") {
                 highlights.push(HtmlHighlightStyle {
                     oblique: true,
                     ..Default::default()
                 });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
             } else if name.local == local_name!("del") {
                 highlights.push(HtmlHighlightStyle {
                     strikethrough: true,
                     ..Default::default()
                 });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
             } else if name.local == local_name!("ins") {
                 highlights.push(HtmlHighlightStyle {
                     underline: true,
                     ..Default::default()
                 });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else if name.local == local_name!("a") {
-                if let Some(url) = attr_value(attrs, local_name!("href")) {
-                    highlights.push(HtmlHighlightStyle {
-                        link: true,
-                        ..Default::default()
-                    });
-                    links.push(url.into());
-                }
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else {
-                consume_paragraph(source_range, node, paragraph, highlights, links);
+            } else if name.local == local_name!("a")
+                && let Some(url) = attr_value(attrs, local_name!("href"))
+            {
+                highlights.push(HtmlHighlightStyle {
+                    link: true,
+                    ..Default::default()
+                });
+                links.push(url.into());
             }
+            consume_paragraph(source_range, node, paragraph, highlights, links);
+            highlights.truncate(outer_highlights);
+            links.truncate(outer_links);
         }
         _ => {}
     }
@@ -844,6 +848,83 @@ mod tests {
             text.links,
             vec![(17..21, SharedString::from("https://example.com"))]
         );
+    }
+
+    fn paragraph_chunks(html: &str) -> HtmlParagraph {
+        let parsed = parse_html_block(html, 0..html.len()).expect("parsed");
+        let Some(ParsedHtmlElement::Paragraph(paragraph)) = parsed.children.into_iter().next()
+        else {
+            panic!("expected paragraph");
+        };
+        paragraph.contents
+    }
+
+    fn linked_and_bold(text: &ParsedHtmlText) -> (Vec<(&str, &str)>, Vec<&str>) {
+        let links = text
+            .links
+            .iter()
+            .map(|(range, url)| (&text.contents[range.clone()], url.as_ref()))
+            .collect();
+        let bold = text
+            .highlights
+            .iter()
+            .filter(|(_, style)| style.weight == FontWeight::BOLD)
+            .map(|(range, _)| &text.contents[range.clone()])
+            .collect();
+        (links, bold)
+    }
+
+    #[test]
+    fn styles_and_links_last_until_the_end_of_their_element() {
+        let chunks = paragraph_chunks(
+            "<p><a href=\"u\">see <b>this <i>very</i></b> page</a> or <a href=\"v\">that</a>.</p>",
+        );
+        let [HtmlParagraphChunk::Text(text)] = chunks.as_slice() else {
+            panic!("expected one text chunk");
+        };
+
+        assert_eq!(text.contents.as_ref(), "see this very page or that.");
+        let (links, bold) = linked_and_bold(text);
+        assert_eq!(
+            links,
+            [
+                ("see ", "u"),
+                ("this ", "u"),
+                ("very", "u"),
+                (" page", "u"),
+                ("that", "v")
+            ]
+        );
+        assert_eq!(bold, ["this ", "very"]);
+    }
+
+    #[test]
+    fn a_link_around_an_image_ends_with_it() {
+        let chunks = paragraph_chunks("<p><a href=\"u\"><img src=\"i.png\"></a>after</p>");
+        let [
+            HtmlParagraphChunk::Image(image),
+            HtmlParagraphChunk::Text(text),
+        ] = chunks.as_slice()
+        else {
+            panic!("expected an image and text");
+        };
+
+        assert_eq!(image.link.as_ref().map(|link| link.as_ref()), Some("u"));
+        assert_eq!(text.contents.as_ref(), "after");
+        assert_eq!(linked_and_bold(text), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn preformatted_text_stays_text() {
+        for tag in ["pre", "textarea"] {
+            let html = format!("<{tag}>&lt;b&gt;x&lt;/b&gt; &amp;amp;</{tag}>");
+            let chunks = paragraph_chunks(&html);
+            let [HtmlParagraphChunk::Text(text)] = chunks.as_slice() else {
+                panic!("expected one text chunk");
+            };
+            assert_eq!(text.contents.as_ref(), "<b>x</b> &amp;", "{tag}");
+            assert_eq!(text.highlights, Vec::new());
+        }
     }
 
     #[test]

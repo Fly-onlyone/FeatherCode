@@ -199,6 +199,55 @@ mod tests {
     };
 
     #[test]
+    fn a_refused_google_request_keeps_its_status_and_retry_time() {
+        let client = FakeHttpClient::create(|_| async {
+            Ok(Response::builder()
+                .status(429)
+                .header("Retry-After", "7")
+                .body(AsyncBody::from("slow down"))?)
+        });
+        let model = DiscoveredModel {
+            model: crate::Model::new(
+                "model".into(),
+                None,
+                1000,
+                Some(100),
+                ApiProtocol::Google,
+                None,
+                None,
+                false,
+            ),
+            supports_images: false,
+            supports_thinking: false,
+        };
+        let headers = CustomHeaders::default();
+        let result = futures::executor::block_on(stream_completion(
+            client.as_ref(),
+            CompletionConfig {
+                model: &model,
+                api_url: "https://opencode.ai/zen",
+                api_key: "test-key",
+                provider_id: LanguageModelProviderId::new("opencode"),
+                provider_name: LanguageModelProviderName::new("OpenCode"),
+                custom_headers: &headers,
+            },
+            LanguageModelRequest::default(),
+        ));
+        let Err(LanguageModelCompletionError::ProviderRejection {
+            status,
+            retry_after,
+            message,
+            ..
+        }) = result
+        else {
+            panic!("expected the provider's refusal");
+        };
+        assert_eq!(status, Some(http::StatusCode::TOO_MANY_REQUESTS));
+        assert_eq!(retry_after, Some(std::time::Duration::from_secs(7)));
+        assert_eq!(message, "slow down");
+    }
+
+    #[test]
     fn completion_dispatches_protocols_and_maps_streamed_text() -> Result<()> {
         for (protocol, model_id, path, response) in [
             (

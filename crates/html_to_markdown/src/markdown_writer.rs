@@ -8,12 +8,6 @@ use regex::Regex;
 
 use crate::html_element::HtmlElement;
 
-fn empty_line_regex() -> &'static Regex {
-    static REGEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*$").expect("Failed to create empty_line_regex"));
-    &REGEX
-}
-
 fn more_than_three_newlines_regex() -> &'static Regex {
     static REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
     &REGEX
@@ -76,7 +70,6 @@ impl MarkdownWriter {
     }
 
     fn prettify_markdown(markdown: String) -> String {
-        let markdown = empty_line_regex().replace_all(&markdown, "");
         let markdown = more_than_three_newlines_regex().replace_all(&markdown, "\n\n");
 
         markdown.trim().to_string()
