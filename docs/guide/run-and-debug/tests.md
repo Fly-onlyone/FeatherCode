@@ -6,6 +6,8 @@ description: Run tests and see which ones passed, failed or were ignored.
 
 Run a test from the icon beside it, with `Ctrl+Shift+F10` at the cursor, or with a run configuration. The [Run window](run-configurations.md#the-run-window) then shows a tree of the tests with their states and times, and how many passed and failed above the output. Select a test to see only its output. Select **Test Results** at the top to see all output.
 
+![The tree of tests with three passed and one failed, and the output of the failure](../.gitbook/assets/test-tree.png)
+
 ## Buttons
 
 | Button | What it does |

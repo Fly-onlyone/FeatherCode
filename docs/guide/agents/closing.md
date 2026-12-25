@@ -12,7 +12,7 @@ When the agents and the commands that they started are done, and all is quiet fo
 The agents keep changing files while you do not see them.
 {% endhint %}
 
-![A Windows notification of Feather: 1 agent is still working. Feather closes when it finishes.](../.gitbook/assets/agents-still-working-notification.png)
+![A Windows notification of Feather: 2 agents are still working. Feather closes when they finish.](../.gitbook/assets/agents-still-working-notification.png)
 
 ## What ends with the window
 
@@ -58,3 +58,5 @@ If you choose Exit while agents work or wait for a scheduled job, Feather asks:
 An update from the tray waits for the agents, unless you choose **Update Now**, which ends them.
 
 Signing out of Windows or shutting down ends the agents without a question.
+
+![The question at Exit while two agents work, with Finish in Background, Stop Agents and Exit, and Cancel](../.gitbook/assets/exit-question.png)

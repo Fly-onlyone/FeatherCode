@@ -31,6 +31,9 @@ Feather lists the IDEs whose settings it finds in `%APPDATA%\JetBrains`, newest 
 ### Check what changes
 
 The dialog shows what will be taken over, and what has no counterpart in Feather. Nothing is written yet.
+
+![The dialog Import JetBrains Settings with the IDE, what to import and what changes](../.gitbook/assets/jetbrains-import.png)
+
 {% endstep %}
 
 {% step %}

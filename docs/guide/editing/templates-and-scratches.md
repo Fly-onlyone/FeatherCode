@@ -10,6 +10,8 @@ In the project tree, press `Alt+Insert`. Choose **File**, **Scratch File**, **Di
 
 Templates use the variables of JetBrains templates, such as `${NAME}`, `${DATE}` and `${PACKAGE_NAME}`, and `#if` blocks. A template that creates several files does not work.
 
+![The menu New in the Project window with files and templates](../.gitbook/assets/new-file-menu.png)
+
 ## Make your own
 
 * To save the open file as a template, open the menu button at the top left, then **Tools**, **Save File as Template…**.
@@ -24,6 +26,8 @@ Type an abbreviation, such as `fori`, `main` or `test`, and press `Tab`. The tem
 After an expression, type a dot and a name: `done.if`, `items.for`, `value.let`, `ready.not`, `result.dbg`. This works for Rust, Python, JavaScript, TypeScript and Go.
 
 To add, change or switch off templates, open Settings and go to **Editor**, **Live Templates**. Your templates are in `%APPDATA%\FeatherCode\snippets`. A template of yours with the same abbreviation replaces a bundled one.
+
+![The list of live templates for Rust](../.gitbook/assets/live-templates.png)
 
 ## Scratch files
 

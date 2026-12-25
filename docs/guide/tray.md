@@ -13,6 +13,8 @@ If you do not see the icon, click the arrow beside the clock. To start it again,
 
 Click the icon. The window has two pages, **Tools** (`Ctrl+1`) and **Projects** (`Ctrl+2`). The magnifying glass (`Ctrl+F`) filters the page that you see. The gear at the top opens the settings of the tray application, which have **Start with Windows**.
 
+![The tray window with the installed version of Feather](.gitbook/assets/tray-window.png)
+
 ### Tools
 
 Click the Feather row to start Feather. A green dot on its icon shows that Feather runs.
@@ -21,9 +23,13 @@ Click the Feather row to start Feather. A green dot on its icon shows that Feath
 * The **⋮** menu has **Open**, **IDE Settings**, **Show in Explorer**, **Older Versions…** and **Uninstall…**.
 * **Working in the background** lists agents that still work after you closed their window. Click one to open it, or click **Stop**. See [Closing the window while agents work](agents/closing.md).
 
+![The tray window with the installed version and two agents that work in the background](.gitbook/assets/tray-agents.png)
+
 ### Projects
 
 The recent projects are under **Local**, which you can fold. Pinned projects come first. Click a project to open it. Its **⋮** menu has **Open**, **Open in New Window**, **Pin** or **Unpin**, **Show in Explorer** and **Copy Path**.
+
+![The page Projects of the tray window](.gitbook/assets/tray-projects.png)
 
 ### Keyboard
 

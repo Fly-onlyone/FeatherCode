@@ -21,6 +21,9 @@ To see only some lines, select them and choose **Show History for Selection**. F
 ### Pick a version
 
 Select a moment in the list to compare it with the file now. Type into **Search in revisions** to keep the moments whose text holds it. **Create Patch…** saves what changed since the selected moment as a patch file.
+
+![The Local History of a file with its moments and the difference to the file now](../.gitbook/assets/local-history.png)
+
 {% endstep %}
 
 {% step %}

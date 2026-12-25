@@ -30,6 +30,8 @@ The letters can differ in case. The value must be the same. If it is not, delete
 
 Double-click the file. Windows SmartScreen shows **Windows protected your PC**. Click **More info**, then **Run anyway**.
 
+![The SmartScreen window Windows protected your PC, with the app, the unknown publisher and the button Run anyway](../.gitbook/assets/smartscreen-warning.png)
+
 {% hint style="info" %}
 The installer is not code signed yet. That is why Windows warns about an unknown publisher.
 {% endhint %}
@@ -47,6 +49,9 @@ Accept the license and choose the options you want:
 | Register Feather as an editor for supported file types | Yes |
 | Add to PATH (restart your shell afterward) | Yes |
 | Start the Feather tray icon with Windows | Yes |
+
+![The page Select Additional Tasks of the setup wizard with its five options](../.gitbook/assets/setup-options.png)
+
 {% endstep %}
 
 {% step %}

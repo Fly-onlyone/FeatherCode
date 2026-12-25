@@ -17,6 +17,8 @@ Press `Shift` twice. Type what you are looking for. The tabs are **All**, **Clas
 
 Text search starts after two characters. **Classes** and **Symbols** need a language server that supports them.
 
+![Search Everywhere with its tabs and the results for a word](../.gitbook/assets/search-everywhere.png)
+
 ## Run an action
 
 Every command has a name. Press `Ctrl+Shift+A`, type a part of the name and press `Enter`.
@@ -39,6 +41,8 @@ Choose where to search: **In Project** (`Alt+P`), **Module** (`Alt+M`), **Direct
 The filter at the right of that row (`Alt+F`) keeps matches in comments, in string literals, or outside them. It needs a language that Feather can parse. `Alt+Down` lists your earlier searches.
 
 Press `Ctrl+Enter` or click **Open in Find Window** to keep the results in the Find tool window.
+
+![Find in Files with the matches of three files and a preview](../.gitbook/assets/find-in-files.png)
 
 ## Find usages
 

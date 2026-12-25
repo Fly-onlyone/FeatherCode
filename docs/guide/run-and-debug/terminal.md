@@ -50,6 +50,8 @@ Earlier commands are remembered until the tab closes. A line that starts with a 
 
 To turn the list off, right-click in the terminal and choose **Command Completion**, or change the setting `terminal.completion`. After you turn it on, open a new tab.
 
+![The terminal with a list of branches after git switch](../.gitbook/assets/terminal-completion.png)
+
 ## Tabs
 
 The menu of a tab renames, pins, splits and closes it. **Split and Move Right** and **Split and Move Down** move it into a new group. **Open as Editor Tab** moves it into the editor area.

@@ -176,3 +176,5 @@ The list at the top chooses the keymap. **Duplicate** makes a copy of your own, 
 **Add Abbreviation…** in the menu of an action gives it a short name for Search Everywhere. It is kept in your settings file, under `command_aliases`.
 
 **Open Keymap** in the menus opens this page. A page of Settings with changes that you have not applied has a marked name in the list at the left, and **Reset** takes them back.
+
+![The Keymap page of Settings with a search for commit](../.gitbook/assets/keymap-page.png)

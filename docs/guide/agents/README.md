@@ -18,6 +18,8 @@ Press **New Session** in the main toolbar to start one. The **Agent Sessions** t
 * [Agent sessions](sessions.md): the list, the tabs, worktrees, review and cost.
 * [Closing the window while agents work](closing.md)
 
+![The Agent Sessions window with a session that works, one that waits and one that is done](../.gitbook/assets/agent-sessions.png)
+
 {% hint style="danger" %}
 An agent runs on your computer with your rights. It can change files and run commands. A session with its own worktree keeps its Git changes apart, but it is not a sandbox. The agent can still reach other files and programs.
 {% endhint %}

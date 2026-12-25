@@ -58,6 +58,8 @@ To see two tabs side by side, right-click a tab and choose **Split Right** or **
 
 For test runs, see [Tests](tests.md).
 
+![The Run window with the command line, the output and the exit code](../.gitbook/assets/run-window.png)
+
 ## What can run
 
 | Type | Debugger |
@@ -88,6 +90,9 @@ Open the list with `Alt+Shift+F10` and choose **Edit Configurations…**.
 ### Add or select
 
 Press **Add** and choose a type, or select a configuration. **Copy Configuration** makes a second one from it, and **Remove Configuration** deletes it from its file. The list is grouped by type. **Move into New Folder** puts the selected configuration into a folder.
+
+![The dialog Run Configurations with the list at the left and the fields of one configuration](../.gitbook/assets/run-configurations-dialog.png)
+
 {% endstep %}
 
 {% step %}

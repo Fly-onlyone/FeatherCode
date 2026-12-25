@@ -8,6 +8,8 @@ When a merge, rebase, cherry-pick, revert, pull, stash or unshelve that you star
 
 If a command in a terminal left conflicts, open the dialog from the Commit window: press **Resolve** beside **Merge Conflicts**.
 
+![The Conflicts dialog with two files and the buttons Accept Yours, Accept Theirs and Merge](../.gitbook/assets/conflicts-dialog.png)
+
 ## Take one side
 
 Select one or more files with `Ctrl` or `Shift` and press **Accept Yours** or **Accept Theirs**. This is the only way for binary files, very long files and files that one side deleted. If you edited the file after the conflict, Feather asks first.
@@ -38,6 +40,8 @@ Select a file and press **Merge…**, or double-click it. The window shows your 
 | Apply | `Ctrl+Enter` |
 
 **Apply** writes the file and marks it as resolved in Git. If changes are still open, Feather asks. **Cancel** leaves the file and Git as they were.
+
+![The merge window with your version, the result and their version](../.gitbook/assets/merge-window.png)
 
 ## Finish
 

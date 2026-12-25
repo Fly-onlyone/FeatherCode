@@ -11,3 +11,5 @@ Feather starts your programs and tests from run configurations, debugs them, and
 * [Tests](tests.md): the tree of tests, and running only those that failed.
 * [Debugger](debugger.md): breakpoints, stepping, variables and watches.
 * [Terminal](terminal.md): shells inside the window.
+
+![The list of run configurations, with Run and Debug buttons in each row](../.gitbook/assets/run-widget.png)

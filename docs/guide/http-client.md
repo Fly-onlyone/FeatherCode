@@ -19,6 +19,8 @@ Accept: application/json
 
 Press the mark beside the request, or put the cursor in it and press `Ctrl+Shift+F10`. `Ctrl+F2` cancels.
 
+![A request file and its response in the HTTP Client window, with two tests passed](.gitbook/assets/http-response.png)
+
 ## The bar above a file
 
 | Button | What it does |
