@@ -1,4 +1,6 @@
-use gpui::{Action, Entity, FocusHandle, OwnedMenu, OwnedMenuItem, Subscription, actions};
+use gpui::{
+    Action, Entity, FocusHandle, OwnedMenu, OwnedMenuItem, ScrollHandle, Subscription, actions,
+};
 use project::DisableAiSettings;
 use settings::{Settings, SettingsStore};
 use workspace::AccessibleMode;
@@ -47,6 +49,8 @@ struct MenuEntry {
 pub struct ApplicationMenu {
     entries: SmallVec<[MenuEntry; 8]>,
     pending_menu_open: Option<String>,
+    /// Feather: a narrow window does not hold all menus at once.
+    scroll_handle: ScrollHandle,
     _settings_subscription: Subscription,
 }
 
@@ -75,6 +79,7 @@ impl ApplicationMenu {
         Self {
             entries,
             pending_menu_open: None,
+            scroll_handle: ScrollHandle::new(),
             _settings_subscription: settings_subscription,
         }
     }
@@ -217,7 +222,10 @@ impl ApplicationMenu {
 
         div()
             .id(format!("{}-menu-item", menu_name))
-            .occlude()
+            .flex_none()
+            .debug_selector(|| format!("{menu_name}-menu-item"))
+            // Feather: the mouse wheel moves the menu bar.
+            .block_mouse_except_scroll()
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
@@ -298,6 +306,7 @@ impl ApplicationMenu {
         };
 
         self.entries[current_index].handle.hide(cx);
+        self.scroll_handle.scroll_to_item(next_index);
 
         // We need to defer this so that this menu handle can take focus from the previous menu
         let next_handle = self.entries[next_index].handle.clone();
@@ -328,11 +337,11 @@ impl Render for ApplicationMenu {
         let all_menus_shown = self.all_menus_shown(cx);
 
         if let Some(pending_menu_open) = self.pending_menu_open.take()
-            && let Some(entry) = self
-                .entries
-                .iter()
-                .find(|entry| entry.menu.name == pending_menu_open && !entry.handle.is_deployed())
+            && let Some((index, entry)) = self.entries.iter().enumerate().find(|(_, entry)| {
+                entry.menu.name == pending_menu_open && !entry.handle.is_deployed()
+            })
         {
+            self.scroll_handle.scroll_to_item(index);
             let handle_to_show = entry.handle.clone();
             let handles_to_hide: Vec<_> = self
                 .entries
@@ -356,10 +365,14 @@ impl Render for ApplicationMenu {
         }
 
         div()
+            .id("application-menu")
             .key_context("ApplicationMenu")
             .flex()
             .flex_row()
             .gap_x_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll_handle)
             .when(!all_menus_shown && !self.entries.is_empty(), |this| {
                 this.child(self.render_application_menu(&self.entries[0], cx))
             })
@@ -375,11 +388,16 @@ impl Render for ApplicationMenu {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Action, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext, UpdateGlobal};
+    use gpui::{
+        Action, Entity, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext, UpdateGlobal,
+    };
     use project::DisableAiSettings;
     use settings::{Settings, SettingsStore};
+    use ui::prelude::*;
 
-    use crate::application_menu::{ApplicationMenu, MenuEntry, OpenApplicationMenu};
+    use crate::application_menu::{
+        ActivateDirection, ApplicationMenu, MenuEntry, OpenApplicationMenu,
+    };
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -449,6 +467,58 @@ mod tests {
         let without_agent_panel =
             ApplicationMenu::build_entries(vec![owned_menu("View", "Diagnostics")]);
         assert!(!has_item(&without_agent_panel, "View", "Agent Panel"));
+    }
+
+    struct NarrowTitleBar(Entity<ApplicationMenu>);
+
+    impl Render for NarrowTitleBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().w(px(200.)).child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn test_the_menu_that_opens_is_in_view(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            let names = [
+                "File", "Edit", "View", "Navigate", "Code", "Refactor", "Tools", "Help",
+            ];
+            cx.set_menus(Vec::from(names.map(|name| Menu {
+                name: name.into(),
+                items: vec![MenuItem::action(
+                    "Diagnostics",
+                    OpenApplicationMenu(String::new()),
+                )],
+                disabled: false,
+            })));
+        });
+        let (title_bar, cx) = cx.add_window_view(|window, cx| {
+            NarrowTitleBar(cx.new(|cx| ApplicationMenu::new(window, cx)))
+        });
+        let application_menu = title_bar.read_with(cx, |title_bar, _| title_bar.0.clone());
+        cx.update(|window, cx| {
+            let handle = application_menu.read(cx).entries[0].handle.clone();
+            handle.show(window, cx);
+        });
+        cx.run_until_parked();
+        let last = cx.debug_bounds("Help-menu-item").expect("all are painted");
+        assert!(last.left() >= px(200.), "the test needs a narrow bar");
+
+        for (direction, selector) in [
+            (ActivateDirection::Left, "Help-menu-item"),
+            (ActivateDirection::Right, "File-menu-item"),
+        ] {
+            application_menu.update_in(cx, |application_menu, window, cx| {
+                application_menu.navigate_menus_in_direction(direction, window, cx);
+            });
+            cx.run_until_parked();
+            let opened = cx.debug_bounds(selector).expect(selector);
+            assert!(
+                opened.left() >= px(0.) && opened.right() <= px(200.),
+                "{selector} is at {opened:?}"
+            );
+        }
     }
 
     #[gpui::test]
