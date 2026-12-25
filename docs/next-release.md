@@ -26,6 +26,12 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
   Not reachable today: all six callers cut the range to the text first. It comes from the original editor.
   - Where: `HighlightedLabel::from_ranges` in `crates/ui/src/components/label/highlighted_label.rs`. At the end of the text the loop adds 0 and stays where it is.
   - Done when: the range is cut to the text there, and a test passes a range that is too long.
+- [ ] **A download of language support is checked only at its first address.** Feather asks for `https` and an allowed host, then follows redirects without asking again. The supported extensions come from Feather's own list, so the risk is small.
+  - Where: `download_file` and `fetch` in `crates/extension_host/src/wasm_host/wit/since_v0_8_0.rs`; `feather_install.rs` beside it already follows redirects one by one.
+  - Done when: each redirect of a confined extension must be `https` too, with a test that redirects to `http`. Release files of GitHub are redirected to another host and must still arrive.
+- [ ] **Language support can get lost when its update fails twice**: the new folder cannot be moved into place, and the old one cannot be moved back. The only copy of the old version is then deleted, and Feather takes it for removed by you.
+  - Where: `StagedExtension::swap_in` in `crates/extension_host/src/feather_install.rs`.
+  - Done when: the staging folder stays as long as it holds the only copy, with a test.
 
 ## Small improvements
 
