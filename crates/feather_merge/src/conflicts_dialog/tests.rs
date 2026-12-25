@@ -221,6 +221,63 @@ async fn edits_in_the_conflicted_file_are_not_lost_without_a_question(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_file_too_long_to_compare_is_not_overwritten_without_a_question(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rest = format!("{}\n", "x".repeat(999)).repeat(9_000);
+    let version = |first: &str| format!("{first}\n{rest}");
+    let [base, main, topic] = [version("base"), version("main"), version("topic")];
+    let directory = diverged(&[("file.txt", [Some(&base), Some(&main), Some(&topic)])]);
+    let root = directory.path();
+    run_into_conflict(root, &["merge", "topic"]);
+    let edited = version("main and topic");
+    write(root, "file.txt", &edited);
+    let (workspace, cx) = open_workspace(root, cx).await;
+    let conflicts = show_dialog(&workspace, cx);
+
+    conflicts.update_in(cx, |dialog, window, cx| {
+        dialog.accept(ConflictSide::Yours, window, cx);
+    });
+    wait_for(cx, "the question", |cx| {
+        cx.has_pending_prompt().then_some(())
+    });
+    cx.simulate_prompt_answer("Cancel");
+    wait_until_idle(&conflicts, 1, cx);
+    assert!(read(root, "file.txt") == edited, "the edit is still there");
+}
+
+#[gpui::test]
+async fn two_requests_in_a_row_open_one_merge_window(cx: &mut TestAppContext) {
+    init_test(cx);
+    let directory = diverged(&[(
+        "file.txt",
+        [Some("base\n"), Some("main\n"), Some("topic\n")],
+    )]);
+    let root = directory.path();
+    run_into_conflict(root, &["merge", "topic"]);
+    let (workspace, cx) = open_workspace(root, cx).await;
+    let conflicts = show_dialog(&workspace, cx);
+
+    let (first, second) = conflicts.update(cx, |dialog, cx| {
+        let source = &dialog.sources[0];
+        let target = || MergeTarget {
+            project: dialog.project.clone(),
+            repository: source.repository.clone(),
+            file: source.conflicts.files[0].clone(),
+            yours_title: "Yours".into(),
+            theirs_title: "Theirs".into(),
+        };
+        (
+            merge_window::open(target(), |_| {}, cx),
+            merge_window::open(target(), |_| {}, cx),
+        )
+    });
+    assert_eq!(first.await.unwrap(), None);
+    assert_eq!(second.await.unwrap(), None);
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| merge_window::windows(cx)).len(), 1);
+}
+
+#[gpui::test]
 async fn a_binary_file_can_only_be_taken_from_one_side(cx: &mut TestAppContext) {
     init_test(cx);
     let directory = diverged(&[(

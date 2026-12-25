@@ -211,6 +211,25 @@ fn test_the_letters_that_a_speed_search_finds() {
 }
 
 #[gpui::test]
+async fn test_a_replaced_update_still_marks_its_file(cx: &mut TestAppContext) {
+    init(cx);
+    let mut panel = open_panel(json!({ "one.txt": "", "two.txt": "" }), cx).await;
+    panel.select("one.txt");
+    let entry_id = panel.entry("two.txt");
+    panel.panel.update_in(panel.cx, |panel, window, cx| {
+        let worktree_id = panel
+            .project
+            .read(cx)
+            .worktree_id_for_entry(entry_id, cx)
+            .expect("the entry has a worktree");
+        panel.update_visible_entries(Some((worktree_id, entry_id)), false, false, window, cx);
+        panel.update_visible_entries(None, false, false, window, cx);
+    });
+    panel.cx.run_until_parked();
+    assert_eq!(panel.selected_path().as_deref(), Some("two.txt"));
+}
+
+#[gpui::test]
 async fn test_typing_in_the_tree_searches_it(cx: &mut TestAppContext) {
     init(cx);
     let mut test = open_panel(

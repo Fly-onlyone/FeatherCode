@@ -13,6 +13,13 @@ impl CharBag {
     }
 
     fn insert(&mut self, c: char) {
+        // Feather: an accented letter counts as its plain one, as in the matcher that ignores
+        // accents. Without this the check of the letters drops `café` for the query `cafe`.
+        let c = if c.is_ascii() {
+            c
+        } else {
+            nucleo::chars::normalize(c)
+        };
         let c = simple_lowercase(c);
         if c.is_ascii_lowercase() {
             let mut count = self.0;

@@ -269,6 +269,60 @@ async fn test_cancel_pushes_nothing_and_push_pushes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_failed_save_does_not_hide_what_was_pushed(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    let work = repositories.work();
+    repositories.push_from_other("main", "c.txt", "theirs\n", "theirs");
+    git(&work, &["branch", "side"]);
+    write(&work, "d.txt", "mine\n");
+    commit(&work, "mine");
+    let (project, workspace, cx) = open(&repositories, cx).await;
+    let actions = actions(&workspace, cx);
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(work.join("b.txt"), cx)
+        })
+        .await
+        .unwrap();
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "unsaved ")], None, cx);
+    });
+    write(&work, "b.txt", "changed elsewhere\n");
+    wait_for(cx, "the file watcher", |cx| {
+        buffer.read_with(cx, |buffer, _| buffer.has_conflict())
+    });
+
+    let repository = project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
+    // The second one is rejected, and its update cannot save.
+    let jobs = ["side", "main"]
+        .into_iter()
+        .map(|branch| PushJob {
+            repository: repository.clone(),
+            request: PushRequest {
+                remote: "origin".into(),
+                source: format!("refs/heads/{branch}"),
+                destination: format!("refs/heads/{branch}"),
+                set_upstream: false,
+                force_from: None,
+                tags: None,
+            },
+            commits: 0,
+        })
+        .collect::<Vec<_>>();
+    actions.update_in(cx, |actions, window, cx| {
+        actions.push_commits(jobs, window, cx);
+    });
+    wait_for(cx, "the message", |cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().expect("the user is told");
+    assert!(detail.contains("Pushed to origin/side"), "{detail}");
+    assert!(
+        detail.contains("Nothing was pushed to origin/main"),
+        "{detail}"
+    );
+    assert!(detail.contains("b.txt"), "{detail}");
+}
+
+#[gpui::test]
 async fn test_a_force_push_names_what_is_lost_and_asks(cx: &mut TestAppContext) {
     let repositories = Repositories::new();
     let work = repositories.work();

@@ -517,22 +517,38 @@ impl ConflictsDialog {
             let result = async {
                 let mut checked = Vec::new();
                 let mut edited = Vec::new();
+                let mut unchecked = Vec::new();
                 for (repository, file) in files {
                     let (expected, is_edited) = check_file(&repository, &file, cx).await?;
-                    if is_edited {
-                        edited.push(file.path.as_unix_str().to_string());
+                    let name = file.path.as_unix_str().to_string();
+                    match is_edited {
+                        Some(true) => edited.push(name),
+                        Some(false) => {}
+                        None => unchecked.push(name),
                     }
                     checked.push((repository, file, expected));
                 }
+                let mut warnings = Vec::new();
                 if !edited.is_empty() {
+                    warnings.push(format!(
+                        "These files were edited after the conflict:\n{}",
+                        name_files(&edited)
+                    ));
+                }
+                if !unchecked.is_empty() {
+                    warnings.push(format!(
+                        "These files are too long to check for your edits:\n{}",
+                        name_files(&unchecked)
+                    ));
+                }
+                if !warnings.is_empty() {
                     let answer = cx.update(|window, cx| {
                         window.prompt(
                             PromptLevel::Warning,
                             "Overwrite your edits?",
                             Some(&format!(
-                                "These files were edited after the conflict:\n{}\n\nAccepting \
-                                 one side as a whole loses these edits.",
-                                name_files(&edited)
+                                "{}\n\nAccepting one side as a whole loses any edits in them.",
+                                warnings.join("\n\n")
                             )),
                             &["Discard and Accept", "Cancel"],
                             cx,
@@ -1386,7 +1402,7 @@ async fn check_file(
     repository: &Entity<Repository>,
     file: &ConflictedFile,
     cx: &mut AsyncApp,
-) -> Result<(ExpectedFile, bool)> {
+) -> Result<(ExpectedFile, Option<bool>)> {
     let path = file.path.clone();
     repository
         .update(cx, |repository, cx| repository.save_open_files(&[path], cx))
@@ -1402,9 +1418,13 @@ async fn check_file(
     Ok(match versions {
         ConflictVersions::Loaded(contents) => {
             let is_edited = is_edited_by_hand(&contents);
-            (ExpectedFile::Content(contents.working_file), is_edited)
+            (
+                ExpectedFile::Content(contents.working_file),
+                Some(is_edited),
+            )
         }
-        ConflictVersions::TooLong => (ExpectedFile::Anything, false),
+        // Nothing was read, so nobody knows whether it was edited.
+        ConflictVersions::TooLong => (ExpectedFile::Anything, None),
     })
 }
 
