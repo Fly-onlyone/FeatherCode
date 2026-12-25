@@ -142,7 +142,7 @@ impl ApplicationMenu {
                 .get_menus()
                 .and_then(|menus| menus.into_iter().find(|menu| menu.name == name))
                 .map_or(entry.menu.items, |menu| menu.items);
-            Self::fill_menu(menu, items, focused)
+            Self::fill_menu(menu, items, focused).pass_arrows_on()
         })
     }
 

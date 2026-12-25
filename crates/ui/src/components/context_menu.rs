@@ -292,6 +292,8 @@ pub struct ContextMenu {
     isolate_submenu_key_context: bool,
     _on_blur_subscription: Option<Subscription>,
     keep_open_on_confirm: bool,
+    /// Feather: see [`Self::pass_arrows_on`].
+    passes_arrows_on: bool,
     rebuild_parent_on_confirm: bool,
     fixed_width: Option<DefiniteLength>,
     spacing: ListItemSpacing,
@@ -462,6 +464,7 @@ impl ContextMenu {
                     isolate_submenu_key_context: false,
                     _on_blur_subscription: Some(_on_blur_subscription),
                     keep_open_on_confirm: true,
+                    passes_arrows_on: false,
                     rebuild_parent_on_confirm: false,
                     fixed_width: None,
                     spacing: ListItemSpacing::default(),
@@ -508,6 +511,7 @@ impl ContextMenu {
                 isolate_submenu_key_context: false,
                 _on_blur_subscription: None,
                 keep_open_on_confirm: self.keep_open_on_confirm,
+                passes_arrows_on: self.passes_arrows_on,
                 rebuild_parent_on_confirm: self.rebuild_parent_on_confirm,
                 fixed_width: None,
                 spacing: self.spacing,
@@ -562,6 +566,7 @@ impl ContextMenu {
         self.parent_key_context = new_menu.parent_key_context;
         self.isolate_submenu_key_context = new_menu.isolate_submenu_key_context;
         self.keep_open_on_confirm = new_menu.keep_open_on_confirm;
+        self.passes_arrows_on = new_menu.passes_arrows_on;
         self.rebuild_parent_on_confirm = new_menu.rebuild_parent_on_confirm;
         self.fixed_width = new_menu.fixed_width;
         self.spacing = new_menu.spacing;
@@ -980,6 +985,14 @@ impl ContextMenu {
         self
     }
 
+    /// Feather: for a menu of the menu bar. Left and Right go on to the bar where they open and close
+    /// no submenu, and the bar opens the menu beside this one. In other menus they stay here, because
+    /// what is behind such a menu can mean something else by them.
+    pub fn pass_arrows_on(mut self) -> Self {
+        self.passes_arrows_on = true;
+        self
+    }
+
     /// Requires keep-open confirmation, a rebuildable parent, and a [`ContextMenuSubmenu::id`].
     pub fn rebuild_parent_on_confirm(mut self, rebuild: bool) -> Self {
         self.rebuild_parent_on_confirm = rebuild;
@@ -1310,24 +1323,22 @@ impl ContextMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.selected_index else {
+        let submenu = self
+            .selected_index
+            .and_then(|ix| match self.items.get(ix)? {
+                ContextMenuItem::Submenu(submenu) if !submenu.disabled => {
+                    Some((ix, submenu.builder.clone()))
+                }
+                _ => None,
+            });
+        let Some((ix, builder)) = submenu else {
+            if self.passes_arrows_on {
+                cx.propagate();
+            }
             return;
         };
 
-        let Some(ContextMenuItem::Submenu(submenu)) = self.items.get(ix) else {
-            return;
-        };
-        if submenu.disabled {
-            return;
-        }
-
-        self.open_submenu(
-            ix,
-            submenu.builder.clone(),
-            SubmenuOpenTrigger::Keyboard,
-            window,
-            cx,
-        );
+        self.open_submenu(ix, builder, SubmenuOpenTrigger::Keyboard, window, cx);
 
         if let SubmenuState::Open(open_submenu) = &self.submenu_state {
             let focus_target = open_submenu.entity.read(cx).submenu_focus_target();
@@ -1361,6 +1372,8 @@ impl ContextMenu {
                 window.focus(&parent.focus_handle, cx);
             });
             cx.emit(DismissEvent);
+        } else if self.passes_arrows_on {
+            cx.propagate();
         }
     }
 
@@ -1484,6 +1497,7 @@ impl ContextMenu {
                 isolate_submenu_key_context: false,
                 _on_blur_subscription: Some(_on_blur_subscription),
                 keep_open_on_confirm: false,
+                passes_arrows_on: false,
                 rebuild_parent_on_confirm: false,
                 fixed_width: None,
                 spacing: ListItemSpacing::default(),
@@ -2419,6 +2433,7 @@ impl ContextMenu {
             isolate_submenu_key_context: false,
             _on_blur_subscription: Some(_on_blur_subscription),
             keep_open_on_confirm: false,
+            passes_arrows_on: false,
             rebuild_parent_on_confirm: false,
             fixed_width: None,
             spacing: ListItemSpacing::default(),
@@ -2786,6 +2801,82 @@ mod tests {
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.update(|window, cx| window.draw(cx).clear(cx));
         (menu, visual)
+    }
+
+    struct MenuInBar {
+        menu: Entity<ContextMenu>,
+        reached: Rc<Cell<(usize, usize)>>,
+    }
+
+    impl Render for MenuInBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (left, right) = (self.reached.clone(), self.reached.clone());
+            div()
+                .on_action(move |_: &SelectParent, _, _| {
+                    left.set((left.get().0 + 1, left.get().1));
+                })
+                .on_action(move |_: &SelectChild, _, _| {
+                    right.set((right.get().0, right.get().1 + 1));
+                })
+                .child(self.menu.clone())
+        }
+    }
+
+    /// Feather
+    #[gpui::test]
+    fn only_a_menu_of_the_menu_bar_passes_the_arrows_on(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        for passes_on in [true, false] {
+            let reached = Rc::new(Cell::new((0, 0)));
+            let window = cx.open_window(size(px(700.), px(400.)), {
+                let reached = reached.clone();
+                move |window, cx| MenuInBar {
+                    menu: ContextMenu::build(window, cx, |menu, _, _| {
+                        let menu = menu
+                            .entry("Entry", None, |_, _| {})
+                            .submenu("Submenu", |menu, _, _| menu.entry("Child", None, |_, _| {}));
+                        if passes_on {
+                            menu.pass_arrows_on()
+                        } else {
+                            menu
+                        }
+                    }),
+                    reached,
+                }
+            });
+            let menu = window
+                .update(cx, |view, _, _| view.menu.clone())
+                .expect("the menu");
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            let cx = &mut visual;
+            menu.update_in(cx, |menu, window, cx| {
+                window.focus(&menu.focus_handle, cx);
+                menu.select_first(&SelectFirst, window, cx);
+            });
+            draw_frames(cx);
+
+            cx.dispatch_action(SelectParent);
+            cx.dispatch_action(SelectChild);
+            let expected = if passes_on { (1, 1) } else { (0, 0) };
+            assert_eq!(reached.get(), expected);
+
+            // An entry with a submenu opens it, and Left in there closes it.
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_next(&SelectNext, window, cx);
+            });
+            cx.dispatch_action(SelectChild);
+            draw_frames(cx);
+            assert_eq!(reached.get(), expected);
+            menu.read_with(cx, |menu, _| {
+                assert!(matches!(menu.submenu_state, SubmenuState::Open(_)));
+            });
+            cx.dispatch_action(SelectParent);
+            assert_eq!(reached.get(), expected);
+        }
     }
 
     fn open_selected_submenu(
