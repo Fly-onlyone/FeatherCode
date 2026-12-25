@@ -4650,6 +4650,38 @@ impl Project {
         })
     }
 
+    /// Feather: the references that are usages, which the declaration is not. A server is asked
+    /// to leave it out, and where it sends it all the same it is known by the definition.
+    pub fn usages<T: ToPointUtf16>(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        position: T,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Vec<Location>>>> {
+        let position = position.to_point_utf16(buffer.read(cx));
+        let guard = self.retain_remotely_created_models(cx);
+        let (references, definitions) = self.lsp_store.update(cx, |lsp_store, cx| {
+            (
+                lsp_store.references_without_declaration(buffer, position, cx),
+                lsp_store.definitions(buffer, position, cx),
+            )
+        });
+        cx.spawn(async move |_, cx| {
+            let (references, definitions) = futures::join!(references, definitions);
+            drop(guard);
+            let Some(mut references) = references? else {
+                return Ok(None);
+            };
+            match definitions {
+                Ok(definitions) => cx.update(|cx| {
+                    leave_out_declaration(&mut references, definitions.unwrap_or_default(), cx)
+                }),
+                Err(error) => log::info!("the declaration is not known: {error:#}"),
+            }
+            Ok(Some(references))
+        })
+    }
+
     pub fn prepare_call_hierarchy<T: ToPointUtf16>(
         &mut self,
         buffer: &Entity<Buffer>,
@@ -7399,6 +7431,27 @@ impl Completion {
             return color_extractor::extract_color(&lsp_completion);
         }
         None
+    }
+}
+
+/// Feather: takes the declaration from the references of a symbol. Only a single definition is
+/// taken for it: with several, as after a second assignment in Python, the others are places that
+/// use the name.
+fn leave_out_declaration(references: &mut Vec<Location>, definitions: Vec<LocationLink>, cx: &App) {
+    let place = |location: &Location| {
+        (
+            location.buffer.entity_id(),
+            location.range.start.to_offset(location.buffer.read(cx)),
+        )
+    };
+    // Two servers of a file give the same definition twice.
+    let mut declarations = definitions
+        .iter()
+        .map(|definition| place(&definition.target))
+        .collect::<Vec<_>>();
+    declarations.dedup();
+    if let [declaration] = declarations.as_slice() {
+        references.retain(|reference| place(reference) != *declaration);
     }
 }
 

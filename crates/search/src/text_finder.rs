@@ -29,7 +29,7 @@ use delegate::{Delegate, matches_to_multibuffer};
 // Feather: what the Find tool window runs a search again with.
 pub use feather_scope::{
     FindRequest, FindWindow, PreparedSearch, ResultFilter, Scope, ScopeContext, ScopeKind,
-    TextContext, TextKind, open_buffers, parsed_snapshot, text_kind,
+    TextContext, TextKind, is_call, open_buffers, parsed_snapshot, text_kind,
 };
 use util::ResultExt as _;
 

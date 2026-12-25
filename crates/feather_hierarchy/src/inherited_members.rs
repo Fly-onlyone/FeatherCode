@@ -103,7 +103,8 @@ impl InheritedMembers {
                     }
                     Err(error) => {
                         this.groups.clear();
-                        this.notice = Some(format!("{error:#}").into());
+                        log::warn!("the inherited members are not known: {error:#}");
+                        this.notice = Some(error.to_string().into());
                     }
                 }
                 cx.notify();

@@ -39,6 +39,34 @@ pub struct UsagesPresenter(pub fn(Usages, &mut Workspace, &mut Window, &mut Cont
 
 impl Global for UsagesPresenter {}
 
+/// Set where a line of its own says how often a declaration is used: a code lens of a language
+/// server that only counts is then left out, or there would be two numbers.
+struct HidesUsageCountLenses;
+
+impl Global for HidesUsageCountLenses {}
+
+pub fn hide_usage_count_lenses(cx: &mut App) {
+    cx.set_global(HidesUsageCountLenses);
+}
+
+pub(crate) fn hides_usage_count_lenses(cx: &App) -> bool {
+    cx.has_global::<HidesUsageCountLenses>()
+}
+
+/// Whether the title of a code lens says no more than a number of references or implementations,
+/// such as "3 references".
+pub(crate) fn only_counts_usages(title: &str) -> bool {
+    let mut words = title.split_whitespace();
+    let (Some(count), Some(noun), None) = (words.next(), words.next(), words.next()) else {
+        return false;
+    };
+    count.trim_end_matches('+').parse::<usize>().is_ok()
+        && matches!(
+            noun,
+            "reference" | "references" | "implementation" | "implementations"
+        )
+}
+
 /// The request that a jump to a definition falls back to. On a declaration JetBrains shows the
 /// usages at the caret, and goes straight to the only one.
 pub(crate) fn fallback_action(cx: &App) -> FindAllReferences {
@@ -114,5 +142,21 @@ impl Editor {
             window,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_counts_usages;
+
+    #[test]
+    fn test_titles_that_only_count() {
+        assert!(only_counts_usages("1 reference"));
+        assert!(only_counts_usages("0 implementations"));
+        assert!(only_counts_usages("99+ references"));
+        assert!(!only_counts_usages("Run"));
+        assert!(!only_counts_usages("Run Test"));
+        assert!(!only_counts_usages("2 tests"));
+        assert!(!only_counts_usages("Show 2 references"));
     }
 }

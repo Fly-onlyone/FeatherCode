@@ -614,6 +614,7 @@ impl LocalLspStore {
                     Some(pending_workspace_folders),
                     cx,
                 )
+                .await
             }
         });
 
@@ -8007,8 +8008,36 @@ impl LspStore {
         position: PointUtf16,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<Vec<Location>>>> {
+        let request = GetReferences {
+            position,
+            include_declaration: true,
+        };
+        self.request_references(buffer, request, cx)
+    }
+
+    /// Feather: see `Project::usages`, which also leaves out a declaration that a server sends
+    /// all the same.
+    pub(crate) fn references_without_declaration(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        position: PointUtf16,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Vec<Location>>>> {
+        let request = GetReferences {
+            position,
+            include_declaration: false,
+        };
+        self.request_references(buffer, request, cx)
+    }
+
+    fn request_references(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        request: GetReferences,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Vec<Location>>>> {
+        let position = request.position;
         if let Some((upstream_client, project_id)) = self.upstream_client() {
-            let request = GetReferences { position };
             if !self.is_capable_for_proto_request(buffer, &request, cx) {
                 return Task::ready(Ok(None));
             }
@@ -8033,7 +8062,7 @@ impl LspStore {
                 };
 
                 let locations = join_all(responses.payload.into_iter().map(|lsp_response| {
-                    GetReferences { position }.response_from_proto(
+                    request.response_from_proto(
                         lsp_response.response,
                         lsp_store.clone(),
                         buffer.clone(),
@@ -8050,12 +8079,8 @@ impl LspStore {
                 Ok(Some(locations))
             })
         } else {
-            let references_task = self.request_multiple_lsp_locally(
-                buffer,
-                Some(position),
-                GetReferences { position },
-                cx,
-            );
+            let references_task =
+                self.request_multiple_lsp_locally(buffer, Some(position), request, cx);
             cx.background_spawn(async move {
                 Ok(Some(
                     references_task

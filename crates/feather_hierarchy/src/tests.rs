@@ -127,7 +127,7 @@ async fn test_a_busy_server_is_not_called_one_without_type_hierarchy(cx: &mut Te
     panel.read_with(&cx.cx.cx, |panel, _| {
         assert_eq!(
             panel.sentence(),
-            "The language server did not answer: content modified"
+            "The language server could not answer. Try Refresh in a moment."
         );
     });
 }
@@ -350,5 +350,77 @@ async fn test_call_hierarchy_loads_on_opening_and_pin_keeps_it(cx: &mut TestAppC
     cx.run_until_parked();
     panel.read_with(&cx.cx.cx, |panel, _| {
         assert_eq!(panel.tabs.len(), 2);
+    });
+}
+
+#[gpui::test]
+async fn test_a_file_is_a_leaf_of_the_callers_and_a_failure_is_said_plainly(
+    cx: &mut TestAppContext,
+) {
+    let (mut cx, panel) = open(
+        lsp::ServerCapabilities {
+            call_hierarchy_provider: Some(lsp::CallHierarchyServerCapability::Simple(true)),
+            ..Default::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_request_handler::<lsp::request::CallHierarchyPrepare, _, _>(|uri, _, _| async move {
+        Ok(Some(vec![call_item("helper", uri, 1)]))
+    });
+    cx.set_request_handler::<lsp::request::CallHierarchyIncomingCalls, _, _>(
+        |uri, params, _| async move {
+            if params.item.name != "helper" {
+                return Err(anyhow::anyhow!("Cannot read properties of undefined"));
+            }
+            // As TypeScript names the code of a file that is in no function.
+            let start = lsp::Position::new(0, 0);
+            let file = lsp::CallHierarchyItem {
+                kind: lsp::SymbolKind::MODULE,
+                selection_range: lsp::Range::new(start, start),
+                ..call_item("main.ts", uri.clone(), 0)
+            };
+            Ok(Some(vec![
+                lsp::CallHierarchyIncomingCall {
+                    from: file,
+                    from_ranges: vec![line_range(3)],
+                },
+                lsp::CallHierarchyIncomingCall {
+                    from: call_item("main", uri, 3),
+                    from_ranges: Vec::new(),
+                },
+            ]))
+        },
+    );
+
+    cx.dispatch_action(CallHierarchy);
+    cx.run_until_parked();
+
+    panel.read_with(&cx.cx.cx, |panel, _| {
+        let tab = panel.tab().expect("a tab is open");
+        let file = tab
+            .nodes
+            .iter()
+            .find(|node| node.name == "main.ts")
+            .expect("the file is listed");
+        assert_eq!(file.children, Some(Vec::new()));
+        // The line of the call, not the first one of the file.
+        assert!(file.detail.ends_with(":4"), "{}", file.detail);
+    });
+
+    let main = panel.read_with(&cx.cx.cx, |panel, _| {
+        panel
+            .tab()
+            .and_then(|tab| tab.nodes.iter().position(|node| node.name == "main"))
+            .expect("the function is listed")
+    });
+    panel.update(&mut cx.cx.cx, |panel, cx| panel.toggle_node(main, cx));
+    cx.run_until_parked();
+    panel.read_with(&cx.cx.cx, |panel, _| {
+        let notice = panel.tab().and_then(|tab| tab.notice.clone());
+        assert_eq!(
+            notice.as_deref(),
+            Some("The language server could not answer. Try Refresh in a moment.")
+        );
     });
 }

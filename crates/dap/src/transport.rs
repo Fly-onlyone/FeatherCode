@@ -591,7 +591,13 @@ impl TcpTransport {
             command.args(&binary.arguments);
             command.envs(&binary.envs);
 
-            let mut p = Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::piped())
+            // Feather: Windows looks through a program before it starts it, which can take a
+            // second, so the start does not run on the thread of the caller.
+            let mut p = cx
+                .background_spawn(async move {
+                    Child::spawn(command, Stdio::null(), Stdio::piped(), Stdio::piped())
+                })
+                .await
                 .with_context(|| "failed to start debug adapter.")?;
 
             stdout_task = p.stdout.take().map(|stdout| {
@@ -742,7 +748,12 @@ impl StdioTransport {
         command.args(&binary.arguments);
         command.envs(&binary.envs);
 
-        let mut process = Child::spawn(command, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
+        // Feather: as for the adapter that is reached over TCP.
+        let mut process = cx
+            .background_spawn(async move {
+                Child::spawn(command, Stdio::piped(), Stdio::piped(), Stdio::piped())
+            })
+            .await?;
 
         let stderr = process
             .stderr

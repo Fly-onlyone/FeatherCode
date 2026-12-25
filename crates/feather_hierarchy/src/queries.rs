@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashSet, VecDeque},
+    path::Path,
     sync::Arc,
 };
 
@@ -25,7 +26,9 @@ use crate::{Kind, View};
 const MAX_SUPERTYPE_DEPTH: usize = 16;
 const NO_SERVER: &str = "No language server runs for this file, so there is no hierarchy.";
 const NO_TYPE_HIERARCHY: &str = "The language server of this file has no type hierarchy.";
-const NO_ANSWER: &str = "The language server did not answer";
+// Only the outermost message of an error is shown, so the text of a server, which this one stands
+// in front of, goes to the log alone.
+const NO_ANSWER: &str = "The language server could not answer. Try Refresh in a moment.";
 
 /// What the children of a node are asked for with.
 #[derive(Clone)]
@@ -93,7 +96,8 @@ pub(crate) async fn roots(
                 .update(cx, |project, cx| {
                     project.prepare_call_hierarchy(&buffer, position, cx)
                 })
-                .await?;
+                .await
+                .context(NO_ANSWER)?;
             let Some(item) = items.unwrap_or_default().into_iter().next() else {
                 bail!("There is no method or function at the cursor.");
             };
@@ -147,7 +151,8 @@ pub(crate) async fn children(
                 let task = project.update(cx, |project, cx| {
                     project.outgoing_calls((*item).clone(), cx)
                 });
-                task.await?
+                task.await
+                    .context(NO_ANSWER)?
                     .unwrap_or_default()
                     .into_iter()
                     .map(|call| (call.to, call.from_ranges))
@@ -156,7 +161,8 @@ pub(crate) async fn children(
                 let task = project.update(cx, |project, cx| {
                     project.incoming_calls((*item).clone(), cx)
                 });
-                task.await?
+                task.await
+                    .context(NO_ANSWER)?
                     .unwrap_or_default()
                     .into_iter()
                     .map(|call| (call.from, call.from_ranges))
@@ -194,7 +200,8 @@ pub(crate) async fn children(
                 .update(cx, |project, cx| {
                     project.implementations(&location.buffer, location.range.start, cx)
                 })
-                .await?;
+                .await
+                .context(NO_ANSWER)?;
             Ok(cx.update(|cx| {
                 let line = |location: &Location| {
                     let buffer = location.buffer.read(cx);
@@ -755,7 +762,8 @@ async fn type_items(
         server
             .request::<lsp::request::TypeHierarchySupertypes>(params, timeout)
             .await
-            .into_response()?
+            .into_response()
+            .context(NO_ANSWER)?
     } else {
         let params = lsp::TypeHierarchySubtypesParams {
             item: item.clone(),
@@ -765,7 +773,8 @@ async fn type_items(
         server
             .request::<lsp::request::TypeHierarchySubtypes>(params, timeout)
             .await
-            .into_response()?
+            .into_response()
+            .context(NO_ANSWER)?
     };
     Ok(items.unwrap_or_default())
 }
@@ -815,6 +824,33 @@ async fn type_seed(
     })
 }
 
+/// Whether the item stands for the code of a file that is in no function. It is no function, so a
+/// server cannot be asked who calls it.
+fn is_file_item(item: &CallHierarchyItem, cx: &App) -> bool {
+    let buffer = item.buffer.read(cx);
+    matches!(item.kind, lsp::SymbolKind::FILE | lsp::SymbolKind::MODULE)
+        && item.selection_range.start.to_offset(buffer) == 0
+        && item.selection_range.end.to_offset(buffer) == 0
+}
+
+/// The file and the line of a place, with the folders from the root of the project.
+fn path_text(location: &Location, cx: &App) -> String {
+    let buffer = location.buffer.read(cx);
+    let row = location.range.start.to_point(&buffer.snapshot()).row;
+    let path = buffer
+        .file()
+        .map(|file| {
+            let path = file.path().as_unix_str();
+            if path.is_empty() {
+                file.file_name(cx).to_string()
+            } else {
+                path.to_string()
+            }
+        })
+        .unwrap_or_default();
+    format!("{path}:{}", row + 1)
+}
+
 fn call_seed(
     item: CallHierarchyItem,
     symbol: Location,
@@ -822,14 +858,23 @@ fn call_seed(
     count: usize,
     cx: &mut AsyncApp,
 ) -> Seed {
-    let place = cx.update(|cx| {
-        let buffer = symbol.buffer.read(cx);
-        place_text(buffer, symbol.range.start, cx)
+    let (is_file, mut detail) = cx.update(|cx| {
+        let is_file = is_file_item(&item, cx);
+        // The place of a file is where the call is, its symbol being the start of the file.
+        let detail = if is_file {
+            path_text(&target, cx)
+        } else {
+            let buffer = symbol.buffer.read(cx);
+            let place = place_text(buffer, symbol.range.start, cx);
+            match &item.detail {
+                // Some servers give a folder of this computer, from the root of the disk.
+                Some(detail) if Path::new(detail).has_root() => path_text(&symbol, cx),
+                Some(detail) if !detail.is_empty() => format!("{place}  {detail}"),
+                _ => place,
+            }
+        };
+        (is_file, detail)
     });
-    let mut detail = match &item.detail {
-        Some(detail) if !detail.is_empty() => format!("{detail}  {place}"),
-        _ => place,
-    };
     if count > 1 {
         detail = format!("{count} calls  {detail}");
     }
@@ -839,7 +884,7 @@ fn call_seed(
         icon: IconName::Code,
         target,
         symbol,
-        query: Some(Query::Calls(Arc::new(item))),
+        query: (!is_file).then(|| Query::Calls(Arc::new(item))),
     }
 }
 

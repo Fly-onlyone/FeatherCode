@@ -1404,7 +1404,16 @@ impl Editor {
         let (buffer, head) = multi_buffer.text_anchor_for_position(head, cx)?;
         let workspace = self.workspace()?;
         let project = workspace.read(cx).project().clone();
-        let references = project.update(cx, |project, cx| project.references(&buffer, head, cx));
+        // Feather: what the Find tool window and the popup list are usages, which the
+        // declaration is not.
+        let shows_usages = cx.has_global::<UsagesPresenter>();
+        let references = project.update(cx, |project, cx| {
+            if shows_usages {
+                project.usages(&buffer, head, cx)
+            } else {
+                project.references(&buffer, head, cx)
+            }
+        });
         Some(cx.spawn_in(window, async move |editor, cx| {
             let _cleanup = cx.on_drop(&editor, move |editor, cx| {
                 let multi_buffer_snapshot = editor.buffer.read(cx).snapshot(cx);
@@ -1431,7 +1440,8 @@ impl Editor {
                     // if special-casing the single-match case, remove ranges
                     // that intersect current selection
                     .filter(|(location_buffer, location)| {
-                        if always_open_multibuffer || &buffer != location_buffer {
+                        // Feather: a list of usages has the one that the caret is on.
+                        if always_open_multibuffer || shows_usages || &buffer != location_buffer {
                             return true;
                         }
 
@@ -1454,7 +1464,15 @@ impl Editor {
                 num_locations += ranges.len();
             }
 
-            if num_locations == 1 && !always_open_multibuffer {
+            // Feather: a jump to the only usage, when the caret is on it already, would do
+            // nothing, so it is listed.
+            let is_under_the_caret = shows_usages
+                && locations.get(&buffer).is_some_and(|ranges| {
+                    ranges
+                        .iter()
+                        .any(|range| range.contains_inclusive(&selection_point.range()))
+                });
+            if num_locations == 1 && !always_open_multibuffer && !is_under_the_caret {
                 let Some((target_buffer, target_ranges)) = locations.into_iter().next() else {
                     return anyhow::Ok(Navigated::No);
                 };

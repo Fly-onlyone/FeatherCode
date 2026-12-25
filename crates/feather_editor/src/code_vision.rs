@@ -174,9 +174,23 @@ struct Found {
     end: Anchor,
 }
 
+/// A server also lists functions that have no name, such as the callback of a call, and names them
+/// after where they stand: "items.reduce() callback", "<function>". Nothing can use one by name.
+fn is_anonymous(symbol: &DocumentSymbol, snapshot: &BufferSnapshot) -> bool {
+    if symbol.name.starts_with('<') || symbol.name.ends_with(" callback") {
+        return true;
+    }
+    // TypeScript calls an `export default function () {}` "default" and names the whole of it.
+    symbol.name == "default" && {
+        let start = snapshot.clip_point_utf16(symbol.selection_range.start, Bias::Left);
+        let end = snapshot.clip_point_utf16(symbol.selection_range.end, Bias::Left);
+        snapshot.text_for_range(start..end).collect::<String>() != "default"
+    }
+}
+
 fn from_symbols(symbols: &[DocumentSymbol], snapshot: &BufferSnapshot, found: &mut Vec<Found>) {
     for symbol in symbols {
-        if declares_something(symbol.kind) {
+        if declares_something(symbol.kind) && !is_anonymous(symbol, snapshot) {
             let name = snapshot.clip_point_utf16(symbol.selection_range.start, Bias::Left);
             let end = snapshot.clip_point_utf16(symbol.range.end, Bias::Left);
             found.push(Found {
@@ -661,7 +675,8 @@ impl CodeVision {
                 let Ok(request) = this.update(cx, |this, cx| {
                     let buffer = this.buffer.clone();
                     this.project
-                        .update(cx, |project, cx| project.references(&buffer, name, cx))
+                        // The same list as Find Usages shows, so that the two numbers agree.
+                        .update(cx, |project, cx| project.usages(&buffer, name, cx))
                 }) else {
                     return;
                 };
@@ -670,7 +685,8 @@ impl CodeVision {
                         this.update(cx, |this, cx| {
                             let snapshot = this.buffer.read(cx).snapshot();
                             let name = name.to_offset(&snapshot);
-                            // The declaration is among the references that a server lists.
+                            // With several definitions, a server may still have sent the one
+                            // that the line stands above.
                             let usages = locations
                                 .iter()
                                 .filter(|location| {

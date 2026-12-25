@@ -281,14 +281,13 @@ impl LspAdapter for VtslsLspAdapter {
                     "enabled": true
                 }
             },
+            // Feather: the line above a declaration says how often it is used, so the server
+            // gives none of its own that only counts.
             "implementationsCodeLens": {
-                "enabled": true,
-                "showOnAllClassMethods": true,
-                "showOnInterfaceMethods": true
+                "enabled": false
             },
             "referencesCodeLens": {
-                "enabled": true,
-                "showOnAllFunctions": true
+                "enabled": false
             },
             "tsserver": {
                 "maxTsServerMemory": 8192
@@ -695,6 +694,13 @@ esac
         assert_eq!(javascript["indentSize"], 8);
         assert_eq!(javascript["tabSize"], 4);
         assert_eq!(javascript["convertTabsToSpaces"], false);
+        for language in ["typescript", "javascript"] {
+            assert_eq!(config[language]["referencesCodeLens"]["enabled"], false);
+            assert_eq!(
+                config[language]["implementationsCodeLens"]["enabled"],
+                false
+            );
+        }
     }
 
     #[gpui::test]

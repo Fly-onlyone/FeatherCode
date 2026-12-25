@@ -514,7 +514,8 @@
   //      "code_lens": "on",
   // 3. Display code lenses in the code action menu.
   //      "code_lens": "menu",
-  // Feather: on, as JetBrains IDEs show their lines above declarations.
+  // Feather: on, as JetBrains IDEs show their lines above declarations. A lens that only counts
+  // references or implementations is left out, as Code Vision says how often a name is used.
   "code_lens": "on",
   // What to do when go to definition yields no results.
   //

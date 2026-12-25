@@ -517,7 +517,7 @@ pub const SEMANTIC_TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
 impl LanguageServer {
     /// Starts a language server process.
     /// A request_timeout of zero or Duration::MAX indicates an indefinite timeout.
-    pub fn new(
+    pub async fn new(
         stderr_capture: Arc<Mutex<Option<String>>>,
         server_id: LanguageServerId,
         server_name: LanguageServerName,
@@ -551,9 +551,15 @@ impl LanguageServer {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let server = command
-            .spawn()
-            .with_context(|| format!("failed to spawn command {command:?}",))?;
+        // Feather: Windows looks through a program before it starts it, which can take a second,
+        // so the start does not run on the thread of the caller.
+        let server = cx
+            .background_spawn(async move {
+                command
+                    .spawn()
+                    .with_context(|| format!("failed to spawn command {command:?}",))
+            })
+            .await?;
         #[cfg(windows)]
         let server = Child::from(server);
         let mut server = server;

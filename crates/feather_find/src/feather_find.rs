@@ -36,8 +36,8 @@ use schemars::JsonSchema;
 use search::{
     SearchOptions,
     text_finder::{
-        FindRequest, FindWindow, PreparedSearch, Scope, TextContext, TextKind, open_buffers,
-        parsed_snapshot, text_kind,
+        FindRequest, FindWindow, PreparedSearch, Scope, TextContext, TextKind, is_call,
+        open_buffers, parsed_snapshot, text_kind,
     },
 };
 use serde::Deserialize;
@@ -748,6 +748,7 @@ impl FindPanel {
             }
             let offset: usize = original.summary_for_anchor(&usage.range.start);
             usage.usage_type = match text_kind(parsed, offset) {
+                TextKind::Code if is_call(parsed, offset) => UsageType::Call,
                 TextKind::Code => continue,
                 TextKind::Comment => UsageType::Comment,
                 TextKind::StringLiteral => UsageType::StringLiteral,
@@ -793,7 +794,7 @@ impl FindPanel {
             Source::References { buffer, position } => {
                 let (buffer, position) = (buffer.clone(), *position);
                 let references =
-                    project.update(cx, |project, cx| project.references(&buffer, position, cx));
+                    project.update(cx, |project, cx| project.usages(&buffer, position, cx));
                 let task = cx.spawn_in(window, async move |this, cx| {
                     let references = references.await;
                     this.update_in(cx, |this, window, cx| match references {

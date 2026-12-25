@@ -433,7 +433,25 @@ async fn get_cached_server_binary(
 mod tests {
     use serde_json::json;
 
-    use super::{json_schema_proxy_settings, unquote_filter_texts};
+    use super::{has_library, json_schema_proxy_settings, unquote_filter_texts};
+
+    #[test]
+    fn test_a_library_is_looked_for_in_the_system_folders_and_the_search_path() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let system_root = folder.path().join("windows");
+        let tools = folder.path().join("tools");
+        std::fs::create_dir_all(system_root.join("System32")).expect("the system folder");
+        std::fs::create_dir_all(&tools).expect("a folder of the search path");
+        let search_path = std::env::join_paths([&tools]).expect("a search path");
+        let find = || has_library("runtime.dll", &system_root, Some(search_path.as_os_str()));
+
+        assert!(!find());
+        std::fs::write(tools.join("runtime.dll"), []).expect("the library");
+        assert!(find());
+        std::fs::remove_file(tools.join("runtime.dll")).expect("the library is removed");
+        std::fs::write(system_root.join("System32").join("runtime.dll"), []).expect("the library");
+        assert!(find());
+    }
 
     #[test]
     fn test_unquote_filter_texts() {
@@ -533,6 +551,36 @@ impl NodeVersionAdapter {
         LanguageServerName::new_static("package-version-server");
 }
 
+/// Feather: whether `name` is in one of the folders where Windows looks for a library of a program
+/// that does not bring it along.
+fn has_library(name: &str, system_root: &Path, search_path: Option<&std::ffi::OsStr>) -> bool {
+    [
+        system_root.join("System32"),
+        system_root.join("System"),
+        system_root.to_path_buf(),
+    ]
+    .into_iter()
+    .chain(search_path.into_iter().flat_map(std::env::split_paths))
+    .any(|folder| !folder.as_os_str().is_empty() && folder.join(name).is_file())
+}
+
+/// Feather: the released package-version-server needs the Visual C++ runtime. Without it Windows
+/// refuses the start, so the program is neither downloaded nor started.
+fn require_visual_cpp_runtime() -> Result<()> {
+    if cfg!(windows) {
+        let system_root = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let search_path = std::env::var_os("PATH");
+        if !has_library("vcruntime140.dll", &system_root, search_path.as_deref()) {
+            bail!(
+                "package.json shows no versions because the Microsoft Visual C++ Redistributable \
+                 is not installed."
+            );
+        }
+    }
+    Ok(())
+}
+
 impl LspInstaller for NodeVersionAdapter {
     type BinaryVersion = GitHubLspBinaryVersion;
 
@@ -542,6 +590,7 @@ impl LspInstaller for NodeVersionAdapter {
         _: bool,
         _: &mut AsyncApp,
     ) -> Result<GitHubLspBinaryVersion> {
+        require_visual_cpp_runtime()?;
         let release = latest_github_release(
             "zed-industries/package-version-server",
             true,
@@ -645,6 +694,7 @@ impl LspInstaller for NodeVersionAdapter {
         _delegate: &dyn LspAdapterDelegate,
         _: AsyncApp,
     ) -> Option<LanguageServerBinary> {
+        require_visual_cpp_runtime().log_err()?;
         get_cached_version_server_binary(container_dir).await
     }
 }

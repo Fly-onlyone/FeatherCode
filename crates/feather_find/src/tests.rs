@@ -87,6 +87,66 @@ fn tabs(panel: &Entity<FindPanel>, cx: &mut VisualTestContext) -> Vec<(String, V
 }
 
 #[gpui::test]
+async fn the_declaration_is_not_a_usage_and_a_call_is_named_one(cx: &mut TestAppContext) {
+    cx.update(super::init);
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            references_provider: Some(lsp::OneOf::Left(true)),
+            definition_provider: Some(lsp::OneOf::Left(true)),
+            ..Default::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_state("fn abˇc() {}\nfn main() {\n    abc();\n    let value = abc;\n}\n");
+    fn place(uri: lsp::Uri, row: u32, start: u32) -> lsp::Location {
+        let range = lsp::Range::new(
+            lsp::Position::new(row, start),
+            lsp::Position::new(row, start + 3),
+        );
+        lsp::Location { uri, range }
+    }
+    // A server that sends the declaration although it is asked not to.
+    cx.lsp
+        .set_request_handler::<lsp::request::References, _, _>(async move |params, _| {
+            assert!(!params.context.include_declaration);
+            let uri = params.text_document_position.text_document.uri;
+            Ok(Some(vec![
+                place(uri.clone(), 0, 3),
+                place(uri.clone(), 2, 4),
+                place(uri, 3, 16),
+            ]))
+        });
+    cx.lsp
+        .set_request_handler::<lsp::request::GotoDefinition, _, _>(async move |params, _| {
+            let uri = params.text_document_position_params.text_document.uri;
+            Ok(Some(lsp::GotoDefinitionResponse::Scalar(place(uri, 0, 3))))
+        });
+    let workspace = cx.workspace.clone();
+    let panel = cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let panel = FindPanel::new(workspace, window, cx);
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        })
+    });
+
+    cx.dispatch_action(FindAllReferences::default());
+    cx.run_until_parked();
+
+    let mut found = panel.read_with(&cx.cx.cx, |panel, _| {
+        panel
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.results.usages.iter())
+            .map(|usage| (usage.row, usage.usage_type))
+            .collect::<Vec<_>>()
+    });
+    found.sort_unstable();
+    assert_eq!(found, [(2, UsageType::Call), (3, UsageType::Unclassified)]);
+}
+
+#[gpui::test]
 async fn find_usages_fills_the_find_window(cx: &mut TestAppContext) {
     let mut test = references(&[(1, 8, 11), (2, 14, 17)], cx).await;
     test.cx.dispatch_action(FindAllReferences::default());
@@ -148,7 +208,8 @@ async fn usages_of_a_side_window_show_in_the_main_window(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn usages_at_the_caret_open_a_popup_that_hands_them_on(cx: &mut TestAppContext) {
-    let mut test = references(&[(1, 8, 11), (2, 14, 17), (3, 14, 17)], cx).await;
+    // A server that was asked to leave the declaration out.
+    let mut test = references(&[(2, 14, 17), (3, 14, 17)], cx).await;
     test.cx.dispatch_action(FindAllReferences {
         always_open_multibuffer: false,
         open_results_in: None,
@@ -178,6 +239,34 @@ async fn usages_at_the_caret_open_a_popup_that_hands_them_on(cx: &mut TestAppCon
     test.cx.update(|_, cx| {
         assert!(workspace.read(cx).active_modal::<UsagesPopup>(cx).is_none());
     });
+}
+
+#[gpui::test]
+async fn the_only_usage_is_listed_when_the_caret_is_on_it(cx: &mut TestAppContext) {
+    let mut test = references(&[(2, 14, 17)], cx).await;
+    test.cx.set_state(indoc! {r#"
+        fn main() {
+            let abc = 123;
+            let xyz = aˇbc;
+        }
+    "#});
+    test.cx.dispatch_action(FindAllReferences {
+        always_open_multibuffer: false,
+        open_results_in: None,
+    });
+    test.cx.run_until_parked();
+
+    let workspace = test.cx.workspace.clone();
+    let popup = test.cx.update(|_, cx| {
+        workspace
+            .read(cx)
+            .active_modal::<UsagesPopup>(cx)
+            .expect("the popup")
+    });
+    let listed = test
+        .cx
+        .update(|_, cx| popup.read(cx).picker.read(cx).delegate.items.len());
+    assert_eq!(listed, 1);
 }
 
 #[gpui::test]

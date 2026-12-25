@@ -4,7 +4,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyView, App, Context, Decorations, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Role, Styled, Subscription, WeakEntity, Window,
+    ParentElement, Render, Role, Styled, Subscription, WeakEntity, Window, relative,
 };
 use settings::{Settings as _, SettingsContent, update_settings_file};
 use std::sync::Arc;
@@ -65,6 +65,12 @@ pub trait StatusItemView: Render {
     /// that the status bar can show a "Hide Button" entry in its
     /// right-click menu.
     fn hide_setting(&self, cx: &App) -> Option<HideStatusItem>;
+
+    /// Feather: whether the item is cut short when the bar is too narrow for all of them, as one
+    /// that shows a message. The others stay whole. Its view has to be able to shrink.
+    fn gives_way(&self) -> bool {
+        false
+    }
 }
 
 trait StatusItemViewHandle: Send {
@@ -77,6 +83,7 @@ trait StatusItemViewHandle: Send {
     );
     // Feather: what the list of widgets calls this one.
     fn feather_name(&self) -> &'static str;
+    fn gives_way(&self, cx: &App) -> bool;
 }
 
 #[derive(Default)]
@@ -236,6 +243,8 @@ impl StatusBar {
     ) -> impl IntoElement {
         h_flex()
             .flex_shrink_0()
+            // Feather: a long message is cut here, and the navigation bar keeps some room.
+            .max_w(relative(0.8))
             .gap(Metrics::get(cx).status_item_inset.rems())
             .overflow_x_hidden()
             .children(self.render_widgets(true, cx))
@@ -445,6 +454,10 @@ impl<T: StatusItemView> StatusItemViewHandle for Entity<T> {
 
     fn feather_name(&self) -> &'static str {
         std::any::type_name::<T>()
+    }
+
+    fn gives_way(&self, cx: &App) -> bool {
+        self.read(cx).gives_way()
     }
 }
 
