@@ -1123,10 +1123,10 @@ fn the_menu_of_the_ide_leads_to_the_older_versions(cx: &mut TestAppContext) {
     let backend = FakeBackend::new();
     let (popup, cx) = open_popup(&backend, Page::Tools, cx);
 
-    // Open, IDE Settings, Show in Explorer, Older Versions.
+    // Open, IDE Settings, Show in Explorer, Check for Updates, Older Versions.
     cx.simulate_keystrokes("down shift-f10");
     draw_menu(cx);
-    cx.simulate_keystrokes("down down down enter");
+    cx.simulate_keystrokes("down down down down enter");
     draw_menu(cx);
     assert_eq!(
         row_keys(&popup, cx),

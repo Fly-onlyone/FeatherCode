@@ -8716,6 +8716,9 @@ impl Editor {
         if self.read_only(cx) {
             return Task::ready(Ok(()));
         }
+        if trigger == FormatTrigger::Save {
+            self.publish_active_selections(window, cx);
+        }
         let buffer = self.buffer.clone();
         let (mut buffers, target) = match target {
             FormatTarget::Buffers(buffers) => (buffers, LspFormatTarget::Buffers),

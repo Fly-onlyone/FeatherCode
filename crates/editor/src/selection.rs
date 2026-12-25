@@ -1515,10 +1515,20 @@ impl Editor {
         let should_broadcast_selections = self
             .collaboration_hub()
             .is_some_and(|hub| hub.should_broadcast_selections(cx));
-        if should_broadcast_selections
-            && self.focus_handle.is_focused(window)
-            && self.leader_id.is_none()
-        {
+        if should_broadcast_selections {
+            self.publish_active_selections(window, cx);
+        }
+    }
+
+    /// Feather: a save spares the line with the caret, which it learns from the buffer. In a
+    /// project that is not shared, the buffer hears of the caret only when the editor gets the
+    /// focus.
+    pub(crate) fn publish_active_selections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus_handle.is_focused(window) && self.leader_id.is_none() {
             self.buffer.update(cx, |buffer, cx| {
                 buffer.set_active_selections(
                     &self.selections.disjoint_anchors_arc(),

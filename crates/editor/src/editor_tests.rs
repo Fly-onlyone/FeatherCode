@@ -22002,6 +22002,63 @@ async fn test_document_format_manual_trigger(cx: &mut TestAppContext) {
     );
 }
 
+/// Feather
+#[gpui::test]
+async fn test_a_save_spares_the_line_where_the_caret_is_now(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.remove_trailing_whitespace_on_save =
+            Some(settings::TrailingWhitespaceOnSave::ModifiedLines);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_file(path!("/notes.txt"), "one\ntwo\n".into())
+        .await;
+    let project = Project::test(fs, [path!("/").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/notes.txt"), cx)
+        })
+        .await
+        .unwrap();
+    let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        build_editor_with_project(project.clone(), buffer, window, cx)
+    });
+    editor.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+
+    // The caret was in the second line first, and goes up.
+    for row in [1, 0] {
+        editor.update_in(cx, |editor, window, cx| {
+            let end = Point::new(row, 3);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([end..end])
+            });
+            editor.handle_input("  ", window, cx);
+        });
+    }
+    editor
+        .update_in(cx, |editor, window, cx| {
+            editor.save(
+                SaveOptions {
+                    format: true,
+                    force_format: false,
+                    autosave: false,
+                },
+                project.clone(),
+                window,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        editor.update(cx, |editor, cx| editor.text(cx)),
+        "one  \ntwo\n"
+    );
+}
+
 #[gpui::test]
 async fn test_multiple_formatters(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
