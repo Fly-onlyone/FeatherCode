@@ -1008,7 +1008,7 @@ mod tests {
         let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
         // The footer is the last group, and Apply has nothing to do yet.
         cx.update(|window, cx| {
-            window.blur();
+            window.blur(cx);
             window.focus_prev(cx);
         });
         cx.run_until_parked();

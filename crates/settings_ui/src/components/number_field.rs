@@ -947,7 +947,7 @@ mod tests {
     }
 
     fn leave_field(cx: &mut VisualTestContext) {
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         cx.run_until_parked();
     }
 
