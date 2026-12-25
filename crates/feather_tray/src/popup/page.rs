@@ -1,4 +1,4 @@
-use feather_background::{BackgroundAgentState, BackgroundRequest};
+use feather_background::{BackgroundAgentState, BackgroundRequest, UNKNOWN_JOBS};
 use feather_update::AvailableRelease;
 use gpui::{
     Action, Anchor, Entity, FocusHandle, FontWeight, Hsla, Role, Stateful, WeakEntity, img, point,
@@ -1087,7 +1087,7 @@ impl TrayPopup {
     }
 }
 
-fn state_in_words(state: &BackgroundAgentState) -> String {
+pub(super) fn state_in_words(state: &BackgroundAgentState) -> String {
     match state {
         BackgroundAgentState::Working => "Working".to_string(),
         BackgroundAgentState::WaitingForAnswer => "Waiting for your answer".to_string(),
@@ -1096,11 +1096,22 @@ fn state_in_words(state: &BackgroundAgentState) -> String {
             if !commands.is_empty() {
                 parts.push(format!("Still running: {}", commands.join(", ")));
             }
-            if !jobs.is_empty() {
+            let named = jobs
+                .iter()
+                .map(String::as_str)
+                .filter(|job| *job != UNKNOWN_JOBS)
+                .collect::<Vec<_>>();
+            if !named.is_empty() {
                 parts.push(format!(
                     "Waits for its next scheduled run: {}",
-                    jobs.join("; ")
+                    named.join("; ")
                 ));
+            }
+            if named.len() < jobs.len() {
+                if parts.is_empty() {
+                    parts.push("Idle".to_string());
+                }
+                parts.push("It may have scheduled jobs.".to_string());
             }
             parts.join(". ")
         }

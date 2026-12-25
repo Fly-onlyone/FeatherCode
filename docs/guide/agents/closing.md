@@ -4,7 +4,7 @@ description: Agents finish their work after you close the window.
 
 # Closing the window while agents work
 
-You can close the window while an agent works. This is true for agents in the chat view, and for Claude Code and Codex in a terminal when they [show their state](connect.md#agents-in-a-terminal). It is true for the sessions of other projects that you opened in the window, too. The window goes away, and the agent goes on. A notification says how many agents still work.
+You can close the window while an agent works. This is true for agents in the chat view, and for Claude Code and Codex in a terminal when they [show their state](connect.md#agents-in-a-terminal). It is true for the sessions of other projects that you opened in the window, too. The window goes away, and the agent goes on. The first time that this happens, a notification says how many agents still work and that Feather goes on. It does not appear again.
 
 When the agents and the commands that they started are done, and all is quiet for a minute, Feather ends them. If it was the last window, Feather exits.
 
@@ -12,7 +12,7 @@ When the agents and the commands that they started are done, and all is quiet fo
 The agents keep changing files while you do not see them.
 {% endhint %}
 
-![A Windows notification of Feather: 2 agents are still working. Feather closes when they finish.](../.gitbook/assets/agents-still-working-notification.png)
+![The notification that appears the first time: 2 agents are still working. Feather closes when they finish.](../.gitbook/assets/agents-still-working-notification.png)
 
 ## What ends with the window
 
@@ -32,7 +32,7 @@ A notification shows the window again with that session in a tab. After 30 minut
 
 ## Commands that keep running
 
-If the agent is done but a command that it started still runs after 30 seconds, such as a development server, a notification names it and has a **Stop** button. There is no time limit: Feather stays until the command ends or you stop it.
+An agent that is done can leave a command running, such as a development server. If it finishes after you closed the window, and the command still runs 30 seconds later, a notification names it and has a **Stop** button. There is no notification for a command that was already left when you closed the window. There is no time limit: Feather stays until the command ends or you stop it.
 
 ## Scheduled jobs
 
@@ -40,9 +40,9 @@ Claude Code can plan work for later, for example with `/loop` or when you ask it
 
 A job runs only while its session runs and has nothing else to do. So Feather treats a waiting job like a command that keeps running:
 
-* After you close the window, a notification names the job and has a **Stop** button. The tray application lists it too. There is no time limit: Feather stays until the last job has run or you stop the session.
+* If an agent plans a job after you closed the window, a notification names the job and has a **Stop** button. There is no notification for a job that already waited when you closed the window. The tray application lists both. There is no time limit: Feather stays until the last job has run or you stop the session.
 * After Exit, a restart of Feather or **Stop**, no job runs. When you continue the session, Claude Code brings its scheduled jobs back, but not a loop that chooses its own times. It does not make up for runs that were missed.
-* When you continue a session of another program in a terminal, Feather learns about its jobs only when its next turn ends. If you close the window before that, the session goes on in the background, and the [tray application](../tray.md) can stop it. **Exit** ends it. To end such sessions with the window, or to be asked each time, change **Sessions That May Have Scheduled Jobs** in Settings, or `agent.unknown_jobs_on_close` in the settings file: `keep_running`, `end` or `ask`.
+* When you continue in a terminal a session that went on without Feather, Feather reads its jobs from the file in which Claude Code keeps the session. If it cannot find or read that file, it learns about the jobs only when the next turn ends. If you close the window before that, the session goes on in the background. The [tray application](../tray.md) shows it as **Idle. It may have scheduled jobs.** and can stop it. **Exit** ends it. To end such sessions with the window, or to be asked each time, change **Sessions That May Have Scheduled Jobs** in Settings, or `agent.unknown_jobs_on_close` in the settings file: `keep_running`, `end` or `ask`.
 * The computer must be on and awake. Feather does not keep it awake for a waiting job.
 
 Claude Code ends a recurring job after 30 days.

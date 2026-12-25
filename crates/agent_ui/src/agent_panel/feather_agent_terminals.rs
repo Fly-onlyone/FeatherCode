@@ -16,7 +16,8 @@ use ::feather_schedules::{ScheduledJob, keep_planning_times, now, waiting_jobs};
 use agent_servers::TerminalCommands;
 use feather_terminal_agents::{
     AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, after_clearing_the_screen,
-    candidates, command_line, is_below, is_conversation_id, program_extensions,
+    candidates, claude_jobs, claude_sessions, command_line, is_below, is_conversation_id,
+    program_extensions,
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
@@ -24,6 +25,7 @@ use gpui::Global;
 use std::{
     collections::VecDeque,
     ffi::{OsStr, OsString},
+    io::BufReader,
     path::Path,
     time::Instant,
 };
@@ -81,6 +83,7 @@ struct AgentSession {
     agent: &'static TerminalAgent,
     /// The conversation that the next start continues.
     conversation: Option<String>,
+    working_directory: Option<PathBuf>,
     /// `None` while the agent has reported nothing, and after it ended.
     state: Option<TerminalAgentState>,
     /// The state that the time of the last activity was last looked at for.
@@ -100,7 +103,7 @@ struct AgentSession {
     /// What the agent will do by itself later, as of the end of its last turn.
     jobs: Vec<ScheduledJob>,
     /// The conversation went on without Feather before, so what its agent has planned is known only
-    /// at the end of the next turn.
+    /// from the file of its session, or else at the end of the next turn.
     may_have_jobs: bool,
     /// The turn has ended while background agents still work. A key that stops a turn leaves them
     /// running.
@@ -130,6 +133,7 @@ impl AgentSession {
         Self {
             agent,
             conversation,
+            working_directory: None,
             state: None,
             noted_state: None,
             file_id: Uuid::new_v4(),
@@ -464,6 +468,7 @@ impl AgentPanel {
             request.conversation = Some(Uuid::new_v4().to_string());
         }
         let mut session = AgentSession::new(agent, request.conversation.clone());
+        session.working_directory = request.working_directory.clone();
         if goes_on {
             session.recall_jobs(cx);
         }
@@ -471,6 +476,7 @@ impl AgentPanel {
         self.terminal_agents
             .sessions
             .insert(request.terminal_id, session);
+        self.read_unknown_jobs(request.terminal_id, cx);
         // As for every terminal, so that the panel does not open something else meanwhile.
         self.pending_terminal_spawn = Some(request.terminal_id);
         self.watch_reports(window, cx);
@@ -794,6 +800,7 @@ impl AgentPanel {
         }
         if is_new_conversation {
             self.persist_terminal_metadata(terminal_id, cx);
+            self.read_unknown_jobs(terminal_id, cx);
         }
         if let Some(total) = report
             .total_cost_usd
@@ -960,6 +967,140 @@ impl AgentPanel {
             .sessions
             .get(&terminal_id)
             .is_some_and(|session| session.may_ask_about_reports)
+    }
+}
+
+// The jobs of a conversation that went on without Feather. Claude Code writes them into the file of
+// its session.
+
+/// The folder of Claude Code, for tests.
+#[cfg(test)]
+struct ClaudeFolder(PathBuf);
+
+#[cfg(test)]
+impl Global for ClaudeFolder {}
+
+#[cfg(test)]
+fn folder_of_claude_code(cx: &App) -> Option<PathBuf> {
+    let folder = cx.try_global::<ClaudeFolder>()?;
+    Some(folder.0.clone())
+}
+
+/// `None` in the tests of other crates, which must not read what is on their computer.
+#[cfg(not(test))]
+fn folder_of_claude_code(_: &App) -> Option<PathBuf> {
+    (!cfg!(feature = "test-support")).then(|| {
+        claude_sessions::claude_folder(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            util::paths::home_dir(),
+        )
+    })
+}
+
+/// The file in which Claude Code keeps this conversation. Its folder is named after the one in which
+/// the session began, which need not be that of the terminal.
+async fn session_file(
+    fs: &dyn Fs,
+    claude_folder: &Path,
+    conversation: &str,
+    working_directory: Option<&Path>,
+) -> Option<PathBuf> {
+    let name = format!("{conversation}.jsonl");
+    // This also keeps out of the path a name that is no id of a session.
+    if claude_sessions::session_id_of(Path::new(&name)).as_deref() != Some(conversation) {
+        return None;
+    }
+    let mut entries = fs
+        .read_dir(&claude_folder.join("projects"))
+        .await
+        .log_err()?;
+    let mut folders = Vec::new();
+    while let Some(folder) = entries.next().await {
+        folders.extend(folder.log_err());
+    }
+    // The likely one first.
+    folders.sort_by_cached_key(|folder| {
+        !folder
+            .file_name()
+            .zip(working_directory)
+            .is_some_and(|(name, working_directory)| {
+                claude_sessions::is_sessions_folder_of(&name.to_string_lossy(), working_directory)
+            })
+    });
+    for folder in folders {
+        let file = folder.join(&name);
+        if fs.is_file(&file).await {
+            return Some(file);
+        }
+    }
+    None
+}
+
+async fn jobs_in_session_file(fs: &dyn Fs, file: &Path) -> Result<Vec<ScheduledJob>> {
+    let file = fs.open_sync(file).await?;
+    let mut file = BufReader::with_capacity(64 * 1024, file);
+    Ok(claude_jobs::jobs_of_session(&mut file, now())?)
+}
+
+impl AgentPanel {
+    /// Reads the jobs that are not known from the file of the session, so that an idle agent does not
+    /// count as one that may have jobs until its next turn ends.
+    fn read_unknown_jobs(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+        let Some(session) = self.terminal_agents.sessions.get(&terminal_id) else {
+            return;
+        };
+        if !session.may_have_jobs {
+            return;
+        }
+        let (Some(conversation), Some(claude_folder)) =
+            (session.conversation.clone(), folder_of_claude_code(cx))
+        else {
+            return;
+        };
+        let file_id = session.file_id;
+        let working_directory = session.working_directory.clone();
+        let fs = self.fs.clone();
+        let reading = cx.background_spawn({
+            let conversation = conversation.clone();
+            async move {
+                let file = session_file(
+                    fs.as_ref(),
+                    &claude_folder,
+                    &conversation,
+                    working_directory.as_deref(),
+                )
+                .await?;
+                jobs_in_session_file(fs.as_ref(), &file).await.log_err()
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(jobs) = reading.await else {
+                return;
+            };
+            // The panel is gone, and its terminals with it.
+            this.update(cx, |this, cx| {
+                let session = this
+                    .terminal_agents
+                    .sessions
+                    .get_mut(&terminal_id)
+                    // What a report has said meanwhile is newer than the file.
+                    .filter(|session| {
+                        session.file_id == file_id
+                            && session.may_have_jobs
+                            && session.conversation.as_ref() == Some(&conversation)
+                    });
+                let Some(session) = session else {
+                    return;
+                };
+                session.may_have_jobs = false;
+                remember_jobs(&conversation, &jobs, cx);
+                session.jobs = jobs;
+                cx.emit(AgentPanelEvent::EntryChanged);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
