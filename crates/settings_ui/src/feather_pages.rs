@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use fs::Fs;
-use gpui::{AnyElement, AsyncApp, Task};
+use gpui::{AnyElement, AsyncApp, ReadGlobal as _, Task};
 use project::{
     ProjectPath,
     feather_file::{self, FeatherComponent, FeatherFile},
