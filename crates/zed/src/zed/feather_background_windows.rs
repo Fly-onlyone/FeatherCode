@@ -147,6 +147,7 @@ pub fn init(mut requests: UnboundedReceiver<BackgroundRequest>, cx: &mut App) {
     );
     cx.spawn(async move |cx| {
         while let Some(request) = requests.next().await {
+            cx.update(feather_efficiency::user_asked);
             // One request can wait for an answer of the user while the next one comes.
             cx.spawn(async move |cx| handle_request(request, cx).await)
                 .detach();
@@ -1571,18 +1572,28 @@ fn save_status(cx: &mut App) {
 
 async fn handle_request(request: BackgroundRequest, cx: &mut AsyncApp) {
     match request {
-        BackgroundRequest::Open(id) => match find_session(id, cx).await {
-            Some((window, observed)) => cx.update(|cx| {
-                open_session(
-                    window,
-                    &observed.workspace,
-                    observed.session.conversation,
-                    cx,
-                )
-                .log_err();
-            }),
-            None => log::warn!("the tray asked for agent {id}, which is gone"),
-        },
+        // The user waits for the window. `find_session` looks up the commands of the agents, which
+        // takes a list of all processes, and nothing here needs them.
+        BackgroundRequest::Open(id) => cx.update(|cx| {
+            let found = all_workspace_windows(cx).into_iter().find_map(|window| {
+                sessions_of(window, cx)
+                    .into_iter()
+                    .find(|observed| observed.id == id)
+                    .map(|observed| (window, observed))
+            });
+            match found {
+                Some((window, observed)) => {
+                    open_session(
+                        window,
+                        &observed.workspace,
+                        observed.session.conversation,
+                        cx,
+                    )
+                    .log_err();
+                }
+                None => log::warn!("the tray asked for agent {id}, which is gone"),
+            }
+        }),
         BackgroundRequest::Stop(id) => match find_session(id, cx).await {
             Some((window, observed)) => stop_sessions(window, vec![observed], cx).await,
             None => log::warn!("the tray asked to stop agent {id}, which is gone"),

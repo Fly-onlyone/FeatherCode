@@ -69,6 +69,10 @@ const AGENTS_REFRESH: Duration = Duration::from_secs(2);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(250);
 /// As above, while it waits for its agents, which can take hours.
 const AGENTS_WAIT_INTERVAL: Duration = Duration::from_secs(1);
+/// A window of the IDE that opens sooner needs no message about it.
+const OPENING_NOTE_DELAY: Duration = Duration::from_millis(400);
+/// How long the popup waits for a window of the IDE.
+const OPENING_LIMIT: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -282,6 +286,10 @@ struct VersionChange {
 #[derive(Clone, Debug, PartialEq)]
 enum Activity {
     Idle,
+    /// The IDE was asked for a window. The popup closes when that window takes the focus.
+    Opening {
+        is_slow: bool,
+    },
     /// Waits for the user's answer.
     Confirm(VersionChange),
     Downloading {
@@ -346,6 +354,7 @@ pub struct TrayPopup {
     /// A failure of something that is not a change of the version.
     problem: Option<SharedString>,
     was_active: bool,
+    _opening_task: Option<Task<()>>,
     _change_task: Option<Task<()>>,
     /// None until the Tools page is shown: opening another page is no wish to connect.
     releases_task: Option<Task<()>>,
@@ -400,6 +409,7 @@ impl TrayPopup {
             background_problem: None,
             problem: None,
             was_active: window.is_window_active(),
+            _opening_task: None,
             _change_task: None,
             releases_task,
             _load_task: load_task,
@@ -545,14 +555,12 @@ impl TrayPopup {
         }
     }
 
-    fn send_to_ide(
-        &mut self,
-        request: BackgroundRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn send_to_ide(&mut self, request: BackgroundRequest, cx: &mut Context<Self>) {
+        if self.is_opening() {
+            return;
+        }
         match self.backend.send_to_ide(request) {
-            Ok(()) if matches!(request, BackgroundRequest::Open(_)) => window.remove_window(),
+            Ok(()) if matches!(request, BackgroundRequest::Open(_)) => self.wait_for_window(cx),
             Ok(()) => {
                 self.problem = None;
                 cx.notify();
@@ -583,6 +591,7 @@ impl TrayPopup {
             | Activity::WaitingForAgents(_)
             | Activity::Starting => true,
             Activity::Idle
+            | Activity::Opening { .. }
             | Activity::Confirm(_)
             | Activity::ConfirmUninstall
             | Activity::Stopped(_) => false,
@@ -754,7 +763,7 @@ impl TrayPopup {
             Activity::Idle if self.shows_older_versions => {
                 self.set_shows_older_versions(false, window, cx);
             }
-            Activity::Idle => window.remove_window(),
+            Activity::Idle | Activity::Opening { .. } => window.remove_window(),
             Activity::Confirm(_)
             | Activity::ConfirmUninstall
             | Activity::Stopped(_)
@@ -791,10 +800,49 @@ impl TrayPopup {
 
     /// Opens something outside of the popup, and closes the popup when that worked.
     fn open(&mut self, target: OpenTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_opening() {
+            return;
+        }
+        let is_shown_by_ide = target.is_shown_by_ide();
         match self.backend.open(target) {
+            Ok(()) if is_shown_by_ide => self.wait_for_window(cx),
             Ok(()) => window.remove_window(),
             Err(error) => self.report_problem(&error, cx),
         }
+    }
+
+    fn is_opening(&self) -> bool {
+        matches!(self.activity, Activity::Opening { .. })
+    }
+
+    /// An IDE that has to be read back from the disk takes its time, and a popup that is gone at
+    /// once looks like a click that did nothing.
+    fn wait_for_window(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        self.activity = Activity::Opening { is_slow: false };
+        cx.notify();
+        self._opening_task = Some(cx.spawn(async move |this, cx| {
+            for (delay, activity) in [
+                (OPENING_NOTE_DELAY, Activity::Opening { is_slow: true }),
+                (
+                    OPENING_LIMIT,
+                    Activity::Stopped(
+                        "Feather has not opened a window yet. If it is only slow, the window \
+                         still comes."
+                            .into(),
+                    ),
+                ),
+            ] {
+                cx.background_executor().timer(delay).await;
+                let is_shown = this.update(cx, |this, cx| {
+                    this.activity = activity;
+                    cx.notify();
+                });
+                if is_shown.is_err() {
+                    return;
+                }
+            }
+        }));
     }
 
     fn report_problem(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {

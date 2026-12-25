@@ -7344,6 +7344,7 @@ dependencies = [
  "assets",
  "db",
  "feather_background",
+ "feather_efficiency",
  "feather_material",
  "feather_update",
  "futures 0.3.34",

@@ -398,6 +398,8 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
     for activity in [
         Activity::WaitingForAgents(2),
         Activity::ConfirmUninstall,
+        Activity::Opening { is_slow: false },
+        Activity::Opening { is_slow: true },
         Activity::Downloading {
             version: Version::new(1, 0, 0),
             fraction: Some(0.5),
@@ -428,10 +430,54 @@ fn the_keyboard_reaches_the_buttons(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab tab tab");
     press_enter(cx);
     assert_eq!(backend.state().opened, [opened_project("recent project")]);
-    assert!(
-        cx.windows().is_empty(),
-        "opening a project closes the popup"
-    );
+    assert_closes_for_the_window_that_opens(cx);
+}
+
+fn assert_closes_for_the_window_that_opens(cx: &mut VisualTestContext) {
+    assert_eq!(cx.windows().len(), 1, "the user sees that something opens");
+    cx.deactivate_window();
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn a_slow_ide_is_said_to_open_and_a_silent_one_not_to_answer(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+    cx.simulate_keystrokes("down down");
+    press_enter(cx);
+    popup.read_with(cx, |popup, _| {
+        assert_eq!(popup.activity, Activity::Opening { is_slow: false });
+    });
+
+    // Another click meanwhile does not open it twice.
+    popup.update_in(cx, |popup, window, cx| {
+        popup.open(OpenTarget::Ide, window, cx);
+        popup.send_to_ide(BackgroundRequest::Open(1), cx);
+    });
+    assert_eq!(backend.state().opened, [opened_project("recent project")]);
+    assert!(backend.state().requests.is_empty());
+
+    pass_time(1, cx);
+    popup.read_with(cx, |popup, _| {
+        assert_eq!(popup.activity, Activity::Opening { is_slow: true });
+    });
+    pass_time(OPENING_LIMIT.as_secs(), cx);
+    popup.read_with(cx, |popup, _| {
+        assert!(matches!(popup.activity, Activity::Stopped(_)));
+    });
+    cx.simulate_keystrokes("escape");
+    popup.read_with(cx, |popup, _| assert_eq!(popup.activity, Activity::Idle));
+}
+
+#[gpui::test]
+fn a_folder_in_explorer_closes_the_popup_at_once(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    popup.update_in(cx, |popup, window, cx| {
+        popup.open(OpenTarget::InstallFolder, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty());
 }
 
 #[gpui::test]
@@ -904,7 +950,7 @@ fn the_keyboard_opens_and_stops_an_agent(cx: &mut TestAppContext) {
         backend.state().requests,
         [BackgroundRequest::Stop(2), BackgroundRequest::Open(2)]
     );
-    assert!(cx.windows().is_empty(), "opening an agent closes the popup");
+    assert_closes_for_the_window_that_opens(cx);
 }
 
 #[test]
@@ -1098,7 +1144,7 @@ fn the_menu_of_a_project_opens_it_in_a_new_window(cx: &mut TestAppContext) {
             project("recent project", false).folders
         )]
     );
-    assert!(cx.windows().is_empty());
+    assert_closes_for_the_window_that_opens(cx);
 }
 
 #[gpui::test]

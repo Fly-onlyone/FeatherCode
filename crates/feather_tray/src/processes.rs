@@ -32,7 +32,7 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetPropW,
+                ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetPropW,
                 GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow,
                 WM_CLOSE,
             },
@@ -218,6 +218,10 @@ pub fn request_close(window: HWND) {
     // SAFETY: the message carries no pointers.
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.log_err();
 }
+
+/// For [`allow_foreground`]. Windows remembers only the last process that was allowed, and Feather
+/// runs as more than one.
+pub const EVERY_PROCESS: u32 = ASFW_ANY;
 
 /// Lets another process bring its window to the front. Windows only allows it to the process
 /// that the user worked with last, which is this one after a click on the icon or in the popup.

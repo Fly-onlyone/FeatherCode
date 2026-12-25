@@ -84,11 +84,11 @@ impl Row {
 impl Render for TrayPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
-        let is_idle = self.activity == Activity::Idle;
+        let looks_idle = self.looks_idle();
         let inset = Metrics::get(cx).popup_inset.rems();
         let previous_rows = std::mem::take(&mut self.rows);
         let content = match self.activity.clone() {
-            Activity::Idle => {
+            Activity::Idle | Activity::Opening { is_slow: false } => {
                 let query = self.query(cx);
                 match self.page {
                     Page::Tools => self.render_tools(&previous_rows, None, &query, window, cx),
@@ -99,6 +99,13 @@ impl Render for TrayPopup {
             Activity::Downloading { version, fraction } => {
                 self.render_tools(&previous_rows, Some((version, fraction)), "", window, cx)
             }
+            Activity::Opening { is_slow: true } => vec![Self::render_work(
+                "Opening Feather…".to_string(),
+                "Its window appears in a moment. After a long rest in the background it takes \
+                 longer.",
+                false,
+                cx,
+            )],
             Activity::Confirm(change) => vec![Self::render_question(&change, cx)],
             Activity::WaitingForIde => vec![Self::render_work(
                 "Waiting for Feather to close…".to_string(),
@@ -140,12 +147,19 @@ impl Render for TrayPopup {
             .border_1()
             .border_color(cx.theme().colors().border)
             .child(self.render_header(cx))
-            .when(is_idle, |this| this.child(self.render_bar(cx)))
+            .when(looks_idle, |this| this.child(self.render_bar(cx)))
             .child(v_flex().flex_1().min_h_0().gap(inset).children(content))
     }
 }
 
 impl TrayPopup {
+    fn looks_idle(&self) -> bool {
+        matches!(
+            self.activity,
+            Activity::Idle | Activity::Opening { is_slow: false }
+        )
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
@@ -159,7 +173,7 @@ impl TrayPopup {
                     .child(logo(28.))
                     .child(Headline::new("Feather").size(HeadlineSize::Small)),
             )
-            .when(self.activity == Activity::Idle, |this| {
+            .when(self.looks_idle(), |this| {
                 this.child(
                     IconButton::new("tray-settings", IconName::Settings)
                         .size(ButtonSize::Large)
@@ -634,8 +648,8 @@ impl TrayPopup {
                         let session = session.clone();
                         move |_, cx| Tooltip::with_meta(session.clone(), None, meta.clone(), cx)
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.send_to_ide(BackgroundRequest::Open(id), window, cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send_to_ide(BackgroundRequest::Open(id), cx);
                     }))
                     .child(
                         row_text(name_label(session), lines).child(
@@ -651,8 +665,8 @@ impl TrayPopup {
                     .size(ButtonSize::Large)
                     .aria_label(format!("Stop {}", agent.session))
                     .tab_index(TAB_INDEX)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.send_to_ide(BackgroundRequest::Stop(id), window, cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send_to_ide(BackgroundRequest::Stop(id), cx);
                     })),
             )
             .into_any_element()

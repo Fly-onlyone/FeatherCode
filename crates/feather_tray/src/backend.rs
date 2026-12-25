@@ -31,6 +31,16 @@ pub enum OpenTarget {
     Uninstaller,
 }
 
+impl OpenTarget {
+    /// Whether a window of the IDE appears, and not one of another program.
+    pub fn is_shown_by_ide(&self) -> bool {
+        match self {
+            Self::Ide | Self::IdeSettings | Self::Project(_) | Self::ProjectInNewWindow(_) => true,
+            Self::ProjectFolder(_) | Self::InstallFolder | Self::Uninstaller => false,
+        }
+    }
+}
+
 /// A change of the installed version whose installer is downloaded and checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedChange {
@@ -186,6 +196,9 @@ impl TrayBackend for SystemBackend {
     }
 
     fn open(&self, target: OpenTarget) -> Result<()> {
+        if target.is_shown_by_ide() {
+            self.installation.wake_ide().log_err();
+        }
         let mut command = match target {
             OpenTarget::Ide => self.installation.open_command(),
             OpenTarget::IdeSettings => self.installation.open_settings_command(),

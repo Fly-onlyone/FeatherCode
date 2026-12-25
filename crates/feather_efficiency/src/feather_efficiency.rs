@@ -114,6 +114,24 @@ pub fn window_activation_changed(window_is_active: bool, cx: &mut App) {
     });
 }
 
+/// The user asked for something from outside of the windows, such as in the tray. The answer comes
+/// at full speed, and efficiency mode starts after its usual delay again.
+pub fn user_asked(cx: &mut App) {
+    if let Some(controller) = cx
+        .try_global::<GlobalEfficiencyController>()
+        .map(|global| global.0.clone())
+    {
+        controller.update(cx, |controller, cx| controller.interrupt(cx));
+    }
+}
+
+/// Gives another Feather process its usual priority back. One that rests in efficiency mode hardly
+/// gets any time on a busy computer, so it would notice a request only after a long while.
+#[cfg(windows)]
+pub fn end_efficiency_mode_of(process_id: u32) -> anyhow::Result<()> {
+    windows_throttling::set_process_efficiency(process_id, false)
+}
+
 /// Whether any of the given processes has a live child process, such as a command
 /// running in a terminal's shell.
 pub fn any_process_has_children(process_ids: &[u32]) -> bool {
@@ -361,6 +379,16 @@ impl EfficiencyController {
         } else if !self.any_window_active && self.state == EfficiencyState::Active {
             self.start_waiting(settings.idle_delay, cx);
         }
+    }
+
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.state == EfficiencyState::Active {
+            return;
+        }
+        if self.state == EfficiencyState::Efficient {
+            self.leave();
+        }
+        self.start_waiting(self.settings.idle_delay, cx);
     }
 
     fn stop(&mut self) {
@@ -833,6 +861,32 @@ mod tests {
         advance(IDLE_DELAY, cx);
         assert_eq!(harness.state(cx), EfficiencyState::Active);
         assert_eq!(harness.throttling.take_calls(), Vec::new());
+    }
+
+    #[gpui::test]
+    fn test_a_request_leaves_until_the_idle_delay_is_over_again(cx: &mut TestAppContext) {
+        let harness = Harness::new(settings(), cx);
+        enter_efficiency_mode(&harness, cx);
+        harness.throttling.take_calls();
+
+        harness
+            .controller
+            .update(cx, |controller, cx| controller.interrupt(cx));
+        assert_eq!(harness.state(cx), EfficiencyState::Waiting);
+        assert_eq!(
+            harness.throttling.take_calls(),
+            vec![ThrottlingCall::CurrentProcess(false)]
+        );
+        advance(IDLE_DELAY / 2, cx);
+        assert_eq!(harness.state(cx), EfficiencyState::Waiting);
+        advance(IDLE_DELAY / 2, cx);
+        assert_eq!(harness.state(cx), EfficiencyState::Efficient);
+
+        harness.set_window_active(true, cx);
+        harness
+            .controller
+            .update(cx, |controller, cx| controller.interrupt(cx));
+        assert_eq!(harness.state(cx), EfficiencyState::Active);
     }
 
     #[gpui::test]

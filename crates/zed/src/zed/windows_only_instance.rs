@@ -19,8 +19,8 @@ use windows::{
         },
         System::{
             Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
-                PIPE_TYPE_MESSAGE, PIPE_WAIT,
+                ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe,
+                GetNamedPipeServerProcessId, PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT,
             },
             Threading::CreateMutexW,
         },
@@ -247,6 +247,12 @@ fn write_message_to_instance_pipe(message: &[u8]) -> anyhow::Result<()> {
             FILE_FLAGS_AND_ATTRIBUTES::default(),
             None,
         )?;
+        // Feather: an instance without a visible window rests with the lowest priority.
+        let mut process_id = 0;
+        GetNamedPipeServerProcessId(pipe, &mut process_id)
+            .context("failed to find the running instance")
+            .and_then(|()| feather_efficiency::end_efficiency_mode_of(process_id))
+            .log_err();
         WriteFile(pipe, Some(message), None, None)?;
         CloseHandle(pipe)?;
     }

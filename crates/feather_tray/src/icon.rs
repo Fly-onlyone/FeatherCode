@@ -436,8 +436,8 @@ impl TrayIcon {
         match choice.0 as usize {
             MENU_OPEN => {
                 let installation = Installation::of_this_program()?;
-                let process_id = installation::start(&mut installation.open_command())?;
-                allow_foreground(process_id);
+                installation.wake_ide().log_err();
+                installation::start(&mut installation.open_command())?;
             }
             MENU_SETTINGS => self.open_popup(Page::Settings),
             MENU_EXIT_FEATHER => {

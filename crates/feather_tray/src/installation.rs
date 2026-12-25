@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use feather_background::{BackgroundAgent, BackgroundRequest, BackgroundStatus};
 use feather_update::DatabaseBackups;
 use semver::Version;
-use util::command::new_std_command;
+use util::{ResultExt as _, command::new_std_command};
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -163,12 +163,19 @@ impl Installation {
     }
 
     pub fn send_to_ide(&self, request: BackgroundRequest) -> Result<()> {
+        self.wake_ide()?;
+        request.send()
+    }
+
+    /// Lets a running IDE answer the user at once, and show its answer in front.
+    pub fn wake_ide(&self) -> Result<()> {
         // A window or a question of the IDE only comes to the front when the process that the
         // user worked with last allows it.
+        processes::allow_foreground(processes::EVERY_PROCESS);
         for process_id in self.ide_process_ids()? {
-            processes::allow_foreground(process_id);
+            feather_efficiency::end_efficiency_mode_of(process_id).log_err();
         }
-        request.send()
+        Ok(())
     }
 
     /// Whether the update helper was ended, for example by a shutdown, between moving the program
