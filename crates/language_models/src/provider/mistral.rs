@@ -267,9 +267,7 @@ impl LanguageModelProvider for MistralLanguageModelProvider {
     fn settings_view(&self, cx: &mut App) -> Option<ProviderSettingsView> {
         let state = self.state.read(cx);
         Some(ProviderSettingsView::ApiKey(ApiKeyConfiguration::new(
-            state.api_key_state.has_key(),
-            state.api_key_state.is_from_env_var(),
-            state.api_key_state.env_var_name().clone(),
+            &state.api_key_state,
             "https://console.mistral.ai/api-keys".into(),
         )))
     }

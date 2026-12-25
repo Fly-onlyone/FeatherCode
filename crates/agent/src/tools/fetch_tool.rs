@@ -122,12 +122,16 @@ impl FetchTool {
             .to_str()
             .context("invalid Content-Type header")?;
 
-        let content_type = if content_type.starts_with("text/plain") {
-            ContentType::Plaintext
-        } else if content_type.starts_with("application/json") {
-            ContentType::Json
-        } else {
-            ContentType::Html
+        let media_type = content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let content_type = match media_type.as_str() {
+            "text/plain" => ContentType::Plaintext,
+            "application/json" => ContentType::Json,
+            _ => ContentType::Html,
         };
 
         let text = match content_type {
@@ -380,6 +384,33 @@ mod tests {
     // network access (that's a separate, earlier check), but they can be the
     // target a granted hostname redirects to or resolves into — which is exactly
     // the case this gate defends.
+
+    #[test]
+    fn fetched_content_type_ignores_parameters_and_case() {
+        for (content_type, body, expected) in [
+            ("Text/Plain; charset=utf-8", "a <b>\nc", "a <b>\nc"),
+            (
+                "Application/JSON",
+                r#"{"a":"<b>"}"#,
+                "```json\n{\n  \"a\": \"<b>\"\n}\n```",
+            ),
+        ] {
+            let client = http_client::FakeHttpClient::create(move |_| async move {
+                Ok(http_client::Response::builder()
+                    .header("Content-Type", content_type)
+                    .body(AsyncBody::from(body))?)
+            });
+            let step = futures::executor::block_on(FetchTool::fetch_step(
+                client,
+                "https://example.com/file",
+            ))
+            .expect("fetched content");
+            let FetchStep::Complete(content) = step else {
+                panic!("expected content, not a redirect");
+            };
+            assert_eq!(content, expected, "{content_type}");
+        }
+    }
 
     #[test]
     fn verify_host_rejects_loopback_literal() {

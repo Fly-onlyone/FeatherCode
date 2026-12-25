@@ -23,7 +23,8 @@ impl Azure {
     fn parse_dev_azure_com_url(&self, url: &RemoteUrl) -> Option<ParsedGitRemote> {
         let host = url.host_str()?;
 
-        if host == "ssh.dev.azure.com" {
+        // Remotes cloned before Azure DevOps got its name still use the second host.
+        if host == "ssh.dev.azure.com" || host == "vs-ssh.visualstudio.com" {
             // SSH format: git@ssh.dev.azure.com:v3/{organization}/{project}/{repo}
             let mut path_segments = url.path_segments()?;
             let _v3 = path_segments.next()?;
@@ -220,6 +221,21 @@ mod tests {
     fn test_parse_remote_url_ssh_dev_azure() {
         let parsed_remote = Azure
             .parse_remote_url("git@ssh.dev.azure.com:v3/myorg/myproject/myrepo")
+            .unwrap();
+
+        assert_eq!(
+            parsed_remote,
+            ParsedGitRemote {
+                owner: "myorg/myproject".into(),
+                repo: "myrepo".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_remote_url_ssh_visualstudio_com() {
+        let parsed_remote = Azure
+            .parse_remote_url("myorg@vs-ssh.visualstudio.com:v3/myorg/myproject/myrepo")
             .unwrap();
 
         assert_eq!(

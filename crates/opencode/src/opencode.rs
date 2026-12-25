@@ -3,7 +3,7 @@
 //! This crate describes dynamically discovered OpenCode models and sends requests using
 //! each model's advertised protocol and capabilities.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use futures::{AsyncBufReadExt, AsyncReadExt, StreamExt, io::BufReader, stream::BoxStream};
 use http_client::{
     AsyncBody, CustomHeaders, HttpClient, Method, Request as HttpRequest, RequestBuilderExt,
@@ -142,6 +142,7 @@ pub async fn stream_generate_content(
     extra_headers: &CustomHeaders,
 ) -> Result<
     BoxStream<'static, Result<google_ai::GenerateContentResponse, LanguageModelCompletionError>>,
+    LanguageModelCompletionError,
 > {
     let api_key = api_key.trim();
     let model_id = &request.model.model_id;
@@ -152,7 +153,16 @@ pub async fn stream_generate_content(
         .header("Content-Type", "application/json")
         .header("Authorization", format!("Bearer {api_key}"))
         .extra_headers(extra_headers)
-        .body(AsyncBody::from(serde_json::to_string(&request)?))?;
+        .body(AsyncBody::from(serde_json::to_string(&request).map_err(
+            |error| LanguageModelCompletionError::SerializeRequest {
+                provider: LanguageModelProviderName::new("OpenCode"),
+                error,
+            },
+        )?))
+        .map_err(|error| LanguageModelCompletionError::BuildRequestBody {
+            provider: LanguageModelProviderName::new("OpenCode"),
+            error,
+        })?;
     let mut response = client.send(request).await?;
     if response.status().is_success() {
         let reader = BufReader::new(response.into_body());
@@ -183,12 +193,22 @@ pub async fn stream_generate_content(
             })
             .boxed())
     } else {
+        let status = response.status();
+        let retry_after = anthropic::parse_retry_after(response.headers());
         let mut text = String::new();
-        response.body_mut().read_to_string(&mut text).await?;
-        Err(anyhow!(
-            "error during streamGenerateContent via OpenCode, status code: {:?}, body: {}",
-            response.status(),
-            text
+        response
+            .body_mut()
+            .read_to_string(&mut text)
+            .await
+            .map_err(|error| LanguageModelCompletionError::ApiReadResponseError {
+                provider: LanguageModelProviderName::new("OpenCode"),
+                error,
+            })?;
+        Err(LanguageModelCompletionError::from_http_status(
+            LanguageModelProviderName::new("OpenCode"),
+            status,
+            text,
+            retry_after,
         ))
     }
 }

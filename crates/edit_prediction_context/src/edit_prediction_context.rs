@@ -677,19 +677,15 @@ fn is_tsx_tag(buffer: &BufferSnapshot, node: &tree_sitter::Node) -> bool {
         return false;
     };
 
-    if parent_kind != &language_config.open_tag_node_name
-        && parent_kind != &language_config.close_tag_node_name
-        && parent_kind != &language_config.tag_name_node_name
-        && language_config
+    let is_in_tag = parent_kind == language_config.open_tag_node_name
+        || parent_kind == language_config.close_tag_node_name
+        || parent_kind == "jsx_self_closing_element"
+        || language_config.erroneous_close_tag_node_name.as_deref() == Some(parent_kind)
+        || language_config
             .erroneous_close_tag_name_node_name
-            .as_ref()
-            .is_some_and(|kind| parent_kind != kind)
-        && language_config
-            .erroneous_close_tag_node_name
-            .as_ref()
-            .is_some_and(|kind| parent_kind == kind)
-        && parent_kind != &language_config.jsx_element_node_name
-    {
+            .as_deref()
+            == Some(parent_kind);
+    if !is_in_tag {
         return false;
     }
     // do fetch `<Component />`, model probably understands `<div>`, but needs info for user defined components

@@ -952,6 +952,31 @@ mod tests {
     }
 
     #[test]
+    fn test_fetched_content_type_ignores_parameters_and_case() {
+        for (content_type, body, expected) in [
+            ("text/plain; charset=utf-8", "a <b>\nc", "a <b>\nc"),
+            ("Text/Plain", "a <b>\nc", "a <b>\nc"),
+            (
+                "Application/JSON ; charset=utf-8",
+                r#"{"a":"<b>"}"#,
+                "```json\n{\n  \"a\": \"<b>\"\n}\n```",
+            ),
+        ] {
+            let client = http_client::FakeHttpClient::create(move |_| async move {
+                Ok(http_client::Response::builder()
+                    .header("Content-Type", content_type)
+                    .body(AsyncBody::from(body))?)
+            });
+            let content = futures::executor::block_on(fetch_url_content(
+                client,
+                "https://example.com/file".to_string(),
+            ))
+            .expect("fetched content");
+            assert_eq!(content, expected, "{content_type}");
+        }
+    }
+
+    #[test]
     fn test_is_raster_image_path_is_case_insensitive() {
         // Regression test for #54308: drag-and-dropping a file whose extension
         // is uppercase (e.g. `.PNG`) used to be treated as a non-image file.
@@ -1602,7 +1627,13 @@ async fn fetch_url_content(http_client: Arc<HttpClientWithUrl>, url: String) -> 
     let content_type = content_type
         .to_str()
         .context("invalid Content-Type header")?;
-    let content_type = match content_type {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let content_type = match media_type.as_str() {
         "text/html" => ContentType::Html,
         "text/plain" => ContentType::Plaintext,
         "application/json" => ContentType::Json,

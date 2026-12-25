@@ -119,7 +119,10 @@ impl Gitlab {
             .map(|commit| commit.author_email)
             .context("failed to deserialize GitLab commit details")?;
 
-        let avatar_info_url = format!("https://{host}/api/v4/avatar?email={author_email}");
+        let avatar_info_url = format!(
+            "https://{host}/api/v4/avatar?email={}",
+            encode(&author_email)
+        );
 
         let request = Request::get(&avatar_info_url)
             .header("Content-Type", "application/json")
@@ -303,6 +306,35 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn test_avatar_lookup_encodes_the_email() {
+        let client = http_client::FakeHttpClient::create(|request| async move {
+            let body = if request.uri().path().ends_with("/avatar") {
+                assert_eq!(request.uri().query(), Some("email=a%2Bb%40example.com"));
+                r#"{"avatar_url":"https://gitlab.com/avatar.png"}"#
+            } else {
+                r#"{"author_email":"a+b@example.com"}"#
+            };
+            Ok(http_client::Response::builder()
+                .status(200)
+                .body(AsyncBody::from(body))?)
+        });
+        let avatar =
+            futures::executor::block_on(Gitlab::public_instance().commit_author_avatar_url(
+                "owner",
+                "repo",
+                "abc123".into(),
+                None,
+                client,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            avatar.map(String::from).as_deref(),
+            Some("https://gitlab.com/avatar.png?width=128")
+        );
+    }
 
     #[test]
     fn test_invalid_self_hosted_remote_url() {

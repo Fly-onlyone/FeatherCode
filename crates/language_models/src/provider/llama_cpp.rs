@@ -1282,6 +1282,11 @@ impl ConfigurationView {
         v_flex()
             .on_action(cx.listener(Self::save_api_key))
             .child(api_key_control)
+            .children(state.api_key_state.store_error().map(|error| {
+                Label::new(error)
+                    .size(LabelSize::Small)
+                    .color(Color::Error)
+            }))
             .gap_1p5()
             .mb_2()
             .child(

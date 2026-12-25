@@ -815,7 +815,7 @@ async fn exchange_code(
         return Err(anyhow!(
             "Token exchange failed (HTTP {}): {}",
             response.status(),
-            redact_token_body(&body)
+            redact_token_body(&body, &[code, verifier])
         ));
     }
 
@@ -853,7 +853,7 @@ async fn refresh_token(
         let err = anyhow!(
             "Token refresh failed (HTTP {}): {}",
             status,
-            redact_token_body(&body)
+            redact_token_body(&body, &[refresh_token])
         );
         if status == http_client::StatusCode::BAD_REQUEST
             || status == http_client::StatusCode::UNAUTHORIZED
@@ -877,13 +877,18 @@ fn extract_email_claim(jwt: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn redact_token_body(body: &str) -> String {
+/// The body of a refused token request, for the log. A server can quote what was sent to it.
+fn redact_token_body(body: &str, secrets: &[&str]) -> String {
     const MAX_LEN: usize = 240;
-    if body.len() <= MAX_LEN {
-        body.to_string()
-    } else {
-        format!("{}…", &body[..MAX_LEN])
+    let mut body = body.to_string();
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        body = body.replace(secret, "[redacted]");
     }
+    if body.len() > MAX_LEN {
+        body.truncate(body.floor_char_boundary(MAX_LEN));
+        body.push('…');
+    }
+    body
 }
 
 fn now_ms() -> u64 {
@@ -1020,6 +1025,15 @@ mod tests {
         assert!(pairs.contains(&("code_challenge".into(), pkce_challenge(verifier))));
         assert!(pairs.contains(&("state".into(), "abc123".into())));
         assert!(pairs.contains(&("nonce".into(), "abc123".into())));
+    }
+
+    #[test]
+    fn redacted_token_body_hides_what_was_sent_and_cuts_between_characters() {
+        let body = format!("bad token old_refresh {}", "é".repeat(200));
+        let redacted = redact_token_body(&body, &["old_refresh"]);
+        assert!(redacted.starts_with("bad token [redacted] é"), "{redacted}");
+        assert!(redacted.ends_with("é…"), "{redacted}");
+        assert!(!redacted.contains("old_refresh"), "{redacted}");
     }
 
     #[gpui::test]

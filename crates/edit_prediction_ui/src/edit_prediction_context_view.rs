@@ -339,7 +339,7 @@ impl EditPredictionContextView {
                                 .disabled(self.current_ix + 1 == self.runs.len())
                                 .tooltip(ui::Tooltip::for_action_title(
                                     "Go to next run",
-                                    &EditPredictionContextGoBack,
+                                    &EditPredictionContextGoForward,
                                 ))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.handle_go_forward(

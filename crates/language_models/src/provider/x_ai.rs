@@ -254,9 +254,7 @@ impl LanguageModelProvider for XAiLanguageModelProvider {
     fn settings_view(&self, cx: &mut App) -> Option<ProviderSettingsView> {
         let state = self.state.read(cx);
         Some(ProviderSettingsView::ApiKey(ApiKeyConfiguration::new(
-            state.api_key_state.has_key(),
-            state.api_key_state.is_from_env_var(),
-            state.api_key_state.env_var_name().clone(),
+            &state.api_key_state,
             "https://console.x.ai/team/default/api-keys".into(),
         )))
     }
@@ -415,6 +413,27 @@ fn language_model(model: &x_ai::Model) -> LanguageModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_grok_model_sends_either_output_limit() {
+        for (max_output_tokens, max_completion_tokens, expected) in [
+            (None, Some(2), Some(2)),
+            (Some(1), Some(2), Some(1)),
+            (Some(1), None, Some(1)),
+        ] {
+            let model = x_ai::Model::Custom {
+                name: "custom".to_string(),
+                display_name: None,
+                max_tokens: 10,
+                max_output_tokens,
+                max_completion_tokens,
+                supports_images: None,
+                supports_tools: None,
+                parallel_tool_calls: None,
+            };
+            assert_eq!(model.max_output_tokens(), expected);
+        }
+    }
 
     #[test]
     fn grok_43_supports_selectable_thinking_effort_levels() {

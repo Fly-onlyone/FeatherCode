@@ -1,9 +1,8 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use credentials_provider::CredentialsProvider;
 use env_var::EnvVar;
 use futures::{FutureExt, channel::oneshot, future};
 use gpui::{App, AppContext, AsyncApp, Context, Global, SharedString, Subscription, Task};
-use gpui_util::ResultExt as _;
 use std::{
     fmt::{Display, Formatter},
     sync::Arc,
@@ -21,6 +20,7 @@ pub struct ApiKeyState {
     env_var: EnvVar,
     load_status: LoadStatus,
     load_task: Option<ApiKeyLoad>,
+    store_error: Option<SharedString>,
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +79,13 @@ impl ApiKeyState {
             env_var,
             load_status: LoadStatus::NotLoaded,
             load_task: None,
+            store_error: None,
         }
+    }
+
+    /// Why the last [`Self::store`] failed, for the settings to show.
+    pub fn store_error(&self) -> Option<SharedString> {
+        self.store_error.clone()
     }
 
     pub fn has_key(&self) -> bool {
@@ -151,31 +157,44 @@ impl ApiKeyState {
             self.load_task = None;
             cx.notify();
         }
+        if self.store_error.take().is_some() {
+            cx.notify();
+        }
 
         cx.spawn(async move |ent, cx| {
-            if let Some(key) = &key {
-                provider
+            let result = match &key {
+                Some(key) => provider
                     .write_credentials(&url, "Bearer", key.as_bytes(), cx)
                     .await
-                    .log_err();
-            } else {
-                provider.delete_credentials(&url, cx).await.log_err();
-            }
+                    .context("The API key could not be stored"),
+                None => provider
+                    .delete_credentials(&url, cx)
+                    .await
+                    .context("The API key could not be deleted"),
+            };
             ent.update(cx, |ent, cx| {
                 let key_state = get_this(ent);
                 if key_state.url != url {
                     return;
                 }
-                key_state.load_task = None;
-                key_state.load_status = match &key {
-                    Some(key) => LoadStatus::Loaded(ApiKey {
-                        source: ApiKeySource::SystemKeychain,
-                        key: key.as_str().into(),
-                    }),
-                    None => LoadStatus::NotPresent,
-                };
+                match &result {
+                    Ok(()) => {
+                        key_state.load_task = None;
+                        key_state.load_status = match &key {
+                            Some(key) => LoadStatus::Loaded(ApiKey {
+                                source: ApiKeySource::SystemKeychain,
+                                key: key.as_str().into(),
+                            }),
+                            None => LoadStatus::NotPresent,
+                        };
+                    }
+                    Err(error) => {
+                        key_state.store_error = Some(format!("{error:#}").into());
+                    }
+                }
                 cx.notify();
-            })
+            })?;
+            result
         })
     }
 
@@ -226,6 +245,10 @@ impl ApiKeyState {
         provider: Arc<dyn CredentialsProvider>,
         cx: &mut Context<Ent>,
     ) -> Task<Result<(), AuthenticateError>> {
+        if self.url != url {
+            self.store_error = None;
+        }
+
         if let LoadStatus::Loaded { .. } = &self.load_status
             && self.url == url
         {
@@ -457,6 +480,35 @@ mod tests {
             test.load(URL, cx).await.expect("cached mutation");
             assert_eq!(test.key(URL, cx).as_deref(), stored_key);
             test.provider.assert_reads(&[URL]);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_failed_store_or_delete_is_reported(cx: &mut TestAppContext) {
+        for (stored_key, message) in [
+            (Some("new-key"), "The API key could not be stored"),
+            (None, "The API key could not be deleted"),
+        ] {
+            let test = KeyTest::new(&[(URL, "old-key")], cx);
+            test.load(URL, cx).await.expect("initial load");
+            test.provider.state.lock().fail_writes = true;
+
+            let error = test
+                .store(stored_key, cx)
+                .await
+                .expect_err("the keychain refuses");
+            assert!(error.to_string().contains(message), "{error}");
+            assert_eq!(test.key(URL, cx).as_deref(), Some("old-key"));
+            let shown = test.state.read_with(cx, |state, _| state.store_error());
+            assert!(shown.is_some_and(|shown| shown.contains(message)));
+
+            test.provider.state.lock().fail_writes = false;
+            test.store(stored_key, cx).await.expect("second try");
+            assert_eq!(test.key(URL, cx).as_deref(), stored_key);
+            assert_eq!(
+                test.state.read_with(cx, |state, _| state.store_error()),
+                None
+            );
         }
     }
 

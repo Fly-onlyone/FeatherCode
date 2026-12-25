@@ -469,6 +469,12 @@ impl MarkdownElement {
             return;
         };
 
+        if let Some(link) = image.link.clone() {
+            // An empty range: the picture is the link, not the text of the block.
+            builder.push_link(link, image.source_range.start..image.source_range.start);
+            builder.link_depth += 1;
+        }
+
         self.push_markdown_image(
             builder,
             &image.source_range,
@@ -478,6 +484,10 @@ impl MarkdownElement {
             image.width,
             image.height,
         );
+
+        if image.link.is_some() {
+            builder.link_depth = builder.link_depth.saturating_sub(1);
+        }
     }
 }
 

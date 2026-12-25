@@ -220,13 +220,15 @@ fn render_api_key_provider(
         })
     });
 
-    let (has_key, env_var_name, is_from_env_var) = api_key_state.read_with(cx, |state, _| {
-        (
-            state.has_key(),
-            Some(state.env_var_name().clone()),
-            state.is_from_env_var(),
-        )
-    });
+    let (has_key, env_var_name, is_from_env_var, store_error) =
+        api_key_state.read_with(cx, |state, _| {
+            (
+                state.has_key(),
+                Some(state.env_var_name().clone()),
+                state.is_from_env_var(),
+                state.store_error(),
+            )
+        });
 
     let write_key = move |api_key: Option<String>, cx: &mut App| {
         let credentials_provider = zed_credentials_provider::global(cx);
@@ -340,6 +342,10 @@ fn render_api_key_provider(
                 ),
         )
     };
+
+    let container = container.children(
+        store_error.map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
+    );
 
     container.when_some(additional_fields, |this, additional_fields| {
         this.child(

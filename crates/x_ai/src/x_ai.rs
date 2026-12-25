@@ -91,8 +91,10 @@ impl Model {
             Self::Grok43 | Self::Grok420Reasoning | Self::Grok420NonReasoning => Some(64_000),
             Self::Grok45 | Self::Grok46 | Self::Grok47 => None,
             Self::Custom {
-                max_output_tokens, ..
-            } => *max_output_tokens,
+                max_output_tokens,
+                max_completion_tokens,
+                ..
+            } => max_output_tokens.or(*max_completion_tokens),
         }
     }
 

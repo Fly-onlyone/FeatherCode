@@ -74,10 +74,8 @@ pub fn init(cx: &mut App) {
 fn feature_gate_predict_edits_actions(cx: &mut App) {
     let rate_completion_action_types = [TypeId::of::<RatePredictions>()];
     let reset_onboarding_action_types = [TypeId::of::<ResetOnboarding>()];
-    let all_action_types = [
-        TypeId::of::<RatePredictions>(),
-        TypeId::of::<edit_prediction::ResetOnboarding>(),
-        zed_actions::OpenZedPredictOnboarding.type_id(),
+    // Hidden only while AI is off.
+    let ai_action_types = [
         TypeId::of::<edit_prediction::ClearHistory>(),
         TypeId::of::<rate_prediction_modal::ThumbsUpActivePrediction>(),
         TypeId::of::<rate_prediction_modal::ThumbsDownActivePrediction>(),
@@ -97,11 +95,17 @@ fn feature_gate_predict_edits_actions(cx: &mut App) {
 
         CommandPaletteFilter::update_global(cx, |filter, _cx| {
             if is_ai_disabled {
-                filter.hide_action_types(&all_action_types);
-            } else if has_feature_flag {
-                filter.show_action_types(&rate_completion_action_types);
-            } else {
                 filter.hide_action_types(&rate_completion_action_types);
+                filter.hide_action_types(&reset_onboarding_action_types);
+                filter.hide_action_types(&[zed_actions::OpenZedPredictOnboarding.type_id()]);
+                filter.hide_action_types(&ai_action_types);
+            } else {
+                filter.unhide_action_types(&ai_action_types);
+                if has_feature_flag {
+                    filter.show_action_types(&rate_completion_action_types);
+                } else {
+                    filter.hide_action_types(&rate_completion_action_types);
+                }
             }
         });
     })
@@ -121,4 +125,32 @@ fn feature_gate_predict_edits_actions(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn clear_history_is_offered_again_when_ai_is_turned_back_on(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            command_palette_hooks::init(cx);
+            feature_gate_predict_edits_actions(cx);
+        });
+
+        for disable_ai in [false, true, false] {
+            cx.update(|cx| {
+                DisableAiSettings::override_global(DisableAiSettings { disable_ai }, cx)
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let is_hidden = CommandPaletteFilter::try_global(cx)
+                    .is_some_and(|filter| filter.is_hidden(&edit_prediction::ClearHistory));
+                assert_eq!(is_hidden, disable_ai);
+            });
+        }
+    }
 }

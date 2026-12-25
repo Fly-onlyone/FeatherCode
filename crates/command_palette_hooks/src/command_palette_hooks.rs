@@ -83,6 +83,14 @@ impl CommandPaletteFilter {
         }
     }
 
+    /// Takes back [`Self::hide_action_types`]. Unlike [`Self::show_action_types`], an action
+    /// whose namespace is hidden stays hidden.
+    pub fn unhide_action_types<'a>(&mut self, action_types: impl IntoIterator<Item = &'a TypeId>) {
+        for action_type in action_types {
+            self.hidden_action_types.remove(action_type);
+        }
+    }
+
     /// Shows all actions with the given types.
     pub fn show_action_types<'a>(&mut self, action_types: impl IntoIterator<Item = &'a TypeId>) {
         for action_type in action_types {

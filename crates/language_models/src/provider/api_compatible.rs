@@ -207,6 +207,8 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
         let env_var_name = state.api_key_state.env_var_name();
         let provider_name = self.provider_name;
 
+        let store_error = state.api_key_state.store_error();
+
         let api_key_section = if self.should_render_editor(cx) {
             v_flex()
                 .on_action(cx.listener(Self::save_api_key))
@@ -279,6 +281,10 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
                 .size_full()
                 .gap_4()
                 .child(api_key_section)
+                .children(
+                    store_error
+                        .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
                 .child(
                     h_flex().w_full().justify_end().child(
                         Button::new("remove-compatible-provider", "Remove Provider")

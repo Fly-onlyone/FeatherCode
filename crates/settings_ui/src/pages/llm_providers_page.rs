@@ -1,5 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
+use anyhow::Context as _;
 use editor::Editor;
 use gpui::{AnyView, Entity, Focusable as _, ScrollHandle, prelude::*};
 use language_model::{
@@ -220,6 +221,9 @@ fn render_api_key_providers_item(
     let is_from_env_var = config.is_from_env_var;
     let env_var_name = config.env_var_name;
     let api_key_url = config.api_key_url;
+    let store_error = config
+        .store_error
+        .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error));
 
     if has_key {
         let configured_label = if is_from_env_var {
@@ -246,7 +250,11 @@ fn render_api_key_providers_item(
             })
             .into_any_element();
 
-        return v_flex().gap_2().child(card).into_any_element();
+        return v_flex()
+            .gap_2()
+            .child(card)
+            .children(store_error)
+            .into_any_element();
     }
 
     let input_id = format!("{}-api-key-input", provider_id.0);
@@ -318,6 +326,7 @@ fn render_api_key_providers_item(
                         }),
                 ),
         )
+        .children(store_error)
         .into_any_element()
 }
 
@@ -1166,7 +1175,10 @@ fn save_llm_provider_form(
                     .ok_or_else(|| anyhow::anyhow!("Provider was not registered"))?;
                 anyhow::Ok(provider.set_api_key(Some(api_key), cx))
             })??;
-            set_api_key.await?;
+            set_api_key.await.context(
+                "The provider was added, but its API key could not be stored. \
+                 Open the provider to enter the key again.",
+            )?;
 
             cx.update(|window, cx| {
                 this.update(cx, |this, cx| {
