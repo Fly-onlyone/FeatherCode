@@ -308,10 +308,23 @@ async fn continue_with_file(
     let terminal_id = panel
         .read_with(cx, |panel, _| panel.active_terminal_id())
         .unwrap();
-    let (fs, conversation) = panel.read_with(cx, |panel, _| {
-        let session = &panel.terminal_agents.sessions[&terminal_id];
-        (panel.fs.clone(), session.conversation.clone().unwrap())
-    });
+    let is_there = |conversation: Option<String>, cx: &mut VisualTestContext| {
+        panel.update_in(cx, |panel, window, cx| {
+            let report = AgentReport {
+                state: ReportedState::Ready,
+                conversation,
+                time: 1,
+                total_cost_usd: None,
+                jobs: None,
+            };
+            panel.apply_report(terminal_id, report, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // Claude Code tells the id of its session when it starts.
+    let conversation = Uuid::new_v4().to_string();
+    is_there(Some(conversation.clone()), cx);
+    let fs = panel.read_with(cx, |panel, _| panel.fs.clone());
     let content = lines.iter().map(|line| format!("{line}\n")).collect();
     let file =
         Path::new(path!("/claude/projects/-elsewhere")).join(format!("{conversation}.jsonl"));
@@ -324,17 +337,7 @@ async fn continue_with_file(
     });
     cx.run_until_parked();
     // The agent says that it is there, which does not tell its jobs.
-    panel.update_in(cx, |panel, window, cx| {
-        let report = AgentReport {
-            state: ReportedState::Ready,
-            conversation: None,
-            time: 1,
-            total_cost_usd: None,
-            jobs: None,
-        };
-        panel.apply_report(terminal_id, report, window, cx);
-    });
-    cx.run_until_parked();
+    is_there(Some(conversation.clone()), cx);
     (terminal_id, conversation)
 }
 
