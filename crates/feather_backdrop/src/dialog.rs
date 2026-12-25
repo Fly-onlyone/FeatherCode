@@ -7,7 +7,7 @@ use fs::Fs;
 use gpui::{
     Bounds, ContentMask, Context, Corners, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, RenderImage,
-    Role, ScrollHandle, Subscription, Task, WeakEntity, Window, actions, canvas,
+    Role, ScrollHandle, Subscription, Task, WeakEntity, Window, canvas,
 };
 use image::RgbaImage;
 use project::{Project, Worktree};
@@ -18,7 +18,10 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
-use zed_actions::feather_backdrop::{SetBackgroundImage, SetBackgroundImageTo};
+use zed_actions::feather_backdrop::{
+    MoveDown, MoveFarDown, MoveFarUp, MoveLeft, MoveRight, MoveUp, SetBackgroundImage,
+    SetBackgroundImageTo,
+};
 
 use crate::{
     BackgroundImage, PLACES, Slot, is_trusted,
@@ -35,24 +38,6 @@ const FILE_DELAY: Duration = Duration::from_millis(250);
 /// Longer, so that half an address asks no server.
 const WEB_DELAY: Duration = Duration::from_millis(1000);
 const FAR: u32 = 10;
-
-actions!(
-    feather_backdrop,
-    [
-        /// A lower opacity, or the place at the left.
-        MoveLeft,
-        /// A higher opacity, or the place at the right.
-        MoveRight,
-        /// A higher opacity, or the place above.
-        MoveUp,
-        /// A lower opacity, or the place below.
-        MoveDown,
-        /// An opacity that is ten percent higher.
-        MoveFarUp,
-        /// An opacity that is ten percent lower.
-        MoveFarDown,
-    ]
-);
 
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &SetBackgroundImage, window, cx| {

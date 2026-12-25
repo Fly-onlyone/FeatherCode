@@ -90,7 +90,9 @@ const CONTENT_GROUP_TAB_INDEX: isize = 5;
 const SIDEBAR_WIDTH: Pixels = px(256.);
 const CONTENT_MIN_WIDTH: Pixels = px(400.);
 
-pub use zed_actions::settings_editor::{NavigateBack, NavigateForward};
+pub use zed_actions::settings_editor::{
+    NavigateBack, NavigateForward, NextSearchHit, PreviousSearchHit,
+};
 
 actions!(
     settings_editor,
@@ -120,11 +122,7 @@ actions!(
         /// Focuses and opens the next navigation entry without moving focus to content.
         FocusNextNavEntry,
         /// Focuses and opens the previous navigation entry without moving focus to content.
-        FocusPreviousNavEntry,
-        /// Goes to the next hit of the search.
-        NextSearchHit,
-        /// Goes to the previous hit of the search.
-        PreviousSearchHit
+        FocusPreviousNavEntry
     ]
 );
 

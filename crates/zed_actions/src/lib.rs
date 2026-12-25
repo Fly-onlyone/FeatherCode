@@ -263,6 +263,18 @@ pub mod feather_backdrop {
         [
             /// Chooses a picture that lies behind the code and the tool windows.
             SetBackgroundImage,
+            /// A lower opacity, or the place at the left.
+            MoveLeft,
+            /// A higher opacity, or the place at the right.
+            MoveRight,
+            /// A higher opacity, or the place above.
+            MoveUp,
+            /// A lower opacity, or the place below.
+            MoveDown,
+            /// An opacity that is ten percent higher.
+            MoveFarUp,
+            /// An opacity that is ten percent lower.
+            MoveFarDown,
         ]
     );
 
@@ -1029,6 +1041,10 @@ pub mod settings_editor {
             NavigateBack,
             /// Feather: shows the page that Back left.
             NavigateForward,
+            /// Goes to the next hit of the search.
+            NextSearchHit,
+            /// Goes to the previous hit of the search.
+            PreviousSearchHit,
         ]
     );
 }
