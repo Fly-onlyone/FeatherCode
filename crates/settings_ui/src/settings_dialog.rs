@@ -850,6 +850,9 @@ impl SettingsWindow {
             .id("settings-dialog-footer")
             .key_context("SettingsWindow")
             .on_action(cx.listener(Self::escape_dialog))
+            // The handlers of the window are on the part above the footer.
+            .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .tab_group()
             .tab_index(FOOTER_GROUP_TAB_INDEX)
             .flex_none()
@@ -997,6 +1000,28 @@ mod tests {
                     .all(|category| !category.is_page || category.pages.len() == 1)
             );
         });
+    }
+
+    #[gpui::test]
+    async fn tab_goes_through_the_buttons_below(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_dialog(Some(INITIAL), cx).await;
+        let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+        // The footer is the last group, and Apply has nothing to do yet.
+        cx.update(|window, cx| {
+            window.blur();
+            window.focus_prev(cx);
+        });
+        cx.run_until_parked();
+        let last_button = focused(cx);
+        assert!(last_button.is_some());
+
+        cx.dispatch_action(menu::SelectPrevious);
+        cx.run_until_parked();
+        assert_ne!(focused(cx), last_button);
+
+        cx.dispatch_action(menu::SelectNext);
+        cx.run_until_parked();
+        assert_eq!(focused(cx), last_button);
     }
 
     #[gpui::test]
