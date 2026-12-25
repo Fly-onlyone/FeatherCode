@@ -40,7 +40,7 @@ Press ``Ctrl+` `` to change the color scheme, the light or dark mode, the keymap
 
 ## Zoom
 
-The zoom makes the whole window larger or smaller: text, icons, rows, tabs and bars. It holds for all windows and is kept after a restart. The steps are 75, 80, 90, 100, 110, 125, 150, 175 and 200 percent. A small bubble in the middle of the window shows the percent, with **Reset** when it is not 100.
+The zoom makes the whole window larger or smaller: text, icons, rows, tabs and bars. It holds for all windows and is kept after a restart. The steps are 75, 80, 90, 100, 110, 125, 150, 175 and 200 percent. A small bubble near the top of the window shows the percent, with **Reset** when it is not 100.
 
 | Task | Shortcut | In **View**, **Appearance** |
 | --- | --- | --- |

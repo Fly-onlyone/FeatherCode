@@ -1,4 +1,4 @@
-//! "Zoom IDE" of the JetBrains IDEs, and the bubble in the middle of the window that says how far
+//! "Zoom IDE" of the JetBrains IDEs, and the bubble near the top of the window that says how far
 //! the window or the code is zoomed.
 
 use std::{sync::Arc, time::Duration};
@@ -109,7 +109,8 @@ pub fn render_zoom_bubble(window: &Window, cx: &App) -> Option<AnyElement> {
     let bubble = h_flex()
         .id("zoom-bubble")
         .debug_selector(|| "zoom-bubble".into())
-        .occlude()
+        // The wheel that zooms goes on when the pointer is where the bubble appears.
+        .block_mouse_except_scroll()
         .gap_3()
         .px_3()
         .py_2()
@@ -139,8 +140,9 @@ pub fn render_zoom_bubble(window: &Window, cx: &App) -> Option<AnyElement> {
                 .absolute()
                 .inset_0()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_center()
+                .pt_20()
                 .child(bubble),
         )
         .with_priority(4)
