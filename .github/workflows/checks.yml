@@ -68,7 +68,7 @@ jobs:
       - name: Run clippy on the workspace
         shell: pwsh
         run: |
-          ./script/clippy.ps1
+          ./script/clippy.ps1 --keep-going
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Show free disk space

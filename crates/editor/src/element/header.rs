@@ -449,7 +449,7 @@ impl StickyHeaders {
                     size(line.hitbox.size.width, clip_bottom - clip_top),
                 ),
             };
-            window.with_content_mask(Some(mask.clone()), |window| {
+            window.with_content_mask(Some(mask), |window| {
                 // Feather: the background image goes on in a line that stays in place, and the
                 // code under the line is hidden.
                 theme::paint_backdrop(mask.bounds, window, cx);
