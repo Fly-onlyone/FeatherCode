@@ -4,6 +4,7 @@
 # --settings and --resume, runs the hook commands of the settings file with the
 # event as JSON on their input, and reacts to lines typed into its terminal:
 #   work N  UserPromptSubmit, a line every second for N seconds, then Stop
+#   sub N   the same as work N, and its Stop names a subagent that still runs
 #   ask     PermissionRequest, waits for a line, then goes on and Stop
 #   plan    UserPromptSubmit, then Stop with a job every hour at :23
 #   once    the same with a job that runs one time, three minutes from now
@@ -90,7 +91,7 @@ if ($resumed) {
 }
 Invoke-Hooks 'SessionStart' @{ source = $(if ($resumed) { 'resume' } else { 'startup' }) }
 Write-Host "Made-up claude, session $session"
-Write-Host 'work N, ask, plan, once, unplan or exit'
+Write-Host 'work N, sub N, ask, plan, once, unplan or exit'
 
 while ($true) {
     Write-Host -NoNewline '> '
@@ -109,6 +110,11 @@ while ($true) {
         }
         Invoke-Hooks 'Stop'
         Write-Host 'Done.'
+    } elseif ($line -match '^sub\s+(\d{1,4})$') {
+        Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
+        Start-Sleep -Seconds ([int]$Matches[1])
+        Invoke-Hooks 'Stop' @{ background_tasks = @(@{ id = 'a1'; type = 'subagent'; status = 'running' }) }
+        Write-Host 'Done, a subagent still runs.'
     } elseif ($line -eq 'ask') {
         Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
         Invoke-Hooks 'PermissionRequest' @{ tool_name = 'Bash' }

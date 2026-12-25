@@ -1144,6 +1144,8 @@ function Invoke-GuestScriptByTask {
 # scanner, and Hyper-V with its guests.
 $script:HostMemoryLeave = "System", "Idle", "Registry", "Memory Compression", "Secure System", "smss", "csrss",
     "wininit", "winlogon", "services", "lsass", "dwm", "audiodg", "MsMpEng", "vmms", "vmcompute", "vmwp", "vmmem", "vmmemWSL"
+# the program that the user works in, and the session that runs this
+$script:HostMemoryLeave += "feathercode", "feathercode-tray", "claude"
 # Wanted on top of the guest's memory before the first try, so that a start
 # that would only just fit is not the first thing tried.
 $script:HostMemoryReserveMb = 256
