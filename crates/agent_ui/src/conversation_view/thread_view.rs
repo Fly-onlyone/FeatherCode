@@ -28,7 +28,8 @@ use crate::completion_provider::{AvailableSkill, PromptLocalCommand, pluralize};
 use crate::message_editor::SharedSessionCapabilities;
 use crate::ui::{
     SandboxGroup, SandboxRow, SandboxSection, SandboxStatusTooltip, TerminalSandboxWarning,
-    TerminalToolHeader, card_outline, fast_mode_button, row_states, thinking_effort_trigger,
+    TerminalToolHeader, card_outline, fade_color, fast_mode_button, row_states,
+    thinking_effort_trigger,
 };
 use crate::unicode_confusables;
 
@@ -4237,8 +4238,9 @@ impl ThreadView {
         )
     }
 
+    // Feather: solid, also where a background image is. The bar itself lets the image through.
     fn activity_bar_bg(&self, cx: &Context<Self>) -> Hsla {
-        let editor_bg_color = cx.theme().colors().editor_background;
+        let editor_bg_color = cx.solid_theme().colors().editor_background;
         let active_color = cx.theme().colors().element_selected;
         editor_bg_color.blend(active_color.opacity(0.3))
     }
@@ -4305,7 +4307,7 @@ impl ThreadView {
                     .flex_grow_0()
                     .max_w_full()
                     // Feather: one Material surface, outlined only while it waits for the user.
-                    .bg(self.activity_bar_bg(cx))
+                    .bg(theme::see_through(self.activity_bar_bg(cx), cx))
                     .border_1()
                     .border_b_0()
                     .border_color(if has_awaiting_permission {
@@ -4455,7 +4457,8 @@ impl ThreadView {
                             action_log,
                             &telemetry,
                             pending_edits,
-                            editor_bg_color,
+                            // Feather: over the name of the file.
+                            cx.solid_theme().colors().editor_background,
                             cx,
                         );
 
@@ -5370,7 +5373,7 @@ impl ThreadView {
                             .child(div().absolute().top_0().right_0().h_full().w_8().bg(
                                 linear_gradient(
                                     90.,
-                                    linear_color_stop(entry_bg, 1.),
+                                    linear_color_stop(fade_color(entry_bg, cx), 1.),
                                     linear_color_stop(entry_bg.opacity(0.), 0.),
                                 ),
                             ))
@@ -7968,7 +7971,8 @@ impl ThreadView {
                                     .rounded_sm()
                                     .border_1()
                                     .border_color(cx.theme().colors().border)
-                                    .bg(cx.theme().colors().editor_background)
+                                    // Feather: over the outline of the message.
+                                    .bg(cx.solid_theme().colors().editor_background)
                                     .overflow_hidden();
 
                                 let is_loading_contents = self.is_loading_contents;
@@ -8351,7 +8355,8 @@ impl ThreadView {
                 .size_full()
                 .absolute()
                 .inset_0()
-                .bg(cx.theme().colors().panel_background)
+                // Feather: it dims the messages, also where a background image is.
+                .bg(cx.solid_theme().colors().panel_background)
                 .opacity(0.8)
                 .block_mouse_except_scroll()
                 .on_click(cx.listener(Self::cancel_editing));
@@ -9274,7 +9279,7 @@ impl ThreadView {
             }
         }
 
-        let panel_bg = cx.theme().colors().panel_background;
+        let panel_bg = fade_color(cx.theme().colors().panel_background, cx);
 
         v_flex()
             .id(("thinking-block", chunk_ix))
@@ -12012,15 +12017,21 @@ impl ThreadView {
                     if use_card_layout {
                         this.bg(linear_gradient(
                             90.,
-                            linear_color_stop(self.tool_card_header_bg(cx), 1.),
-                            linear_color_stop(self.tool_card_header_bg(cx).opacity(0.2), 0.),
+                            linear_color_stop(fade_color(self.tool_card_header_bg(cx), cx), 1.),
+                            linear_color_stop(
+                                fade_color(self.tool_card_header_bg(cx), cx).opacity(0.2),
+                                0.,
+                            ),
                         ))
                     } else {
                         this.bg(linear_gradient(
                             90.,
-                            linear_color_stop(cx.theme().colors().panel_background, 1.),
                             linear_color_stop(
-                                cx.theme().colors().panel_background.opacity(0.2),
+                                fade_color(cx.theme().colors().panel_background, cx),
+                                1.,
+                            ),
+                            linear_color_stop(
+                                fade_color(cx.theme().colors().panel_background, cx).opacity(0.2),
                                 0.,
                             ),
                         ))
@@ -13121,7 +13132,7 @@ impl ThreadView {
         let subagent_view = thread_view.read(cx);
         let session_id = subagent_view.thread.read(cx).session_id().clone();
 
-        let editor_bg = cx.theme().colors().editor_background;
+        let editor_bg = fade_color(cx.theme().colors().editor_background, cx);
         let overlay = {
             div()
                 .absolute()

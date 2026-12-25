@@ -54,12 +54,7 @@ fn storage_key(workspace: &Workspace, position: DockPosition) -> Option<String> 
 /// The view of a tool window, with the background image behind it.
 pub(super) fn panel_with_backdrop(panel: &Arc<dyn PanelHandle>, window: &Window) -> AnyElement {
     let view = crate::pane_group::feather_cached_unless_read(panel.to_any(), window);
-    // The upstream agent panel fades its text out into its background colors, so it keeps them.
-    if panel.persistent_name() == "AgentPanel" {
-        view
-    } else {
-        theme::backdrop_region(theme::BackdropArea::ToolWindow, view).into_any_element()
-    }
+    theme::backdrop_region(theme::BackdropArea::ToolWindow, view).into_any_element()
 }
 
 impl Dock {

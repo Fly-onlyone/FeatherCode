@@ -5828,6 +5828,8 @@ impl AgentPanel {
         // (the title already truncates).
         let opaque_window =
             cx.theme().window_background_appearance() == gpui::WindowBackgroundAppearance::Opaque;
+        // Feather: the same over a background image.
+        let shows_fade = opaque_window && theme::backdrop_area(cx).is_none();
 
         h_flex()
             .key_context("TitleEditor")
@@ -5839,14 +5841,15 @@ impl AgentPanel {
             .overflow_x_hidden()
             .child(content)
             .when(self.should_show_title_edit(window, cx), |this| {
-                this.when(opaque_window, |this| this.child(gradient_overlay))
+                this.when(shows_fade, |this| this.child(gradient_overlay))
                     .child(
                         h_flex()
                             .visible_on_hover("title_editor")
                             .absolute()
                             .right_0()
                             .h_full()
-                            .bg(cx.theme().colors().tab_bar_background)
+                            // Feather: over the title, also where a background image is.
+                            .bg(cx.solid_theme().colors().tab_bar_background)
                             .child(
                                 IconButton::new("edit_tile", IconName::Pencil)
                                     .icon_size(IconSize::Small)
@@ -6672,7 +6675,8 @@ impl AgentPanel {
                 .absolute()
                 .inset_0()
                 .size_full()
-                .bg(cx.theme().colors().panel_background)
+                // Feather: it dims the panel, also where a background image is.
+                .bg(cx.solid_theme().colors().panel_background)
                 .opacity(0.85)
                 .block_mouse_except_scroll()
                 .child(EndTrialUpsell::new(Arc::new({

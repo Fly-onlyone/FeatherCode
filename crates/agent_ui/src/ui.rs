@@ -35,6 +35,19 @@ pub(crate) fn card_outline(is_waiting_for_user: bool, is_outlined: bool, cx: &Ap
     }
 }
 
+// Feather: the color that text fades out into. Over a background image such a fade would be a patch
+// without the image, so the text ends without one there, as it does in a transparent window.
+pub(crate) fn fade_color(background: Hsla, cx: &App) -> Hsla {
+    if theme::backdrop_area(cx).is_some() {
+        Hsla {
+            a: 0.0,
+            ..background
+        }
+    } else {
+        background
+    }
+}
+
 // Feather: the state layers of `ListItem`, for the rows that are drawn by hand. `base` is the
 // row's own fill, which a hover style replaces.
 pub(crate) fn row_states<E: StatefulInteractiveElement>(row: E, base: Hsla, cx: &App) -> E {
