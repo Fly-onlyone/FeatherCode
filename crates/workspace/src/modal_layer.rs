@@ -1,6 +1,6 @@
 use gpui::{
-    AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, ManagedView,
-    MouseButton, Point, Subscription, WeakFocusHandle, anchored,
+    AnyView, App, DismissEvent, Entity, EventEmitter, FocusHandle, Global, KeystrokeEvent,
+    ManagedView, MouseButton, Point, Subscription, WeakFocusHandle, anchored,
 };
 use ui::prelude::*;
 
@@ -105,7 +105,7 @@ impl<V: ModalView> ModalViewHandle for Entity<V> {
 
 pub struct ActiveModal {
     modal: Box<dyn ModalViewHandle>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     previous_focus_handle: Option<FocusHandle>,
     focus_handle: FocusHandle,
 }
@@ -185,6 +185,7 @@ impl ModalLayer {
         let focus_handle = cx.focus_handle();
         let modal_focus_handle = modal.focus_handle(cx);
         let dismiss_subscription = modal.subscribe_dismiss(window, cx);
+        let window_handle = window.window_handle();
         self.active_modal = Some(ActiveModal {
             modal,
             _subscriptions: [
@@ -192,6 +193,11 @@ impl ModalLayer {
                 cx.on_focus_out(&focus_handle, window, |this, _event, window, cx| {
                     if this.dismiss_on_focus_lost {
                         this.hide_modal(window, cx);
+                    }
+                }),
+                cx.observe_keystrokes(move |this, event, window, cx| {
+                    if window.window_handle() == window_handle {
+                        this.keep_focus_inside(event, window, cx);
                     }
                 }),
             ],
@@ -205,6 +211,45 @@ impl ModalLayer {
             window.focus(&modal_focus_handle, cx);
         });
         cx.notify();
+    }
+
+    /// Feather: Tab on the last control of a modal goes on at its first one. GPUI walks through the
+    /// controls of the whole window, so the focus would end up behind the modal, where its keys no
+    /// longer work.
+    fn keep_focus_inside(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_modal) = &self.active_modal else {
+            return;
+        };
+        let backwards = match event.keystroke.key.as_str() {
+            "tab" => event.keystroke.modifiers.shift,
+            "up" => true,
+            "down" => false,
+            _ => return,
+        };
+        let focus_handle = &active_modal.focus_handle;
+        if !focus_handle.is_rendered(window) || focus_handle.contains_focused(window, cx) {
+            return;
+        }
+        let mut visited = Vec::new();
+        while let Some(focused) = window.focused(cx)
+            && !visited.contains(&focused)
+        {
+            visited.push(focused);
+            if backwards {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if focus_handle.contains_focused(window, cx) {
+                return;
+            }
+        }
+        window.focus(&active_modal.modal.focus_handle(cx), cx);
     }
 
     /// Reveals the most recently stashed reopenable modal, if any. Returns whether
@@ -350,7 +395,7 @@ impl Render for ModalLayer {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Focusable, TestAppContext, size};
+    use gpui::{Focusable, KeyBinding, TestAppContext, size};
 
     use super::*;
 
@@ -400,6 +445,94 @@ mod tests {
 
     impl EventEmitter<DismissEvent> for FixedModal {}
     impl ModalView for FixedModal {}
+
+    struct ModalWithControls {
+        focus_handle: FocusHandle,
+        controls: [FocusHandle; 2],
+    }
+
+    impl Render for ModalWithControls {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .track_focus(&self.focus_handle)
+                .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
+                .children(
+                    self.controls
+                        .iter()
+                        .map(|control| div().size_4().track_focus(control)),
+                )
+        }
+    }
+
+    impl Focusable for ModalWithControls {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl EventEmitter<DismissEvent> for ModalWithControls {}
+    impl ModalView for ModalWithControls {}
+
+    struct WindowWithControls {
+        controls: [FocusHandle; 2],
+        layer: Entity<ModalLayer>,
+    }
+
+    impl Render for WindowWithControls {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(
+                    self.controls
+                        .iter()
+                        .map(|control| div().size_4().track_focus(control)),
+                )
+                .child(self.layer.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn test_feather_tab_stays_inside_the_modal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("tab", menu::SelectNext, None),
+                KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+            ])
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| WindowWithControls {
+            controls: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+            layer: cx.new(|_| ModalLayer::new()),
+        });
+        let controls = cx.update(|_, cx| {
+            [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ]
+        });
+        let layer = view.read_with(cx, |view, _| view.layer.clone());
+        layer.update_in(cx, |layer, window, cx| {
+            let controls = controls.clone();
+            layer.toggle_modal(window, cx, |_, cx| ModalWithControls {
+                focus_handle: cx.focus_handle(),
+                controls,
+            });
+        });
+        cx.run_until_parked();
+        let [first, last] = &controls;
+        cx.update(|window, cx| last.focus(window, cx));
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, _| assert!(first.is_focused(window)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, _| assert!(last.is_focused(window)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, _| assert!(first.is_focused(window)));
+    }
 
     #[gpui::test]
     fn test_feather_modal_wider_than_the_window_stays_inside_it(cx: &mut TestAppContext) {

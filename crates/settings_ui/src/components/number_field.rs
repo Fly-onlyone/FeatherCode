@@ -267,6 +267,8 @@ pub struct NumberField<T: NumberFieldType = usize> {
     edit_editor: Entity<Option<WeakEntity<Editor>>>,
     /// Stores the on_change callback in Entity state so it's not stale in focus_out handlers
     on_change_state: Entity<Option<OnChangeCallback<T>>>,
+    /// Feather: the value of the last render, for the same handlers.
+    current_value: Entity<T>,
     /// Tracks the last prop value we synced to, so we can detect external changes (like reset)
     last_synced_value: Entity<Option<T>>,
     format: Box<dyn FnOnce(&T) -> String>,
@@ -286,19 +288,21 @@ impl<T: NumberFieldType> NumberField<T> {
     pub fn new(id: impl Into<ElementId>, value: T, window: &mut Window, cx: &mut App) -> Self {
         let id = id.into();
 
-        let (mode, focus_handle, edit_editor, on_change_state, last_synced_value) =
+        let (mode, focus_handle, edit_editor, on_change_state, current_value, last_synced_value) =
             window.with_id(id.clone(), |window| {
                 let mode = window.use_state(cx, |_, _| NumberFieldMode::default());
                 let focus_handle = window.use_state(cx, |_, cx| cx.focus_handle());
                 let edit_editor = window.use_state(cx, |_, _| None);
                 let on_change_state: Entity<Option<OnChangeCallback<T>>> =
                     window.use_state(cx, |_, _| None);
+                let current_value = window.use_state(cx, |_, _| value);
                 let last_synced_value: Entity<Option<T>> = window.use_state(cx, |_, _| None);
                 (
                     mode,
                     focus_handle,
                     edit_editor,
                     on_change_state,
+                    current_value,
                     last_synced_value,
                 )
             });
@@ -308,6 +312,7 @@ impl<T: NumberFieldType> NumberField<T> {
             mode,
             edit_editor,
             on_change_state,
+            current_value,
             last_synced_value,
             value,
             focus_handle: focus_handle.read(cx).clone(),
@@ -395,6 +400,8 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Sync the on_change callback to Entity state so focus_out handlers can access it
         self.sync_on_change_state(cx);
+        self.current_value
+            .update(cx, |current_value, _| *current_value = self.value);
 
         let is_edit_mode = matches!(*self.mode.read(cx), NumberFieldMode::Edit);
 
@@ -733,11 +740,17 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
                                             cx.on_focus_out(&editor.focus_handle(cx), window, {
                                                 let on_change_state = self.on_change_state.clone();
+                                                let current_value = self.current_value.clone();
                                                 move |this, _, window, cx| {
                                                     if let Ok(parsed_value) =
                                                         this.text(cx).parse::<T>()
                                                     {
                                                         let new_value = clamp_value(parsed_value);
+                                                        // Feather: Tab through the fields of a
+                                                        // form changes nothing.
+                                                        if *current_value.read(cx) == new_value {
+                                                            return;
+                                                        }
                                                         let on_change =
                                                             on_change_state.read(cx).clone();
 
@@ -897,5 +910,68 @@ impl Component for NumberField<usize> {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    struct Form {
+        changes: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for Form {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let changes = self.changes.clone();
+            div().size_full().child(
+                NumberField::new("number", 12_usize, window, cx)
+                    .mode(NumberFieldMode::Edit, cx)
+                    .tab_index(0_isize)
+                    .on_change(move |value, _, _| changes.borrow_mut().push(*value)),
+            )
+        }
+    }
+
+    fn enter_field(cx: &mut VisualTestContext) {
+        // The button that makes the number smaller comes first.
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn leave_field(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn leaving_a_field_writes_only_another_number(cx: &mut TestAppContext) {
+        cx.update(crate::test::register_settings);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            |window, _| {
+                window.activate_window();
+                Form { changes }
+            }
+        });
+        cx.run_until_parked();
+
+        enter_field(cx);
+        leave_field(cx);
+        assert!(changes.borrow().is_empty());
+
+        enter_field(cx);
+        cx.simulate_input("7");
+        leave_field(cx);
+        assert_eq!(changes.borrow().len(), 1);
+        assert_ne!(changes.borrow().first(), Some(&12));
     }
 }

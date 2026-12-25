@@ -1992,6 +1992,16 @@ async fn installation_id(db: KeyValueStore) -> Result<IdType> {
     Ok(IdType::New(installation_id))
 }
 
+/// `false` when none is open.
+fn activate_open_window(cx: &mut AsyncApp) -> bool {
+    // It can count as active while another program has come to the front, or when it is gone.
+    workspace::activate_any_workspace_window(cx).is_some_and(|window| {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    })
+}
+
 pub(crate) async fn restore_or_create_workspace(
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
@@ -2000,8 +2010,22 @@ pub(crate) async fn restore_or_create_workspace(
     if cx.update(zed::feather_background_windows::show_latest) {
         return Ok(());
     }
+    let restorable = restorable_workspaces(cx, &app_state).await;
+    // Feather: who starts Feather again, as a click in the tray does, wants the window that there
+    // is, and not a new one with the welcome screen. Only windows of the last session that did not
+    // come back yet go before it.
+    let restores_session = restorable.is_some()
+        && cx.update(|cx| {
+            matches!(
+                WorkspaceSettings::get(None, cx).restore_on_startup,
+                workspace::RestoreOnStartupBehavior::LastSession
+            ) && app_state.session.read(cx).last_session_id().is_some()
+        });
+    if !restores_session && activate_open_window(cx) {
+        return Ok(());
+    }
     let kvp = cx.update(|cx| KeyValueStore::global(cx));
-    if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
+    if let Some(multi_workspaces) = restorable {
         let mut error_count = 0;
         for multi_workspace in multi_workspaces {
             let result = match &multi_workspace.active_workspace.location {

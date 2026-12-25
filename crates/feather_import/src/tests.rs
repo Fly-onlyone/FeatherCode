@@ -672,8 +672,12 @@ async fn test_dialog_by_keyboard(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // The rows are two IDEs and the two boxes; this unchecks the colours.
-    cx.dispatch_action(menu::SelectPrevious);
+    // The rows are two IDEs and the two boxes, then come Cancel and Import. Three steps back is the
+    // box of the colours, which this unchecks.
+    for _ in 0..3 {
+        cx.dispatch_action(menu::SelectPrevious);
+    }
+    cx.run_until_parked();
     cx.dispatch_action(menu::Confirm);
     cx.dispatch_action(menu::SecondaryConfirm);
     cx.run_until_parked();
@@ -690,9 +694,8 @@ async fn test_dialog_by_keyboard(cx: &mut TestAppContext) {
 async fn test_dialog_buttons_by_keyboard(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = fake_computer(cx, CHILD_KEYMAP).await;
-    let (modal, cx) = cx.add_window_view({
-        let fs = fs.clone();
-        move |_, cx| ImportModal::new(fs, places(), WeakEntity::new_invalid(), cx)
+    let (modal, cx) = cx.add_window_view(move |_, cx| {
+        ImportModal::new(fs, places(), WeakEntity::new_invalid(), cx)
     });
     modal.update_in(cx, |modal, window, cx| {
         let focus_handle = modal.focus_handle(cx);
