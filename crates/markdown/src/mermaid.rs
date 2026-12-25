@@ -362,9 +362,10 @@ fn build_mermaid_theme(cx: &Context<Markdown>) -> mermaid_render::MermaidTheme {
             "system-ui",
         )
         .to_string(),
-        background: colors.editor_background,
-        surface: colors.surface_background,
-        container: colors.panel_background,
+        // Feather: they become part of a picture that text is measured against.
+        background: cx.solid_theme().colors().editor_background,
+        surface: cx.solid_theme().colors().surface_background,
+        container: cx.solid_theme().colors().panel_background,
         border: colors.border,
         text: colors.text,
         error: cx.theme().status().error,

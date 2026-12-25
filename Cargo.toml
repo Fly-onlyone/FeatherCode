@@ -77,6 +77,7 @@ members = [
     "crates/extension_suggest",
     "crates/extensions_ui",
     "crates/feather_agent_sessions",
+    "crates/feather_backdrop",
     "crates/feather_background",
     "crates/feather_bookmarks",
     # Feather: the Hierarchy tool window.
@@ -378,6 +379,7 @@ extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
 extensions_ui = { path = "crates/extensions_ui" }
 feather_agent_sessions = { path = "crates/feather_agent_sessions" }
+feather_backdrop = { path = "crates/feather_backdrop" }
 feather_background = { path = "crates/feather_background" }
 feather_bookmarks = { path = "crates/feather_bookmarks" }
 # Feather: the Hierarchy tool window.

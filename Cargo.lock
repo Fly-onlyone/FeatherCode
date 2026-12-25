@@ -6520,6 +6520,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather_backdrop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_http_client",
+ "image",
+ "log",
+ "menu",
+ "paths",
+ "project",
+ "serde_json",
+ "settings",
+ "settings_ui",
+ "sha2 0.10.9",
+ "theme",
+ "theme_settings",
+ "ui",
+ "url",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "feather_background"
 version = "0.1.0"
 dependencies = [
@@ -7086,6 +7116,7 @@ dependencies = [
  "task",
  "terminal",
  "terminal_view",
+ "theme",
  "ui",
  "util",
  "workspace",
@@ -10054,6 +10085,7 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -20273,6 +20305,7 @@ dependencies = [
  "collections",
  "gpui",
  "gpui_refineable",
+ "log",
  "palette",
  "parking_lot",
  "schemars 1.0.4",
@@ -24880,6 +24913,7 @@ dependencies = [
  "extension_host",
  "extensions_ui",
  "feather_agent_sessions",
+ "feather_backdrop",
  "feather_background",
  "feather_bookmarks",
  "feather_database_ui",

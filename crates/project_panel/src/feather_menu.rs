@@ -286,6 +286,10 @@ impl ProjectPanel {
                 })
                 .collect(),
         };
+        let picture = (!is_dir
+            && project.is_local()
+            && zed_actions::feather_backdrop::is_picture(&target.abs_path))
+        .then(|| target.abs_path.clone());
         let override_pattern = feather_code::file_type_pattern(worktree, &entry.path);
         let override_file_type = (!is_dir && project.is_local()).then(|| OverrideFileType {
             fs: self.fs.clone(),
@@ -499,6 +503,12 @@ impl ProjectPanel {
 
             menu.when(is_local, |menu| {
                 menu.action("Reload from Disk", Box::new(ReloadFromDisk))
+            })
+            .when_some(picture, |menu, path| {
+                menu.separator().action(
+                    "Set Background Image",
+                    Box::new(zed_actions::feather_backdrop::SetBackgroundImageTo { path }),
+                )
             })
             .when(!is_dir && is_local, |menu| {
                 let menu = menu.separator();

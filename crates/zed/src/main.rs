@@ -791,6 +791,7 @@ fn main() {
         // Feather: the Notifications window, the welcome screen and New Project.
         feather_notifications::init(cx);
         feather_welcome::init(cx);
+        feather_backdrop::init(cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);

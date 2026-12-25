@@ -160,7 +160,8 @@ impl EditorElement {
             latest_selection_anchors,
         );
 
-        let editor_bg_color = cx.theme().colors().editor_background;
+        // Feather: it hides the code under it, also where a background image is.
+        let editor_bg_color = cx.solid_theme().colors().editor_background;
 
         let selected = selected_buffer_ids.contains(&excerpt.buffer_id());
 
@@ -314,7 +315,7 @@ impl EditorElement {
 
         Some(StickyHeaders {
             lines,
-            gutter_background: cx.theme().colors().editor_gutter_background,
+            gutter_background: cx.solid_theme().colors().editor_gutter_background,
             content_background: self.style.background,
             gutter_right_padding: gutter_dimensions.right_padding,
         })
@@ -448,19 +449,28 @@ impl StickyHeaders {
                     size(line.hitbox.size.width, clip_bottom - clip_top),
                 ),
             };
-            window.with_content_mask(Some(mask), |window| {
+            window.with_content_mask(Some(mask.clone()), |window| {
+                // Feather: the background image goes on in a line that stays in place, and the
+                // code under the line is hidden.
+                theme::paint_backdrop(mask.bounds, window, cx);
                 window.paint_layer(|window| {
                     let gutter_bounds = Bounds::new(
                         layout.gutter_hitbox.origin + point(Pixels::ZERO, line.offset),
                         size(layout.gutter_hitbox.size.width, line_height),
                     );
-                    window.paint_quad(fill(gutter_bounds, self.gutter_background));
+                    window.paint_quad(fill(
+                        gutter_bounds,
+                        theme::see_through(self.gutter_background, cx),
+                    ));
 
                     let text_bounds = Bounds::new(
                         layout.position_map.text_hitbox.origin + point(Pixels::ZERO, line.offset),
                         size(line.available_text_width, line_height),
                     );
-                    window.paint_quad(fill(text_bounds, self.content_background));
+                    window.paint_quad(fill(
+                        text_bounds,
+                        theme::see_through(self.content_background, cx),
+                    ));
 
                     if line.hitbox.is_hovered(window) {
                         let hover_overlay = cx.theme().colors().panel_overlay_hover;

@@ -607,7 +607,7 @@ fn general_page(cx: &App) -> SettingsPage {
 }
 
 fn appearance_page() -> SettingsPage {
-    fn theme_section() -> [SettingsPageItem; 5] {
+    fn theme_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Theme"),
             SettingsPageItem::DynamicItem(DynamicItem {
@@ -1008,6 +1008,31 @@ fn appearance_page() -> SettingsPage {
                     },
                 }),
                 metadata: None,
+                files: USER,
+            }),
+            // Feather: opens the dialog of `feather_backdrop`.
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Background Image".into(),
+                description: Some(
+                    "Show a picture behind the code and the tool windows, or while no file is open."
+                        .into(),
+                ),
+                button_text: "Background Image…".into(),
+                on_click: Arc::new(|settings_window, window, cx| {
+                    let Some(original_window) = settings_window.original_window else {
+                        return;
+                    };
+                    original_window
+                        .update(cx, |_, original_window, cx| {
+                            original_window.dispatch_action(
+                                zed_actions::feather_backdrop::SetBackgroundImage.boxed_clone(),
+                                cx,
+                            );
+                            original_window.activate_window();
+                        })
+                        .log_err();
+                    window.remove_window();
+                }),
                 files: USER,
             }),
         ]

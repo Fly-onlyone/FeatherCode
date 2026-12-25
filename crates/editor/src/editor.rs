@@ -10445,7 +10445,8 @@ impl Editor {
         }
 
         let theme_settings = theme_settings::ThemeSettings::get_global(cx);
-        let theme = cx.theme();
+        // Feather: a background image changes nothing about the contrast that is asked for.
+        let theme = cx.solid_theme();
         let accent_colors = theme.accents().clone();
         let editor_background = theme.colors().editor_background;
         let auto_accent_colors =
@@ -11790,11 +11791,14 @@ impl Editor {
             text_style.refine(text_style_refinement)
         }
 
+        // Feather: colors are mixed with it and measured against it. `paint_background` lets a
+        // background image through.
+        let editor_background = cx.solid_theme().colors().editor_background;
         let background = match self.mode {
             EditorMode::SingleLine => cx.theme().system().transparent,
             EditorMode::AutoHeight { .. } => cx.theme().system().transparent,
-            EditorMode::Full { .. } => cx.theme().colors().editor_background,
-            EditorMode::Minimap { .. } => cx.theme().colors().editor_background.opacity(0.7),
+            EditorMode::Full { .. } => editor_background,
+            EditorMode::Minimap { .. } => editor_background.opacity(0.7),
         };
 
         EditorStyle {
@@ -12938,7 +12942,13 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        EditorElement::new(&cx.entity(), self.create_style(cx))
+        let element = EditorElement::new(&cx.entity(), self.create_style(cx));
+        // Feather: code in a tool window has the background of the editor there too.
+        if self.mode.is_full() {
+            theme::inner_backdrop_region(theme::BackdropArea::Editor, element).into_any_element()
+        } else {
+            element.into_any_element()
+        }
     }
 }
 

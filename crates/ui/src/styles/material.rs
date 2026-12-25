@@ -49,12 +49,12 @@ fn composite(top: Hsla, bottom: Hsla) -> Hsla {
 // Laid over the darkest or lightest background rather than over whatever is behind it: a tint over
 // an elevated surface would leave the text on it under 4.5:1.
 pub fn tonal_fill(tint: Hsla, cx: &App) -> Hsla {
-    cx.theme().colors().background.blend(tint)
+    cx.solid_theme().colors().background.blend(tint)
 }
 
 /// The theme background that reads best on `fill`.
 pub fn color_on_fill(fill: Hsla, cx: &App) -> Hsla {
-    let colors = cx.theme().colors();
+    let colors = cx.solid_theme().colors();
     // A translucent theme's backgrounds would let the fill show through.
     let opaque = |color: Hsla| Hsla { a: 1.0, ..color };
     let rgb = |color: Hsla| {

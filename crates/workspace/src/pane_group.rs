@@ -531,10 +531,16 @@ impl Member {
                             .shadow_lg()
                             .overflow_hidden()
                     })
-                    .child(feather_cached_unless_read(
-                        AnyView::from(pane.clone()),
-                        window,
-                    ))
+                    // Feather: the background image. A group without a file shows the one of what is
+                    // around it.
+                    .map(|this| {
+                        let view = feather_cached_unless_read(AnyView::from(pane.clone()), window);
+                        if pane.read(cx).items_len() == 0 {
+                            this.child(view)
+                        } else {
+                            this.child(theme::backdrop_region(theme::BackdropArea::Editor, view))
+                        }
+                    })
                     .when_some(decoration.border, |this, color| {
                         this.child(
                             div()
@@ -1406,7 +1412,8 @@ mod element {
                 .map(|val| val.0.clamp(0.0, 1.0))
                 .and_then(|val| (val <= 1.).then_some(val));
 
-            let mut overlay_background = cx.theme().colors().editor_background;
+            // Feather: it dims the text, so it is not see-through where a background image is.
+            let mut overlay_background = cx.solid_theme().colors().editor_background;
             if let Some(opacity) = overlay_opacity {
                 overlay_background.fade_out(opacity);
             }

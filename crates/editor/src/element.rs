@@ -1291,13 +1291,15 @@ impl EditorElement {
                             // opaque enough to use as a text color.
                             //
                             // TODO: In the future we should ensure themes have a `text_inverse` color.
-                            let color = if cx.theme().colors().editor_background.a < 0.75 {
+                            // Feather: also where a background image is.
+                            let editor_background = cx.solid_theme().colors().editor_background;
+                            let color = if editor_background.a < 0.75 {
                                 match cx.theme().appearance {
                                     Appearance::Dark => Hsla::black(),
                                     Appearance::Light => Hsla::white(),
                                 }
                             } else {
-                                cx.theme().colors().editor_background
+                                editor_background
                             };
 
                             let shaped = window.text_system().shape_line(
@@ -3658,7 +3660,8 @@ impl EditorElement {
         let scale = window.scale_factor();
         let pattern_size =
             Self::spacer_pattern_period(f32::from(line_height) * scale, target_size * scale);
-        let color = cx.theme().colors().panel_background;
+        // Feather: the pattern stays as strong as it is without a background image.
+        let color = cx.solid_theme().colors().panel_background;
         let background = pattern_slash(color, 2.0, pattern_size - 2.0);
 
         div()
@@ -5205,7 +5208,8 @@ impl EditorElement {
             window.paint_quad(fill(layout.gutter_hitbox.bounds, gutter_bg));
             window.paint_quad(fill(
                 layout.position_map.text_hitbox.bounds,
-                self.style.background,
+                // Feather: a background image shows through it.
+                theme::see_through(self.style.background, cx),
             ));
 
             if matches!(
@@ -5611,8 +5615,9 @@ impl EditorElement {
                 if let Some((hunk_bounds, background_color, corner_radii, status)) = hunk_to_paint {
                     // Flatten the background color with the editor color to prevent
                     // elements below transparent hunks from showing through
+                    // Feather: also where a background image is.
                     let flattened_background_color = cx
-                        .theme()
+                        .solid_theme()
                         .colors()
                         .editor_background
                         .blend(background_color);
@@ -5628,7 +5633,7 @@ impl EditorElement {
                         ));
                     } else {
                         let flattened_unstaged_background_color = cx
-                            .theme()
+                            .solid_theme()
                             .colors()
                             .editor_background
                             .blend(background_color.opacity(0.3));
@@ -7608,7 +7613,8 @@ fn render_diff_hunk_controls_container(
         .px_0p5()
         .border_x_1()
         .border_color(cx.theme().colors().border_variant)
-        .bg(cx.theme().colors().editor_background)
+        // Feather: it lies over the code, so no background image shows through it.
+        .bg(cx.solid_theme().colors().editor_background)
         .block_mouse_except_scroll()
         .map(|this| match attachment {
             DiffHunkControlsAttachment::Top => this.border_b_1().rounded_b_lg(),

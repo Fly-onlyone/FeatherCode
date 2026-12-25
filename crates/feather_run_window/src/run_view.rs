@@ -914,6 +914,8 @@ impl RunView {
             .terminal_bounds
             .cell_width();
         let wraps_lines = self.wraps_lines;
+        // The console has the background of the editor, also where a background image is.
+        let console = theme::inner_backdrop_region(theme::BackdropArea::Editor, console);
         div()
             .id("run-console")
             .debug_selector(|| "run-console".into())

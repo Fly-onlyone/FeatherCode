@@ -656,7 +656,10 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(screen)
+                        .child(theme::backdrop_region(
+                            theme::BackdropArea::Welcome,
+                            div().size_full().child(screen),
+                        ))
                         .children(self.render_notifications(window, cx)),
                 )
                 .child(self.toast_layer.clone())

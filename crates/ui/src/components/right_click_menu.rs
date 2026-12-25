@@ -149,9 +149,12 @@ impl<M: ManagedView> Element for RightClickMenu<M> {
                     }
                     anchored = anchored.position(*element_state.position.borrow());
 
-                    let mut element = deferred(anchored.child(div().occlude().child(menu.clone())))
-                        .with_priority(1)
-                        .into_any();
+                    // Feather: no background image shows through a menu.
+                    let mut element = deferred(
+                        anchored.child(div().occlude().child(theme::solid_region(menu.clone()))),
+                    )
+                    .with_priority(1)
+                    .into_any();
 
                     menu_layout_id = Some(element.request_layout(window, cx));
                     element

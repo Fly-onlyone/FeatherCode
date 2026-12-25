@@ -480,14 +480,15 @@ impl RenderOnce for Switch {
             colors.text,
             self.color.accent(cx),
         );
+        let thumb_background = cx.solid_theme().colors().editor_background;
         // The library's greys for an off thumb are fixed; these follow the theme.
         let thumb_color = match (is_on, self.disabled) {
             (true, _) => look.thumb,
-            (false, false) if light => colors.editor_background,
+            (false, false) if light => thumb_background,
             (false, false) => colors.text,
-            (false, true) => colors
-                .editor_background
-                .blend(colors.text.opacity(tokens::states(!light).disabled)),
+            (false, true) => {
+                thumb_background.blend(colors.text.opacity(tokens::states(!light).disabled))
+            }
         };
         let track_color = look.track;
         let track_hover_color = hover_state_layer(track_color, cx);

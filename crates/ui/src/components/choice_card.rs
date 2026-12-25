@@ -143,7 +143,8 @@ impl RenderOnce for ChoiceCard {
             colors.border.opacity(0.8)
         };
         let focused_border_color = colors.border_focused;
-        let editor_background = colors.editor_background;
+        // Feather: `blend` keeps the alpha, which a background image takes away.
+        let editor_background = cx.solid_theme().colors().editor_background;
         let (background, hover_background) = if self.is_selected {
             let accent = Color::Accent.color(cx);
             (

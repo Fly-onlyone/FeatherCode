@@ -4990,6 +4990,38 @@ fn update_settings_file_inner(
     }
 }
 
+/// Feather: writes the settings of a project for a dialog of another crate.
+pub fn update_project_settings(
+    project: &Entity<Project>,
+    worktree: &Entity<Worktree>,
+    update: impl 'static + FnOnce(&mut SettingsContent, &App),
+    cx: &mut App,
+) -> futures::channel::oneshot::Receiver<Result<()>> {
+    let entry = ProjectSettingsUpdateEntry {
+        worktree_id: worktree.read(cx).id(),
+        rel_path: paths::local_settings_file_relative_path().into(),
+        settings_window: WeakEntity::new_invalid(),
+        project: project.downgrade(),
+        worktree: worktree.downgrade(),
+        update: Box::new(update),
+    };
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    if !cx.has_global::<ProjectSettingsUpdateQueue>() {
+        let queue = ProjectSettingsUpdateQueue::new(cx);
+        cx.set_global(queue);
+    }
+    ProjectSettingsUpdateQueue::run(cx, move |mut cx| {
+        async move {
+            let written = ProjectSettingsUpdateQueue::process_entry(entry, &mut cx).await;
+            if let Err(Err(error)) = sender.send(written) {
+                log::error!("Failed to update project settings: {error:?}");
+            }
+        }
+        .boxed_local()
+    });
+    receiver
+}
+
 struct ProjectSettingsUpdateEntry {
     worktree_id: WorktreeId,
     rel_path: Arc<RelPath>,

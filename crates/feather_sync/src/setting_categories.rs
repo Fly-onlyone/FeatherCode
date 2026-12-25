@@ -530,6 +530,7 @@ pub const STAYING_SETTINGS: &[(&str, &[&str])] = &[
             "node",
         ],
     ),
+    ("a picture on this computer", &["background_image"]),
     (
         "free-form options of a language server, which can hold passwords",
         &["lsp/*/initialization_options", "lsp/*/settings"],
