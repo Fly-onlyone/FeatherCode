@@ -9,7 +9,7 @@ use std::{
 };
 
 use fs::{FakeFs, Fs};
-use gpui::{Entity, SharedString, TestAppContext, VisualTestContext};
+use gpui::{Entity, SharedString, TestAppContext, VisualTestContext, px, size};
 use http_client::{AsyncBody, FakeHttpClient, HttpClient, Response};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use project::{Project, WorktreeId};
@@ -731,4 +731,26 @@ async fn clear_takes_the_image_out_of_the_settings(cx: &mut TestAppContext) {
     let settings = user_settings(&setup).await;
     assert!(!settings.contains("editor_and_tools"), "{settings}");
     assert!(settings.contains("\"opacity\":33") || settings.contains("\"opacity\": 33"));
+}
+
+#[gpui::test]
+async fn the_dialog_fits_a_low_window(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx).await;
+    cx.dispatch_action(SetBackgroundImage);
+    cx.run_until_parked();
+    let dialog_view = dialog(&setup, cx).expect("the dialog");
+
+    cx.simulate_resize(size(px(1024.), px(700.)));
+    cx.run_until_parked();
+    let preview = cx
+        .debug_bounds("background-image-preview")
+        .expect("the preview");
+    assert!(preview.size.height < px(200.), "{preview:?}");
+
+    cx.simulate_resize(size(px(1024.), px(400.)));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("background-image-body").expect("the form");
+    assert!(body.bottom() < px(400.), "{body:?}");
+    let can_scroll = dialog_view.read_with(cx, |dialog, _| dialog.scroll_handle.max_offset().y);
+    assert!(can_scroll > px(0.), "{can_scroll:?}");
 }

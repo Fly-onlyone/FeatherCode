@@ -285,13 +285,25 @@ impl Deref for WrappedAction {
     }
 }
 
+// Feather: the dialog of the system closes at once when nothing waits for its answer.
+fn show_message(
+    level: gpui::PromptLevel,
+    message: &str,
+    detail: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let answer = window.prompt(level, message, detail, &["Cancel"], cx);
+    cx.background_spawn(answer).detach();
+}
+
 /// Feather: says why a command with a file name does nothing in a window without a folder.
 fn prompt_no_folder(verb: &str, filename: &str, window: &mut Window, cx: &mut App) {
-    let _ = window.prompt(
+    show_message(
         gpui::PromptLevel::Warning,
         &format!("Cannot {verb} {filename}"),
         Some("Open a folder first."),
-        &["Cancel"],
+        window,
         cx,
     );
 }
@@ -350,11 +362,11 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
     });
 
     Vim::action(editor, cx, |_, _: &ArgumentRequired, window, cx| {
-        let _ = window.prompt(
+        show_message(
             gpui::PromptLevel::Critical,
             "Argument required",
             None,
-            &["Cancel"],
+            window,
             cx,
         );
     });
@@ -387,11 +399,11 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                         .as_singleton()
                         .and_then(|buffer| buffer.read(cx).file())
                     else {
-                        let _ = window.prompt(
+                        show_message(
                             gpui::PromptLevel::Warning,
                             "No file name",
                             Some("Partial buffer write requires file name."),
-                            &["Cancel"],
+                            window,
                             cx,
                         );
                         return;
@@ -417,11 +429,11 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                         return;
                     }
                     if Some(SaveIntent::Overwrite) != action.save_intent {
-                        let _ = window.prompt(
+                        show_message(
                             gpui::PromptLevel::Warning,
                             "Use ! to write partial buffer",
                             Some("Overwriting the current file with selected buffer content requires '!'."),
-                            &["Cancel"],
+                            window,
                             cx,
                         );
                         return;
@@ -596,11 +608,11 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
 
     Vim::action(editor, cx, |vim, action: &DeleteMarks, window, cx| {
         fn err(s: String, window: &mut Window, cx: &mut Context<Editor>) {
-            let _ = window.prompt(
+            show_message(
                 gpui::PromptLevel::Critical,
                 &format!("Invalid argument: {}", s),
                 None,
-                &["Cancel"],
+                window,
                 cx,
             );
         }

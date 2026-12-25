@@ -13,8 +13,8 @@ use image::RgbaImage;
 use project::{Project, Worktree};
 use settings::{BackgroundImageFill, BackgroundImagePlace};
 use ui::{
-    Metrics, Modal, ModalFooter, ModalHeader, SwitchField, ToggleButtonGroup, ToggleButtonSimple,
-    ToggleState, field_shape, focus_ring_color, prelude::*,
+    Metrics, ModalFooter, ModalHeader, ScrollAxes, Scrollbars, SwitchField, ToggleButtonGroup,
+    ToggleButtonSimple, ToggleState, WithScrollbar, field_shape, focus_ring_color, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
@@ -32,6 +32,9 @@ use crate::{
 const WIDTH_REMS: f32 = 38.;
 const PREVIEW_WIDTH: Pixels = px(480.);
 const PREVIEW_HEIGHT: Pixels = px(200.);
+const SMALLEST_PREVIEW_HEIGHT_REMS: f32 = 6.;
+/// What the rest of the dialog and the space around it take of the height of the window.
+const HEIGHT_BESIDE_PREVIEW_REMS: f32 = 35.;
 const SMALLEST_PREVIEW_TILE: u32 = 64;
 /// While the user still types.
 const FILE_DELAY: Duration = Duration::from_millis(250);
@@ -92,7 +95,7 @@ pub(crate) struct BackgroundImageDialog {
     pub(crate) opacity_focus: FocusHandle,
     pub(crate) place_focus: FocusHandle,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    scroll_handle: ScrollHandle,
+    pub(crate) scroll_handle: ScrollHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -823,7 +826,11 @@ impl BackgroundImageDialog {
     }
 
     /// The window in small: the background of the editor, the picture and some code.
-    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_preview(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let rem_size = window.rem_size();
+        let height = (window.viewport_size().height - rem_size * HEIGHT_BESIDE_PREVIEW_REMS)
+            .max(rem_size * SMALLEST_PREVIEW_HEIGHT_REMS)
+            .min(PREVIEW_HEIGHT);
         let colors = cx.theme().colors();
         let image = &self.draft().image;
         let (fill, place) = (image.backdrop_fill(), image.backdrop_place());
@@ -849,7 +856,7 @@ impl BackgroundImageDialog {
             .flex_none()
             .w(PREVIEW_WIDTH)
             .max_w_full()
-            .h(PREVIEW_HEIGHT)
+            .h(height)
             .overflow_hidden()
             .border_1()
             .border_color(colors.border)
@@ -961,16 +968,41 @@ impl Render for BackgroundImageDialog {
             .child(self.render_fill(cx))
             .children(has_place.then(|| self.render_place(window, cx)))
             .child(self.render_switches(cx))
-            .child(self.render_preview(cx))
+            .child(self.render_preview(window, cx))
             .children(
                 self.error
                     .clone()
                     .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
             );
+        // Only the form scrolls, so that the title and the buttons stay in a low window.
+        let body = div()
+            .relative()
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                v_flex()
+                    .id("background-image-body")
+                    .debug_selector(|| "background-image-body".into())
+                    .w_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(form),
+            )
+            .custom_scrollbars(
+                Scrollbars::always_visible(ScrollAxes::Vertical)
+                    .id("background-image-scrollbar")
+                    .tracked_scroll_handle(&self.scroll_handle),
+                window,
+                cx,
+            );
         v_flex()
             .id("background-image-dialog")
             .key_context("FeatherBackgroundImage")
             .w(rems(WIDTH_REMS))
+            .max_w(window.viewport_size().width - window.rem_size() * 2.)
             .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()
@@ -979,45 +1011,42 @@ impl Render for BackgroundImageDialog {
             .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .child(
-                Modal::new("background-image-modal", Some(self.scroll_handle.clone()))
-                    .header(
-                        ModalHeader::new()
-                            .headline("Background Image")
-                            .show_dismiss_button(true),
+                ModalHeader::new()
+                    .headline("Background Image")
+                    .show_dismiss_button(true),
+            )
+            .child(body)
+            .child(
+                ModalFooter::new()
+                    .start_slot(
+                        Button::new("clear-background-image", "Clear and Close")
+                            .for_dialog()
+                            .tab_index(0_isize)
+                            .disabled(self.is_saving)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear(window, cx);
+                            })),
                     )
-                    .child(form)
-                    .footer(
-                        ModalFooter::new()
-                            .start_slot(
-                                Button::new("clear-background-image", "Clear and Close")
+                    .end_slot(
+                        h_flex()
+                            .gap(metrics.dialog_button_gap.rems())
+                            .child(
+                                Button::new("cancel-background-image", "Cancel")
                                     .for_dialog()
+                                    .tab_index(0_isize)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel(&menu::Cancel, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("save-background-image", "OK")
+                                    .for_dialog()
+                                    .style(ButtonStyle::Filled)
                                     .tab_index(0_isize)
                                     .disabled(self.is_saving)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.clear(window, cx);
+                                        this.confirm(&menu::Confirm, window, cx);
                                     })),
-                            )
-                            .end_slot(
-                                h_flex()
-                                    .gap(metrics.dialog_button_gap.rems())
-                                    .child(
-                                        Button::new("cancel-background-image", "Cancel")
-                                            .for_dialog()
-                                            .tab_index(0_isize)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.cancel(&menu::Cancel, window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("save-background-image", "OK")
-                                            .for_dialog()
-                                            .style(ButtonStyle::Filled)
-                                            .tab_index(0_isize)
-                                            .disabled(self.is_saving)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.confirm(&menu::Confirm, window, cx);
-                                            })),
-                                    ),
                             ),
                     ),
             )
