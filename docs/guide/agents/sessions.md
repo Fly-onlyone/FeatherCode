@@ -16,7 +16,7 @@ The arrow beside the button lists the agents and your presets. It also has **In 
 
 Click **Agent Sessions** at the edge of the window, or choose **View**, **Tool Windows**, **Agent Sessions** in the main menu. The list shows the sessions of all projects, also of projects that are not open. It is grouped by project. A project shows five sessions, then **Show more…**.
 
-The three counters at the top count the sessions that need your input, that work, and that are done and not read. Click a counter to see only those.
+The three counters at the top count the sessions that need your input, that work, and that are done and not read. Click a counter to see only those. In a narrow tool window, the counters that are 0 are left out.
 
 Click a session to open it. Press `Ctrl+F` in the list to search titles and projects.
 
@@ -46,7 +46,7 @@ The list also shows the past sessions of your projects that you did not start in
 | Claude Code | All its sessions in the folders of the list and in their Git worktrees, from any terminal or program. If `CLAUDE_CONFIG_DIR` is set, Feather looks there. |
 | Another agent in the chat view | What the agent lists, if it can. Feather asks it only when it runs already. |
 
-Sessions of `claude -p`, such as those of a script, are not in the list: Claude Code leaves them out of its own list, and a script can make very many. To see them, turn on **View Options > Sessions of claude -p**, or set `agent.show_claude_print_sessions` to `true`. They open and continue like the others, and a project still shows only its number of rows. This needs **Sessions of Other Programs**.
+Sessions of `claude -p`, such as those of a script, are not in the list at first. Claude Code leaves them out of its own list too, and a script can make very many. To see them, turn on **View Options > Sessions of claude -p**, or set `agent.show_claude_print_sessions` to `true`. They open and continue like the others, and a project still shows only its number of rows. This works only while **Sessions of Other Programs** is on.
 
 Click such a session to go on with it. Claude Code opens in the chat view if it is [connected](connect.md) there, and otherwise in a terminal.
 
@@ -131,7 +131,7 @@ In a session in the project folder, this is every change in the project since th
 
 The arrow beside it has **All Changes of the Session**, **Only Uncommitted Changes**, **Bring Changes Back…** and **Create Pull Request…**.
 
-To comment, select lines in the diff and press `Ctrl+Shift+X`. Then press **Send Review to Agent**.
+To comment, select lines in the diff and press `Ctrl+Shift+X`. Then press **Send Review to Agent**. Each session has its own comments.
 
 ## Bring the changes back
 

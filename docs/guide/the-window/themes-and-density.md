@@ -1,5 +1,5 @@
 ---
-description: Change the theme, accent color, fonts and how tight the interface is.
+description: Change the theme, zoom, accent color, fonts and how tight the interface is.
 ---
 
 # Themes, fonts and density

@@ -1,5 +1,5 @@
 ---
-description: Tool windows, search, themes and keyboard shortcuts.
+description: Tool windows, search, themes, zoom and keyboard shortcuts.
 icon: window-maximize
 ---
 
@@ -9,7 +9,7 @@ The toolbar at the top holds the project and the branch at the left, and the run
 
 To change the toolbar, right-click one of its buttons and choose **Customize Toolbar…**, or use **Customize…** in Settings. Add an action, add a separator, remove an item or move it up and down. The toolbar has a left, a middle and a right part, and an item moves within its part. The project and branch buttons stay at the start of the left part; you can remove them. **Restore Defaults** brings back the usual toolbar.
 
-The status bar at the bottom shows where you are. Right-click it to show or hide its widgets, and drag a widget to move it. A lock shows that a file is read-only. Click a running task to see all background tasks and to cancel those that can be cancelled.
+The status bar at the bottom shows where you are. Right-click it to show or hide its widgets, and drag a widget to move it. A lock shows that a file is read-only. While a Markdown preview has the focus, the status bar shows the values of its file. Click a running task to see all background tasks and to cancel those that can be cancelled.
 
 ![The Feather window on a Rust project, with seven numbered areas](../.gitbook/assets/window-areas.png)
 
@@ -36,5 +36,6 @@ To put projects into groups, right-click a project and choose **Move to Group**.
 * [Tool windows](tool-windows.md)
 * [Search Everywhere and actions](search.md)
 * [Themes, fonts and density](themes-and-density.md)
+* [Background image](background-image.md)
 * [Keyboard shortcuts](shortcuts.md)
 * [Accessibility](accessibility.md)

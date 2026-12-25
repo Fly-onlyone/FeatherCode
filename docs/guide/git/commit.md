@@ -107,6 +107,6 @@ Press `Ctrl+3` for the stashes of Git. Open one to see its files, and press `Ent
 
 **Stash Changes…** makes a new stash. You can keep the index and include files that Git does not know yet.
 
-## Use the simple Git panel
+## Use the simple Git tool window
 
-Set `"git_panel": { "commit_window": false }` to replace the Commit window with a panel that works with staging.
+You can replace the Commit window with a Git tool window that works with staging. In Settings, switch off **Commit Window**, or set `"git_panel": { "commit_window": false }`.

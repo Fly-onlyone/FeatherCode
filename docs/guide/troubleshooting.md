@@ -36,6 +36,10 @@ Feather runs configurations for Cargo, Python, Node.js, npm, shell scripts, Go, 
 
 Open **Help**, then **Check for Updates**. GitHub limits how often one network can ask, so a shared network can be refused for up to an hour. You can also download the newest installer from the [releases page](https://github.com/Fly-onlyone/FeatherCode/releases/latest).
 
+## Feather does not start after an update
+
+Open the Start menu and choose **Feather Tray**. It finishes the update.
+
 ## I lost changes
 
 Open [Local History](editing/local-history.md).

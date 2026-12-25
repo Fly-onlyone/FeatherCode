@@ -6,7 +6,7 @@ description: Feather updates itself. The tray application can also go back to an
 
 ## Automatic updates
 
-Feather checks GitHub for a new release about once an hour while it runs. It downloads a new version and checks its SHA-256. When the update is ready, the title bar asks you to restart Feather.
+Feather checks GitHub for a new release about once an hour while it runs. It downloads a new version and checks its SHA-256. When the update is ready, the title bar asks you to restart Feather. If an update cannot be finished, Feather keeps the version you had and offers the update again.
 
 To check now, open the menu button at the top left and choose **Help**, then **Check for Updates**.
 

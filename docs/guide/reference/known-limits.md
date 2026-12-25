@@ -1,10 +1,10 @@
 ---
-description: What Feather 1.0.0 does not do, or does only in part.
+description: What Feather 1.0 does not do, or does only in part.
 ---
 
 # Known limits
 
-This page lists what Feather 1.0.0 does not do.
+This page lists what Feather 1.0 does not do.
 
 ## System and installer
 

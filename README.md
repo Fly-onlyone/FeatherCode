@@ -35,7 +35,7 @@ The release page has the SHA-256 checksum, and [Building on Windows](#building-o
 
 - **Your JetBrains projects and habits:** run configurations, changelists, shelves, data sources and file templates come from `.idea`, with the JetBrains keymap and an import of your settings. [Coming from a JetBrains IDE](https://fly-3.gitbook.io/feather/getting-started/coming-from-jetbrains)
 - **Every language through language servers:** highlighting, completion, navigation, refactorings and formatting. [Languages](https://fly-3.gitbook.io/feather/editing/languages)
-- **A window as in JetBrains IDEs:** tool windows that dock, float or get a window of their own, editor tabs in separate windows, Material themes and a Settings dialog. [The window](https://fly-3.gitbook.io/feather/the-window)
+- **A window as in JetBrains IDEs:** tool windows that dock, float or get a window of their own, editor tabs in separate windows, Material themes, a background image, a zoom for the whole window and a Settings dialog. [The window](https://fly-3.gitbook.io/feather/the-window)
 - **Find and navigate:** Search Everywhere, the Switcher, Find and Replace in Files, usages, hierarchies, structure, bookmarks, TODO and problems. [Search](https://fly-3.gitbook.io/feather/the-window/search)
 - **Editing:** live templates, file templates, scratch files, and Local History that also works without Git. [Editing](https://fly-3.gitbook.io/feather/editing)
 - **Run and debug:** run configurations, a test tree with history and export, and a debugger with a breakpoints dialog. [Run and debug](https://fly-3.gitbook.io/feather/run-and-debug)
@@ -49,7 +49,7 @@ The release page has the SHA-256 checksum, and [Building on Windows](#building-o
 
 ## Roadmap
 
-- The next release: [what is planned](docs/next-release.md).
+- After 1.0.1: [what is open for the next release](docs/next-release.md).
 - Code-signed installers.
 
 ## Performance

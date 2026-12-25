@@ -13,6 +13,8 @@ Feather saves your files by itself when you switch to another program. It also s
 
 A file that changed on disk is not saved this way. Feather asks what to keep.
 
+A file's encoding can lack a character that you typed. `Ctrl+S` then asks whether to **Save as UTF-8** or to **Save anyway**, which writes a code such as `&#8594;` in place of the character. An automatic save leaves the file unsaved and says why.
+
 ## Problems of the file
 
 The right end of the tab bar counts the errors, warnings and weak warnings of the file. It says when a language server is still analyzing. A click opens the problems of the file. The arrows go to the previous and the next problem. The menu **Highlight** shows nothing, errors only (**Syntax**), errors and warnings (**Essential**) or everything, for this file until Feather closes.
@@ -21,7 +23,7 @@ Point at a mark on the scrollbar to read its problem. Click the mark to go there
 
 ## Code Vision and documentation
 
-A line above each declaration shows its usages and the author of its last change. Click the usages to list them, and the author to annotate the file. Switch each off in **Settings → Editor → Code Vision**.
+A line above each declaration shows its usages and the author of its last change. Click the usages to list them, and the author to annotate the file. To switch each off, open **Settings**, **Editor**, **Inlay Hints**, **Code Vision**.
 
 | Keys | Action |
 | --- | --- |
