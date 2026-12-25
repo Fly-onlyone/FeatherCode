@@ -21,6 +21,8 @@ To start a debug session without a run configuration, or to attach to a running 
 
 The window switches to **Threads & Variables** when the program stops.
 
+![The Debug window on a paused Python program, with the call stack, the variables and the values behind the lines](../.gitbook/assets/debug-window.png)
+
 The toolbar has Rerun, Stop, Resume, Pause, Step Over, Step Into, Step Out, View Breakpoints and Mute Breakpoints. The **More** button holds the rest, with these switches:
 
 * **Show Values Inline** shows values beside the code.

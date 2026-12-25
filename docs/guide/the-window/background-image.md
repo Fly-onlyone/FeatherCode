@@ -15,6 +15,8 @@ Open Settings with `Ctrl+Alt+S`, then **Appearance & Behavior**, **Appearance**,
 
 Enter the whole path of the picture, or click **Browse...**. An address on the web works too, if it starts with `https://` or `http://`. A preview shows what you get. Click **OK** to keep it, or **Cancel** to change nothing.
 
+![The Background Image dialog with the path of a picture, the opacity, the fill and a preview](../.gitbook/assets/background-image.png)
+
 The dialog has two tabs, and each has a picture of its own:
 
 | Tab | Where the picture is seen |

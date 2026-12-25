@@ -1590,14 +1590,14 @@ function Show-TrayProjects {
     Wait-ScreenSettled -TimeoutSec 4 -What "the Projects page"
 }
 
-# The list of older versions is the fourth entry of the menu of Feather's row,
-# which is the first row of the Tools page.
+# The list of older versions is an entry of the menu of Feather's row, which is
+# the first row of the Tools page.
 function Show-TrayOlderVersions {
     param($Window)
     Set-TrayFocus $Window
     Send-Keys "down", "shift+f10"
     Wait-ScreenSettled -TimeoutSec 4 -What "the menu of Feather"
-    Send-Keys "down", "down", "down", "enter"
+    if (-not (Invoke-NamedControl "Older Versions*" -ProcessName "feathercode-tray" -TimeoutSec 6)) { throw "the menu of Feather has no 'Older Versions': $($script:seenNames -join ', ')" }
     Wait-ScreenSettled -TimeoutSec 4 -What "the older versions"
 }
 
