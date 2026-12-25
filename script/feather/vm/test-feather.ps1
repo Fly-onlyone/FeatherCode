@@ -74,6 +74,8 @@
 #        with the installer of the version before.
 #   T50  what later builds of 1.0.1 add: the menu View, languages, the bubble,
 #        trailing spaces.
+#   T51  the last repairs of 1.0.1; its zoom steps are for -Screen 1024x768.
+#   T52  the candidate over the published version: what stays. Needs -UpdateFrom.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a

@@ -965,6 +965,55 @@ $parts["agents"] = {
     $script:openProject = ""
 }
 
+$parts["background-image"] = {
+    Set-ShopSettings
+    New-GuestPicture "$guestHome\Pictures\evening.png" 1600 900
+    Open-ShopFile "src\catalog.rs" 36
+    Invoke-Palette "set background image"
+    Send-Text "$guestHome\Pictures\evening.png"
+    Get-GuidePicture "background-image" 3
+    Send-Keys "esc", "esc"
+}
+
+# A stopped Python program with its values at the line ends. The debugger comes from the internet.
+$parts["debug-window"] = {
+    $installer = Get-CachedDownload "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe" (Join-Path $root "target\vm-cache") `
+        -Sha256 "6151191BC5710E215E92EDD214056313415330105E563C8028B78054539DABAE"
+    Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+    $code = @'
+$process = Start-Process 'C:\vmtest\download\python-3.14.11-amd64.exe' -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0' -PassThru
+$null = $process.Handle
+if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
+New-Item -ItemType Directory -Force 'C:\Projects\totals' | Out-Null
+[IO.File]::WriteAllText('C:\Projects\totals\main.py', (@('prices = {"novel": 12.5, "atlas": 30.0, "comic": 4.0}', '', '',
+    'def total(cart):', '    result = 0.0', '    for title, count in cart.items():', '        price = prices[title]', '        result += price * count', '    return result', '', '',
+    'cart = {"novel": 2, "atlas": 1, "comic": 3}', 'amount = total(cart)', 'print(f"Total: {amount:.2f}")') -join "`n") + "`n")
+"exit=$($process.ExitCode)"
+'@
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 420
+    if ($said -notmatch 'exit=0') { throw "Python was not installed: $said" }
+    $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
+    $script:guestExtraPath = "$pythonHome;$pythonHome\Scripts"
+    Stop-App
+    $script:openProject = ""
+    Set-GuestSettings
+    Start-Feather "C:\Projects\totals"
+    Set-Maximized
+    if (Get-ControlPoint "Trust and Continue" 3) { Select-Named "Trust and Continue" }
+    Open-InApp "C:\Projects\totals\main.py"
+    Send-Keys "ctrl+g"
+    Send-Text "8"
+    Send-Keys "enter", "ctrl+f8"
+    Invoke-Palette "workspace: close all docks"
+    Send-Keys "shift+f9"
+    $stopped = Wait-Name "Add to Watches" 180
+    if (-not $stopped.Ok) { throw "the program did not stop: $($stopped.Names)" }
+    Send-Keys "f9"
+    Wait-ScreenSettled -TimeoutSec 10 -MinSec 3 -What "the second stop"
+    Get-GuidePicture "debug-window" 4
+    Send-Keys "ctrl+f2"
+}
+
 $parts["welcome"] = {
     Open-Welcome
     Get-GuidePicture "welcome-screen" 2

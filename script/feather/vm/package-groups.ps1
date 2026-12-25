@@ -6641,7 +6641,7 @@ $said = @()
 while (-not $said -and (Get-Date) -lt $deadline) {
     if (-not (Get-Process -Id __ID__ -ErrorAction SilentlyContinue)) { $said = @('ended'); break }
     foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-        if ($window.Current.ProcessId -ne __ID__ -or $window.Current.Name -notlike 'Error*') { continue }
+        if ($window.Current.ProcessId -ne __ID__ -or ($window.Current.Name -notlike 'Error*' -and $window.Current.Name -ne 'Feather Update')) { continue }
         $said = @("window=$($window.Current.Name)")
         $said += @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "text=$($_.Current.Name)" })
         break
@@ -6821,6 +6821,723 @@ function Invoke-NextBuildGroup {
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T51, the last repairs of 1.0.1
+# The zoom steps T51.21 to T51.23 are meant for -Screen 1024x768.
+
+# The toasts that Windows keeps for Feather, once there is one or the time is used up.
+function Get-GuestToasts {
+    param([int]$TimeoutSec = 0, [switch]$Clear)
+    $code = @'
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$history = [Windows.UI.Notifications.ToastNotificationManager]::History
+if (__CLEAR__) { $history.Clear('FeatherCode.Editor') }
+$deadline = (Get-Date).AddSeconds(__TIMEOUT__)
+do {
+    $toasts = @($history.GetHistory('FeatherCode.Editor'))
+    if ($toasts.Count -or (Get-Date) -ge $deadline) { break }
+    Start-Sleep -Milliseconds 300
+} while ($true)
+"count=$($toasts.Count)"
+$toasts | ForEach-Object { 'toast=' + (@($_.Content.GetElementsByTagName('text') | ForEach-Object { $_.InnerText }) -join ' / ') }
+'@.Replace('__TIMEOUT__', "$TimeoutSec").Replace('__CLEAR__', $(if ($Clear) { '$true' } else { '$false' }))
+    $said = Invoke-GuestCode -Code $code -TimeoutSec ($TimeoutSec + 40)
+    if ($said -notmatch 'count=(\d+)') { throw "the guest did not list the notifications: $said" }
+    [pscustomobject]@{ Count = [int]$Matches[1]; Text = (@($said -split "`r?`n" | Where-Object { $_ -like 'toast=*' }) -join ' | ') }
+}
+
+# The menu of the tray icon, as a right click on the icon opens it.
+function Show-TrayIconMenu {
+    $code = @'
+Add-Type -Namespace VmTest -Name TrayIcon -MemberDefinition '
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string name, string title);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);'
+$window = [VmTest.TrayIcon]::FindWindow('FeatherCode.Tray.Icon', [NullString]::Value)
+"posted=$([VmTest.TrayIcon]::PostMessage($window, 0x8001, [IntPtr]::Zero, [IntPtr]0x7B)) window=$window"
+'@
+    $said = Invoke-GuestCode -Code $code
+    if ($said -notmatch 'posted=True') { throw "the icon took no message: $said" }
+    Wait-Settled "the menu of the icon" 2
+}
+
+function Set-GuestLightMode {
+    param([int]$Light)
+    [void](Invoke-GuestCode -Code "`$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Set-ItemProperty `$key AppsUseLightTheme $Light -Type DWord; Set-ItemProperty `$key SystemUsesLightTheme $Light -Type DWord" -InProcess)
+    Wait-Settled "Windows has changed its mode" 3
+}
+
+# A console program that writes the bytes it reads from its terminal into a file beside itself, as
+# an agent reads them; 'q' ends it. Once named claude.exe and once named otherwise.
+function New-KeyReaders {
+    param([string]$Folder)
+    $code = @'
+New-Item -ItemType Directory -Force '__FOLDER__' | Out-Null
+Get-Process claude, keys -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item '__FOLDER__\*' -Force -ErrorAction SilentlyContinue
+$source = @"
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+public static class Keys {
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr handle, uint mode);
+    public static void Main() {
+        var log = Assembly.GetExecutingAssembly().Location + ".log";
+        // Virtual terminal input only: the bytes of the terminal, without line editing or echo.
+        SetConsoleMode(GetStdHandle(-10), 0x200);
+        var input = Console.OpenStandardInput();
+        var buffer = new byte[256];
+        File.AppendAllText(log, "ready\r\n");
+        Console.WriteLine("reading keys, q ends");
+        while (true) {
+            var count = input.Read(buffer, 0, buffer.Length);
+            if (count <= 0) break;
+            File.AppendAllText(log, "read " + BitConverter.ToString(buffer, 0, count).Replace("-", " ") + "\r\n");
+            if (count == 1 && buffer[0] == (byte)'q') break;
+        }
+    }
+}
+"@
+Add-Type -TypeDefinition $source -OutputType ConsoleApplication -OutputAssembly '__FOLDER__\claude.exe'
+Copy-Item '__FOLDER__\claude.exe' '__FOLDER__\keys.exe'
+"built=$((Test-Path '__FOLDER__\claude.exe') -and (Test-Path '__FOLDER__\keys.exe'))"
+'@.Replace('__FOLDER__', $Folder)
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 120
+    if ($said -notmatch 'built=True') { throw "the key readers were not built: $said" }
+}
+
+# The made-up claude on the PATH of the app that is started next.
+function Install-MadeUpClaude {
+    [void](Invoke-GuestCode -Code "Remove-Item '$($script:claudeFolder)' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$($script:claudeFolder)' | Out-Null" -InProcess)
+    Copy-ToGuest -Path (Join-Path $PSScriptRoot "made-up-claude.ps1") -GuestDirectory $script:claudeFolder
+    Set-GuestFile "$($script:claudeFolder)\claude.cmd" "$($script:claudeCommand)`r`n"
+    $script:guestExtraPath = $script:claudeFolder
+}
+
+function Start-MadeUpSession {
+    Skip-ClaudeLines
+    Select-Named "Agents and Presets"
+    Wait-Settled "the menu of New Session" 1
+    if (-not (Invoke-NamedControl "Claude Code in Terminal" -TimeoutSec 8)) {
+        Send-Keys "esc"
+        Wait-Settled "the menu closes" 3
+        Select-Named "Agents and Presets"
+        Select-Named "Claude Code in Terminal"
+    }
+    [void](Wait-ClaudeLine ' hook SessionStart ' 40 "the SessionStart hook of the made-up claude")
+    $script:claudeReport = [regex]::Match((Wait-ClaudeLine ' report=' 5 "the path of its report"), ' report=(.*?)\s*$').Groups[1].Value
+    Wait-Settled "the terminal of the agent" 2
+}
+
+function Get-ForegroundName {
+    $code = @'
+Add-Type -Namespace VmTest -Name Front -MemberDefinition '
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);'
+$id = [uint32]0
+[void][VmTest.Front]::GetWindowThreadProcessId([VmTest.Front]::GetForegroundWindow(), [ref]$id)
+"front=$((Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName)"
+'@
+    if ((Invoke-GuestCode -Code $code) -match 'front=(\S*)') { $Matches[1].ToLowerInvariant() } else { "" }
+}
+
+function Invoke-LastRepairGroup {
+    $project = "$guestHome\Documents\Feather last"
+    $other = "$guestHome\Documents\Feather beside"
+    $keys = "C:\vmtest\keys"
+    $tray = "$($app.Target)\tools\feathercode-tray.exe"
+    $arrow = [string][char]0x2192
+    $expected = $app.ExpectedErrors
+    $app.ExpectedErrors += 'has no character for'
+    Start-PackageGroup -Minutes 60
+
+    Invoke-Step -Id "T51.0" -Title "A project with a branch, the made-up claude and two key readers" -Expect "the app opens it" -LimitSec 240 -Setup {
+        Install-MadeUpClaude
+        New-KeyReaders $keys
+        Start-NewsProject $project -Files @{ "spaces.txt" = "kept one   `nchange me`nthird   `nlast   `n" } `
+            -Keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        [void](Get-GuestGit $project "branch side")
+        Set-Check $true "project opened on $((Get-GuestScreenSize).Width)x$((Get-GuestScreenSize).Height)"
+    }
+
+    Invoke-Step -Id "T51.1" -Title "Trailing spaces: the caret line keeps them" -Expect "Ctrl+S keeps the spaces of the caret line and of untouched lines, not of other changed lines" -LimitSec 100 {
+        Open-InApp "$project\spaces.txt"
+        Send-Keys "ctrl+g"
+        Send-Text "2"
+        Send-Keys "enter", "end"
+        Send-Text " edited   "
+        Send-Keys "up", "end"
+        Send-Text "  "
+        Send-Keys "ctrl+s"
+        Wait-Settled "saved" 3
+        Add-Picture "spaces-saved"
+        $lines = (Get-GuestText "$project\spaces.txt") -split "`r?`n"
+        $seen = @($lines | ForEach-Object { "[$_]" }) -join ' '
+        Set-Checks @((New-Check "the caret line keeps its five spaces" ($lines[0] -ceq "kept one     ") $seen),
+            (New-Check "the other changed line lost its spaces" ($lines[1] -ceq "change me edited") $seen),
+            (New-Check "untouched lines keep theirs" ($lines[2] -ceq "third   " -and $lines[3] -ceq "last   ") $seen))
+    }
+
+    foreach ($percent in 125, 150, 200) {
+        Invoke-Step -Id "T51.2$((125, 150, 200).IndexOf($percent) + 1)" -Title "Zoom $percent percent in a small window: menus, headers and dialogs" -Expect "nothing off the window or printed over something else" -LimitSec 420 {
+            $screen = Get-GuestScreenSize
+            $script:zoomFailed = @()
+            $name = "small$percent"
+            $view = {
+                param([string]$View, [scriptblock]$Open, [string[]]$Buttons = @())
+                try {
+                    & $Open
+                    Add-Picture "$name-$View"
+                    foreach ($button in $Buttons) {
+                        $point = Get-ControlPoint $button 3
+                        if (-not $point) { $script:zoomFailed += "${View}: no '$button'" }
+                        elseif ($point.X -lt 0 -or $point.Y -lt 0 -or $point.X -ge $screen.Width -or $point.Y -ge $screen.Height) { $script:zoomFailed += "${View}: '$button' at $($point.X),$($point.Y)" }
+                    }
+                } catch { $script:zoomFailed += "${View}: $($_.Exception.Message)" }
+                Send-Keys "esc", "esc"
+                Wait-Settled "$View closes"
+            }
+            Open-InApp "$project\src\inventory.py"
+            Invoke-Palette "workspace: close all docks"
+            Set-Zoom $percent
+            & $view "window" {} @("Application menu", "More Tool Windows")
+            & $view "more-actions" { Select-Named "More Actions" }
+            & $view "more-tool-windows" { Select-Named "More Tool Windows" }
+            & $view "search-everywhere" { Send-Keys "shift", "shift"; Wait-Settled "Search Everywhere"; Send-Text "inv"; Wait-Settled "the hits" 2 }
+            & $view "project-header" { Invoke-Palette "project panel: toggle focus" }
+            & $view "database-header" { Invoke-Palette "feather database: toggle focus" }
+            Invoke-Palette "workspace: close all docks"
+            & $view "sessions-header" { Show-SessionList }
+            Invoke-Palette "workspace: close all docks"
+            & $view "file-menu" { Send-Keys "f10"; Wait-Settled "the main menu" 2 }
+            & $view "file-menu-end-keys" { Send-Keys "f10"; Wait-Settled "the main menu" 2; Send-Keys "up"; Wait-Settled "the last entry" 2 }
+            try {
+                Send-Keys "f10"
+                Wait-Settled "the main menu" 2
+                $first = Get-ControlPoint "New Scratch File*" 3
+                if (-not $first) { $first = Get-ControlPoint "New*" 3 }
+                Move-Pointer -X $first.X -Y $first.Y
+                foreach ($turn in 1..6) { Send-Scroll -5 }
+                Wait-Settled "the menu is scrolled" 2
+                Add-Picture "$name-file-menu-end-wheel"
+                # A submenu low in the scrolled menu opens when the pointer rests on it.
+                $entry = Get-ControlPoint "Settings" 3
+                if (-not $entry) { foreach ($turn in 1..6) { Send-Scroll 5 }; $entry = Get-ControlPoint "Settings" 3 }
+                if ($entry) {
+                    Move-Pointer -X ($entry.X - 8) -Y $entry.Y
+                    Start-Sleep -Milliseconds 300
+                    Move-Pointer -X $entry.X -Y $entry.Y
+                    Wait-Settled "the submenu" 2
+                    Add-Picture "$name-file-submenu"
+                } else { $script:zoomFailed += "file menu: no 'Settings' submenu" }
+            } catch { $script:zoomFailed += "wheel: $($_.Exception.Message)" }
+            Send-Keys "esc", "esc", "esc"
+            Wait-Settled "the menu closes"
+            & $view "push" { Send-Keys "ctrl+shift+k"; Wait-Settled "Push Commits" 3 } @("Push", "Cancel")
+            & $view "update-project" { Send-Keys "ctrl+t"; Wait-Settled "Update Project" 3 } @("OK", "Cancel")
+            & $view "find-in-files" { Send-Keys "ctrl+shift+f"; Wait-Settled "Find in Files"; Send-Text "count"; Wait-Settled "the hits" 2 }
+            & $view "background-image" { Invoke-Palette "set background image"; Wait-Settled "the dialog" 2 } @("Cancel")
+            & $view "settings" { Send-Keys "ctrl+alt+s"; Wait-Settled "Settings" 3 } @("Cancel")
+            Set-Zoom 100
+            Set-Verdict -Status $(if ($script:zoomFailed) { "fail" } else { "note" }) -Observed "screen $($screen.Width)x$($screen.Height); $($script:zoomFailed -join ' | '); read the pictures for things off the window or printed over others"
+        }
+    }
+
+    Invoke-Step -Id "T51.3" -Title "More Tool Windows: icons; Hierarchy opens and closes from the edge" -Expect "every entry has an icon; Hierarchy stands at the edge while open, with '...' and '-' in its header" -LimitSec 150 {
+        Set-GuestSettings
+        Set-Zoom 100
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "workspace: close all docks"
+        Select-Named "More Tool Windows"
+        Wait-Settled "the list of tool windows" 2
+        Add-Picture "more-windows-list"
+        Select-Named "Hierarchy*"
+        Wait-Settled "the Hierarchy window" 3
+        Add-Picture "hierarchy-open"
+        $button = Get-ControlPoint "Hierarchy" 5
+        $openNames = @(Get-AppElements -TimeoutSec 3 | ForEach-Object { $_.Name })
+        if ($button) { Send-Click -X $button.X -Y $button.Y; Wait-Settled "Hierarchy closes" 2 }
+        Add-Picture "hierarchy-closed"
+        Set-Checks @(New-Check "a button 'Hierarchy' at the edge while it is open" ([bool]$button) ($openNames -join ', ')) `
+            -Look "icons beside every entry of 'more-windows-list'; in 'hierarchy-open' the icon at the edge and '...' and '-' in the header; in 'hierarchy-closed' the window is gone"
+    }
+
+    Invoke-Step -Id "T51.4" -Title "Settings search: word wrap, tab size, python; Enter and F3" -Expect "the hit is shown and marked, Enter and F3 walk on, 'Code Style' stands once" -LimitSec 200 {
+        Set-GuestSettings
+        foreach ($query in "word wrap", "tab size", "python") {
+            $file = $query -replace ' ', '-'
+            Send-Keys "ctrl+alt+s"
+            Wait-Settled "Settings" 3
+            Send-Text $query
+            Wait-Settled "the hits of $query" 3
+            Add-Picture "search-$file"
+            Send-Keys "enter"
+            Wait-Settled "the next hit" 1
+            Add-Picture "search-$file-enter"
+            Send-Keys "f3"
+            Wait-Settled "the hit after it" 1
+            Add-Picture "search-$file-f3"
+            Send-Keys "esc"
+            Wait-Settled "the search or Settings closes"
+            if (Get-ControlPoint "Cancel" 1) { Send-Keys "esc"; Wait-Settled "Settings closes" }
+        }
+        Set-Verdict -Status note -Observed "read the pictures: the hit and its mark, another hit after Enter and F3, 'Code Style' once in the tree"
+    }
+
+    Invoke-Step -Id "T51.5" -Title "A character the encoding lacks: Cancel says nothing, an autosave tells once" -Expect "no message after Cancel; one message with 'Choose What to Do', which asks" -LimitSec 180 {
+        $latin = "$project\last-latin.txt"
+        [void](Invoke-GuestCode -Code "[IO.File]::WriteAllBytes('$latin', [byte[]](0x43, 0x61, 0x66, 0xE9, 0x0D, 0x0A))")
+        $choices = { @(Get-AppElements -TimeoutSec 3 | Where-Object { $_.Name -ceq "Choose What to Do" }).Count }
+        Set-GuestSettings
+        Open-InApp $latin
+        Send-Keys "ctrl+end"
+        Set-GuestClipboard $arrow
+        Send-Keys "ctrl+v", "ctrl+s"
+        $asked = Wait-Name "*cannot be saved as*" 10
+        Select-Named "Cancel"
+        Wait-Settled "after Cancel" 3
+        Add-Picture "encoding-after-cancel"
+        $afterCancel = & $choices
+        Set-GuestSettings @{ autosave = @{ after_delay = @{ milliseconds = 1000 } } }
+        Wait-Settled "the setting is read" 3
+        Send-Text "abc"
+        Wait-Settled "the automatic save" 4
+        $once = & $choices
+        Add-Picture "encoding-autosave"
+        Send-Text "def"
+        Wait-Settled "the next automatic save" 4
+        $still = & $choices
+        Add-Picture "encoding-autosave-again"
+        $again = [pscustomobject]@{ Ok = $false; Names = "no 'Choose What to Do'" }
+        if ($once) {
+            Select-Named "Choose What to Do"
+            $again = Wait-Name "*cannot be saved as*" 10
+            Add-Picture "encoding-choose"
+            Select-Named "Cancel"
+        }
+        $size = (Invoke-GuestCode -Code "([IO.File]::ReadAllBytes('$latin')).Length" -InProcess).Trim()
+        Set-GuestSettings
+        Set-Checks @((New-Check "Ctrl+S asks" $asked.Ok $asked.Names), (New-Check "no message after Cancel" ($afterCancel -eq 0) "$afterCancel"),
+            (New-Check "one message after an autosave" ($once -eq 1 -and $still -eq 1) "$once, then $still"),
+            (New-Check "'Choose What to Do' asks" $again.Ok $again.Names), (New-Check "the file unchanged" ($size -eq "6") "$size bytes")) `
+            -Look "a message in plain words, not over the text being typed"
+    }
+
+    Invoke-Step -Id "T51.6" -Title "Ctrl+V with an image in a terminal: claude.exe and another program" -Expect "claude.exe gets Esc v; the other program gets Ctrl+V" -LimitSec 180 {
+        Set-GuestSettings
+        Open-InApp "$project\src\inventory.py"
+        Send-Keys "alt+f12"
+        Wait-Settled "the prompt" 4
+        $got = @{}
+        foreach ($program in "claude", "keys") {
+            Send-Text "$keys\$program.exe"
+            Send-Keys "enter"
+            $ready = Wait-GuestFile "$keys\$program.exe.log" "ready" 20
+            $code = @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$picture = New-Object System.Drawing.Bitmap 64, 48
+$graphics = [System.Drawing.Graphics]::FromImage($picture)
+$graphics.Clear([System.Drawing.Color]::Tomato)
+[System.Windows.Forms.Clipboard]::SetImage($picture)
+"image=$([System.Windows.Forms.Clipboard]::ContainsImage())"
+'@
+            $image = Invoke-GuestCode -Code $code
+            Wait-Settled "the program waits" 2
+            Send-Keys "ctrl+v"
+            $read = Wait-GuestFile "$keys\$program.exe.log" "read " 10
+            Add-Picture "paste-image-$program"
+            $got[$program] = @((Get-GuestText "$keys\$program.exe.log") -split "`r?`n" | Where-Object { $_ -like 'read *' }) -join ', '
+            Send-Typing "q"
+            Wait-Settled "the program ends" 2
+        }
+        Close-ZoomDocks
+        Set-Checks @((New-Check "claude.exe gets Esc v (1B 76)" ($got.claude -ceq "read 1B 76") "$($got.claude); $image"),
+            (New-Check "keys.exe gets Ctrl+V (16)" ($got.keys -ceq "read 16") "$($got.keys)"))
+    }
+
+    Invoke-Step -Id "T51.7" -Title "Notifications for Stop, in front and behind, and 'When Hidden'" -Expect "a toast each time; none in front with 'When Hidden'" -LimitSec 260 {
+        Set-GuestSettings
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "workspace: close all docks"
+        Start-MadeUpSession
+        $checks = @()
+        foreach ($case in @(@{ Name = "front-stop"; Line = "work 6"; Other = $false; Toast = $true }, @{ Name = "front-subagent"; Line = "sub 6"; Other = $false; Toast = $true },
+                @{ Name = "behind-stop"; Line = "work 10"; Other = $true; Toast = $true }, @{ Name = "behind-subagent"; Line = "sub 10"; Other = $true; Toast = $true },
+                @{ Name = "when-hidden-front"; Line = "work 6"; Other = $false; Toast = $false })) {
+            if (-not $case.Toast) {
+                Set-GuestSettings @{ agent = @{ notify_when_agent_waiting = "when_hidden" } }
+                Wait-Settled "the setting is read" 3
+            }
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Skip-ClaudeLines
+            Send-Text $case.Line
+            Send-Keys "enter"
+            [void](Wait-ClaudeLine " read $($case.Line)$" 15 "the typed line at the made-up claude")
+            if ($case.Other) {
+                Start-GuestExe -Exe "C:\Windows\System32\notepad.exe"
+                Start-Sleep -Seconds 2
+                if ((Get-ForegroundName) -ne "notepad") { Send-Keys "alt+tab"; Start-Sleep -Seconds 1 }
+                $front = Get-ForegroundName
+                $checks += New-Check "another window in front for $($case.Name)" ($front -ne "feathercode") $front
+            }
+            [void](Get-GuestToasts -Clear)
+            $toast = Get-GuestToasts -TimeoutSec $(if ($case.Toast) { 20 } else { 12 })
+            Add-Picture "toast-$($case.Name)"
+            $checks += if ($case.Toast) { New-Check "a toast for $($case.Name)" ($toast.Count -ge 1) "$($toast.Count) $($toast.Text)" }
+            else { New-Check "no toast for $($case.Name)" ($toast.Count -eq 0) "$($toast.Count) $($toast.Text)" }
+            if ($case.Other) {
+                [void](Invoke-GuestCode -Code "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
+                Wait-Settled "Notepad is gone" 2
+            }
+        }
+        Set-GuestSettings
+        Set-Checks $checks -Look "the banner of each toast, with the project and what the agent did"
+    }
+
+    Invoke-Step -Id "T51.8" -Title "The menu of the tray icon follows the dark and light mode of Windows" -Expect "dark in the dark mode, light in the light one" -LimitSec 150 {
+        Start-GuestExe -Exe $tray -Arguments "--quit"
+        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
+        # With this variable the popup, which the icon starts, gives UI Automation its controls.
+        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$tray'")
+        Wait-Settled "the icon" 5
+        # A posted message gives the icon no right to the foreground, as a click would: with the app in
+        # front the menu closes at once, so the desktop is shown.
+        Send-Keys "win+d"
+        foreach ($mode in @(@{ Name = "dark"; Light = 0 }, @{ Name = "light"; Light = 1 }, @{ Name = "dark-again"; Light = 0 })) {
+            Set-GuestLightMode $mode.Light
+            Show-TrayIconMenu
+            Add-Picture "tray-menu-$($mode.Name)"
+            Send-Keys "esc"
+            Wait-Settled "the menu closes"
+        }
+        Set-GuestLightMode 1
+        Send-Keys "win+d"
+        Set-Verdict -Status note -Observed "read the pictures: the menu at the lower right is dark, light, dark"
+    }
+
+    Invoke-Step -Id "T51.9" -Title "Running Sessions: open window, closed window, Stop" -Expect "the working session is listed, says 'Window closed', and Stop ends it without closing another window" -LimitSec 260 {
+        Set-GuestSettings
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "workspace: close all docks"
+        Start-MadeUpSession
+        Skip-ClaudeLines
+        Send-Text "work 600"
+        Send-Keys "enter"
+        [void](Wait-ClaudeLine ' read work 600$' 15 "the typed line")
+        [void](Wait-Step "the report says working" 15 { (Get-ReportState) -eq "working" })
+        $row = "Open *Claude Code in *"
+        [void](Open-TrayPopup)
+        $open = Invoke-NamedControl $row -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10
+        $openNames = @($script:seenNames | Where-Object { $_ -like 'Open *' }) -join ' | '
+        Add-Picture "running-window-open"
+        Start-GuestExe -Exe $tray -Arguments "--quit"
+        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
+        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$tray'")
+        Wait-Settled "the icon" 3
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Keys "alt+f4"
+        Wait-Settled "the window closes" 3
+        $hidden = @(Get-AppWindows).Count -eq 0
+        [void](Open-TrayPopup)
+        $closed = Invoke-NamedControl "*Window closed" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10
+        $closedNames = @($script:seenNames | Where-Object { $_ -like 'Open *' }) -join ' | '
+        Add-Picture "running-window-closed"
+        # Another window of the running IDE, which Stop must leave open.
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$other' | Out-Null; [IO.File]::WriteAllText('$other\beside.txt', 'beside'); `$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$($app.Target)\feathercode.exe' -ArgumentList '`"$other`"'")
+        [void](Wait-Until -What "the other window" -TimeoutSec 60 -IntervalMs 700 { @(Get-AppWindows).Count })
+        Wait-Settled "the other window is drawn" 4
+        $before = @(Get-AppWindows).Count
+        [void](Open-TrayPopup)
+        $stop = Invoke-NamedControl "Stop *" -ProcessName "feathercode-tray" -TimeoutSec 10
+        $gone = Wait-Step "the made-up claude has ended" 30 { @(Get-ClaudeProcesses).Count -eq 0 }
+        Wait-Settled "the list without it" 3
+        Add-Picture "running-after-stop"
+        $after = @(Get-AppWindows).Count
+        $script:openProject = ""
+        Set-Checks @((New-Check "the session is listed with its window open" $open $openNames), (New-Check "no window after Alt+F4" $hidden "a window"),
+            (New-Check "the row says 'Window closed'" $closed $closedNames), (New-Check "Stop ends the agent" ($stop -and $gone) "Stop found: $stop; ended: $gone"),
+            (New-Check "the other window stays open" ($before -ge 1 -and $after -eq $before) "$before, then $after"))
+    }
+
+    Invoke-Step -Id "T51.10" -Title "The popup asks GitHub once, and has 'Check for Updates'" -Expect "the second opening does not ask; the menu of Feather's row has 'Check for Updates'" -LimitSec 150 {
+        Stop-App
+        $script:openProject = ""
+        $file = "$guestHome\AppData\Local\FeatherCode\tray_releases.json"
+        $written = { (Invoke-GuestCode -Code "if (Test-Path '$file') { (Get-Item '$file').LastWriteTimeUtc.ToString('o') } else { 'absent' }" -InProcess).Trim() }
+        Start-GuestExe -Exe $tray -Arguments "--quit"
+        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
+        [void](Invoke-GuestCode -Code "Remove-Item '$file' -Force -ErrorAction SilentlyContinue; `$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$tray'")
+        Wait-Settled "the icon" 3
+        [void](Open-TrayPopup)
+        Add-Picture "popup-first"
+        $first = & $written
+        Send-Keys "esc"
+        $popup = Get-TrayPopupWindow
+        if ($popup) { Set-TrayFocus $popup; Send-Keys "esc" }
+        Wait-Settled "the popup closes" 2
+        Start-GuestExe -Exe $tray
+        [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
+        Add-Picture "popup-second-at-once"
+        Hold-For 6 -Reason "T51.10: a second request would have answered by now"
+        $second = & $written
+        Set-TrayFocus $script:popup
+        Send-Keys "down", "shift+f10"
+        Wait-Settled "the menu of Feather" 2
+        Add-Picture "popup-menu"
+        $menu = Invoke-NamedControl "Check for Updates" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 6
+        Send-Keys "esc", "esc"
+        Start-GuestExe -Exe $tray -Arguments "--quit"
+        Set-Checks @((New-Check "the first opening keeps what GitHub said" ($first -ne 'absent') $first), (New-Check "the second opening does not ask again" ($first -eq $second) "$first, then $second"),
+            (New-Check "'Check for Updates' in the menu" $menu ($script:seenNames -join ', '))) -Look "no 'Checking for updates' in 'popup-second-at-once'"
+    }
+
+    Invoke-Step -Id "T51.11" -Title "Enter on a focused Cancel: New Project, Push, Rename of a branch" -Expect "each cancels" -LimitSec 240 {
+        Set-GuestSettings
+        Start-Feather $project
+        Open-InApp "$project\src\inventory.py"
+        $checks = @()
+        $new = "$guestHome\Documents"
+        Invoke-Palette "feather project: new project"
+        Send-Keys "ctrl+a"
+        Send-Text "vm-cancelled"
+        Send-Keys "tab", "ctrl+a"
+        Send-Text $new
+        $there = Set-FocusByTab "Cancel" 30
+        Add-Picture "cancel-new-project"
+        Send-Keys "enter"
+        Wait-Settled "the dialog closes" 3
+        $open = [bool](Get-ControlPoint "Create" 2)
+        $checks += New-Check "New Project: Cancel by Enter" ($there -and -not $open -and -not (Test-GuestPath "$new\vm-cancelled")) "reached: $there; dialog open: $open; tabbed: $($script:tabbed -join ', ')"
+        if ($open) { Send-Keys "esc" }
+        $remote = { (Get-GuestGit "$project.git" "rev-parse main") -join " " }
+        $head = & $remote
+        Send-Keys "ctrl+shift+k"
+        Wait-Settled "Push Commits" 3
+        $there = Set-FocusByTab "Cancel" 30
+        Add-Picture "cancel-push"
+        if ($there) { Send-Keys "enter" } else { Send-Keys "esc" }
+        Wait-Settled "the dialog closes" 4
+        $open = [bool](Get-ControlPoint "Push" 2)
+        $now = & $remote
+        $checks += New-Check "Push: Cancel by Enter" ($there -and -not $open -and $now -eq $head) "reached: $there; dialog open: $open; remote $head, then $now; tabbed: $($script:tabbed -join ', ')"
+        if ($open) { Send-Keys "esc" }
+        Send-Keys "alt+backtick"
+        Wait-Settled "the branches popup" 3
+        Send-Text "side"
+        Send-Keys "enter"
+        Wait-Settled "the menu of the branch" 2
+        Select-Named "Rename*"
+        Wait-Settled "the name form" 2
+        Send-Keys "ctrl+a"
+        Send-Text "renamed"
+        $there = Set-FocusByTab "Cancel"
+        Add-Picture "cancel-rename"
+        if ($there) { Send-Keys "enter" } else { Send-Keys "esc" }
+        Wait-Settled "the form closes" 3
+        $branches = (Get-GuestGit $project "branch --list") -join " "
+        $checks += New-Check "Rename: Cancel by Enter" ($there -and $branches -match '\bside\b' -and $branches -notmatch 'renamed') "reached: $there; branches: $branches; tabbed: $($script:tabbed -join ', ')"
+        Send-Keys "esc"
+        Set-Checks $checks
+    }
+
+    Invoke-Step -Id "T51.12" -Title "View, Appearance; Find Action from the terminal; Insert UUID v7" -Expect "no wrong shortcut in the menu; Ctrl+Shift+A opens Find Action; the command is found" -LimitSec 200 {
+        Set-GuestSettings
+        Start-Feather $project
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "workspace: close all docks"
+        Send-Keys "f10"
+        Wait-Settled "the main menu"
+        $view = @(Get-AppElements -Until "View" -TimeoutSec 8 | Where-Object { $_.Name -ceq "View" }) | Select-Object -First 1
+        Move-Pointer -X ($view.X - 20) -Y $view.Y
+        Start-Sleep -Milliseconds 300
+        Move-Pointer -X $view.X -Y $view.Y
+        Wait-Settled "the View menu"
+        Add-Picture "view-menu"
+        Select-MenuEntry "Appearance"
+        Add-Picture "view-appearance-shortcuts"
+        Send-Keys "esc", "esc", "esc"
+        Send-Keys "alt+f12"
+        Wait-Settled "the prompt" 4
+        Send-Keys "ctrl+shift+a"
+        Wait-Settled "Find Action" 3
+        Send-Text "insert uuid"
+        Wait-Settled "the hits" 2
+        Add-Picture "find-action-from-terminal"
+        Send-Keys "esc"
+        Wait-Settled "it closes"
+        Invoke-Palette "workspace: close all docks"
+        Open-InApp "$project\notes.md"
+        Send-Keys "shift", "shift"
+        Wait-Settled "Search Everywhere"
+        Send-Text "Insert UUID"
+        Wait-Settled "the hits" 3
+        Add-Picture "search-insert-uuid"
+        $found = Wait-Name "*UUID v7*" 6
+        Send-Keys "esc", "esc"
+        Set-Checks @(New-Check "'Insert UUID v7' in Search Everywhere" $found.Ok $found.Names) `
+            -Look "no shortcut beside 'Toggle Left Tool Windows' and 'Reset Code Font Size' that does something else; in 'find-action-from-terminal' the Find Action window over the terminal"
+    }
+
+    Invoke-Step -Id "T51.13" -Title "A click on a session in the tray brings the hidden window at once" -Expect "'Opening Feather...' stays, and the window is in front within 3 seconds" -LimitSec 300 {
+        Set-GuestSettings
+        Start-Feather $project
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "workspace: close all docks"
+        Start-MadeUpSession
+        Skip-ClaudeLines
+        Send-Text "work 600"
+        Send-Keys "enter"
+        [void](Wait-ClaudeLine ' read work 600$' 15 "the typed line")
+        [void](Wait-Step "the report says working" 15 { (Get-ReportState) -eq "working" })
+        Start-GuestExe -Exe $tray -Arguments "--quit"
+        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
+        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$tray'")
+        Wait-Settled "the icon" 3
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Keys "alt+f4"
+        Wait-Settled "the window closes" 3
+        $hidden = @(Get-AppWindows).Count -eq 0
+        Hold-For 70 -Reason "T51.13: Windows puts the hidden program into efficiency mode"
+        # Waits for the click, then for the window of the app in front, and writes down the time between.
+        $watch = @'
+Add-Type -Namespace VmTest -Name Click -MemberDefinition '
+[DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);'
+$end = (Get-Date).AddSeconds(90)
+while (-not ([VmTest.Click]::GetAsyncKeyState(1) -band 0x8000) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 10 }
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+while ($clock.Elapsed.TotalSeconds -lt 20) {
+    $id = [uint32]0
+    [void][VmTest.Click]::GetWindowThreadProcessId([VmTest.Click]::GetForegroundWindow(), [ref]$id)
+    if ((Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName -eq 'feathercode') { break }
+    Start-Sleep -Milliseconds 30
+}
+Set-Content C:\vmtest\click.txt "ms=$($clock.ElapsedMilliseconds)"
+'@
+        Set-GuestFile "C:\vmtest\click.ps1" $watch
+        [void](Open-TrayPopup)
+        $row = Get-ControlPoint "Open *Claude Code in *" 10
+        [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(40); while((Get-Date) -lt `$end){}' }")
+        Hold-For 4 -Reason "T51.13: the load is there and the watcher waits"
+        if ($row) { Send-Click -X $row.X -Y $row.Y }
+        Add-Picture "tray-opening"
+        $timed = Wait-GuestFile "C:\vmtest\click.txt" 'ms=\d+' 40
+        $milliseconds = if ($timed.Value -match 'ms=(\d+)') { [int]$Matches[1] } else { -1 }
+        Add-Picture "tray-opened"
+        Set-Checks @((New-Check "no window after Alt+F4" $hidden "a window"), (New-Check "the session is in the tray window" ([bool]$row) ($script:seenNames -join ', ')),
+            (New-Check "the window of the app in front within 3 s of the click" ($milliseconds -ge 0 -and $milliseconds -le 3000) "$milliseconds ms")) `
+            -Look "'Opening Feather...' in 'tray-opening'"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:guestExtraPath = $null
+    $app.ExpectedErrors = $expected
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T52, the candidate over the published version
+# What an update keeps, as far as it can be seen before the release. Needs -UpdateFrom.
+
+function Invoke-OverOldGroup {
+    $project = "$guestHome\Documents\Feather kept"
+    $older = "$guestHome\Documents\Feather earlier"
+    $settingsFile = "$guestHome\AppData\Roaming\FeatherCode\settings.json"
+    $oldSetup = "$guestHome\Downloads\FeatherCode-published.exe"
+    Start-PackageGroup -Minutes 20
+
+    Invoke-Step -Id "T52.0" -Title "The published version alone in the guest" -Expect "the candidate is uninstalled, its data is removed, the published version is installed" -LimitSec 400 -Setup {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; $script:groupEnd = Get-AwakeSeconds; return }
+        Stop-App
+        $script:openProject = ""
+        New-Item -ItemType Directory -Force (Join-Path $logs "published") | Out-Null
+        $copy = Join-Path $logs "published\FeatherCode-published.exe"
+        Copy-Item -LiteralPath $UpdateFrom -Destination $copy -Force
+        Copy-ToGuest -Path $copy -GuestDirectory "$guestHome\Downloads"
+        Remove-Item -LiteralPath $copy -Force
+        $removed = Invoke-GuestSetup -Exe "$($app.Target)\unins000.exe" -LogName "uninstall-before-published"
+        [void](Invoke-GuestCode -Code "Start-Sleep 5; Remove-Item '$($app.Target)', `"`$env:APPDATA\FeatherCode`", `"`$env:LOCALAPPDATA\FeatherCode`" -Recurse -Force -ErrorAction SilentlyContinue")
+        $run = Invoke-GuestSetup -Exe $oldSetup -LogName "setup-published"
+        Stop-App
+        $version = Get-ProgramVersion
+        Set-Check ($run.Output -match 'setup exit: 0' -and $version -like '1.0.0*') "installed $version" -Output "$($removed.Output)`n$($run.Output)"
+    }
+
+    Invoke-Step -Id "T52.1" -Title "The published version is used: settings, two projects, open tabs, an agent session" -Expect "all of it is there" -LimitSec 300 {
+        Install-MadeUpClaude
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$older' | Out-Null; [IO.File]::WriteAllText('$older\old.txt', 'old')")
+        Set-GuestSettings @{ buffer_font_size = 17 }
+        Start-Feather $older
+        Hold-For 3 -Reason "T52.1: the project reaches the database"
+        Close-AllWindows
+        Stop-App
+        $script:openProject = ""
+        Start-NewsProject $project -Settings @{ buffer_font_size = 17 } -Keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        if (Get-ControlPoint "Trust and Continue" 3) { Select-Named "Trust and Continue" }
+        Open-InApp "$project\notes.md"
+        Open-InApp "$project\src\inventory.py"
+        $script:session = "none"
+        try {
+            Start-MadeUpSession
+            Skip-ClaudeLines
+            Send-Text "work 3"
+            Send-Keys "enter"
+            [void](Wait-ClaudeLine ' hook Stop ' 30 "the Stop hook")
+            $script:session = "started"
+        } catch { $script:session = "not started: $($_.Exception.Message)" }
+        Invoke-Palette "feather agent sessions: toggle focus"
+        Wait-Settled "the list of sessions" 3
+        Add-Picture "kept-before"
+        $script:settingsBefore = Get-GuestText $settingsFile
+        Close-AllWindows
+        [void](Wait-GuestProcessGone -Name $app.Process -TimeoutSec 90 -What "the app ends")
+        Stop-App
+        $script:openProject = ""
+        # Or the next step would start the app again before the setup runs over it.
+        $script:stepProject = ""
+        Set-Verdict -Status note -Observed "agent session: $($script:session); settings: $($script:settingsBefore)"
+    }
+
+    Invoke-Step -Id "T52.2" -Title "The candidate over it keeps settings, recent projects, tabs and sessions" -Expect "settings and keymap unchanged; the tabs, the other project and the session are there" -LimitSec 400 {
+        $keymapFile = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+        $keymapBefore = Get-GuestText $keymapFile
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-over-published"
+        $version = Get-ProgramVersion
+        Stop-App
+        $script:openProject = ""
+        Start-Feather $project
+        Wait-Settled "the restored window" 4
+        Add-Picture "kept-after"
+        # The command palette opens from the editor in every version; the terminal of the session keeps its keys.
+        $resumed = Wait-Step "the session is resumed" 20 { Get-ClaudeLines | Where-Object { $_ -match ' RESUMED ' } }
+        Open-InApp "$project\notes.md"
+        Show-SessionList
+        $names = @(Get-AppElements -Until "Add Folder" -TimeoutSec 5 | ForEach-Object { $_.Name })
+        Add-Picture "kept-sessions"
+        Open-InApp "$project\notes.md"
+        Invoke-Palette "projects: open recent"
+        Wait-Settled "the recent projects" 3
+        Add-Picture "kept-recent"
+        $recent = @(Get-AppElements -Until "*Feather earlier*" -TimeoutSec 5 | ForEach-Object { $_.Name })
+        Send-Keys "esc"
+        $after = Get-GuestText $settingsFile
+        $keymapAfter = Get-GuestText $keymapFile
+        Set-Checks @(
+            (New-Check "the setup of the candidate ends well" ($run.Output -match 'setup exit: 0' -and $version -like '1.0.1*') "$($run.Output) $version"),
+            (New-Check "settings.json unchanged" ($after -ceq $script:settingsBefore) $after),
+            (New-Check "keymap.json unchanged" ($keymapAfter -ceq $keymapBefore) $keymapAfter),
+            (New-Check "'Feather earlier' among the recent projects" ([bool]($recent -like "*Feather earlier*")) ($recent -join ', ')),
+            (New-Check "the agent session is resumed and listed" ($script:session -ne "started" -or ($resumed -and [bool]($names -like "*Claude Code*"))) "resumed: $resumed; $($names -join ', ')")) `
+            -Look "'kept-after' has the tabs of 'kept-before' and the font size; the session in 'kept-sessions'"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:guestExtraPath = $null
+    Set-GuestSettings
+}
+
 # ---------------------------------------------------------------- the list
 
 $script:packageGroups = @(
@@ -6860,4 +7577,6 @@ $script:packageGroups = @(
     @{ Id = "T48"; Title = "1.0.1: settings search, encodings, status bar, Vim, sessions"; Body = { Invoke-NewRepairGroup } }
     @{ Id = "T49"; Title = "1.0.1: the update helpers hard cases"; Body = { Invoke-NewUpdateGroup } }
     @{ Id = "T50"; Title = "1.0.1, later builds: View, languages, bubble, trailing spaces"; Body = { Invoke-NextBuildGroup } }
+    @{ Id = "T51"; Title = "1.0.1, last repairs"; Body = { Invoke-LastRepairGroup } }
+    @{ Id = "T52"; Title = "1.0.1 over the published 1.0.0"; Body = { Invoke-OverOldGroup } }
 )
