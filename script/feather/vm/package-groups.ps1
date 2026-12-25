@@ -8459,6 +8459,77 @@ $job = @"
         Set-Checks @((New-Check "F10, Left: the Help menu" $help "no 'Documentation'"), (New-Check "then Right: the File menu" $file "no 'New Project'"))
     }
 
+    Invoke-Step -Id "T53.26" -Title "Settings: a zoom by key stays at Escape, and Tab reaches the pages and the buttons" -Expect "125 percent after Escape; Tab reaches the list of pages, 'OK' and 'Cancel'" -LimitSec 300 {
+        Use-DialogProject
+        Set-Zoom 100
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        Send-Keys "alt+shift+equals", "alt+shift+equals"
+        Wait-Settled "the zoom" 3
+        Add-Picture "settings-zoomed"
+        Send-Keys "esc", "esc"
+        Wait-Settled "Settings closes" 3
+        $zoom = Get-ZoomSetting
+        Add-Picture "settings-closed"
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        # Tab in the list of pages goes from page to page and stops at the last one, so the buttons
+        # are looked for backwards from the search field and then from the page.
+        $pages = @()
+        foreach ($i in 1..6) { Send-Keys "tab"; $pages += Get-FocusedName; if ($i -le 2) { Add-Picture "settings-tab$i" } }
+        Send-Keys "esc", "esc"
+        Wait-Settled "Settings closes" 3
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        $backward = @()
+        foreach ($i in 1..5) { Send-Keys "shift+tab"; $backward += Get-FocusedName; Add-Picture "settings-back$i" }
+        Send-Keys "esc", "esc"
+        Wait-Settled "Settings closes" 3
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        # The last page of the list is short, so the buttons are a few Tabs away.
+        Send-Keys "tab", "end"
+        Wait-Settled "the last page" 1
+        Send-Keys "ctrl+shift+e"
+        Wait-Settled "the page has the keyboard" 1
+        $page = @()
+        foreach ($i in 1..30) {
+            Send-Keys "tab"
+            $page += Get-FocusedName
+            if ($page -ccontains "OK" -and $page -ccontains "Cancel") { break }
+        }
+        Add-Picture "settings-page-last"
+        Send-Keys "esc", "esc"
+        Set-Zoom 100
+        $both = @($backward) + @($page)
+        Set-Checks @((New-Check "125 percent after Escape" ($zoom -eq 125) "$zoom percent"),
+            (New-Check "Tab reaches the list of pages" (@($pages -like "*Appearance*").Count -gt 0) ($pages -join ', ')),
+            (New-Check "Shift+Tab or Tab from the page reaches 'OK' and 'Cancel'" (($both -ccontains "OK") -and ($both -ccontains "Cancel")) "backwards: $($backward -join ', ') | from the page: $($page -join ', ')")) `
+            -Look "pages: $($pages -join ', ') | backwards: $($backward -join ', ') | from the page: $($page -join ', ')"
+    }
+
+    Invoke-Step -Id "T53.27" -Title "Settings: Tab through number fields writes nothing" -Expect "settings.json as before while Settings is open and after Escape" -LimitSec 240 {
+        Use-DialogProject
+        $before = Get-SettingsText
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        Send-Keys "tab", "home"
+        Wait-Settled "the first page" 1
+        Send-Keys "ctrl+shift+e"
+        Wait-Settled "the page has the keyboard" 1
+        $passed = Set-FocusByTab "Font Weight" 30
+        Send-Keys "tab", "tab"
+        Wait-Settled "a field that was left has written by now" 3
+        Add-Picture "number-fields"
+        $during = Get-SettingsText
+        Send-Keys "esc", "esc"
+        Wait-Settled "Settings closes" 3
+        $after = Get-SettingsText
+        Set-Checks @((New-Check "Tab passes IDE Zoom, Font Size and Font Weight" $passed ($script:tabbed -join ', ')),
+            (New-Check "settings.json unchanged while Settings is open" ($during -ceq $before) ($during -replace '\s+', ' ')),
+            (New-Check "and after Escape" ($after -ceq $before) ($after -replace '\s+', ' ')))
+    }
+
     Stop-T53Programs
     Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit"
     $script:stepProject = ""
