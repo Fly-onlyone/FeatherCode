@@ -478,7 +478,11 @@ mod tests {
         }
 
         fn status(&self) -> String {
-            run_git(self.directory.path(), &["status", "--porcelain"])
+            // Without this option it can hold the lock of the index while Feather stages.
+            run_git(
+                self.directory.path(),
+                &["--no-optional-locks", "status", "--porcelain"],
+            )
         }
 
         fn root(&self) -> &Path {
