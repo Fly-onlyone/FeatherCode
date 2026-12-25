@@ -1,6 +1,8 @@
 //! Feather: Editor > Code Style, with a page per language for what the formatters and
 //! `.editorconfig` know. Where `.editorconfig` wins, the setting says so.
 
+use std::sync::LazyLock;
+
 use gpui::{AnyElement, ReadGlobal as _, ScrollHandle};
 use settings::SettingsStore;
 use ui::prelude::*;
@@ -62,19 +64,29 @@ pub(crate) fn paths() -> Vec<&'static str> {
         .collect()
 }
 
-/// The names of the options behind the button of all languages, which a search finds it by.
-pub(crate) fn option_names(page_title: &str, link_title: &str) -> Vec<&'static str> {
-    if page_title != PAGE_TITLE || link_title != ALL_LANGUAGES {
-        return Vec::new();
-    }
-    items()
-        .iter()
-        .filter_map(|item| match item {
-            SettingsPageItem::SettingItem(setting) => Some(setting.title),
-            SettingsPageItem::DynamicItem(dynamic) => Some(dynamic.discriminant.title),
-            _ => None,
-        })
-        .collect()
+/// Whether this button leads to the settings that all languages share.
+pub(crate) fn is_all_languages_button(page_title: &str, link_title: &str) -> bool {
+    page_title == PAGE_TITLE && link_title == ALL_LANGUAGES
+}
+
+/// Whether this button leads to the settings of one language.
+pub(crate) fn is_language_button(page_title: &str, link_title: &str) -> bool {
+    page_title == PAGE_TITLE && link_title != ALL_LANGUAGES
+}
+
+/// The names of the options of a language, which a search for the language can name too.
+pub(crate) fn option_names() -> &'static [&'static str] {
+    static NAMES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+        items()
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(setting) => Some(setting.title),
+                SettingsPageItem::DynamicItem(dynamic) => Some(dynamic.discriminant.title),
+                _ => None,
+            })
+            .collect()
+    });
+    &NAMES
 }
 
 fn link(title: SharedString, r#type: SubPageType) -> SettingsPageItem {
@@ -82,7 +94,8 @@ fn link(title: SharedString, r#type: SubPageType) -> SettingsPageItem {
         title,
         r#type,
         description: None,
-        search_aliases: &["code style", "indent", "right margin", "format on save"],
+        // Words here would mark the button of every language.
+        search_aliases: &[],
         // Links into the settings of a language lead to its full page under Languages.
         json_path: None,
         in_json: true,

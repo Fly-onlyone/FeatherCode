@@ -613,7 +613,7 @@ impl SettingsWindow {
                 let element = mark_search_result(
                     self.search_match(page_index, item_index),
                     is_header,
-                    self.dialog.current_hit == Some((page_index, item_index)),
+                    self.dialog.current_hit == Some((page_index, item_index, None)),
                     element,
                     cx,
                 );

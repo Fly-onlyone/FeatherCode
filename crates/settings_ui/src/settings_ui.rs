@@ -1133,6 +1133,8 @@ struct SearchKeyLUTEntry {
     header_index: usize,
     item_index: usize,
     json_path: Option<&'static str>,
+    // Feather: the place of a setting on the page behind the button `item_index`.
+    behind: Option<usize>,
 }
 
 struct SubPage {
@@ -2274,8 +2276,12 @@ impl SettingsWindow {
                 let SettingsPageItem::SectionHeader(title) = item else {
                     continue;
                 };
-                // Feather: a page with its own view is not listed again inside itself.
-                if *title == page.title && crate::feather_pages::page_view(page.title).is_some() {
+                // Feather: a page with its own view, and Code Style with its one section, is not
+                // listed again inside itself.
+                if *title == page.title
+                    && (crate::feather_pages::page_view(page.title).is_some()
+                        || page.title == "Code Style")
+                {
                     continue;
                 }
                 navbar_entries.push(NavBarEntry {
@@ -2442,6 +2448,13 @@ impl SettingsWindow {
         }
 
         let match_indices: Vec<usize> = match_indices.collect();
+        // Feather: matches behind a button are told apart from the button itself.
+        self.dialog.behind = feather_search_hits::BehindHits::of(
+            match_indices
+                .iter()
+                .filter_map(|&match_index| search_index.key_lut.get(match_index))
+                .map(|key| (key.page_index, key.item_index, key.behind)),
+        );
         for &match_index in &match_indices {
             let SearchKeyLUTEntry {
                 page_index,
@@ -2544,6 +2557,7 @@ impl SettingsWindow {
         // Feather: matches of other pages mean nothing any more.
         self.dialog.matches.clear();
         self.dialog.current_hit = None;
+        self.dialog.behind = Default::default();
     }
 
     fn build_search_index(&mut self) {
@@ -2609,11 +2623,15 @@ impl SettingsWindow {
                         );
                     }
                 }
-                push_candidates(&mut fuzzy_match_candidates, key_index, page.title);
-                push_candidates(&mut fuzzy_match_candidates, key_index, header_str);
+                // Feather: the button of one language is found by the name of the language.
+                let words = feather_search_hits::words_of(page.title, header_str, item);
+                if !words.needs_name() {
+                    push_candidates(&mut fuzzy_match_candidates, key_index, page.title);
+                    push_candidates(&mut fuzzy_match_candidates, key_index, header_str);
+                }
                 documents.push(SearchDocument {
                     id: key_index,
-                    words: feather_search_hits::words_of(page.title, header_str, item),
+                    words,
                 });
 
                 key_lut.push(SearchKeyLUTEntry {
@@ -2621,7 +2639,20 @@ impl SettingsWindow {
                     header_index,
                     item_index,
                     json_path,
+                    behind: None,
                 });
+                // Feather: the search goes into the settings of all languages.
+                if let SettingsPageItem::SubPageLink(link) = item
+                    && feather_code_style::is_all_languages_button(page.title, &link.title)
+                {
+                    feather_search_hits::index_behind_button(
+                        page.title,
+                        (page_index, header_index, item_index),
+                        &mut documents,
+                        &mut key_lut,
+                        &mut fuzzy_match_candidates,
+                    );
+                }
             }
         }
         self.search_index = Some(Arc::new(SearchIndex {
@@ -3712,7 +3743,7 @@ impl SettingsWindow {
                 // Feather: a search marks the matches.
                 let matched = settings_window.search_match(current_page_index, actual_item_index);
                 let is_current = settings_window.dialog.current_hit
-                    == Some((current_page_index, actual_item_index));
+                    == Some((current_page_index, actual_item_index, None));
                 let is_header = matches!(item, SettingsPageItem::SectionHeader(_));
                 let element = item.render(
                     settings_window,
@@ -3860,18 +3891,32 @@ impl SettingsWindow {
                         let extra_bottom_padding =
                             !is_inline_section && (next_is_header || is_last_item);
 
+                        let mut element = item.render(
+                            self,
+                            actual_item_index,
+                            bottom_border,
+                            extra_bottom_padding,
+                            window,
+                            cx,
+                        );
+                        // Feather: a search marks its hits behind a button too.
+                        if let Some((matched, is_current)) = self.mark_behind_button(&items, index)
+                        {
+                            let is_header = matches!(item, SettingsPageItem::SectionHeader(_));
+                            element = feather_pages::mark_search_result(
+                                Some(matched),
+                                is_header,
+                                is_current,
+                                element,
+                                cx,
+                            );
+                        }
+
                         v_flex()
                             .w_full()
                             .min_w_0()
                             .id(("settings-page-item", actual_item_index))
-                            .child(item.render(
-                                self,
-                                actual_item_index,
-                                bottom_border,
-                                extra_bottom_padding,
-                                window,
-                                cx,
-                            ))
+                            .child(element)
                     },
                 ))
         }
