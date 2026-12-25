@@ -1392,7 +1392,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     use fs::FakeFs;
-    use gpui::{Entity, ReadGlobal as _, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
     use workspace::AppState;
 
     use super::*;
