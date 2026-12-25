@@ -689,7 +689,7 @@ async fn a_narrow_tool_window_shows_each_counter_whole_or_not(cx: &mut TestAppCo
         assert!(counter.right() <= row.right() + px(1.), "cut at {width}");
         let zeros = ["agent-sessions-counter-0", "agent-sessions-counter-1"]
             .into_iter()
-            .filter(|selector| cx.debug_bounds(*selector).is_some())
+            .filter(|selector| cx.debug_bounds(selector).is_some())
             .count();
         if zeros > 0 {
             let shown = cx.debug_bounds("agent-sessions-title").unwrap();
