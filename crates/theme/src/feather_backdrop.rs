@@ -516,14 +516,6 @@ impl BackdropRegion {
     }
 }
 
-impl IntoElement for BackdropRegion {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for BackdropRegion {
     type RequestLayoutState = RegionState;
     type PrepaintState = ();
