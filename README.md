@@ -11,7 +11,7 @@
 
 Feather runs on 64-bit Windows 11. It is not affiliated with or endorsed by JetBrains.
 
-**[User guide](docs/guide/README.md)**, in [`docs/guide`](docs/guide): install, first project, coming from a JetBrains IDE, every area below, [known limits](docs/guide/reference/known-limits.md) and troubleshooting.
+**[User guide](https://fly-3.gitbook.io/feather/)**, in [`docs/guide`](docs/guide): install, first project, coming from a JetBrains IDE, every area below, [known limits](https://fly-3.gitbook.io/feather/reference/known-limits) and troubleshooting.
 
 ## Contents
 
@@ -29,23 +29,23 @@ Feather runs on 64-bit Windows 11. It is not affiliated with or endorsed by JetB
 2. Run it. Windows SmartScreen warns about an unknown publisher, because the installer is not code signed yet: choose "More info", then "Run anyway".
 3. Follow the wizard. Feather installs for your user only and needs no administrator.
 
-The release page has the SHA-256 checksum, and [Building on Windows](#building-on-windows) shows how to check that the file was built from this repository. Feather updates itself from later releases. More in [Install](docs/guide/getting-started/install.md) and [Updating](docs/guide/getting-started/updating.md).
+The release page has the SHA-256 checksum, and [Building on Windows](#building-on-windows) shows how to check that the file was built from this repository. Feather updates itself from later releases. More in [Install](https://fly-3.gitbook.io/feather/getting-started/install) and [Updating](https://fly-3.gitbook.io/feather/getting-started/updating).
 
 ## Features
 
-- **Your JetBrains projects and habits:** run configurations, changelists, shelves, data sources and file templates come from `.idea`, with the JetBrains keymap and an import of your settings. [Coming from a JetBrains IDE](docs/guide/getting-started/coming-from-jetbrains.md)
-- **Every language through language servers:** highlighting, completion, navigation, refactorings and formatting. [Languages](docs/guide/editing/languages.md)
-- **A window as in JetBrains IDEs:** tool windows that dock, float or get a window of their own, editor tabs in separate windows, Material themes and a Settings dialog. [The window](docs/guide/the-window/README.md)
-- **Find and navigate:** Search Everywhere, the Switcher, Find and Replace in Files, usages, hierarchies, structure, bookmarks, TODO and problems. [Search](docs/guide/the-window/search.md)
-- **Editing:** live templates, file templates, scratch files, and Local History that also works without Git. [Editing](docs/guide/editing/README.md)
-- **Run and debug:** run configurations, a test tree with history and export, and a debugger with a breakpoints dialog. [Run and debug](docs/guide/run-and-debug/README.md)
-- **Terminal:** every shell on the computer, with command completion in PowerShell and Git Bash. [Terminal](docs/guide/run-and-debug/terminal.md)
-- **Git:** commits of single lines, changelists, shelf and stash, one log for several repositories, interactive rebase, worktrees and conflicts in three panes. [Git](docs/guide/git/README.md)
-- **Databases:** PostgreSQL, MySQL, MariaDB and SQLite with consoles, editable tables, import, export and diagrams. [Databases](docs/guide/databases.md)
-- **HTTP client:** `.http` files with environments, scripts and tests, history, cookies, cURL and OpenAPI. [HTTP client](docs/guide/http-client.md)
-- **AI agents:** sessions in a chat view or a terminal, each on a branch of its own if you like, with review of the changes. They finish their work after you close the window. [AI agents](docs/guide/agents/README.md)
-- **Tray application:** recent projects, updates, the way back to an older version, and the agents that still work. [Tray application](docs/guide/tray.md)
-- **Private by default:** no account, no usage tracking, crash reports off until you turn them on, and optional [Backup and Sync](docs/guide/reference/backup-and-sync.md) through one file. [Privacy](docs/guide/reference/privacy.md)
+- **Your JetBrains projects and habits:** run configurations, changelists, shelves, data sources and file templates come from `.idea`, with the JetBrains keymap and an import of your settings. [Coming from a JetBrains IDE](https://fly-3.gitbook.io/feather/getting-started/coming-from-jetbrains)
+- **Every language through language servers:** highlighting, completion, navigation, refactorings and formatting. [Languages](https://fly-3.gitbook.io/feather/editing/languages)
+- **A window as in JetBrains IDEs:** tool windows that dock, float or get a window of their own, editor tabs in separate windows, Material themes and a Settings dialog. [The window](https://fly-3.gitbook.io/feather/the-window)
+- **Find and navigate:** Search Everywhere, the Switcher, Find and Replace in Files, usages, hierarchies, structure, bookmarks, TODO and problems. [Search](https://fly-3.gitbook.io/feather/the-window/search)
+- **Editing:** live templates, file templates, scratch files, and Local History that also works without Git. [Editing](https://fly-3.gitbook.io/feather/editing)
+- **Run and debug:** run configurations, a test tree with history and export, and a debugger with a breakpoints dialog. [Run and debug](https://fly-3.gitbook.io/feather/run-and-debug)
+- **Terminal:** every shell on the computer, with command completion in PowerShell and Git Bash. [Terminal](https://fly-3.gitbook.io/feather/run-and-debug/terminal)
+- **Git:** commits of single lines, changelists, shelf and stash, one log for several repositories, interactive rebase, worktrees and conflicts in three panes. [Git](https://fly-3.gitbook.io/feather/git)
+- **Databases:** PostgreSQL, MySQL, MariaDB and SQLite with consoles, editable tables, import, export and diagrams. [Databases](https://fly-3.gitbook.io/feather/databases)
+- **HTTP client:** `.http` files with environments, scripts and tests, history, cookies, cURL and OpenAPI. [HTTP client](https://fly-3.gitbook.io/feather/http-client)
+- **AI agents:** sessions in a chat view or a terminal, each on a branch of its own if you like, with review of the changes. They finish their work after you close the window. [AI agents](https://fly-3.gitbook.io/feather/agents)
+- **Tray application:** recent projects, updates, the way back to an older version, and the agents that still work. [Tray application](https://fly-3.gitbook.io/feather/tray)
+- **Private by default:** no account, no usage tracking, crash reports off until you turn them on, and optional [Backup and Sync](https://fly-3.gitbook.io/feather/reference/backup-and-sync) through one file. [Privacy](https://fly-3.gitbook.io/feather/reference/privacy)
 
 ## Roadmap
 
