@@ -140,8 +140,11 @@ impl TextSize {
             Self::Default => rems_from_px(13_f32),
             Self::Small => rems_from_px(12_f32),
             Self::XSmall => rems_from_px(11_f32),
-            Self::Ui => rems_from_px(settings.ui_font_size(cx)),
-            Self::Editor => rems_from_px(settings.buffer_font_size(cx)),
+            // Feather: without the zoom of the window, which the rem itself has already.
+            Self::Ui => rems_from_px(settings.ui_font_size(cx) / crate::utils::ide_zoom(cx)),
+            Self::Editor => {
+                rems_from_px(settings.buffer_font_size(cx) / crate::utils::ide_zoom(cx))
+            }
         }
     }
 

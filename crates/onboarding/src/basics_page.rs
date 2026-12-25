@@ -228,9 +228,10 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
     fn write_mode_change(mode: ThemeAppearanceMode, cx: &mut App) {
         let fs = <dyn Fs>::global(cx);
         let current = ThemeSettings::get_global(cx).theme.clone();
+        let shown = cx.theme().appearance;
         update_settings_file(fs, cx, move |settings, _cx| {
             keep_current_themes(settings, &current, mode);
-            theme_settings::set_mode(settings, mode);
+            theme_settings::set_mode(settings, mode, shown);
         });
     }
 
@@ -810,7 +811,7 @@ mod tests {
         let mut content = SettingsContent::default();
 
         keep_current_themes(&mut content, &current, ThemeAppearanceMode::Light);
-        theme_settings::set_mode(&mut content, ThemeAppearanceMode::Light);
+        theme_settings::set_mode(&mut content, ThemeAppearanceMode::Light, Appearance::Dark);
 
         assert_eq!(
             content.theme.theme,

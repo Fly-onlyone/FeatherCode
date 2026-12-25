@@ -1,5 +1,6 @@
 #![allow(missing_docs)]
 
+use crate::feather_ide_zoom::{DEFAULT_IDE_ZOOM, clamp_ide_zoom};
 use crate::schema::{status_colors_refinement, syntax_overrides, theme_colors_refinement};
 use crate::{merge_accent_colors, merge_player_colors};
 use collections::HashMap;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub use settings::{FontFamilyName, IconThemeName, ThemeAppearanceMode, ThemeName};
 use settings::{IntoGpui, RegisterSetting, Settings, SettingsContent};
 use std::sync::Arc;
-use theme::{Appearance, DEFAULT_ICON_THEME_NAME, SyntaxTheme, Theme, UiDensity};
+use theme::{Appearance, SyntaxTheme, Theme, UiDensity};
 
 const MIN_FONT_SIZE: Pixels = px(6.0);
 const MAX_FONT_SIZE: Pixels = px(100.0);
@@ -104,6 +105,8 @@ pub struct ThemeSettings {
     pub ui_density: UiDensity,
     /// The amount of fading applied to unnecessary code.
     pub unnecessary_code_fade: f32,
+    /// Feather: the zoom of the whole window in percent.
+    ide_zoom_percent: u32,
 }
 
 /// Returns the name of the default theme for the given [`Appearance`].
@@ -320,18 +323,32 @@ pub fn set_icon_theme(
     }
 }
 
+/// Feather: the theme that the default settings choose for an [`Appearance`], unlike
+/// [`default_theme`], which stands in for a theme that cannot be loaded.
+pub fn feather_default_theme(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Light => "Material Lighter Contrast",
+        Appearance::Dark => "Material Oceanic Contrast",
+    }
+}
+
 /// Sets the mode for the theme.
-pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
+///
+/// `shown` is the appearance of the theme on the screen: Feather keeps a single chosen theme as
+/// the one of that side.
+pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode, shown: Appearance) {
     let theme = content.theme.as_mut();
+    let default_name = |appearance| ThemeName(feather_default_theme(appearance).into());
 
     if let Some(selection) = theme.theme.as_mut() {
         match selection {
-            settings::ThemeSelection::Static(_) => {
-                *selection = settings::ThemeSelection::Dynamic {
-                    mode: ThemeAppearanceMode::System,
-                    light: ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
-                    dark: ThemeName(settings::DEFAULT_DARK_THEME.into()),
+            settings::ThemeSelection::Static(chosen) => {
+                let chosen = chosen.clone();
+                let (light, dark) = match shown {
+                    Appearance::Light => (chosen, default_name(Appearance::Dark)),
+                    Appearance::Dark => (default_name(Appearance::Light), chosen),
                 };
+                *selection = settings::ThemeSelection::Dynamic { mode, light, dark };
             }
             settings::ThemeSelection::Dynamic {
                 mode: mode_to_update,
@@ -341,8 +358,8 @@ pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
     } else {
         theme.theme = Some(settings::ThemeSelection::Dynamic {
             mode,
-            light: ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
-            dark: ThemeName(settings::DEFAULT_DARK_THEME.into()),
+            light: default_name(Appearance::Light),
+            dark: default_name(Appearance::Dark),
         });
     }
 
@@ -360,11 +377,8 @@ pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
                 ..
             } => *mode_to_update = mode,
         }
-    } else {
-        theme.icon_theme = Some(settings::IconThemeSelection::Static(IconThemeName(
-            DEFAULT_ICON_THEME_NAME.into(),
-        )));
     }
+    // Feather: without a chosen icon theme the default settings' one stays.
 }
 
 pub use theme::BufferLineHeight;
@@ -378,8 +392,25 @@ pub fn buffer_line_height_from_settings(value: settings::BufferLineHeight) -> Bu
 }
 
 impl ThemeSettings {
+    /// Feather: the zoom of the whole window as a factor.
+    pub fn ide_zoom(&self) -> f32 {
+        self.ide_zoom_percent as f32 / DEFAULT_IDE_ZOOM as f32
+    }
+
+    /// Feather: the zoom of the whole window in percent.
+    pub fn ide_zoom_percent(&self) -> u32 {
+        self.ide_zoom_percent
+    }
+
     /// Returns the buffer font size.
     pub fn buffer_font_size(&self, cx: &App) -> Pixels {
+        self.unzoomed_buffer_font_size(cx) * self.ide_zoom()
+    }
+
+    /// Feather: the buffer font size before the zoom of the window, which is what belongs into
+    /// the settings file and what a change of the size starts from. The same holds for the other
+    /// sizes of this kind.
+    pub fn unzoomed_buffer_font_size(&self, cx: &App) -> Pixels {
         let font_size = cx
             .try_global::<BufferFontSize>()
             .map(|size| size.0)
@@ -389,6 +420,10 @@ impl ThemeSettings {
 
     /// Returns the UI font size.
     pub fn ui_font_size(&self, cx: &App) -> Pixels {
+        self.unzoomed_ui_font_size(cx) * self.ide_zoom()
+    }
+
+    pub fn unzoomed_ui_font_size(&self, cx: &App) -> Pixels {
         let font_size = cx
             .try_global::<UiFontSize>()
             .map(|size| size.0)
@@ -398,11 +433,15 @@ impl ThemeSettings {
 
     /// Returns the agent panel font size. Falls back to the UI font size if unset.
     pub fn agent_ui_font_size(&self, cx: &App) -> Pixels {
+        self.unzoomed_agent_ui_font_size(cx) * self.ide_zoom()
+    }
+
+    pub fn unzoomed_agent_ui_font_size(&self, cx: &App) -> Pixels {
         cx.try_global::<AgentUiFontSize>()
             .map(|size| size.0)
             .or(self.agent_ui_font_size)
             .map(clamp_font_size)
-            .unwrap_or_else(|| self.ui_font_size(cx))
+            .unwrap_or_else(|| self.unzoomed_ui_font_size(cx))
     }
 
     pub fn agent_ui_font_family(&self) -> &SharedString {
@@ -413,11 +452,15 @@ impl ThemeSettings {
 
     /// Returns the agent panel buffer font size.
     pub fn agent_buffer_font_size(&self, cx: &App) -> Pixels {
+        self.unzoomed_agent_buffer_font_size(cx) * self.ide_zoom()
+    }
+
+    pub fn unzoomed_agent_buffer_font_size(&self, cx: &App) -> Pixels {
         cx.try_global::<AgentBufferFontSize>()
             .map(|size| size.0)
             .or(self.agent_buffer_font_size)
             .map(clamp_font_size)
-            .unwrap_or_else(|| self.buffer_font_size(cx))
+            .unwrap_or_else(|| self.unzoomed_buffer_font_size(cx))
     }
 
     pub fn agent_buffer_font_family(&self) -> &SharedString {
@@ -427,11 +470,15 @@ impl ThemeSettings {
     }
 
     pub fn git_commit_buffer_font_size(&self, cx: &App) -> Pixels {
+        self.unzoomed_git_commit_buffer_font_size(cx) * self.ide_zoom()
+    }
+
+    pub fn unzoomed_git_commit_buffer_font_size(&self, cx: &App) -> Pixels {
         cx.try_global::<GitCommitBufferFontSize>()
             .map(|size| size.0)
             .or(self.git_commit_buffer_font_size)
             .map(clamp_font_size)
-            .unwrap_or_else(|| self.buffer_font_size(cx))
+            .unwrap_or_else(|| self.unzoomed_buffer_font_size(cx))
     }
 
     /// Returns the font family to use in the markdown preview,
@@ -468,6 +515,10 @@ impl ThemeSettings {
     /// Note: the fallback deliberately uses `self.ui_font_size` instead of `ui_font_size(cx)`,
     /// so that temporary UI zoom does not also resize the markdown preview.
     pub fn markdown_preview_font_size(&self, cx: &App) -> Pixels {
+        self.unzoomed_markdown_preview_font_size(cx) * self.ide_zoom()
+    }
+
+    pub fn unzoomed_markdown_preview_font_size(&self, cx: &App) -> Pixels {
         cx.try_global::<MarkdownPreviewFontSize>()
             .map(|size| size.0)
             .or(self.markdown_preview_font_size)
@@ -579,7 +630,8 @@ pub fn observe_buffer_font_size_adjustment<V: 'static>(
     cx.observe_global::<BufferFontSize>(f)
 }
 
-/// Gets the font size, adjusted by the difference between the current buffer font size and the one set in the settings.
+/// Gets the font size, adjusted by the difference between the current buffer font size and the one set in the settings,
+/// and by the zoom of the window.
 pub fn adjusted_font_size(size: Pixels, cx: &App) -> Pixels {
     let adjusted_font_size =
         if let Some(BufferFontSize(adjusted_size)) = cx.try_global::<BufferFontSize>() {
@@ -589,7 +641,7 @@ pub fn adjusted_font_size(size: Pixels, cx: &App) -> Pixels {
         } else {
             size
         };
-    clamp_font_size(adjusted_font_size)
+    clamp_font_size(adjusted_font_size) * ThemeSettings::get_global(cx).ide_zoom()
 }
 
 /// Adjusts the buffer font size, without persisting the result in the settings.
@@ -625,7 +677,7 @@ pub fn setup_ui_font(window: &mut Window, cx: &mut App) -> gpui::Font {
 
 /// Sets the adjusted UI font size.
 pub fn adjust_ui_font_size(cx: &mut App, f: impl FnOnce(Pixels) -> Pixels) {
-    let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
+    let ui_font_size = ThemeSettings::get_global(cx).unzoomed_ui_font_size(cx);
     let adjusted_size = cx
         .try_global::<UiFontSize>()
         .map_or(ui_font_size, |adjusted_size| adjusted_size.0);
@@ -643,7 +695,7 @@ pub fn reset_ui_font_size(cx: &mut App) {
 
 /// Sets the adjusted font size of agent responses in the agent panel.
 pub fn adjust_agent_ui_font_size(cx: &mut App, f: impl FnOnce(Pixels) -> Pixels) {
-    let agent_ui_font_size = ThemeSettings::get_global(cx).agent_ui_font_size(cx);
+    let agent_ui_font_size = ThemeSettings::get_global(cx).unzoomed_agent_ui_font_size(cx);
     let adjusted_size = cx
         .try_global::<AgentUiFontSize>()
         .map_or(agent_ui_font_size, |adjusted_size| adjusted_size.0);
@@ -661,7 +713,7 @@ pub fn reset_agent_ui_font_size(cx: &mut App) {
 
 /// Sets the adjusted font size of user messages in the agent panel.
 pub fn adjust_agent_buffer_font_size(cx: &mut App, f: impl FnOnce(Pixels) -> Pixels) {
-    let agent_buffer_font_size = ThemeSettings::get_global(cx).agent_buffer_font_size(cx);
+    let agent_buffer_font_size = ThemeSettings::get_global(cx).unzoomed_agent_buffer_font_size(cx);
     let adjusted_size = cx
         .try_global::<AgentBufferFontSize>()
         .map_or(agent_buffer_font_size, |adjusted_size| adjusted_size.0);
@@ -678,7 +730,8 @@ pub fn reset_agent_buffer_font_size(cx: &mut App) {
 }
 
 pub fn adjust_git_commit_buffer_font_size(cx: &mut App, f: impl FnOnce(Pixels) -> Pixels) {
-    let git_commit_buffer_font_size = ThemeSettings::get_global(cx).git_commit_buffer_font_size(cx);
+    let git_commit_buffer_font_size =
+        ThemeSettings::get_global(cx).unzoomed_git_commit_buffer_font_size(cx);
     let adjusted_size = cx
         .try_global::<GitCommitBufferFontSize>()
         .map_or(git_commit_buffer_font_size, |adjusted_size| adjusted_size.0);
@@ -695,7 +748,8 @@ pub fn reset_git_commit_buffer_font_size(cx: &mut App) {
 
 /// Sets the adjusted font size of the markdown preview.
 pub fn adjust_markdown_preview_font_size(cx: &mut App, f: impl FnOnce(Pixels) -> Pixels) {
-    let markdown_preview_font_size = ThemeSettings::get_global(cx).markdown_preview_font_size(cx);
+    let markdown_preview_font_size =
+        ThemeSettings::get_global(cx).unzoomed_markdown_preview_font_size(cx);
     let adjusted_size = cx
         .try_global::<MarkdownPreviewFontSize>()
         .map_or(markdown_preview_font_size, |adjusted_size| adjusted_size.0);
@@ -802,6 +856,7 @@ impl settings::Settings for ThemeSettings {
             icon_theme: icon_theme_selection,
             ui_density: ui_density_from_settings(content.ui_density.unwrap_or_default()),
             unnecessary_code_fade: content.unnecessary_code_fade.unwrap().0.clamp(0.0, 0.9),
+            ide_zoom_percent: clamp_ide_zoom(content.ide_zoom.unwrap_or(DEFAULT_IDE_ZOOM)),
         }
     }
 }
@@ -809,6 +864,123 @@ impl settings::Settings for ThemeSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::settings::SettingsStore;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+
+    fn chosen_themes(content: &SettingsContent) -> (ThemeAppearanceMode, String, String) {
+        match content.theme.theme.as_ref() {
+            Some(::settings::ThemeSelection::Dynamic { mode, light, dark }) => {
+                (*mode, light.0.to_string(), dark.0.to_string())
+            }
+            other => panic!("not a theme for each side: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_set_mode_keeps_a_single_theme_on_its_side() {
+        for (shown, mode, light, dark) in [
+            (
+                Appearance::Dark,
+                ThemeAppearanceMode::Light,
+                "Material Lighter Contrast",
+                "Night",
+            ),
+            (
+                Appearance::Light,
+                ThemeAppearanceMode::Dark,
+                "Night",
+                "Material Oceanic Contrast",
+            ),
+            (
+                Appearance::Dark,
+                ThemeAppearanceMode::System,
+                "Material Lighter Contrast",
+                "Night",
+            ),
+        ] {
+            let mut content = SettingsContent::default();
+            content.theme.theme = Some(::settings::ThemeSelection::Static(ThemeName(
+                "Night".into(),
+            )));
+
+            set_mode(&mut content, mode, shown);
+
+            assert_eq!(
+                chosen_themes(&content),
+                (mode, light.to_string(), dark.to_string())
+            );
+            assert_eq!(content.theme.icon_theme, None);
+        }
+    }
+
+    #[test]
+    fn test_set_mode_without_a_chosen_theme_takes_the_default_ones() {
+        let defaults: SettingsContent =
+            ::settings::parse_json_with_comments(&::settings::default_settings()).unwrap();
+        let mut content = SettingsContent::default();
+
+        set_mode(&mut content, ThemeAppearanceMode::Light, Appearance::Dark);
+
+        let (mode, light, dark) = chosen_themes(&content);
+        let (_, default_light, default_dark) = chosen_themes(&defaults);
+        assert_eq!(mode, ThemeAppearanceMode::Light);
+        assert_eq!((light, dark), (default_light, default_dark));
+    }
+
+    fn set_sizes_and_zoom(percent: u32, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                    settings.theme.buffer_font_size = Some(12.0.into());
+                    settings.theme.ide_zoom = Some(percent);
+                });
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_ide_zoom_multiplies_every_font_size(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            crate::init(theme::LoadThemes::JustBase, cx);
+        });
+
+        set_sizes_and_zoom(150, cx);
+        cx.update(|cx| {
+            let settings = ThemeSettings::get_global(cx);
+            assert_eq!(settings.ui_font_size(cx), px(24.));
+            assert_eq!(settings.buffer_font_size(cx), px(18.));
+            assert_eq!(settings.agent_ui_font_size(cx), px(24.));
+            assert_eq!(settings.markdown_preview_font_size(cx), px(24.));
+            assert_eq!(adjusted_font_size(px(14.), cx), px(21.));
+            assert_eq!(settings.ui_font_size_settings(), px(16.));
+            assert_eq!(settings.buffer_font_size_settings(), px(12.));
+        });
+
+        // The adjusted sizes of the other zoom commands work on top of it.
+        cx.update(|cx| {
+            adjust_buffer_font_size(cx, |size| size + px(2.));
+            adjust_ui_font_size(cx, |size| size + px(2.));
+            adjust_agent_ui_font_size(cx, |size| size + px(2.));
+        });
+        cx.update(|cx| {
+            let settings = ThemeSettings::get_global(cx);
+            assert_eq!(settings.buffer_font_size(cx), px(21.));
+            assert_eq!(settings.ui_font_size(cx), px(27.));
+            assert_eq!(settings.agent_ui_font_size(cx), px(30.));
+            assert_eq!(settings.unzoomed_buffer_font_size(cx), px(14.));
+        });
+
+        // Another zoom leaves them in force.
+        set_sizes_and_zoom(200, cx);
+        cx.update(|cx| {
+            let settings = ThemeSettings::get_global(cx);
+            assert_eq!(settings.buffer_font_size(cx), px(28.));
+            assert_eq!(settings.ui_font_size(cx), px(36.));
+        });
+    }
 
     fn theme_with_colors(colors: ::settings::ThemeColorsContent) -> Theme {
         crate::refine_theme(&crate::ThemeContent {

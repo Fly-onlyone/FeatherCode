@@ -132,8 +132,10 @@ impl IconDecoration {
 }
 
 impl RenderOnce for IconDecoration {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let size = self.size;
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Feather: the icon under it grows with the zoom of the window.
+        let size = crate::utils::zoomed(self.size, cx);
+        let position = self.position.map(|length| crate::utils::zoomed(length, cx));
 
         let foreground = svg()
             .absolute()
@@ -161,8 +163,8 @@ impl RenderOnce for IconDecoration {
             .size(size)
             .flex_none()
             .absolute()
-            .bottom(self.position.y)
-            .right(self.position.x)
+            .bottom(position.y)
+            .right(position.x)
             .child(background)
             .child(foreground)
     }

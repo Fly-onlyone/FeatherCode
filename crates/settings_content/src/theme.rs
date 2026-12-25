@@ -288,6 +288,11 @@ pub struct ThemeSettingsContent {
     #[schemars(range(min = 0.0, max = 0.9))]
     pub unnecessary_code_fade: Option<CodeFade>,
 
+    /// Feather: the zoom of the whole window in percent, as "Zoom IDE" of the JetBrains IDEs. It
+    /// multiplies the font sizes and everything that grows with them.
+    #[schemars(range(min = 75, max = 200))]
+    pub ide_zoom: Option<u32>,
+
     /// EXPERIMENTAL: Overrides for the current theme.
     ///
     /// These values will override the ones on the current theme specified in `theme`.

@@ -156,7 +156,7 @@ impl RenderOnce for TreeViewItem {
         let item_size = metrics.row_height.rems();
         let indentation_line = h_flex()
             .h(item_size)
-            .w(px(22.))
+            .w(rems_from_px(22_f32))
             .flex_none()
             .justify_center()
             .child(

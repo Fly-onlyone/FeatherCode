@@ -212,10 +212,12 @@ fn set_appearance(
             settings::ThemeSelection::Dynamic { mode, light, dark }
         }
         ThemeSelection::Static(name) => {
-            let other = |default: &str| settings::ThemeName(default.into());
+            let other = |appearance| {
+                settings::ThemeName(theme_settings::feather_default_theme(appearance).into())
+            };
             let (light, dark) = match shown {
-                Appearance::Light => (name, other(settings::DEFAULT_DARK_THEME)),
-                Appearance::Dark => (other(settings::DEFAULT_LIGHT_THEME), name),
+                Appearance::Light => (name, other(Appearance::Dark)),
+                Appearance::Dark => (other(Appearance::Light), name),
             };
             settings::ThemeSelection::Dynamic { mode, light, dark }
         }
@@ -440,7 +442,7 @@ mod tests {
             content.theme.theme,
             Some(settings::ThemeSelection::Dynamic {
                 mode: ThemeAppearanceMode::Light,
-                light: settings::ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
+                light: settings::ThemeName("Material Lighter Contrast".into()),
                 dark: settings::ThemeName("Night".into()),
             })
         );

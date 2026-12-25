@@ -94,7 +94,8 @@ impl AlertModal {
 
 impl RenderOnce for AlertModal {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let width = self.width.unwrap_or_else(|| px(440.).into());
+        // Feather: in rems, as its text is.
+        let width = self.width.unwrap_or_else(|| rems_from_px(440_f32).into());
         let has_default_footer = self.primary_action.is_some() || self.dismiss_label.is_some();
 
         let metrics = Metrics::get(cx);

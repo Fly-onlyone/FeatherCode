@@ -127,6 +127,67 @@ mod tests {
         });
     }
 
+    /// The keys of "Zoom IDE" and of the size of the code, where the focus usually is.
+    #[gpui::test]
+    fn the_zoom_keys_work_in_editors_and_tool_windows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            // Every keymap of the program, in the order in which it loads them.
+            for asset_path in [
+                settings::DEFAULT_KEYMAP_PATH,
+                "keymaps/linux/jetbrains.json",
+                "keymaps/feather/default.json",
+                "keymaps/feather/commit_window.json",
+                "keymaps/feather/tool_windows.json",
+                "keymaps/feather/templates.json",
+                "keymaps/feather/database.json",
+                "keymaps/feather/http_client.json",
+                "keymaps/feather/editor.json",
+                "keymaps/feather/git_history.json",
+                "keymaps/feather/merge.json",
+                "keymaps/feather/jetbrains.json",
+                settings::VIM_KEYMAP_PATH,
+                settings::SPECIFIC_OVERRIDES_KEYMAP_PATH,
+            ] {
+                let bindings =
+                    KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap();
+                cx.bind_keys(bindings);
+            }
+            for (keys, action_name) in [
+                ("alt-shift-=", "zed::ZoomIdeIn"),
+                ("alt-shift--", "zed::ZoomIdeOut"),
+                ("alt-shift-0", "zed::ResetIdeZoom"),
+                ("alt-shift-.", "zed::IncreaseBufferFontSize"),
+                ("alt-shift-,", "zed::DecreaseBufferFontSize"),
+            ] {
+                let keystroke = Keystroke::parse(keys).unwrap();
+                for focused in [
+                    &["Workspace", "Pane", "Editor mode=full"][..],
+                    &["Workspace", "Pane", "Editor mode=full extension=md"],
+                    &["Workspace", "Dock", "Terminal"],
+                    &["Workspace", "Dock", "ProjectPanel"],
+                    &["Workspace", "Dock", "GitPanel", "Editor mode=auto_height"],
+                    &["Workspace"],
+                ] {
+                    let context_stack = focused
+                        .iter()
+                        .map(|context| KeyContext::parse(context).unwrap())
+                        .collect::<Vec<_>>();
+                    let (bindings, _) = cx
+                        .key_bindings()
+                        .borrow()
+                        .bindings_for_input(std::slice::from_ref(&keystroke), &context_stack);
+                    assert_eq!(
+                        bindings.first().map(|binding| binding.action().name()),
+                        Some(action_name),
+                        "{keys} with {focused:?}"
+                    );
+                }
+            }
+        });
+    }
+
     /// What hints and tooltips say in an empty editor area, with the JetBrains keymap.
     #[gpui::test]
     async fn the_shown_shortcuts_are_the_expected_ones(cx: &mut TestAppContext) {

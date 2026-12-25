@@ -73,6 +73,8 @@ pub struct DiagramView {
     /// Where the corner of the picture is, from the corner of the window.
     offset: Point<Pixels>,
     zoom: f32,
+    /// The zoom of the window, on top of that of the picture.
+    ide_zoom: f32,
     /// Set for a picture that was just read, until the size of the view is known.
     needs_fit: bool,
     selected: Option<usize>,
@@ -115,6 +117,7 @@ pub fn open(
         message: None,
         offset: Point::default(),
         zoom: 1.,
+        ide_zoom: 1.,
         needs_fit: false,
         selected: None,
         drag: None,
@@ -208,8 +211,8 @@ impl DiagramView {
             let (first_x, first_y) = (left.min(0.), top.min(0.));
             let across = f32::from(bounds.size.width) / (right - first_x + left.max(0.));
             let down = f32::from(bounds.size.height) / (bottom - first_y + top.max(0.));
-            self.zoom = across.min(down).clamp(SMALLEST_ZOOM, 1.);
-            self.offset = point(px(-first_x * self.zoom), px(-first_y * self.zoom));
+            self.zoom = (across.min(down) / self.ide_zoom).clamp(SMALLEST_ZOOM / self.ide_zoom, 1.);
+            self.offset = point(px(-first_x * self.scale()), px(-first_y * self.scale()));
         }
         cx.notify();
     }
@@ -338,7 +341,7 @@ impl DiagramView {
         let tables = &self.diagram.tables;
         self.offset = offset;
         if !tables.is_empty() && bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-            let zoom = self.zoom;
+            let zoom = self.scale();
             let left = tables.iter().map(|table| table.x).fold(f32::MAX, f32::min);
             let top = tables.iter().map(|table| table.y).fold(f32::MAX, f32::min);
             let right = tables
@@ -367,16 +370,21 @@ impl DiagramView {
         cx.notify();
     }
 
+    /// How many pixels a unit of the picture takes.
+    fn scale(&self) -> f32 {
+        self.zoom * self.ide_zoom
+    }
+
     /// The box of a table, from the corner of the window.
     fn place(&self, table: &DiagramTable) -> Bounds<Pixels> {
         Bounds::new(
             point(
-                self.offset.x + px(table.x * self.zoom),
-                self.offset.y + px(table.y * self.zoom),
+                self.offset.x + px(table.x * self.scale()),
+                self.offset.y + px(table.y * self.scale()),
             ),
             size(
-                px(table.width() * self.zoom),
-                px(table.height() * self.zoom),
+                px(table.width() * self.scale()),
+                px(table.height() * self.scale()),
             ),
         )
     }
@@ -439,8 +447,8 @@ impl DiagramView {
         }
         match self.drag {
             Some(Drag::Table { index, start, from }) => {
-                let across = f32::from(event.position.x - start.x) / self.zoom;
-                let down = f32::from(event.position.y - start.y) / self.zoom;
+                let across = f32::from(event.position.x - start.x) / self.scale();
+                let down = f32::from(event.position.y - start.y) / self.scale();
                 self.move_table(index, from.0 + across, from.1 + down, cx);
             }
             Some(Drag::Picture { start, from }) => {
@@ -475,7 +483,7 @@ impl DiagramView {
         table: &DiagramTable,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let zoom = self.zoom;
+        let zoom = self.scale();
         let place = self.place(table);
         let colors = cx.theme().colors();
         let is_selected = self.selected == Some(index);
@@ -571,7 +579,7 @@ impl DiagramView {
             .iter()
             .filter_map(|relation| self.diagram.route(relation))
             .collect();
-        let (offset, zoom) = (self.offset, self.zoom);
+        let (offset, zoom) = (self.offset, self.scale());
         let color = cx.theme().colors().text_muted;
         let viewport = self.viewport.clone();
         let fits = self.needs_fit.then(|| cx.weak_entity());
@@ -711,6 +719,7 @@ impl Focusable for DiagramView {
 
 impl Render for DiagramView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ide_zoom = ui::utils::ide_zoom(cx);
         let bounds = self.viewport.get();
         // Only the boxes on the screen. Before the first frame nobody knows how large it is.
         let shown: Vec<usize> = self

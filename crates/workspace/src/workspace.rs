@@ -13,6 +13,7 @@ pub mod feather_notification_log;
 pub mod feather_remote;
 pub mod feather_tab_bar;
 pub mod feather_tool_window;
+pub mod feather_zoom;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -1081,6 +1082,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
 
     // Feather: a side window leaves to its main window what is about projects.
     feather_side_windows::init(cx);
+    feather_zoom::init(app_state.fs.clone(), cx);
     multi_workspace::pass_on_actions(cx);
 
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
@@ -10049,9 +10051,10 @@ impl Workspace {
             }
         };
 
+        let shown = cx.theme().appearance;
         let fs = self.project().read(cx).fs().clone();
         settings::update_settings_file(fs, cx, move |settings, _cx| {
-            theme_settings::set_mode(settings, next_mode);
+            theme_settings::set_mode(settings, next_mode, shown);
         });
     }
 
@@ -21694,12 +21697,12 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 
-        // Seed the settings file with a plain static light theme so the
-        // first toggle always starts from a known persisted state.
+        // Seed the settings file with a plain static theme so the first toggle always starts
+        // from a known persisted state. "One Dark" is the theme that the test has loaded.
         workspace.update_in(cx, |_workspace, _window, cx| {
             *SystemAppearance::global_mut(cx) = SystemAppearance(theme::Appearance::Light);
             settings::update_settings_file(settings_fs.clone(), cx, |settings, _cx| {
-                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Light".into())));
+                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Dark".into())));
             });
         });
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -21708,10 +21711,10 @@ mod tests {
         // Confirm the initial persisted settings contain the static theme
         // we just wrote before any toggling happens.
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""theme": "One Light""#));
+        assert!(settings_text.contains(r#""theme": "One Dark""#));
 
         // Toggle once. This should migrate the persisted theme settings
-        // into light/dark slots and enable system mode.
+        // into light/dark slots, the chosen theme on its side, and switch to the other side.
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_theme_mode(&ToggleMode, window, cx);
         });
@@ -21725,13 +21728,13 @@ mod tests {
         assert_eq!(
             parsed["theme"],
             serde_json::json!({
-                "mode": "system",
-                "light": "One Light",
+                "mode": "light",
+                "light": "Material Lighter Contrast",
                 "dark": "One Dark"
             })
         );
 
-        // 2. Toggle again, suppose it will change the mode to light
+        // 2. Toggle again, which goes back to the chosen theme
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_theme_mode(&ToggleMode, window, cx);
         });
@@ -21739,7 +21742,7 @@ mod tests {
         cx.run_until_parked();
 
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""mode": "light""#));
+        assert!(settings_text.contains(r#""mode": "dark""#));
     }
 
     fn dirty_project_item(id: u64, path: &str, cx: &mut App) -> Entity<TestProjectItem> {

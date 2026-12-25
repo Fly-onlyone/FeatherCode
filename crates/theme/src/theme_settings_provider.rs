@@ -21,6 +21,10 @@ pub trait ThemeSettingsProvider: Send + Sync + 'static {
 
     /// Returns the current UI density setting.
     fn ui_density(&self, cx: &App) -> UiDensity;
+
+    /// Feather: the zoom of the whole window as a factor, which the font sizes above hold
+    /// already.
+    fn ide_zoom(&self, cx: &App) -> f32;
 }
 
 struct GlobalThemeSettingsProvider(Box<dyn ThemeSettingsProvider>);

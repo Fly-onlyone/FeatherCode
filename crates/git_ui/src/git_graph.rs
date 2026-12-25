@@ -2415,7 +2415,7 @@ impl GitGraph {
                     {
                         let avatar_sha: SharedString = commit.data.sha.to_string().into();
                         let avatar = CommitAvatar::new(&avatar_sha, author_email, remote.as_ref())
-                            .size(px(16.))
+                            .size(rems_from_px(16_f32))
                             .render(window, cx);
                         h_flex()
                             .id(ElementId::NamedInteger("commit-author".into(), idx as u64))
@@ -3377,7 +3377,7 @@ impl GitGraph {
             };
 
             CommitAvatar::new(&full_sha, author_email_for_avatar, remote.as_ref())
-                .size(px(32.))
+                .size(rems_from_px(32_f32))
                 .render(window, cx)
         };
 

@@ -33,11 +33,11 @@ pub struct ModalContainerProperties {
 }
 
 impl ModalContainerProperties {
-    pub fn new(window: &Window, preferred_char_width: usize) -> Self {
+    pub fn new(window: &Window, preferred_char_width: usize, ide_zoom: f32) -> Self {
         let container_padding = 5.0;
 
         // Calculate width based on character width
-        let mut modal_width = 460.0;
+        let mut modal_width = 460.0 * ide_zoom;
         let style = window.text_style();
         let font_id = window.text_system().resolve_font(&style.font());
         let font_size = style.font_size.to_pixels(window.rem_size());
@@ -49,8 +49,9 @@ impl ModalContainerProperties {
 
         Self {
             modal_width,
-            editor_height: 300.0,
-            footer_height: 24.0,
+            // Feather: the text in them grows with the zoom of the window.
+            editor_height: 300.0 * ide_zoom,
+            footer_height: 24.0 * ide_zoom,
             container_padding,
             modal_border_radius: 12.0,
         }
@@ -217,7 +218,8 @@ impl CommitModal {
         })
         .detach();
 
-        let properties = ModalContainerProperties::new(window, 50);
+        let ide_zoom = theme_settings::ThemeSettings::get_global(cx).ide_zoom();
+        let properties = ModalContainerProperties::new(window, 50, ide_zoom);
 
         Self {
             git_panel,

@@ -163,6 +163,9 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Move the tab to a window of its own | `Shift+F4` |
 | Settings | `Ctrl+Alt+S` |
 | Quick Switch Scheme | ``Ctrl+` `` |
+| Zoom the whole window in or out | `Alt+Shift+=`, `Alt+Shift+-` |
+| Zoom the whole window back to 100 percent | `Alt+Shift+0` |
+| Larger or smaller code | `Alt+Shift+.`, `Alt+Shift+,` |
 | Project settings | `Ctrl+Alt+Shift+S` |
 
 ## Change the shortcuts

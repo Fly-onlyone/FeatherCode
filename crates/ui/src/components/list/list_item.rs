@@ -313,6 +313,8 @@ impl RenderOnce for ListItem {
         };
 
         let metrics = Metrics::get(cx);
+        // Feather: the indent of a tree grows with the zoom of the window.
+        let indent_step_size = crate::utils::zoomed(self.indent_step_size, cx);
         // Feather: the row height of a JetBrains IDE. A minimum, because a row can hold two lines.
         let has_row_height = self.spacing != ListItemSpacing::ExtraDense;
 
@@ -332,7 +334,7 @@ impl RenderOnce for ListItem {
             .relative()
             // When an item is inset draw the indent spacing outside of the item
             .when(self.inset, |this| {
-                this.ml(self.indent_level as f32 * self.indent_step_size)
+                this.ml(self.indent_level as f32 * indent_step_size)
                     .px(metrics.popup_inset.rems())
             })
             .when(!self.inset, |this| {
@@ -447,7 +449,7 @@ impl RenderOnce for ListItem {
                             this.rounded_sm()
                         } else {
                             // When an item is not inset draw the indent spacing inside of the item
-                            this.ml(self.indent_level as f32 * self.indent_step_size)
+                            this.ml(self.indent_level as f32 * indent_step_size)
                         }
                     })
                     .children(self.toggle.map(|is_open| {

@@ -8,6 +8,7 @@
 mod feather_accent;
 #[cfg(test)]
 mod feather_asset_tests;
+mod feather_ide_zoom;
 mod schema;
 mod settings;
 
@@ -24,6 +25,9 @@ use theme::{
     ThemeSettingsProvider, ThemeStyles, default_color_scales, try_parse_color,
 };
 
+pub use crate::feather_ide_zoom::{
+    DEFAULT_IDE_ZOOM, IDE_ZOOM_STEPS, clamp_ide_zoom, larger_ide_zoom, smaller_ide_zoom,
+};
 pub use crate::schema::{
     FontStyleContent, FontWeightContent, HighlightStyleContent, StatusColorsContent,
     ThemeColorsContent, ThemeContent, ThemeFamilyContent, ThemeStyleContent,
@@ -36,7 +40,7 @@ pub use crate::settings::{
     ThemeAppearanceMode, ThemeName, ThemeSelection, ThemeSettings, adjust_agent_buffer_font_size,
     adjust_agent_ui_font_size, adjust_git_commit_buffer_font_size,
     adjust_markdown_preview_font_size, adjust_ui_font_size, adjusted_font_size, appearance_to_mode,
-    buffer_line_height_from_settings, clamp_font_size, default_theme,
+    buffer_line_height_from_settings, clamp_font_size, default_theme, feather_default_theme,
     observe_buffer_font_size_adjustment, reset_agent_buffer_font_size, reset_agent_ui_font_size,
     reset_buffer_font_size, reset_git_commit_buffer_font_size, reset_markdown_preview_font_size,
     reset_ui_font_size, set_icon_theme, set_mode, set_theme, setup_ui_font,
@@ -64,6 +68,10 @@ impl ThemeSettingsProvider for ThemeSettingsProviderImpl {
 
     fn ui_density(&self, cx: &App) -> UiDensity {
         ThemeSettings::get_global(cx).ui_density
+    }
+
+    fn ide_zoom(&self, cx: &App) -> f32 {
+        ThemeSettings::get_global(cx).ide_zoom()
     }
 }
 
@@ -104,6 +112,7 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         settings.theme_overrides.clone(),
     );
     let mut prev_accent_color = settings.accent_color;
+    let mut prev_ide_zoom = settings.ide_zoom_percent();
 
     cx.observe_global::<SettingsStore>(move |cx| {
         let settings = ThemeSettings::get_global(cx);
@@ -121,6 +130,13 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
             settings.theme_overrides.clone(),
         );
         let accent_color = settings.accent_color;
+        let ide_zoom = settings.ide_zoom_percent();
+
+        // Feather: every window of the app is drawn anew at the new zoom.
+        if ide_zoom != prev_ide_zoom {
+            prev_ide_zoom = ide_zoom;
+            cx.refresh_windows();
+        }
 
         if buffer_font_size_settings != prev_buffer_font_size_settings {
             prev_buffer_font_size_settings = buffer_font_size_settings;

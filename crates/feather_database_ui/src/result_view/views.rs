@@ -299,7 +299,7 @@ impl ResultView {
             v_flex()
                 .id("record-view")
                 .flex_none()
-                .w(px(RECORD_WIDTH))
+                .w(rems_from_px(RECORD_WIDTH))
                 .h_full()
                 .border_l_1()
                 .border_color(border)

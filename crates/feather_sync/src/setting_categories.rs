@@ -89,6 +89,7 @@ const UI: &[&str] = &[
     "icon_theme",
     "unstable.ui_density",
     "unnecessary_code_fade",
+    "ide_zoom",
     "experimental.theme_overrides",
     "theme_overrides",
     "active_pane_modifiers",

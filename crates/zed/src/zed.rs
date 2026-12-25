@@ -1284,7 +1284,8 @@ fn register_actions(
             move |_, action: &zed_actions::IncreaseUiFontSize, _window, cx| {
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
-                        let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx) + px(1.0);
+                        let ui_font_size =
+                            ThemeSettings::get_global(cx).unzoomed_ui_font_size(cx) + px(1.0);
                         let _ = settings
                             .theme
                             .ui_font_size
@@ -1300,7 +1301,8 @@ fn register_actions(
             move |_, action: &zed_actions::DecreaseUiFontSize, _window, cx| {
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
-                        let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx) - px(1.0);
+                        let ui_font_size =
+                            ThemeSettings::get_global(cx).unzoomed_ui_font_size(cx) - px(1.0);
                         let _ = settings
                             .theme
                             .ui_font_size
@@ -1329,7 +1331,7 @@ fn register_actions(
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let buffer_font_size =
-                            ThemeSettings::get_global(cx).buffer_font_size(cx) + px(1.0);
+                            ThemeSettings::get_global(cx).unzoomed_buffer_font_size(cx) + px(1.0);
                         let _ = settings
                             .theme
                             .buffer_font_size
@@ -1337,6 +1339,10 @@ fn register_actions(
                     });
                 } else {
                     theme_settings::increase_buffer_font_size(cx);
+                    workspace::feather_zoom::show_zoom_bubble(
+                        workspace::feather_zoom::Zoomed::CodeFont,
+                        cx,
+                    );
                 }
             }
         })
@@ -1346,7 +1352,7 @@ fn register_actions(
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, cx| {
                         let buffer_font_size =
-                            ThemeSettings::get_global(cx).buffer_font_size(cx) - px(1.0);
+                            ThemeSettings::get_global(cx).unzoomed_buffer_font_size(cx) - px(1.0);
                         let _ = settings
                             .theme
                             .buffer_font_size
@@ -1354,6 +1360,10 @@ fn register_actions(
                     });
                 } else {
                     theme_settings::decrease_buffer_font_size(cx);
+                    workspace::feather_zoom::show_zoom_bubble(
+                        workspace::feather_zoom::Zoomed::CodeFont,
+                        cx,
+                    );
                 }
             }
         })
@@ -1366,12 +1376,18 @@ fn register_actions(
                     });
                 } else {
                     theme_settings::reset_buffer_font_size(cx);
+                    workspace::feather_zoom::show_zoom_bubble(
+                        workspace::feather_zoom::Zoomed::CodeFont,
+                        cx,
+                    );
                 }
             }
         })
         .register_action({
             let fs = app_state.fs.clone();
             move |_, action: &zed_actions::ResetAllZoom, _window, cx| {
+                // Feather: the zoom of the window is kept in the settings, whatever is asked.
+                workspace::feather_zoom::reset_ide_zoom(fs.clone(), cx);
                 if action.persist {
                     update_settings_file(fs.clone(), cx, move |settings, _| {
                         settings.theme.ui_font_size = None;

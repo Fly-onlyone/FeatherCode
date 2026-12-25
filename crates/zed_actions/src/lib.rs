@@ -41,6 +41,12 @@ actions!(
         /// Opens the settings editor.
         #[action(deprecated_aliases = ["zed_actions::OpenSettingsEditor"])]
         OpenSettings,
+        /// Zooms the whole window one step in: the text, the icons and what grows with them.
+        ZoomIdeIn,
+        /// Zooms the whole window one step out.
+        ZoomIdeOut,
+        /// Sets the zoom of the whole window back to 100 percent.
+        ResetIdeZoom,
         /// Opens the settings JSON file.
         #[action(deprecated_aliases = ["zed_actions::OpenSettings"])]
         OpenSettingsFile,

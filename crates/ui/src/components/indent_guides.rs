@@ -36,7 +36,7 @@ pub const LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET: Pixels = px(21.);
 /// Feather: [`LIST_ITEM_INDENT_GUIDE_LEFT_OFFSET`] at the current density and font size.
 pub fn list_item_indent_guide_left_offset(cx: &App) -> Pixels {
     // Behind the border of the row, half of an icon of 16.
-    Metrics::get(cx).tree_inset.scaled(cx) + px(9.)
+    Metrics::get(cx).tree_inset.scaled(cx) + crate::utils::zoomed(px(9.), cx)
 }
 
 pub struct IndentGuides {
@@ -133,10 +133,12 @@ impl IndentGuides {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
+        // Feather: the indents of the rows grow with the zoom of the window.
+        let indent_size = crate::utils::zoomed(self.indent_size, cx);
         let mut indent_guides = if let Some(ref custom_render) = self.render_fn {
             let params = RenderIndentGuideParams {
                 indent_guides,
-                indent_size: self.indent_size,
+                indent_size,
                 item_height,
             };
             custom_render(params, window, cx)
@@ -146,7 +148,7 @@ impl IndentGuides {
                 .map(|layout| RenderedIndentGuide {
                     bounds: Bounds::new(
                         point(
-                            layout.offset.x * self.indent_size + self.left_offset,
+                            layout.offset.x * indent_size + self.left_offset,
                             layout.offset.y * item_height,
                         ),
                         size(px(1.), layout.length * item_height),

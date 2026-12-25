@@ -14,6 +14,14 @@
     },
     "bindings": {
       "ctrl-alt-shift-s": "zed::OpenProjectSettings",
+      // "Zoom IDE". With no context, so that they win over the sizes of the tool windows that
+      // the default keymap puts on the same keys.
+      "alt-shift-=": "zed::ZoomIdeIn",
+      "alt-shift--": "zed::ZoomIdeOut",
+      "alt-shift-0": "zed::ResetIdeZoom",
+      // The code of all editors. `Ctrl+=` and `Ctrl+-` unfold and fold in an editor.
+      "alt-shift-.": ["zed::IncreaseBufferFontSize", { "persist": false }],
+      "alt-shift-,": ["zed::DecreaseBufferFontSize", { "persist": false }],
     },
   },
   {

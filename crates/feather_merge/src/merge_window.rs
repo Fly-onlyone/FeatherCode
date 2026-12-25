@@ -1268,7 +1268,7 @@ impl MergeWindow {
             }
         }
         v_flex()
-            .w(STRIP_WIDTH)
+            .w(ui::utils::zoomed(STRIP_WIDTH, cx))
             .h_full()
             .flex_none()
             .child(div().h(Metrics::get(cx).row_height.rems()).flex_none())
@@ -1739,7 +1739,8 @@ impl Render for MergeWindow {
                         ))
                         .child(self.render_pane(RIGHT, theirs_title, right_lines, cx)),
                 )
-                .child(self.render_buttons(cx)),
+                .child(self.render_buttons(cx))
+                .children(workspace::feather_zoom::render_zoom_bubble(window, cx)),
             window,
             cx,
         )

@@ -1207,8 +1207,8 @@ fn saved_row(buffer: &Buffer, row: u32) -> Option<u32> {
 }
 
 impl GutterChecks for ChangeChecks {
-    fn width(&self, _: &App) -> Pixels {
-        CHECK_SIZE * 2.
+    fn width(&self, cx: &App) -> Pixels {
+        ui::utils::zoomed(CHECK_SIZE, cx) * 2.
     }
 
     fn render(
@@ -1286,7 +1286,7 @@ impl GutterChecks for ChangeChecks {
         Some(
             base.child(
                 div()
-                    .size(CHECK_SIZE)
+                    .size(ui::utils::zoomed(CHECK_SIZE, cx))
                     .children(chunk.map(|chunk| chunk.on_click(handler(true)))),
             )
             .when(!is_only_line, |this| {
