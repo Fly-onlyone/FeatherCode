@@ -4995,7 +4995,7 @@ impl ProjectPanel {
                 if let Some(pending) = this.update_visible_entries_task.new_selected_entry.take()
                     && this.selection == pending.selection_before
                     && this.feather.extra.selected == pending.node_before
-                    && this.is_listed(pending.entry, cx)
+                    && this.still_exists(pending.entry, cx)
                 {
                     this.selection = Some(pending.entry);
                 }
@@ -5650,19 +5650,17 @@ impl ProjectPanel {
         }
     }
 
-    /// Feather: whether a row stands for the entry, alone or folded together with others. A hidden
-    /// root counts too, which the menu of the empty space selects.
-    fn is_listed(&self, entry: SelectedEntry, cx: &App) -> bool {
-        self.index_for_selection(entry).is_some()
-            || self
-                .state
-                .ancestors
-                .values()
-                .any(|folded| folded.ancestors.contains(&entry.entry_id))
-            || self
-                .project
+    /// Feather: whether the entry is still there. The row in which the name of a new file is typed
+    /// is none of the project, and is gone when the file is made.
+    fn still_exists(&self, entry: SelectedEntry, cx: &App) -> bool {
+        if entry.entry_id == NEW_ENTRY_ID {
+            self.index_for_selection(entry).is_some()
+        } else {
+            self.project
                 .read(cx)
-                .entry_is_worktree_root(entry.entry_id, cx)
+                .worktree_for_entry(entry.entry_id, cx)
+                .is_some()
+        }
     }
 
     fn index_for_entry(

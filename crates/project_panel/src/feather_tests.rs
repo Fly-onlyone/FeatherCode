@@ -213,8 +213,7 @@ fn test_the_letters_that_a_speed_search_finds() {
 #[gpui::test]
 async fn test_a_replaced_update_still_marks_its_file(cx: &mut TestAppContext) {
     init(cx);
-    let tree = json!({ "folder": { "inside.txt": "" }, "one.txt": "", "two.txt": "" });
-    let mut panel = open_panel(tree, cx).await;
+    let mut panel = open_panel(json!({ "one.txt": "", "two.txt": "" }), cx).await;
     // Asks for `target`, lets `then` run, and replaces the update before it is through.
     let ask = |panel: &mut Panel, target: &str, then: fn(&mut ProjectPanel)| {
         let entry_id = panel.entry(target);
@@ -240,9 +239,19 @@ async fn test_a_replaced_update_still_marks_its_file(cx: &mut TestAppContext) {
     ask(&mut panel, "two.txt", |panel| panel.selection = None);
     assert_eq!(panel.selected_path(), None);
 
-    // An entry without a row, here in a closed folder, is not marked.
+    // The row for the name of a new file is gone after the file is made, and is not marked then.
     panel.select("one.txt");
-    ask(&mut panel, "folder/inside.txt", |_| {});
+    let entry_id = panel.entry("one.txt");
+    panel.panel.update_in(panel.cx, |panel, window, cx| {
+        let worktree_id = panel
+            .project
+            .read(cx)
+            .worktree_id_for_entry(entry_id, cx)
+            .expect("the entry has a worktree");
+        let new_entry = Some((worktree_id, crate::NEW_ENTRY_ID));
+        panel.update_visible_entries(new_entry, false, false, window, cx);
+    });
+    panel.cx.run_until_parked();
     assert_eq!(panel.selected_path().as_deref(), Some("one.txt"));
 }
 
