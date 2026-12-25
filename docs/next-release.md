@@ -11,11 +11,30 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
   - Where: the library GPUI 0.3.0, `WindowsWindow`.
 - [ ] **Signing in to an MCP server can name the original editor.** Servers that take a client by its address get the one of the original project, `CIMD_URL` in `crates/context_server/src/oauth.rs`. Feather needs a page of its own for that, on a web host that serves it as JSON.
 
+## What the JetBrains IDEs have and Feather has not
+
+Found by a comparison with their online help. The more a daily user would miss it, the higher it stands.
+
+| Where in the JetBrains IDEs | What is missing |
+| --- | --- |
+| View, Appearance | Distraction Free Mode, Zen Mode and Presentation Mode. |
+| Editor, General, Editor Tabs | Tabs at another side or in several rows, sorted by name, new ones at the end. |
+| Appearance & Behavior, Notifications | For each group: a balloon, only the list, or nothing; a sound. |
+| System Settings, Autosave | Saving when the window is left **and** after some idle seconds. |
+| Editor, File Encodings | An encoding for the project and for a folder, and the BOM of new files. |
+| Editor, General, Auto Import | Optimize imports while typing, add them on paste, exclude names. |
+| Version Control, Confirmation | Restore the open files of a branch when it is checked out. |
+| Tools, External Tools | A program with a shortcut and the current file as its argument. |
+| Editor, General, Smart Keys | `Tab` jumps behind a closing bracket, reformat on paste, `CamelHumps` as a switch. |
+| Editor, General, Code Folding | Fold imports, comments or bodies when a file is opened. |
+| Editor, Inspections | Profiles, and a severity for each inspection. |
+| Smaller ones | Method separators, rendered comments, case and order of the completion, a list of intentions, rich text copy, TODO over several lines, a bold weight, own menus, quick lists, path variables, a color for each project, a default folder for projects, the login of a proxy, external diff tools. |
+
 ## Not tested with the real thing yet
 
 - [ ] **Codex.** Only Claude Code was tested with the real program.
 - [ ] **A JetBrains IDE that opens what Feather wrote:** run configurations, changelists and shelves in RustRover.
-- [ ] **Language servers and debug adapters in the virtual machine.** It has neither, so completion, usages and a debug session were tested only by the automatic tests.
+- [ ] **Debugging JavaScript and TypeScript**, and Rust with the MSVC toolchain. TypeScript, JSON, Python and Rust were tried in the virtual machine with their real servers, Python and Rust with a real debugger.
 
 ## Later
 
