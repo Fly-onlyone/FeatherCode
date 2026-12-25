@@ -390,6 +390,7 @@ impl Render for ApplicationMenu {
 mod tests {
     use gpui::{
         Action, Entity, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext, UpdateGlobal,
+        VisualTestContext,
     };
     use project::DisableAiSettings;
     use settings::{Settings, SettingsStore};
@@ -505,19 +506,23 @@ mod tests {
         let last = cx.debug_bounds("Help-menu-item").expect("all are painted");
         assert!(last.left() >= px(200.), "the test needs a narrow bar");
 
-        for (direction, selector) in [
-            (ActivateDirection::Left, "Help-menu-item"),
-            (ActivateDirection::Right, "File-menu-item"),
-        ] {
+        let is_in_view = |selector: &'static str, cx: &mut VisualTestContext| {
+            let opened = cx.debug_bounds(selector).expect(selector);
+            opened.left() >= px(0.) && opened.right() <= px(200.)
+        };
+        application_menu.update_in(cx, |application_menu, window, cx| {
+            application_menu.navigate_menus_in_direction(ActivateDirection::Left, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(is_in_view("Help-menu-item", cx));
+
+        for (name, selector) in [("Edit", "Edit-menu-item"), ("Help", "Help-menu-item")] {
             application_menu.update_in(cx, |application_menu, window, cx| {
-                application_menu.navigate_menus_in_direction(direction, window, cx);
+                application_menu.open_menu(&OpenApplicationMenu(name.into()), window, cx);
+                cx.notify();
             });
             cx.run_until_parked();
-            let opened = cx.debug_bounds(selector).expect(selector);
-            assert!(
-                opened.left() >= px(0.) && opened.right() <= px(200.),
-                "{selector} is at {opened:?}"
-            );
+            assert!(is_in_view(selector, cx), "{name}");
         }
     }
 
