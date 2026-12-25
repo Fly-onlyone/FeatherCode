@@ -42,7 +42,7 @@ A job runs only while its session runs and has nothing else to do. So Feather tr
 
 * After you close the window, a notification names the job and has a **Stop** button. The tray application lists it too. There is no time limit: Feather stays until the last job has run or you stop the session.
 * After Exit, a restart of Feather or **Stop**, no job runs. When you continue the session, Claude Code brings its scheduled jobs back, but not a loop that chooses its own times. It does not make up for runs that were missed.
-* When you continue a session of another program in a terminal, Feather learns about its jobs only when its next turn ends. If you close the window before that, Feather asks whether the session goes on: **Keep Running in Background**, **End and Close** or **Cancel**.
+* When you continue a session of another program in a terminal, Feather learns about its jobs only when its next turn ends. If you close the window before that, the session goes on in the background, and the [tray application](../tray.md) can stop it. **Exit** ends it. To end such sessions with the window, or to be asked each time, change **Sessions That May Have Scheduled Jobs** in Settings, or `agent.unknown_jobs_on_close` in the settings file: `keep_running`, `end` or `ask`.
 * The computer must be on and awake. Feather does not keep it awake for a waiting job.
 
 Claude Code ends a recurring job after 30 days.

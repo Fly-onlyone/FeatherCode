@@ -1422,6 +1422,13 @@
     // Feather: how many minutes an agent in a closed window waits for a permission or an answer.
     // After that its session is saved and the agent ends. Set to 0 to let it wait without a limit.
     "background_answer_minutes": 30,
+    // Feather: what closing the window does with a continued session that may have scheduled jobs.
+    // Its agent names them only at the end of its next turn.
+    //
+    // - "keep_running": the session goes on in the background
+    // - "end": the session ends with the window
+    // - "ask": Feather asks each time
+    "unknown_jobs_on_close": "keep_running",
     // Feather: ignored files that a new agent session gets a copy of in its worktree.
     // A pattern without a slash is compared with the name of a file in any folder, a pattern
     // with a slash with its path. Folders are not copied, and links are not followed.

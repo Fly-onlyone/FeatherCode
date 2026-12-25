@@ -292,6 +292,7 @@ const TOOLS: &[&str] = &[
     "agent/max_idle_retained_threads",
     "agent/idle_process_minutes",
     "agent/background_answer_minutes",
+    "agent/unknown_jobs_on_close",
     "agent/session_copy_files",
     "agent/show_outside_sessions",
     "agent/show_claude_print_sessions",

@@ -270,6 +270,11 @@ pub struct AgentSettingsContent {
     ///
     /// Default: 30
     pub background_answer_minutes: Option<u64>,
+    /// What closing the window does with a continued session that may have scheduled jobs. Its
+    /// agent names them only at the end of its next turn.
+    ///
+    /// Default: keep_running
+    pub unknown_jobs_on_close: Option<UnknownJobsOnClose>,
     /// Ignored files that a new agent session gets a copy of in its worktree, such as `.env`.
     /// A pattern without a slash is compared with the name of a file in any folder, a pattern
     /// with a slash with its path. Folders are not copied, and links are not followed.
@@ -738,6 +743,32 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
         "properties": properties,
         "additionalProperties": false
     })
+}
+
+/// What closing the window does with a session whose scheduled jobs are not known yet.
+#[derive(
+    Copy,
+    Clone,
+    Default,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    Eq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownJobsOnClose {
+    /// The session goes on in the background.
+    #[default]
+    KeepRunning,
+    /// The session ends with the window.
+    End,
+    /// Feather asks each time.
+    Ask,
 }
 
 #[derive(

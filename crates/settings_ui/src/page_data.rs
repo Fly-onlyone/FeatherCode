@@ -10750,6 +10750,29 @@ fn ai_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Sessions That May Have Scheduled Jobs",
+                description: "What closing the window does with them. A continued session names its jobs only at the end of its next turn.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.unknown_jobs_on_close"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .unknown_jobs_on_close
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .unknown_jobs_on_close = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             // Feather: sessions with a worktree of their own.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Files Copied Into Sessions",

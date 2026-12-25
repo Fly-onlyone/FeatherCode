@@ -23,7 +23,7 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, Entity, Global, PromptLevel, SharedString,
     SystemNotificationAction, Task, TaskExt as _, WeakEntity, WindowHandle,
 };
-use settings::{RegisterSetting, Settings};
+use settings::{RegisterSetting, Settings, UnknownJobsOnClose};
 use std::{path::PathBuf, rc::Rc, time::Duration};
 use terminal::TaskStatus;
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
@@ -57,16 +57,19 @@ const STOP_ACTION: &str = "stop";
 struct BackgroundAgentSettings {
     /// 0 means no limit.
     answer_minutes: u64,
+    unknown_jobs: UnknownJobsOnClose,
 }
 
 impl Settings for BackgroundAgentSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
+        let agent = content.agent.as_ref();
         Self {
-            answer_minutes: content
-                .agent
-                .as_ref()
+            answer_minutes: agent
                 .and_then(|agent| agent.background_answer_minutes)
                 .unwrap_or(30),
+            unknown_jobs: agent
+                .and_then(|agent| agent.unknown_jobs_on_close)
+                .unwrap_or_default(),
         }
     }
 }
@@ -467,7 +470,7 @@ fn may_close(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<bool> {
     cx.spawn(async move |cx| {
         let running = running.await;
         if running.is_empty() {
-            return ask_about_unknown_jobs(window, cx).await;
+            return decide_about_unknown_jobs(window, cx).await;
         }
         let (message, detail) = running_work_question(&running);
         let answer = window
@@ -483,7 +486,7 @@ fn may_close(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<bool> {
             })
             .log_err();
         match answer {
-            Some(answer) => answer.await == Ok(0) && ask_about_unknown_jobs(window, cx).await,
+            Some(answer) => answer.await == Ok(0) && decide_about_unknown_jobs(window, cx).await,
             // The window is gone, so there is nothing to keep open.
             None => true,
         }
@@ -491,8 +494,11 @@ fn may_close(window: WindowHandle<MultiWorkspace>, cx: &mut App) -> Task<bool> {
 }
 
 /// A conversation that went on outside Feather can have jobs, and its agent names them only at the
-/// end of its next turn. Returns whether the window may close.
-async fn ask_about_unknown_jobs(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> bool {
+/// end of its next turn. The setting says what happens to it. Returns whether the window may close.
+async fn decide_about_unknown_jobs(
+    window: WindowHandle<MultiWorkspace>,
+    cx: &mut AsyncApp,
+) -> bool {
     let sessions = cx.update(|cx| {
         if cx.global::<BackgroundWindows>().visibility.is_none()
             || feather_hidden_windows::is_hidden(window.window_id(), cx)
@@ -513,6 +519,23 @@ async fn ask_about_unknown_jobs(window: WindowHandle<MultiWorkspace>, cx: &mut A
     });
     if sessions.is_empty() {
         return true;
+    }
+    let keep = |cx: &mut App| {
+        cx.global_mut::<BackgroundWindows>()
+            .keeps_unknown_jobs
+            .extend(
+                sessions
+                    .iter()
+                    .map(|observed| (observed.session.conversation, true)),
+            );
+    };
+    match cx.update(|cx| BackgroundAgentSettings::get_global(cx).unknown_jobs) {
+        UnknownJobsOnClose::KeepRunning => {
+            cx.update(keep);
+            return true;
+        }
+        UnknownJobsOnClose::End => return true,
+        UnknownJobsOnClose::Ask => {}
     }
     let message = match sessions.as_slice() {
         [only] => format!("“{}” may have scheduled jobs.", only.session.title),
@@ -543,14 +566,7 @@ async fn ask_about_unknown_jobs(window: WindowHandle<MultiWorkspace>, cx: &mut A
     };
     match answer.await {
         Ok(0) => {
-            cx.update(|cx| {
-                let answers = &mut cx.global_mut::<BackgroundWindows>().keeps_unknown_jobs;
-                answers.extend(
-                    sessions
-                        .iter()
-                        .map(|observed| (observed.session.conversation, true)),
-                );
-            });
+            cx.update(keep);
             true
         }
         Ok(1) => true,
@@ -1668,10 +1684,21 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     let mut waiting = 0;
     let mut has_jobs = false;
     let mut unknown = Vec::new();
+    let unknown_jobs = cx.update(|cx| BackgroundAgentSettings::get_global(cx).unknown_jobs);
+    let asks_about_unknown = unknown_jobs == UnknownJobsOnClose::Ask;
     for window in cx.update(|cx| all_workspace_windows(cx)) {
         for observed in observe(window, cx).await {
-            let is_unknown = !observed.works() && observed.may_have_jobs();
-            if observed.works() || is_unknown {
+            // Also one that goes on in the background for no other reason.
+            let is_unknown = observed.may_have_jobs() && observed.commands.is_empty();
+            if is_unknown {
+                unknown.push(observed.session.conversation);
+            }
+            let is_asked_about = if is_unknown {
+                asks_about_unknown
+            } else {
+                observed.works()
+            };
+            if is_asked_about {
                 let session = &observed.session;
                 let mut name = format!("{} · {}", session.agent, observed.project);
                 // Until it has a topic, a session is called like its agent.
@@ -1686,14 +1713,13 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
                 }
                 names.push(name);
                 has_jobs |= observed.waits_for_job() || is_unknown;
-                if is_unknown {
-                    unknown.push(observed.session.conversation);
-                }
-                waiting += usize::from(observed.only_waits_for_job());
+                waiting += usize::from(observed.only_waits_for_job() && !is_unknown);
             }
         }
     }
     if names.is_empty() {
+        // Exit means exit: the jobs come back when the session is continued.
+        cx.update(|cx| answer_for_unknown_jobs(unknown, false, cx));
         return ExitChoice::NothingWorks;
     }
 
@@ -1715,9 +1741,10 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     };
     let labels = choices.iter().map(|(label, _)| *label).collect::<Vec<_>>();
     let count = names.len();
+    let unknown_count = if asks_about_unknown { unknown.len() } else { 0 };
     let message = match count {
-        1 if unknown.len() == 1 => "1 agent may have scheduled jobs.".to_string(),
-        _ if !unknown.is_empty() && waiting + unknown.len() == count => {
+        1 if unknown_count == 1 => "1 agent may have scheduled jobs.".to_string(),
+        _ if unknown_count > 0 && waiting + unknown_count == count => {
             format!("{count} agents have scheduled jobs, or may have some.")
         }
         1 if waiting == 1 => "1 agent waits for its next scheduled run.".to_string(),
@@ -1777,22 +1804,24 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     }
     // The windows close next, and need not ask again.
     let keeps = match choice {
-        ExitChoice::FinishInBackground => Some(true),
+        ExitChoice::FinishInBackground => Some(unknown_jobs != UnknownJobsOnClose::End),
         ExitChoice::StopAgents => Some(false),
         ExitChoice::NothingWorks | ExitChoice::Cancel => None,
     };
     if let Some(keeps) = keeps {
-        cx.update(|cx| {
-            cx.global_mut::<BackgroundWindows>()
-                .keeps_unknown_jobs
-                .extend(
-                    unknown
-                        .into_iter()
-                        .map(|conversation| (conversation, keeps)),
-                );
-        });
+        cx.update(|cx| answer_for_unknown_jobs(unknown, keeps, cx));
     }
     choice
+}
+
+fn answer_for_unknown_jobs(sessions: Vec<SessionConversation>, keeps: bool, cx: &mut App) {
+    cx.global_mut::<BackgroundWindows>()
+        .keeps_unknown_jobs
+        .extend(
+            sessions
+                .into_iter()
+                .map(|conversation| (conversation, keeps)),
+        );
 }
 
 /// For an exit that did not happen: the next question about jobs is asked again.

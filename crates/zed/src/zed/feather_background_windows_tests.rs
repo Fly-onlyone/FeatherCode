@@ -11,7 +11,7 @@ use gpui::{
     UpdateGlobal as _, VisualTestContext,
 };
 use serde_json::json;
-use settings::SettingsStore;
+use settings::{SettingsStore, UnknownJobsOnClose};
 use std::{cell::RefCell, sync::Arc, sync::atomic::AtomicUsize};
 use util::path;
 use workspace::{CloseWindow, OpenMode, WorkspaceMatching};
@@ -724,9 +724,71 @@ async fn test_giving_up_ends_the_jobs_too(cx: &mut TestAppContext) {
     assert_eq!(project.jobs(thread, cx), None);
 }
 
+fn set_unknown_jobs_on_close(value: UnknownJobsOnClose, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.agent.get_or_insert_default().unknown_jobs_on_close = Some(value);
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn test_the_setting_decides_about_jobs_that_are_not_known(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    project.close(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_hidden(cx));
+
+    assert!(cx.update(show_latest));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.global_mut::<BackgroundWindows>()
+            .keeps_unknown_jobs
+            .clear()
+    });
+    set_unknown_jobs_on_close(UnknownJobsOnClose::End, cx);
+    project.close(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_an_exit_does_not_wait_for_jobs_that_are_not_known(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    exit(project.window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(
+        !project.is_hidden(cx),
+        "it exits, and does not go on hidden"
+    );
+}
+
 #[gpui::test]
 async fn test_a_window_asks_about_jobs_that_are_not_known(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
+    set_unknown_jobs_on_close(UnknownJobsOnClose::Ask, cx);
     let project = fixture.open_new(path!("/shop"), cx).await;
     let terminal_id = project.open_agent_terminal(None, cx);
     let report = |jobs, cx: &mut TestAppContext| {
@@ -770,6 +832,7 @@ async fn test_a_window_asks_about_jobs_that_are_not_known(cx: &mut TestAppContex
 #[gpui::test]
 async fn test_a_session_with_unknown_jobs_can_end_with_the_window(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
+    set_unknown_jobs_on_close(UnknownJobsOnClose::Ask, cx);
     let project = fixture.open_new(path!("/shop"), cx).await;
     let terminal_id = project.open_agent_terminal(None, cx);
     cx.update_window(project.window.into(), |_, window, cx| {

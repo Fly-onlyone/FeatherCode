@@ -1960,6 +1960,7 @@ fn quit(_: &Quit, cx: &mut App) {
                 let answer = answer.await.ok();
                 WAITING_QUIT_CONFIRMATION.store(false, atomic::Ordering::Release);
                 if answer != Some(0) {
+                    cx.update(feather_background_windows::forget_exit_answers);
                     return Ok(());
                 }
             }
@@ -1973,6 +1974,7 @@ fn quit(_: &Quit, cx: &mut App) {
 
         // Feather: a merge that is not applied yet is in a window of its own.
         if !feather_merge::may_quit(cx).await {
+            cx.update(feather_background_windows::forget_exit_answers);
             return Ok(());
         }
 
