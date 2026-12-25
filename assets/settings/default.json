@@ -1618,10 +1618,11 @@
         "tools": {},
       },
     },
-    // Whether to show operating system notifications when a hidden agent has completed
+    // Whether to show operating system notifications when an agent has completed
     // its response, or else needs confirmation before it can run a
     // tool action.
-    // "always" - Show notifications using the operating system (default)
+    // "always" - Also while you see the session (default)
+    // "when_hidden" - Only while the session is not in front of you
     // "never" - Never show these notifications
     "notify_when_agent_waiting": "always",
     // When to play a sound when the agent has either completed

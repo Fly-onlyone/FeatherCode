@@ -353,7 +353,8 @@ pub struct AgentSettingsContent {
     pub default_profile: Option<Arc<str>>,
     /// The available agent profiles.
     pub profiles: Option<IndexMap<Arc<str>, AgentProfileContent>>,
-    /// Whether to show an operating system notification when the agent is waiting for user input.
+    /// Whether to show an operating system notification when the agent has completed its response,
+    /// or needs user input: always, only while its session is hidden, or never.
     ///
     /// Default: "always"
     pub notify_when_agent_waiting: Option<NotifyWhenAgentWaiting>,
@@ -757,7 +758,19 @@ pub enum NotifyWhenAgentWaiting {
     #[default]
     #[serde(alias = "primary_screen", alias = "all_screens")]
     Always,
+    WhenHidden,
     Never,
+}
+
+impl NotifyWhenAgentWaiting {
+    /// Feather: `visible` when the user sees the session right now.
+    pub fn should_notify(&self, visible: bool) -> bool {
+        match self {
+            NotifyWhenAgentWaiting::Always => true,
+            NotifyWhenAgentWaiting::WhenHidden => !visible,
+            NotifyWhenAgentWaiting::Never => false,
+        }
+    }
 }
 
 #[derive(

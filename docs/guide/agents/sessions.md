@@ -62,6 +62,10 @@ The line at the top of the tab names the project and the branch. **Review Code**
 
 Closing the tab does **not** end the agent. Click the session in the list to open it again. Tabs come back after a restart. When the agent of a session has ended, press **Continue**.
 
+### Notifications
+
+A Windows notification tells you when an agent has answered or needs you. Click it to go to the session. To get it only while the session is not in front of you, set **Notify When Agent Waiting** to **When Hidden** in the settings.
+
 ### A session of another project
 
 It opens as a tab in this window. Its agent works in its own project, which Feather loads in the background.

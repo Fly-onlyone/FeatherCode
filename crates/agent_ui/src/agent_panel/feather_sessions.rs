@@ -529,6 +529,7 @@ pub(super) mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use project::{FakeFs, Project};
     use serde_json::json;
+    use settings::NotifyWhenAgentWaiting;
     use workspace::MultiWorkspace;
 
     use super::*;
@@ -674,6 +675,21 @@ pub(super) mod tests {
             cx.run_until_parked();
         };
 
+        // Two turns in front, each with a toast that takes the place of the one before.
+        for _ in 0..2 {
+            run_turn(cx);
+            assert_eq!(cx.delivered_system_notifications().len(), 1);
+        }
+
+        cx.update(|_, cx| {
+            AgentSettings::override_global(
+                AgentSettings {
+                    notify_when_agent_waiting: NotifyWhenAgentWaiting::WhenHidden,
+                    ..AgentSettings::get_global(cx).clone()
+                },
+                cx,
+            );
+        });
         run_turn(cx);
         assert!(cx.delivered_system_notifications().is_empty());
 

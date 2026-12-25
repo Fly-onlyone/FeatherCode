@@ -756,9 +756,11 @@ async fn test_a_toast_opens_the_session_without_a_change_of_the_project(cx: &mut
         .unwrap();
     let panel = tab.read_with(cx, |tab, _| tab.panel.upgrade().unwrap());
 
+    // In front of the user it is a toast too, but nothing that is still to be read.
     report(&panel, terminal_id, ReportedState::Working, cx);
-    report(&panel, terminal_id, ReportedState::Done, cx);
     assert!(cx.delivered_system_notifications().is_empty());
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
     assert!(!is_unread(session, cx), "the user sees the session");
 
     // Another tab is in front of it.

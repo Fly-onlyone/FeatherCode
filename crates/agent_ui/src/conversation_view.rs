@@ -50,7 +50,7 @@ use crate::system_notifications::NotificationTag;
 use crate::{AgentThreadSource, DEFAULT_THREAD_TITLE, resolve_agent_image};
 use lru::LruCache;
 use rope::Point;
-use settings::{NotifyWhenAgentWaiting, Settings as _, SettingsStore};
+use settings::{Settings as _, SettingsStore};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -3801,11 +3801,10 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = AgentSettings::get_global(cx);
-
-        let should_notify = !self.agent_status_visible(window, cx);
-
-        if !should_notify {
+        // Feather: the setting can want it for a session that the user sees, too.
+        let setting = AgentSettings::get_global(cx).notify_when_agent_waiting;
+        let is_visible = self.agent_status_visible(window, cx);
+        if is_visible && !setting.should_notify(is_visible) {
             return;
         }
 
@@ -3828,10 +3827,12 @@ impl ConversationView {
         // Feather: without a window, the toast is the only way to learn that an agent waits.
         let is_only_way = self.work(cx) == ThreadWork::WaitingForAnswer
             && workspace::feather_hidden_windows::is_hidden(window.window_handle().window_id(), cx);
-        if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never || is_only_way {
+        if setting.should_notify(is_visible) || is_only_way {
             // Feather: a newer state replaces an undismissed toast, one per thread at a time.
             self.dismiss_notifications(cx);
-            window.request_attention();
+            if !is_visible {
+                window.request_attention();
+            }
             self.post_system_notification(
                 caption.into(),
                 title,
@@ -3968,6 +3969,10 @@ impl ConversationView {
                 .log_err();
         });
         self.notification_tag = Some(tag);
+        // Feather: a toast for a session in front stays until the next turn.
+        if self.agent_status_visible(window, cx) {
+            return;
+        }
         let dismiss_if_visible =
             |this: &mut ConversationView,
              window: &mut Window,
@@ -4632,7 +4637,7 @@ pub(crate) mod tests {
     use parking_lot::Mutex;
     use project::Project;
     use serde_json::json;
-    use settings::SettingsStore;
+    use settings::{NotifyWhenAgentWaiting, SettingsStore};
     use std::any::Any;
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};

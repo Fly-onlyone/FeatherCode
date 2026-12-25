@@ -904,6 +904,15 @@ impl AgentPanel {
         session.state.is_some().then_some(session.agent.name)
     }
 
+    /// Whether the agent gets a toast while the user sees its session. The bell of a terminal
+    /// without an agent that reports does not.
+    pub(super) fn notifies_in_front(&self, terminal_id: TerminalId, cx: &App) -> bool {
+        self.agent_state(terminal_id).is_some()
+            && AgentSettings::get_global(cx)
+                .notify_when_agent_waiting
+                .should_notify(true)
+    }
+
     /// Without a window, the toast is the only way to learn that an agent waits.
     pub(super) fn waits_in_hidden_window(
         &self,

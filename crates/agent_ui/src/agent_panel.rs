@@ -101,7 +101,7 @@ use language::LanguageRegistry;
 use language_model::LanguageModelRegistry;
 use notifications::status_toast::StatusToast;
 use project::{Project, ProjectPath, Worktree};
-use settings::{NotifyWhenAgentWaiting, Settings, SettingsStore, update_settings_file};
+use settings::{Settings, SettingsStore, update_settings_file};
 
 use search::{BufferSearchBar, buffer_search::Deploy as DeployBufferSearch};
 use terminal::Event as TerminalEvent;
@@ -2919,7 +2919,8 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_terminal_visible(terminal_id, window, cx)
+        let is_visible = self.active_terminal_visible(terminal_id, window, cx);
+        if (is_visible && !self.notifies_in_front(terminal_id, cx))
             || self.repeats_notification(terminal_id, message.as_ref(), cx)
         {
             return;
@@ -2928,7 +2929,7 @@ impl AgentPanel {
             let Some(terminal) = self.terminals.get_mut(&terminal_id) else {
                 return;
             };
-            if terminal.has_notification {
+            if is_visible || terminal.has_notification {
                 false
             } else {
                 terminal.has_notification = true;
@@ -2959,16 +2960,19 @@ impl AgentPanel {
             return;
         };
         let title = terminal.title(cx);
-        if self.terminal_status_visible(terminal_id, window, cx) {
+        let is_visible = self.terminal_status_visible(terminal_id, window, cx);
+        if is_visible && !self.notifies_in_front(terminal_id, cx) {
             return;
         }
         let settings = AgentSettings::get_global(cx);
-        if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never
+        if settings.notify_when_agent_waiting.should_notify(is_visible)
             || self.waits_in_hidden_window(terminal_id, window, cx)
         {
             // Feather: a newer toast replaces the one before, one per terminal at a time.
             self.dismiss_terminal_notifications(terminal_id, cx);
-            window.request_attention();
+            if !is_visible {
+                window.request_attention();
+            }
             self.post_terminal_system_notification(terminal_id, &title, message, window, cx);
         }
     }
@@ -3033,6 +3037,13 @@ impl AgentPanel {
                     .log_err();
             },
         );
+        // Feather: a toast for a session in front stays until the next turn.
+        if self.terminal_status_visible(terminal_id, window, cx) {
+            if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
+                terminal.notification_tag = Some(tag);
+            }
+            return;
+        }
         let this_panel = cx.entity();
         let window_activation_subscription =
             cx.observe_window_activation(window, move |this, window, cx| {
@@ -7338,6 +7349,7 @@ mod tests {
     use gpui::{App, Modifiers, TestAppContext, UpdateGlobal, VisualTestContext, px, size};
     use parking_lot::Mutex;
     use project::{Project, WorktreePaths};
+    use settings::NotifyWhenAgentWaiting;
     use settings::{SettingsStore, WorkingDirectory};
     use std::any::Any;
 

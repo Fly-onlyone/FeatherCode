@@ -10616,7 +10616,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Notify When Agent Waiting",
-                description: "Show operating system notifications when a hidden agent has completed its response or needs confirmation before running a tool action.",
+                description: "Show a notification of Windows when an agent has answered or needs you: always, only while its session is hidden, or never.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.notify_when_agent_waiting"),
