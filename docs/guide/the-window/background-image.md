@@ -42,7 +42,7 @@ To take a picture away, open its tab and click **Clear and Close**.
 
 PNG, JPEG, WebP, GIF, BMP, TIFF, ICO and QOI. Of a moving picture, only the first frame is shown. A file can have up to 64 MB, a side up to 8192 pixels, and the whole picture up to 40 million pixels.
 
-When a picture cannot be read, a message says why, and the window has its plain background. After you change the picture file, open the dialog and click **OK** to load it again.
+When a picture cannot be read, a message says why, and the window has its plain background. When you change the picture file, Feather shows the new picture by itself. To load a picture from the web again, open the dialog and click **OK**.
 
 ## Pictures of a project
 

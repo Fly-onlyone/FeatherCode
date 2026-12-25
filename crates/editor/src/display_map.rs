@@ -1910,7 +1910,12 @@ impl DisplaySnapshot {
                         // For color inlays, blend the color with the editor background
                         // if the color has transparency (alpha < 1.0)
                         color: chunk_highlight.color.map(|color| {
-                            if chunk.is_inlay && !color.is_opaque() {
+                            // Feather: `blend` keeps the alpha of the background, so over none
+                            // the text would not be seen.
+                            if chunk.is_inlay
+                                && !color.is_opaque()
+                                && !editor_style.background.is_transparent()
+                            {
                                 editor_style.background.blend(color)
                             } else {
                                 color

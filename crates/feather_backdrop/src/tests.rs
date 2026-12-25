@@ -515,6 +515,53 @@ async fn a_window_gets_its_image_and_loses_it_again(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert!(Arc::ptr_eq(&theme, cx.theme())));
 }
 
+#[gpui::test]
+async fn a_picture_that_changes_is_read_again(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx).await;
+    let path = Path::new(path!("/pictures/four.png"));
+    let width = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let window_id = window.window_handle().window_id();
+            let backdrop = theme::window_backdrops(window_id, cx)?
+                .editor_and_tools
+                .as_ref()?;
+            Some(backdrop.picture.size(0).width.0)
+        })
+    };
+    set_user_image(
+        Slot::EditorAndTools,
+        Some(image_at(path!("/pictures/four.png"))),
+        cx,
+    );
+    assert_eq!(width(cx), Some(2));
+
+    setup.fs.insert_file(path, png(RgbaImage::new(3, 3))).await;
+    assert_eq!(width(cx), Some(3));
+
+    // Half of a file, as another program writes it.
+    let mut half = png(RgbaImage::new(4, 4));
+    let whole = half.clone();
+    half.truncate(20);
+    setup.fs.insert_file(path, half).await;
+    assert_eq!(width(cx), Some(3));
+    setup.fs.insert_file(path, whole).await;
+    assert_eq!(width(cx), Some(4));
+
+    setup
+        .fs
+        .remove_file(path, Default::default())
+        .await
+        .expect("the file is removed");
+    assert_eq!(width(cx), Some(4));
+    setup.fs.insert_file(path, png(RgbaImage::new(5, 5))).await;
+    assert_eq!(width(cx), Some(5));
+
+    set_user_image(Slot::EditorAndTools, None, cx);
+    assert_eq!(width(cx), None);
+}
+
 fn dialog(setup: &Setup, cx: &mut VisualTestContext) -> Option<Entity<BackgroundImageDialog>> {
     setup.workspace.read_with(cx, |workspace, cx| {
         workspace.active_modal::<BackgroundImageDialog>(cx)

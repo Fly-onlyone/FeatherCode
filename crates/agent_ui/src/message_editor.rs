@@ -2115,7 +2115,12 @@ impl Render for MessageEditor {
                 EditorElement::new(
                     &self.editor,
                     EditorStyle {
-                        background: cx.theme().colors().editor_background,
+                        // Feather: what is around the text has it already, and a background image
+                        // is covered only once.
+                        background: crate::ui::fade_color(
+                            cx.theme().colors().editor_background,
+                            cx,
+                        ),
                         local_player: cx.theme().players().local(),
                         text: text_style,
                         syntax: cx.theme().syntax().clone(),

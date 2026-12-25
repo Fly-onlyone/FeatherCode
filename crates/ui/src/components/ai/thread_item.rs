@@ -258,7 +258,13 @@ impl RenderOnce for ThreadItem {
         let apparent_bg = color.background.blend(raw_bg);
 
         let base_bg = if self.selected {
-            apparent_bg.blend(color.ghost_element_selected)
+            // Feather: `blend` keeps the alpha, which a background image takes away.
+            if theme::backdrop_area(cx).is_some() {
+                cx.solid_theme().colors().panel_background
+            } else {
+                apparent_bg
+            }
+            .blend(color.ghost_element_selected)
         } else {
             apparent_bg
         };
