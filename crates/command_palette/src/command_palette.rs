@@ -1162,7 +1162,7 @@ mod tests {
         );
         assert_eq!(
             humanize_action_name("install_cli::RegisterZedScheme"),
-            "install cli: register feather scheme"
+            "install CLI: register feather scheme"
         );
     }
 
