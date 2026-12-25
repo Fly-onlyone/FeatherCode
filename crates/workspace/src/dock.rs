@@ -1547,8 +1547,9 @@ impl Render for PanelButtons {
                 let (action, tooltip) = if is_active_button {
                     let action = dock.toggle_action();
 
+                    // Feather: "tool window", not "dock".
                     let tooltip: SharedString =
-                        format!("Close {} Dock", dock.position.label()).into();
+                        format!("Close {} Tool Window", dock.position.label()).into();
 
                     (action, tooltip)
                 } else {

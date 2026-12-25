@@ -62,6 +62,21 @@ pub(crate) fn paths() -> Vec<&'static str> {
         .collect()
 }
 
+/// The names of the options behind the button of all languages, which a search finds it by.
+pub(crate) fn option_names(page_title: &str, link_title: &str) -> Vec<&'static str> {
+    if page_title != PAGE_TITLE || link_title != ALL_LANGUAGES {
+        return Vec::new();
+    }
+    items()
+        .iter()
+        .filter_map(|item| match item {
+            SettingsPageItem::SettingItem(setting) => Some(setting.title),
+            SettingsPageItem::DynamicItem(dynamic) => Some(dynamic.discriminant.title),
+            _ => None,
+        })
+        .collect()
+}
+
 fn link(title: SharedString, r#type: SubPageType) -> SettingsPageItem {
     SettingsPageItem::SubPageLink(SubPageLink {
         title,

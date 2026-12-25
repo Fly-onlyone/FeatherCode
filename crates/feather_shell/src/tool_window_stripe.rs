@@ -130,7 +130,11 @@ impl ToolWindowStripe {
         let tooltip: SharedString = if is_split {
             format!("Hide {title}").into()
         } else if is_open {
-            format!("Close {} Dock", position_label(dock_state.position())).into()
+            format!(
+                "Close {} Tool Window",
+                position_label(dock_state.position())
+            )
+            .into()
         } else {
             title.into()
         };

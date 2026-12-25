@@ -910,6 +910,19 @@ pub fn humanize_action_name(name: &str) -> String {
                     action.replace("Thread", "Session")
                 ))
             }
+            // Feather: a dock is called after the tool windows in it. As in the View menu, toggling
+            // one says "tool windows".
+            Some(("workspace", action)) if action.contains("Dock") => {
+                let dock = if action.starts_with("Toggle") {
+                    "ToolWindows"
+                } else {
+                    "ToolWindow"
+                };
+                Cow::Owned(format!(
+                    "workspace::{}",
+                    action.replace("Docks", "ToolWindows").replace("Dock", dock)
+                ))
+            }
             _ => Cow::Borrowed(name),
         },
     };
@@ -1010,8 +1023,23 @@ mod tests {
         );
         assert_eq!(
             named("workspace::ToggleLeftDock"),
-            pair("Toggle Left Dock", "Workspace")
+            pair("Toggle Left Tool Windows", "Workspace")
         );
+        for (action, title) in [
+            ("workspace::ToggleAllDocks", "Toggle All Tool Windows"),
+            ("workspace::CloseActiveDock", "Close Active Tool Window"),
+            ("workspace::CloseAllDocks", "Close All Tool Windows"),
+            (
+                "workspace::ResetActiveDockSize",
+                "Reset Active Tool Window Size",
+            ),
+            (
+                "workspace::ResetOpenDocksSize",
+                "Reset Open Tool Windows Size",
+            ),
+        ] {
+            assert_eq!(named(action), pair(title, "Workspace"));
+        }
         assert_eq!(
             named("agent::AddSelectionToThread"),
             pair("Add Selection to Session", "Agent")

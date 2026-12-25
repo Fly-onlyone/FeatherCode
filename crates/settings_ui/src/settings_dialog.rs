@@ -325,6 +325,8 @@ pub(crate) struct DialogState {
     pub(crate) view_scroll: ScrollHandle,
     /// The items that the search matched, by page.
     pub(crate) matches: Vec<Vec<bool>>,
+    /// The page and item of the hit that the search went to.
+    pub(crate) current_hit: Option<(usize, usize)>,
 }
 
 impl DialogState {
@@ -672,9 +674,20 @@ impl SettingsWindow {
         category_index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let title = CATEGORIES
-            .get(category_index)
-            .map_or("", |category| category.title);
+        let category = CATEGORIES.get(category_index);
+        let hits: usize = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| {
+                category.is_some_and(|category| category.pages.contains(&page.title))
+            })
+            .map(|(page_index, _)| self.hit_count(page_index, None))
+            .sum();
+        let title = crate::feather_search_hits::counted_label(
+            category.map_or("", |category| category.title),
+            hits,
+        );
         let expanded =
             self.has_query || !self.dialog.collapsed_categories.contains(&category_index);
         let toggle = move |this: &mut Self, cx: &mut Context<Self>| {

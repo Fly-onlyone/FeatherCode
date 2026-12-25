@@ -104,7 +104,7 @@ pub(crate) fn backup_and_sync_page() -> SettingsPage {
         SettingsPageItem::SectionHeader("What to Sync"),
         category_item!(
             "User Interface",
-            "Themes, fonts, window layout, tabs and panels.",
+            "Themes, fonts, window layout, tabs and tool windows.",
             "backup_and_sync.categories.ui",
             ui
         ),

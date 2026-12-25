@@ -41,7 +41,7 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Appearance", "Theme"),
             ("Appearance", "UI Font"),
-            ("Appearance", "Agent Panel Font"),
+            ("Appearance", "Agent Font"),
             ("Appearance", "Markdown Preview Font"),
             ("Appearance", "Mermaid Font"),
             ("Appearance", "Text Rendering"),
@@ -49,24 +49,26 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
             ("Window & Layout", "Window"),
             ("Window & Layout", "Status Bar"),
             ("Window & Layout", "Title Bar"),
-            ("Window & Layout", "Pane Modifiers"),
-            ("Window & Layout", "Pane Split Direction"),
+            ("Window & Layout", "Focus and Maximize"),
+            ("Window & Layout", "Split Direction"),
         ],
     ),
     (
         "Tool Windows",
         &[
-            ("Panels", "Project Panel"),
-            ("Panels", "Terminal Panel"),
+            ("Panels", "Project"),
+            ("Panels", "Terminal"),
+            ("Panels", "Run"),
             ("Panels", "Structure"),
             ("Panels", "Database"),
             ("Panels", "HTTP Client"),
             ("Panels", "TODO"),
             ("Panels", "Bookmarks"),
-            ("Panels", "Git Panel"),
-            ("Panels", "Debugger Panel"),
-            ("Panels", "Collaboration Panel"),
-            ("Panels", "Agent Panel"),
+            ("Panels", "Hierarchy"),
+            ("Panels", "Git"),
+            ("Panels", "Debug"),
+            ("Panels", "Collaboration"),
+            ("Panels", "Agent"),
         ],
     ),
     (
@@ -75,7 +77,7 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
             ("General", "General Settings"),
             ("Editor", "Auto Save"),
             ("General", "Security"),
-            ("General", "Workspace Restoration"),
+            ("General", "Restore at Startup"),
             ("General", "Scoped Settings"),
             ("General", "Privacy"),
             ("General", "Auto Update"),
@@ -88,7 +90,7 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
         "General",
         &[
             ("Editor", "Scrolling"),
-            ("Editor", "Multibuffer"),
+            ("Editor", "Multi-File Views"),
             ("Editor", "Signature Help"),
             ("Editor", "Hover Popover"),
             ("Editor", "Drag And Drop Selection"),
@@ -120,7 +122,7 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
             ("Window & Layout", "Preview Tabs"),
         ],
     ),
-    ("Font", &[("Appearance", "Buffer Font")]),
+    ("Font", &[("Appearance", "Editor Font")]),
     (
         "Inspections",
         &[
@@ -136,7 +138,14 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
             ("Search & Files", "File Scan"),
         ],
     ),
-    ("Inlay Hints", &[(LANGUAGE_DEFAULTS, "Inlay Hints")]),
+    (
+        "Inlay Hints",
+        &[
+            (LANGUAGE_DEFAULTS, "Inlay Hints"),
+            // Where JetBrains IDEs have it.
+            ("Editor", "Code Vision"),
+        ],
+    ),
     (
         "Version Control",
         &[
@@ -440,11 +449,24 @@ fn render_file_templates(
 pub(crate) fn mark_search_result(
     matched: Option<bool>,
     is_header: bool,
+    is_current: bool,
     element: AnyElement,
     cx: &App,
 ) -> AnyElement {
     match matched {
         None => element,
+        // The hit that was gone to stands out from the others.
+        Some(true) if is_current => div()
+            .w_full()
+            .border_l_2()
+            .border_color(cx.theme().colors().border_focused)
+            .bg(cx
+                .theme()
+                .colors()
+                .search_active_match_background
+                .opacity(0.5))
+            .child(element)
+            .into_any_element(),
         Some(true) => div()
             .w_full()
             .when(!is_header, |this| {
@@ -525,6 +547,7 @@ impl SettingsWindow {
                 let element = mark_search_result(
                     self.search_match(page_index, item_index),
                     is_header,
+                    self.dialog.current_hit == Some((page_index, item_index)),
                     element,
                     cx,
                 );
@@ -1301,7 +1324,7 @@ pub(crate) fn record_template_changes(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use fs::FakeFs;
@@ -1314,7 +1337,7 @@ mod tests {
     const INITIAL: &str = "{\n  \"vim_mode\": false\n}\n";
 
     /// The dialog with its real pages.
-    async fn open_dialog(
+    pub(crate) async fn open_dialog(
         cx: &mut TestAppContext,
     ) -> (Arc<FakeFs>, Entity<SettingsWindow>, &mut VisualTestContext) {
         let fs = FakeFs::new(cx.executor());
@@ -1415,10 +1438,10 @@ mod tests {
                 render: |_, _, _, _| gpui::Empty.into_any_element(),
             };
             this.sub_page_stack
-                .push(crate::SubPage::new(link, "Buffer Font".into()));
+                .push(crate::SubPage::new(link, "Editor Font".into()));
             assert_eq!(
                 this.banner_crumbs(),
-                ["Editor", "Font", "Buffer Font", "Features"]
+                ["Editor", "Font", "Editor Font", "Features"]
             );
         });
     }
@@ -1539,6 +1562,25 @@ mod tests {
             &key("languages Rust tab_size")
         ));
         assert!(!owns(&["tab_size"], &key("languages Rust tab_size")));
+    }
+
+    #[gpui::test]
+    fn every_section_has_a_place_in_the_tree(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::test::register_settings(cx);
+            let app_state = workspace::AppState::test(cx);
+            workspace::AppState::set_global(app_state, cx);
+            let mut pages = page_data::settings_data(cx);
+            // Replaced by a page that draws its own content.
+            pages.retain(|page| page.title != "File Templates");
+            let (sections, _) = sections_of(pages);
+            let unplaced: Vec<_> = sections
+                .iter()
+                .map(|(key, _)| *key)
+                .filter(|key| !REGROUPED.iter().any(|(_, wanted)| wanted.contains(key)))
+                .collect();
+            assert!(unplaced.is_empty(), "{unplaced:?}");
+        });
     }
 
     #[gpui::test]

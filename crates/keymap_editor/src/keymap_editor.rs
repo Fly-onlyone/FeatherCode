@@ -9,6 +9,7 @@ use std::{
 
 mod action_completion_provider;
 // Feather: the Keymap page of the settings dialog.
+mod feather_context_names;
 mod feather_keymap_page;
 mod ui_components;
 
