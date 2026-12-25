@@ -46,6 +46,11 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
 - [ ] **Vim mode: writing a part of a file crashes Feather in a window without a folder.** Type a line in a new file, then `:1w x.txt`. The text that was not saved is gone.
   - Where: `VimSave` with a range in `crates/vim/src/command.rs`, two `unwrap()` on the project and its first folder.
   - Done when: a message says why it cannot be written there, with a test.
+- [ ] **The search in Settings opens the wrong option first.** Met by the owner: `zoom` opens **Zoomed Padding**, and **Mouse Wheel Zoom** is found but stands only behind **Scrolling** in the tree.
+  - Where: `open_best_matching_nav_page` in `crates/settings_ui/src/settings_ui.rs` looks at the titles of the sections only. When none fits, it takes the first section of the tree with any hit.
+  - The names of the options have to count too: a whole word before the start of a word, a name before a description. The tree has to show which rows hold hits and how many.
+  - `zoom` should also find **Font Size**, so options need a few other words they are known by.
+  - Done when: a test searches `zoom` and lands on **Mouse Wheel Zoom**.
 - [ ] **Go to File misses files that are there.** Read in the code, not seen.
   - `cafe` does not find `café.txt`: a check of the letters drops the name before the search that ignores accents (`match_string_helper` in `crates/fuzzy_nucleo/src/strings.rs` and `path_match_helper` in `paths.rs`).
   - In a project with two folders, `backend/main` does not find `backend\main.rs`: the name of the folder is joined with `\`, the rest of the path with `/` (`path_match_helper`).
@@ -122,6 +127,8 @@ Read in the code; each needs an unusual setup or another failure first.
 - [ ] **Status bar beside a Markdown preview.** When the preview has the focus, the status bar is nearly empty. Show the values of the file it belongs to.
 - [ ] **Keymap page: say where a shortcut works in plain words.** It shows the raw text, such as `DatabaseGrid && not_editing`.
 - [ ] **Command names with "Dock"**, such as "Toggle Left Dock". The rest of Feather says "tool window".
+- [ ] **Texts in Settings with inner names**, such as "Whether invoking a panel's ToggleFocus action while it's already focused closes the panel". Say it in plain words, and "tool window" for "panel".
+- [ ] **Agent Sessions in a narrow tool window:** the third number in its title is cut off.
 
 ## Not tested with the real thing yet
 
