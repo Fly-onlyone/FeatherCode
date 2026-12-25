@@ -1478,6 +1478,30 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
             action.range.replace(range.clone());
             Some(Box::new(action))
         }),
+        // Feather: `:w` with a name already goes on editing the file it wrote, which is all that
+        // `:saveas` does.
+        VimCommand::new(("sav", "eas"), ArgumentRequired)
+            .bang(VimSave {
+                save_intent: Some(SaveIntent::Overwrite),
+                filename: "".into(),
+                range: None,
+            })
+            .filename(|action, filename| {
+                // The action is the one with `!`, or the one that asks for the name.
+                let save_intent = if action.as_any().is::<VimSave>() {
+                    SaveIntent::Overwrite
+                } else {
+                    SaveIntent::Save
+                };
+                Some(
+                    VimSave {
+                        save_intent: Some(save_intent),
+                        filename,
+                        range: None,
+                    }
+                    .boxed_clone(),
+                )
+            }),
         VimCommand::new(("e", "dit"), editor::actions::ReloadFile)
             .bang(editor::actions::ReloadFile)
             .filename(|_, filename| Some(VimEdit { filename }.boxed_clone())),
@@ -3034,6 +3058,38 @@ mod test {
     }
 
     #[gpui::test]
+    async fn test_command_save_as(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+
+        cx.simulate_keystrokes(": s a v e a s space other.rs");
+        cx.simulate_keystrokes("enter");
+        cx.workspace(|workspace, _, cx| {
+            assert_active_item(workspace, path!("/root/other.rs"), "", cx);
+        });
+
+        // an existing file is replaced only after a question
+        cx.simulate_keystrokes(": s a v space dir/file.rs");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        cx.workspace(|workspace, _, cx| {
+            assert_active_item(workspace, path!("/root/other.rs"), "", cx);
+        });
+
+        cx.simulate_keystrokes(": s a v ! space dir/file.rs");
+        cx.simulate_keystrokes("enter");
+        assert!(!cx.has_pending_prompt());
+        cx.workspace(|workspace, _, cx| {
+            assert_active_item(workspace, path!("/root/dir/file.rs"), "", cx);
+        });
+
+        cx.simulate_keystrokes(": s a v");
+        cx.simulate_keystrokes("enter");
+        let message = cx.pending_prompt().map(|(message, _)| message);
+        assert_eq!(message.as_deref(), Some("Argument required"));
+    }
+
+    #[gpui::test]
     async fn test_command_write_range(cx: &mut TestAppContext) {
         let mut cx = VimTestContext::new(cx, true).await;
 
@@ -3083,6 +3139,7 @@ mod test {
 
         for (keystrokes, expected) in [
             (": w space x . t x t", "Cannot write x.txt"),
+            (": s a v space x . t x t", "Cannot write x.txt"),
             (": e space x . t x t", "Cannot open x.txt"),
             (": r space x . t x t", "Cannot read x.txt"),
             (": s p space x . t x t", "Cannot open x.txt"),

@@ -1282,7 +1282,10 @@ impl StatusItemView for LspButton {
         cx: &mut Context<Self>,
     ) {
         if ProjectSettings::get_global(cx).global_lsp_settings.button {
-            if let Some(editor) = active_pane_item.and_then(|item| item.downcast::<Editor>()) {
+            // Feather: also the source of a preview.
+            if let Some(editor) =
+                active_pane_item.and_then(|item| item.act_as_one_file::<Editor>(cx))
+            {
                 if Some(&editor)
                     != self
                         .server_state
@@ -1479,6 +1482,48 @@ impl Render for LspButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestAppContext;
+    use language::Buffer;
+    use project::Project;
+    use workspace::{AppState, MultiWorkspace, item::test::TestItem};
+
+    #[gpui::test]
+    async fn test_preview_has_the_language_servers_of_its_file(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            editor::init(cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let buffer = cx.new(|cx| Buffer::local("text", cx));
+        let editor =
+            cx.update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer, None, window, cx)));
+        let preview = cx.new(|cx| {
+            let mut item = TestItem::new(cx);
+            item.acts_as = Some(editor.clone().into_any());
+            item
+        });
+        // Made in the window, so that `update_in` finds it.
+        let button = workspace.update_in(cx, |workspace, window, cx| {
+            cx.new(|cx| LspButton::new(workspace, PopoverMenuHandle::default(), window, cx))
+        });
+
+        button.update_in(cx, |button, window, cx| {
+            button.set_active_pane_item(Some(&preview), window, cx);
+            let shown = button
+                .server_state
+                .read(cx)
+                .active_editor
+                .as_ref()
+                .and_then(|active_editor| active_editor.editor.upgrade());
+            assert_eq!(shown, Some(editor.clone()));
+        });
+    }
 
     fn server_id(n: usize) -> LanguageServerId {
         LanguageServerId(n)
