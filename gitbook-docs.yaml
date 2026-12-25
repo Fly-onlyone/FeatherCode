@@ -3,10 +3,10 @@ site:
   title: Feather
   structure:
     - type: space
-      key: guide
+      key: space-1
       title: Feather
       path: feather
       default: true
       content:
-        directory: ./docs/guide
+        directory: ./feather
         language: en
