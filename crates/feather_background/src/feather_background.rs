@@ -1,12 +1,14 @@
-//! What the IDE and the tray app tell each other about agents that work while their window is
-//! closed. The IDE writes a small file, and the tray sends a message through the pipe that the
-//! IDE has for its second instance.
+//! What the IDE and the tray app tell each other about the sessions whose agents work, in closed
+//! windows and in open ones. The IDE writes a small file, and the tray sends a message through the
+//! pipe that the IDE has for its second instance.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 /// The IDE puts this property on a window that shows tabs of another window. The tray closes only
@@ -18,13 +20,20 @@ const STATUS_FILE: &str = "background_agents.json";
 const REQUEST_PREFIX: &str = "feathercode-background://";
 /// The pipe reads this many bytes, and the last one ends the text.
 const LONGEST_MESSAGE: usize = 127;
+const READ_ATTEMPTS: usize = 5;
+const READ_PAUSE: Duration = Duration::from_millis(40);
 
-/// The agents of the windows that were closed while they worked.
+/// The sessions that work, wait for an answer, or left something running. The IDE and the tray are
+/// not always of the same version, so what a field means does not change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundStatus {
     /// The IDE that wrote this. The file can outlive it after a crash.
     pub process_id: u32,
+    /// Those of the windows that were closed while they worked. Only these keep a closing IDE alive.
     pub agents: Vec<BackgroundAgent>,
+    /// Those of the windows that are open.
+    #[serde(default)]
+    pub open_agents: Vec<BackgroundAgent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,14 +134,26 @@ pub fn write_status(path: &Path, status: &BackgroundStatus) -> Result<()> {
     fs::rename(&new_path, path).with_context(|| format!("failed to replace {}", path.display()))
 }
 
-/// `None` when no closed window has an agent. The caller checks that the IDE of the file still runs.
+/// `None` when no session runs. The caller checks that the IDE of the file still runs.
 pub fn read_status(path: &Path) -> Result<Option<BackgroundStatus>> {
-    match fs::read(path) {
-        Ok(content) => serde_json::from_slice(&content)
-            .map(Some)
-            .with_context(|| format!("failed to read {}", path.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("failed to read {}", path.display())),
+    let mut attempt = 1;
+    loop {
+        match fs::read(path) {
+            Ok(content) => {
+                return serde_json::from_slice(&content)
+                    .map(Some)
+                    .with_context(|| format!("failed to read {}", path.display()));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // Windows refuses while the IDE puts a new file in its place.
+            Err(_) if attempt < READ_ATTEMPTS => {
+                attempt += 1;
+                thread::sleep(READ_PAUSE);
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()));
+            }
+        }
     }
 }
 
@@ -192,6 +213,7 @@ mod tests {
                 project: "shop".into(),
                 state: BackgroundAgentState::Working,
             }],
+            open_agents: Vec::new(),
         };
         write_status(&path, &status).unwrap();
         status.agents[0].state = BackgroundAgentState::CommandsLeft {
@@ -213,5 +235,64 @@ mod tests {
 
         remove_status(&path).unwrap();
         assert_eq!(read_status(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn test_the_status_of_another_version_is_read() {
+        // An older IDE writes nothing about open windows.
+        let written_by_older_ide = r#"{"process_id":42,"agents":[]}"#;
+        assert_eq!(
+            serde_json::from_str::<BackgroundStatus>(written_by_older_ide).unwrap(),
+            BackgroundStatus {
+                process_id: 42,
+                ..BackgroundStatus::default()
+            }
+        );
+
+        /// What an older tray reads.
+        #[derive(Deserialize)]
+        struct OlderStatus {
+            process_id: u32,
+            agents: Vec<BackgroundAgent>,
+        }
+        let status = BackgroundStatus {
+            process_id: 42,
+            agents: Vec::new(),
+            open_agents: vec![BackgroundAgent {
+                id: 1,
+                agent: "Claude Code".into(),
+                session: "Fix the build".into(),
+                project: "shop".into(),
+                state: BackgroundAgentState::Working,
+            }],
+        };
+        let written = serde_json::to_vec(&status).unwrap();
+        let read = serde_json::from_slice::<OlderStatus>(&written).unwrap();
+        assert_eq!(read.process_id, 42);
+        assert!(read.agents.is_empty(), "no agent of a closed window");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_in_use_is_read_a_moment_later() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("agents.json");
+        let status = BackgroundStatus {
+            process_id: 7,
+            ..BackgroundStatus::default()
+        };
+        write_status(&path, &status).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(READ_PAUSE);
+            drop(held);
+        });
+        assert_eq!(read_status(&path).unwrap(), Some(status));
+        release.join().unwrap();
     }
 }

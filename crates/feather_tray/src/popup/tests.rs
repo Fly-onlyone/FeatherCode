@@ -1,7 +1,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::anyhow;
-use feather_background::BackgroundAgentState;
+use feather_background::{BackgroundAgent, BackgroundAgentState};
 use feather_update::{InstallerChecksum, Sha256Digest};
 use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture};
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
@@ -14,6 +14,8 @@ struct FakeState {
     ide_refuses_to_close: bool,
     /// Agents that keep the IDE running without a window once it is asked to close.
     agents: Vec<BackgroundAgent>,
+    /// Agents of windows that are open.
+    open_agents: Vec<BackgroundAgent>,
     /// An IDE from before the requests, or one that does not answer them.
     ide_ignores_requests: bool,
     requests: Vec<BackgroundRequest>,
@@ -129,6 +131,22 @@ impl TrayBackend for FakeBackend {
         }
     }
 
+    fn running_sessions(&self) -> Result<Vec<RunningSession>> {
+        let state = self.state();
+        if let Some(error) = state.status_error {
+            return Err(anyhow!(error));
+        }
+        let closed = state
+            .agents
+            .iter()
+            .map(|agent| running(agent.clone(), true));
+        let open = state
+            .open_agents
+            .iter()
+            .map(|agent| running(agent.clone(), false));
+        Ok(closed.chain(open).collect())
+    }
+
     fn send_to_ide(&self, request: BackgroundRequest) -> Result<()> {
         let mut state = self.state();
         state.requests.push(request);
@@ -205,6 +223,13 @@ fn agent(id: u64, state: BackgroundAgentState) -> BackgroundAgent {
         session: format!("Session {id}"),
         project: "shop".into(),
         state,
+    }
+}
+
+fn running(agent: BackgroundAgent, is_window_closed: bool) -> RunningSession {
+    RunningSession {
+        agent,
+        is_window_closed,
     }
 }
 
@@ -358,7 +383,7 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
         },
     )];
     pass_time(2, cx);
-    popup.read_with(cx, |popup, _| assert_eq!(popup.background_agents.len(), 1));
+    popup.read_with(cx, |popup, _| assert_eq!(popup.running_sessions.len(), 1));
     for activity in [
         Activity::WaitingForAgents(2),
         Activity::ConfirmUninstall,
@@ -740,23 +765,84 @@ fn the_uninstaller_starts_at_once_without_hidden_agents(cx: &mut TestAppContext)
 fn the_list_of_agents_follows_the_ide(cx: &mut TestAppContext) {
     let backend = FakeBackend::new();
     let (popup, cx) = open_popup(&backend, Page::Tools, cx);
-    popup.read_with(cx, |popup, _| assert!(popup.background_agents.is_empty()));
+    popup.read_with(cx, |popup, _| assert!(popup.running_sessions.is_empty()));
 
     backend.state().agents = vec![agent(7, BackgroundAgentState::Working)];
     pass_time(2, cx);
     popup.read_with(cx, |popup, _| {
         assert_eq!(
-            popup.background_agents,
-            [agent(7, BackgroundAgentState::Working)]
+            popup.running_sessions,
+            [running(agent(7, BackgroundAgentState::Working), true)]
         );
     });
 
     backend.state().status_error = Some("the file is broken");
     pass_time(2, cx);
     popup.read_with(cx, |popup, _| {
-        assert!(popup.background_agents.is_empty());
+        assert!(popup.running_sessions.is_empty());
         assert_eq!(popup.problem, None);
     });
+}
+
+#[gpui::test]
+fn sessions_of_open_and_closed_windows_are_listed_by_what_they_need(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let done = BackgroundAgentState::CommandsLeft {
+        commands: vec!["npm run dev".into()],
+        jobs: Vec::new(),
+    };
+    {
+        let mut state = backend.state();
+        state.ide_is_running = true;
+        state.agents = vec![
+            agent(1, done.clone()),
+            agent(2, BackgroundAgentState::Working),
+        ];
+        state.open_agents = vec![
+            agent(3, BackgroundAgentState::Working),
+            agent(4, BackgroundAgentState::WaitingForAnswer),
+        ];
+    }
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+
+    assert_eq!(
+        row_keys(&popup, cx),
+        [
+            RowKey::Ide,
+            RowKey::Agent(4),
+            RowKey::Agent(2),
+            RowKey::Agent(3),
+            RowKey::Agent(1),
+        ]
+    );
+    popup.read_with(cx, |popup, _| {
+        assert_eq!(
+            popup.running_sessions,
+            [
+                running(agent(4, BackgroundAgentState::WaitingForAnswer), false),
+                running(agent(2, BackgroundAgentState::Working), true),
+                running(agent(3, BackgroundAgentState::Working), false),
+                running(agent(1, done), true),
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn agents_of_open_windows_hold_up_neither_an_uninstall_nor_an_update(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    {
+        let mut state = backend.state();
+        state.ide_is_running = true;
+        state.open_agents = vec![agent(1, BackgroundAgentState::Working)];
+    }
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+
+    let ide = backend.ide_state().unwrap();
+    assert_eq!(ide.hidden_agents, 0);
+    popup.update_in(cx, |popup, window, cx| popup.ask_to_uninstall(window, cx));
+    cx.run_until_parked();
+    assert_eq!(backend.state().opened, [OpenTarget::Uninstaller]);
 }
 
 #[gpui::test]
@@ -765,16 +851,16 @@ fn the_keyboard_opens_and_stops_an_agent(cx: &mut TestAppContext) {
     let (_popup, cx) = open_popup(&backend, Page::Tools, cx);
 
     // The gear, two pages and the search, then the IDE's row with its update and its menu,
-    // then the first agent and its Stop button.
+    // then the first agent, which waits for an answer, and its Stop button.
     cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
     press_enter(cx);
-    assert_eq!(backend.state().requests, [BackgroundRequest::Stop(1)]);
+    assert_eq!(backend.state().requests, [BackgroundRequest::Stop(2)]);
 
     cx.simulate_keystrokes("shift-tab");
     press_enter(cx);
     assert_eq!(
         backend.state().requests,
-        [BackgroundRequest::Stop(1), BackgroundRequest::Open(1)]
+        [BackgroundRequest::Stop(2), BackgroundRequest::Open(2)]
     );
     assert!(cx.windows().is_empty(), "opening an agent closes the popup");
 }

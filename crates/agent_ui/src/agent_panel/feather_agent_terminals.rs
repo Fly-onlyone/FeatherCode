@@ -102,6 +102,9 @@ struct AgentSession {
     /// The conversation went on without Feather before, so what its agent has planned is known only
     /// at the end of the next turn.
     may_have_jobs: bool,
+    /// The turn has ended while background agents still work. A key that stops a turn leaves them
+    /// running.
+    has_background_agents: bool,
 }
 
 struct FoundAgent {
@@ -139,6 +142,7 @@ impl AgentSession {
             commands: TerminalCommands::default(),
             jobs: Vec::new(),
             may_have_jobs: false,
+            has_background_agents: false,
         }
     }
 
@@ -741,6 +745,10 @@ impl AgentPanel {
         let is_first_report = std::mem::take(&mut session.may_ask_about_reports);
         session.report_time = report.time;
         session.input = terminal.read(cx).user_input();
+        // A question of a background agent comes in between and ends none of them.
+        if report.state != ReportedState::Waiting {
+            session.has_background_agents = report.state == ReportedState::Answered;
+        }
         let previous = session.state;
         session.state = match report.state {
             ReportedState::Ready => Some(TerminalAgentState::Ready),
@@ -1048,6 +1056,7 @@ impl AgentPanel {
             return;
         }
         let was_interrupted = session.state == Some(TerminalAgentState::Working)
+            && !session.has_background_agents
             && input.interruptions != session.input.interruptions;
         if !was_interrupted {
             return;

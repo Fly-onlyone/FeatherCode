@@ -1,13 +1,15 @@
 //! Feather: a window that the user closes while its agents work hides, and goes away when they are
 //! done. This module asks before work of the user ends, hides and shows the windows, watches what
-//! the agents of the hidden ones do, and tells the tray about it.
+//! the agents of the hidden ones do, and tells the tray which sessions work, in hidden windows and
+//! in open ones.
 
 use super::feather_background_state::{
     SessionReport, Step, WaitingJob, WindowWatch, keeps_window_alive, working_sessions,
 };
 use acp_thread::{AcpThread, RunningCommand};
 use agent_ui::{
-    AgentPanel, PanelSession, ScheduledJob, SessionConversation, SessionProject, ThreadWork,
+    AgentPanel, AgentPanelEvent, PanelSession, ScheduledJob, SessionConversation, SessionProject,
+    ThreadWork,
     system_notifications::{self, NotificationTag},
 };
 use anyhow::Result;
@@ -43,6 +45,9 @@ pub(crate) struct AgentPanelInTests;
 impl Global for AgentPanelInTests {}
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How long changes of sessions are gathered before they are written for the tray. An agent that
+/// works changes many times in a moment.
+const STATUS_DELAY: Duration = Duration::from_millis(500);
 /// How long an exit waits for agents to end their turns.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
@@ -88,12 +93,31 @@ struct HiddenWindow {
     workspaces_without_language_servers: Vec<WeakEntity<Workspace>>,
 }
 
+/// What the tray shows of a window that is open.
+struct OpenWindow {
+    window: WindowHandle<MultiWorkspace>,
+    /// What each session did when the commands were looked up. `None` when a look-up is due.
+    work: Option<HashMap<SessionConversation, ThreadWork>>,
+    /// The commands that idle agents left running, as of the last look-up.
+    commands: HashMap<SessionConversation, Vec<RunningCommand>>,
+    agents: Vec<BackgroundAgent>,
+}
+
 struct BackgroundWindows {
     /// `None` where windows cannot hide. They close there, with their agents.
     visibility: Option<Rc<dyn WindowVisibility>>,
     status_path: Option<PathBuf>,
     written_status: Option<BackgroundStatus>,
     hidden: Vec<HiddenWindow>,
+    open: Vec<OpenWindow>,
+    /// A session can have changed since the last look at the open windows began.
+    has_changes: bool,
+    /// Looks at the open windows after changes. `None` when there is nothing to look at.
+    status_task: Option<Task<()>>,
+    /// Looks again while an agent in an open window has commands that still run.
+    command_watcher: Option<Task<()>>,
+    /// Writes the file again after a write that failed.
+    status_retry: Option<Task<()>>,
     /// Workspaces in the background whose window is visible again. Their language servers stay
     /// off until the user opens the project.
     asleep: Vec<WeakEntity<Workspace>>,
@@ -141,6 +165,11 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
         status_path,
         written_status: None,
         hidden: Vec::new(),
+        open: Vec::new(),
+        has_changes: false,
+        status_task: None,
+        command_watcher: None,
+        status_retry: None,
         asleep: Vec::new(),
         session_ids: HashMap::default(),
         keeps_unknown_jobs: HashMap::default(),
@@ -195,9 +224,18 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
             if matches!(event, MultiWorkspaceEvent::ActiveWorkspaceChanged { .. }) {
                 wake_language_servers(multi_workspace.workspace(), cx);
             }
+            sessions_changed(cx);
         })
         .detach();
         cx.defer(leave_session_with_hidden_windows);
+    })
+    .detach();
+
+    cx.observe_new(|_: &mut AgentPanel, _, cx| {
+        cx.subscribe_self(|_, _: &AgentPanelEvent, cx| sessions_changed(cx))
+            .detach();
+        // The sessions of a project that is closed end with its panel.
+        cx.on_release(|_, cx| sessions_changed(cx)).detach();
     })
     .detach();
 
@@ -210,12 +248,14 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
         if state.hidden.len() != hidden {
             save_status(cx);
         }
+        sessions_changed(cx);
     })
     .detach();
 
     cx.on_app_quit(|cx| {
-        if let Some(path) = &cx.global::<BackgroundWindows>().status_path {
-            feather_background::remove_status(path).log_err();
+        // What still changes while Feather ends is not written any more.
+        if let Some(path) = cx.global_mut::<BackgroundWindows>().status_path.take() {
+            feather_background::remove_status(&path).log_err();
         }
         async {}
     })
@@ -647,6 +687,9 @@ fn window_was_hidden(
         return;
     }
     feather_hidden_windows::mark_hidden(window, cx);
+    cx.global_mut::<BackgroundWindows>()
+        .open
+        .retain(|open| open.window != window);
     let workspaces_without_language_servers = end_work_of_user(window, sessions, cx);
     for observed in sessions {
         AnyWindowHandle::from(window)
@@ -775,17 +818,22 @@ fn end_work_of_user(
 fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
     let state = cx.global_mut::<BackgroundWindows>();
     let visibility = state.visibility.clone();
-    let workspaces = state
+    let mut workspaces = Vec::new();
+    if let Some(index) = state
         .hidden
         .iter()
         .position(|hidden| hidden.window == window)
-        .map(|index| {
-            state
-                .hidden
-                .remove(index)
-                .workspaces_without_language_servers
-        })
-        .unwrap_or_default();
+    {
+        let hidden = state.hidden.remove(index);
+        workspaces = hidden.workspaces_without_language_servers;
+        // Its sessions stay in the tray's list until the next look at them.
+        state.open.push(OpenWindow {
+            window,
+            work: None,
+            commands: HashMap::default(),
+            agents: hidden.agents,
+        });
+    }
     if state.hidden.is_empty() {
         state.watcher = None;
         system_notifications::dismiss(cx, &closing_tag());
@@ -793,6 +841,7 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
     system_notifications::dismiss(cx, &commands_tag(window));
     system_notifications::dismiss(cx, &jobs_tag(window));
     save_status(cx);
+    sessions_changed(cx);
 
     cx.spawn(async move |cx| {
         if let Some(visibility) = visibility {
@@ -917,6 +966,143 @@ fn open_session(
             workspace.focus_panel::<AgentPanel>(window, cx);
         });
     })
+}
+
+// Following the open windows.
+
+/// A session can have changed: the file of the tray is brought up to date soon.
+fn sessions_changed(cx: &mut App) {
+    if !cx
+        .try_global::<BackgroundWindows>()
+        .is_some_and(|state| state.status_path.is_some())
+    {
+        return;
+    }
+    let state = cx.global_mut::<BackgroundWindows>();
+    state.has_changes = true;
+    if state.status_task.is_some() {
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(STATUS_DELAY).await;
+            cx.update(|cx| cx.global_mut::<BackgroundWindows>().has_changes = false);
+            look_at_open_windows(cx).await;
+            let is_done = cx.update(|cx| {
+                let state = cx.global_mut::<BackgroundWindows>();
+                if !state.has_changes {
+                    state.status_task = None;
+                }
+                !state.has_changes
+            });
+            if is_done {
+                break;
+            }
+        }
+    });
+    cx.global_mut::<BackgroundWindows>().status_task = Some(task);
+}
+
+async fn look_at_open_windows(cx: &mut AsyncApp) {
+    for window in cx.update(|cx| feather_hidden_windows::visible_workspace_windows(cx)) {
+        look_at_open_window(window, cx).await;
+    }
+    cx.update(|cx| {
+        let visible = feather_hidden_windows::visible_workspace_windows(cx);
+        cx.global_mut::<BackgroundWindows>()
+            .open
+            .retain(|open| visible.contains(&open.window));
+        save_status(cx);
+        watch_commands(cx);
+    });
+}
+
+/// The processes are only looked up when a session began or ended a turn, or a question: they take
+/// long to list, and most changes are only more text.
+async fn look_at_open_window(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) {
+    let (mut sessions, is_looked_up) = cx.update(|cx| {
+        let sessions = sessions_of(window, cx);
+        let work = work_of(&sessions);
+        let is_looked_up = cx
+            .global::<BackgroundWindows>()
+            .open
+            .iter()
+            .any(|open| open.window == window && open.work.as_ref() == Some(&work));
+        (sessions, is_looked_up)
+    });
+    if !is_looked_up {
+        sessions = observe(window, cx).await;
+    }
+    cx.update(|cx| {
+        // The user can have closed the window during the look-up.
+        if feather_hidden_windows::is_hidden(window.window_id(), cx) {
+            return;
+        }
+        let state = cx.global_mut::<BackgroundWindows>();
+        let index = state.open.iter().position(|open| open.window == window);
+        let index = index.unwrap_or_else(|| {
+            state.open.push(OpenWindow {
+                window,
+                work: None,
+                commands: HashMap::default(),
+                agents: Vec::new(),
+            });
+            state.open.len() - 1
+        });
+        let Some(open) = state.open.get_mut(index) else {
+            return;
+        };
+        if is_looked_up {
+            for observed in &mut sessions {
+                let commands = open.commands.get(&observed.session.conversation);
+                observed.commands = commands.cloned().unwrap_or_default();
+            }
+        } else {
+            open.work = Some(work_of(&sessions));
+            open.commands = sessions
+                .iter()
+                .filter(|observed| !observed.commands.is_empty())
+                .map(|observed| (observed.session.conversation, observed.commands.clone()))
+                .collect();
+        }
+        open.agents = sessions
+            .iter()
+            .filter_map(ObservedSession::background_agent)
+            .collect();
+    });
+}
+
+fn work_of(sessions: &[ObservedSession]) -> HashMap<SessionConversation, ThreadWork> {
+    sessions
+        .iter()
+        .map(|observed| (observed.session.conversation, observed.session.work))
+        .collect()
+}
+
+/// Nothing says when a command ends, so they are looked up for as long as one runs.
+fn watch_commands(cx: &mut App) {
+    let state = cx.global_mut::<BackgroundWindows>();
+    if state.open.iter().all(|open| open.commands.is_empty()) {
+        state.command_watcher = None;
+        return;
+    }
+    if state.command_watcher.is_some() {
+        return;
+    }
+    let watcher = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(CHECK_INTERVAL).await;
+            cx.update(|cx| {
+                for open in &mut cx.global_mut::<BackgroundWindows>().open {
+                    if !open.commands.is_empty() {
+                        open.work = None;
+                    }
+                }
+                sessions_changed(cx);
+            });
+        }
+    });
+    cx.global_mut::<BackgroundWindows>().command_watcher = Some(watcher);
 }
 
 // Watching the hidden windows.
@@ -1154,7 +1340,15 @@ async fn stop_sessions(
     cx.update(|cx| {
         if feather_hidden_windows::is_hidden(window.window_id(), cx) {
             start_watcher(cx);
+            return;
         }
+        // No event of a session says that its commands are gone.
+        for open in &mut cx.global_mut::<BackgroundWindows>().open {
+            if open.window == window {
+                open.work = None;
+            }
+        }
+        sessions_changed(cx);
     });
 }
 
@@ -1331,7 +1525,7 @@ fn show_unanswered_toast(
     );
 }
 
-/// Writes the file that the tray reads, when it changes. Without a hidden agent there is no file.
+/// Writes the file that the tray reads, when it changes. While no session runs there is no file.
 fn save_status(cx: &mut App) {
     let state = cx.global_mut::<BackgroundWindows>();
     let Some(path) = &state.status_path else {
@@ -1342,21 +1536,37 @@ fn save_status(cx: &mut App) {
         .iter()
         .flat_map(|hidden| hidden.agents.iter().cloned())
         .collect::<Vec<_>>();
-    let status = (!agents.is_empty()).then(|| BackgroundStatus {
+    let mut open_agents = state
+        .open
+        .iter()
+        .flat_map(|open| open.agents.iter().cloned())
+        .collect::<Vec<_>>();
+    // The panels list their sessions in no fixed order.
+    open_agents.sort_by_key(|agent| agent.id);
+    let status = (!agents.is_empty() || !open_agents.is_empty()).then(|| BackgroundStatus {
         process_id: std::process::id(),
         agents,
+        open_agents,
     });
     if status == state.written_status {
+        state.status_retry = None;
         return;
     }
     let result = match &status {
         Some(status) => feather_background::write_status(path, status),
         None => feather_background::remove_status(path),
     };
-    // A failed write is tried again at the next check.
     if result.log_err().is_some() {
         state.written_status = status;
+        state.status_retry = None;
+        return;
     }
+    // Windows refuses while the tray reads the file, and no session may change for a long time.
+    let retry = cx.spawn(async move |cx| {
+        cx.background_executor().timer(CHECK_INTERVAL).await;
+        cx.update(save_status);
+    });
+    cx.global_mut::<BackgroundWindows>().status_retry = Some(retry);
 }
 
 async fn handle_request(request: BackgroundRequest, cx: &mut AsyncApp) {

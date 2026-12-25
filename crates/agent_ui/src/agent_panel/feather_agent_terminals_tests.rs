@@ -551,6 +551,45 @@ async fn test_an_answer_and_an_interruption_change_the_state(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn test_a_key_at_the_prompt_leaves_background_agents_at_work(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let terminal = terminal(&panel, terminal_id, cx);
+    let press_escape = |cx: &mut VisualTestContext| {
+        terminal.update(cx, |terminal, cx| {
+            terminal.input(b"\x1b".as_slice());
+            cx.emit(TerminalEvent::Wakeup);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(CHECK_DELAY * 2);
+        cx.run_until_parked();
+    };
+
+    report(&panel, terminal_id, ReportedState::Answered, cx);
+    press_escape(cx);
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Working)
+    );
+    // As when the user denies what a background agent asks.
+    report(&panel, terminal_id, ReportedState::Waiting, cx);
+    press_escape(cx);
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Working)
+    );
+
+    // A turn that the user starts can be stopped as before.
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    press_escape(cx);
+    assert_eq!(
+        state(&panel, terminal_id, cx),
+        Some(TerminalAgentState::Ready)
+    );
+}
+
+#[gpui::test]
 async fn test_an_agent_that_is_gone_does_not_work(cx: &mut TestAppContext) {
     let (panel, mut cx) = setup(cx).await;
     let cx = &mut cx;

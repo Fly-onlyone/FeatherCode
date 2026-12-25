@@ -13,7 +13,7 @@ use util::ResultExt as _;
 
 use crate::{
     install::{self, InstallRequest},
-    installation::{self, IdeState, Installation},
+    installation::{self, IdeState, Installation, RunningSession},
     projects::{self, Project},
     releases,
     tray_settings::{LoginStart, TraySettings},
@@ -59,6 +59,8 @@ pub trait TrayBackend: Send + Sync + 'static {
     fn ide_state(&self) -> Result<IdeState>;
     /// The agents that work in closed windows of the running IDE.
     fn background_agents(&self) -> Result<Vec<BackgroundAgent>>;
+    /// The sessions that run in the IDE, in closed windows and in open ones.
+    fn running_sessions(&self) -> Result<Vec<RunningSession>>;
     fn send_to_ide(&self, request: BackgroundRequest) -> Result<()>;
     fn has_database_copy(&self, version: &Version) -> bool;
     /// What going back to an older version keeps automatic updates from installing.
@@ -132,6 +134,10 @@ impl TrayBackend for SystemBackend {
 
     fn background_agents(&self) -> Result<Vec<BackgroundAgent>> {
         self.installation.background_agents()
+    }
+
+    fn running_sessions(&self) -> Result<Vec<RunningSession>> {
+        self.installation.running_sessions()
     }
 
     fn send_to_ide(&self, request: BackgroundRequest) -> Result<()> {

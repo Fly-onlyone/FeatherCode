@@ -9,7 +9,7 @@ use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result};
 use assets::Assets;
-use feather_background::{BackgroundAgent, BackgroundRequest};
+use feather_background::{BackgroundAgentState, BackgroundRequest};
 use feather_material::AssetsWithFallback;
 use feather_update::{AvailableRelease, UpdateHold};
 use futures::{StreamExt as _, channel::mpsc};
@@ -29,7 +29,7 @@ use self::search::SearchField;
 use crate::{
     POPUP_MUTEX,
     backend::{OpenTarget, PreparedChange, SystemBackend, TrayBackend},
-    installation::{CloseStep, CloseWait, IdeState},
+    installation::{CloseStep, CloseWait, IdeState, RunningSession},
     processes::{self, SingleInstance},
     projects::Project,
 };
@@ -63,7 +63,7 @@ const WINDOW_SIZE: Size<Pixels> = Size {
 const DEFAULT_FONT_SIZE: Pixels = px(16.);
 const LARGEST_SCALE: f32 = 2.;
 const MARGIN: Pixels = px(12.);
-/// How often the list of the agents that work in the background is read again.
+/// How often the list of the running sessions is read again.
 const AGENTS_REFRESH: Duration = Duration::from_secs(2);
 /// How often a closing IDE is looked at.
 const CLOSE_INTERVAL: Duration = Duration::from_millis(250);
@@ -339,8 +339,9 @@ pub struct TrayPopup {
     starts_with_windows: bool,
     activity: Activity,
     closing: Option<Closing>,
-    background_agents: Vec<BackgroundAgent>,
-    /// Why the agents could not be read, so that the log says it once and not at every refresh.
+    /// Those that wait for an answer come first, then those that work.
+    running_sessions: Vec<RunningSession>,
+    /// Why the sessions could not be read, so that the log says it once and not at every refresh.
     background_problem: Option<String>,
     /// A failure of something that is not a change of the version.
     problem: Option<SharedString>,
@@ -349,7 +350,7 @@ pub struct TrayPopup {
     /// None until the Tools page is shown: opening another page is no wish to connect.
     releases_task: Option<Task<()>>,
     _load_task: Task<()>,
-    _agents_task: Task<()>,
+    _sessions_task: Task<()>,
     _activation: Subscription,
     _focus_lost: Subscription,
 }
@@ -373,7 +374,7 @@ impl TrayPopup {
         let load_task = Self::load(backend.clone(), cx);
         let releases_task =
             (page == Page::Tools).then(|| Self::fetch_releases(backend.clone(), cx));
-        let agents_task = Self::watch_background_agents(backend.clone(), cx);
+        let sessions_task = Self::watch_running_sessions(backend.clone(), cx);
         // The row of an agent that has finished takes the focus with it.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.focus_handle, cx);
@@ -395,14 +396,14 @@ impl TrayPopup {
             starts_with_windows: false,
             activity: Activity::Idle,
             closing: None,
-            background_agents: Vec::new(),
+            running_sessions: Vec::new(),
             background_problem: None,
             problem: None,
             was_active: window.is_window_active(),
             _change_task: None,
             releases_task,
             _load_task: load_task,
-            _agents_task: agents_task,
+            _sessions_task: sessions_task,
             _activation: activation,
             _focus_lost: focus_lost,
         }
@@ -443,17 +444,17 @@ impl TrayPopup {
     }
 
     /// Runs as long as the popup is open.
-    fn watch_background_agents(backend: Arc<dyn TrayBackend>, cx: &Context<Self>) -> Task<()> {
+    fn watch_running_sessions(backend: Arc<dyn TrayBackend>, cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
-                let (agents, ide_is_running) = cx
+                let (sessions, ide_is_running) = cx
                     .background_spawn({
                         let backend = backend.clone();
-                        async move { (backend.background_agents(), backend.ide_is_running()) }
+                        async move { (backend.running_sessions(), backend.ide_is_running()) }
                     })
                     .await;
                 let shown = this.update(cx, |this, cx| {
-                    this.show_background_agents(agents, cx);
+                    this.show_running_sessions(sessions, cx);
                     this.show_running(ide_is_running, cx);
                 });
                 if shown.is_err() {
@@ -465,27 +466,32 @@ impl TrayPopup {
         })
     }
 
-    fn show_background_agents(
+    fn show_running_sessions(
         &mut self,
-        agents: Result<Vec<BackgroundAgent>>,
+        sessions: Result<Vec<RunningSession>>,
         cx: &mut Context<Self>,
     ) {
-        let agents = match agents {
-            Ok(agents) => {
+        let mut sessions = match sessions {
+            Ok(sessions) => {
                 self.background_problem = None;
-                agents
+                sessions
             }
             Err(error) => {
                 let problem = format!("{error:#}");
                 if self.background_problem.as_ref() != Some(&problem) {
-                    log::warn!("failed to find the agents that work in the background: {problem}");
+                    log::warn!("failed to find the running sessions: {problem}");
                     self.background_problem = Some(problem);
                 }
                 Vec::new()
             }
         };
-        if self.background_agents != agents {
-            self.background_agents = agents;
+        sessions.sort_by_key(|session| match session.agent.state {
+            BackgroundAgentState::WaitingForAnswer => 0,
+            BackgroundAgentState::Working => 1,
+            BackgroundAgentState::CommandsLeft { .. } => 2,
+        });
+        if self.running_sessions != sessions {
+            self.running_sessions = sessions;
             cx.notify();
         }
     }
