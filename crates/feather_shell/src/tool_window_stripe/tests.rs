@@ -347,9 +347,11 @@ async fn test_a_window_without_a_button_has_one_while_it_is_open(cx: &mut TestAp
     let more = cx.debug_bounds("ICON-Ellipsis").expect("More button");
     cx.simulate_click(more.center(), Modifiers::none());
     cx.run_until_parked();
+    let icon = cx.update(|window, cx| icon_of(&panel, window, cx));
+    assert_eq!(icon, IconName::MagnifyingGlass);
     let entry = cx
-        .debug_bounds("ICON-MagnifyingGlass")
-        .expect("the icon of the entry");
+        .debug_bounds("MENU_ITEM-Find Panel")
+        .expect("the entry of the menu");
     cx.simulate_click(entry.center(), Modifiers::none());
     cx.run_until_parked();
     let is_open = |workspace: &Workspace, cx: &App| {

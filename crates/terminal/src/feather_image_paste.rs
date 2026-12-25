@@ -125,6 +125,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "a test may wait")]
     fn claude_code_is_found_below_the_shell() {
         let shell = Pid::from_u32(std::process::id());
         assert!(!runs_claude_code(shell));
