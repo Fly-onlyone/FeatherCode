@@ -21,7 +21,9 @@ use windows::{
             FILETIME, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
         },
         System::{
-            LibraryLoader::GetModuleHandleW,
+            LibraryLoader::{
+                GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+            },
             Threading::{GetProcessTimes, WaitForSingleObject},
         },
         UI::{
@@ -46,7 +48,7 @@ use windows::{
             },
         },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{HSTRING, PCSTR, PCWSTR, w},
 };
 
 use crate::{
@@ -409,6 +411,7 @@ impl TrayIcon {
             }
         }
         let position = self.menu_position()?;
+        follow_dark_mode().context("the menu stays light").log_err();
 
         // Without the focus the menu would stay open after a click elsewhere, and without the
         // message afterwards it would close at once the next time.
@@ -689,9 +692,46 @@ fn parse_check_output(output: &str) -> Result<Option<Version>> {
         .with_context(|| format!("the check printed {output:?}"))
 }
 
+/// Makes the menus of this process dark while Windows is, and light again afterwards. Windows
+/// documents no function for that, only numbers that programs such as Chromium use too:
+/// <https://github.com/chromium/chromium/blob/main/base/win/dark_mode_support.cc>
+fn follow_dark_mode() -> Result<()> {
+    type Function = unsafe extern "system" fn() -> isize;
+    const REFRESH_COLOR_POLICY: usize = 104;
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FLUSH_MENU_THEMES: usize = 136;
+    const ALLOW_DARK: i32 = 1;
+
+    // SAFETY: loads a library of Windows from its own folder, which stays loaded.
+    let library = unsafe { LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
+    let function = |number: usize| {
+        // SAFETY: a number in place of the name is how Windows takes it, and no text is read.
+        unsafe { GetProcAddress(library, PCSTR(number as *const u8)) }
+            .with_context(|| format!("uxtheme.dll has no function {number}"))
+    };
+    let refresh: Function = function(REFRESH_COLOR_POLICY)?;
+    let set_mode = function(SET_PREFERRED_APP_MODE)?;
+    let flush: Function = function(FLUSH_MENU_THEMES)?;
+    // SAFETY: Windows has had these functions in this form since version 1903 of Windows 10, and
+    // Feather needs Windows 11.
+    unsafe {
+        let set_mode =
+            std::mem::transmute::<Function, unsafe extern "system" fn(i32) -> i32>(set_mode);
+        set_mode(ALLOW_DARK);
+        refresh();
+        flush();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_has_the_functions_for_a_dark_menu() {
+        follow_dark_mode().unwrap();
+    }
 
     #[test]
     fn the_menu_exits_feather_only_while_it_runs() {

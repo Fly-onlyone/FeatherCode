@@ -37,7 +37,7 @@ The recent projects are under **Local**, which you can fold. Pinned projects com
 
 ## The menu
 
-Right-click the icon.
+Right-click the icon. The menu is dark or light, as Windows is.
 
 | Item | What it does |
 | --- | --- |

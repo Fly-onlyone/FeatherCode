@@ -36,7 +36,7 @@ One click selects a file. A double click or `Enter` opens it. To change this, op
 
 * To move a tool window, drag its button, or right-click the button and choose **Move to**. Only the places that the window supports are listed.
 * A side has an upper and a lower half. A window of each half can be open at the same time. The bottom has a left and a right half.
-* To take a button off the edge, right-click it and choose **Hide**. The **…** button (More Tool Windows) brings it back.
+* To take a button off the edge, right-click it and choose **Hide**. The **…** button (More Tool Windows) brings it back. It also lists the buttons that have no room in a low window.
 * To read the names under the buttons, right-click a button and choose **Show Tool Window Names**.
 * To hide the tool window you are in, click **Hide** in its header or press `Shift+Escape`.
 * To hide all tool windows, press `Ctrl+Shift+F12`. Press it again to bring them back.
