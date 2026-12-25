@@ -1219,12 +1219,12 @@ pub struct ProjectPanelIndentGuidesSettings {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticTokens {
-    /// Do not request semantic tokens from language servers.
+    /// Do not ask language servers for semantic tokens.
     #[default]
     Off,
-    /// Use LSP semantic tokens together with tree-sitter highlighting.
+    /// Color the code by its syntax, and add the semantic tokens of the language server.
     Combined,
-    /// Use LSP semantic tokens exclusively, replacing tree-sitter highlighting.
+    /// Color the code only by the semantic tokens of the language server.
     Full,
 }
 

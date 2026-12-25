@@ -163,7 +163,7 @@ fn developer_page(cx: &App) -> SettingsPage {
     items.push(SettingsPageItem::SectionHeader("Instrumentation"));
     items.push(SettingsPageItem::SettingItem(SettingItem {
         title: "Performance Profiler",
-        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `zed: open performance profiler`. May lead to increased memory usage.",
+        description: "Measure how long Feather's own tasks take, for the command Open Performance Profiler. It uses more memory.",
         field: Box::new(SettingField {
             organization_override: None,
             json_path: Some("instrumentation.performance_profiler.enabled"),
@@ -213,7 +213,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "When Closing With No Tabs",
-                description: "What to do when using the 'close active item' action with no tabs.",
+                description: "What Close Tab does when no tab is open.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("when_closing_with_no_tabs"),
@@ -232,7 +232,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "On New Window",
-                description: "What to show when opening a new window; Readme opens a project's README when no items are open, leaving the pane empty if none is found.",
+                description: "What a new window shows. Readme opens the README of the project, and shows nothing when there is none.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("on_new_window"),
@@ -262,7 +262,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use System Path Prompts",
-                description: "Use native OS dialogs for 'Open' and 'Save As'.",
+                description: "Use the dialogs of the system for Open and Save As.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("use_system_path_prompts"),
@@ -278,7 +278,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use System Prompts",
-                description: "Use native OS dialogs for confirmations.",
+                description: "Ask questions in dialogs of the system.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("use_system_prompts"),
@@ -306,7 +306,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Private Files",
-                description: "Globs to match against file paths to determine if a file is private.",
+                description: "Patterns for the paths of private files, such as **/.env*.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -325,7 +325,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "CLI Default Open Behavior",
-                description: "How `zed <path>` opens directories when no flag is specified.",
+                description: "How a folder opens from the command line when no option says so.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("cli_default_open_behavior"),
@@ -347,7 +347,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Reveal If Open",
-                description: "when enabled, zed will prefer already-open buffers.",
+                description: "When a file is already open in another split, go there instead of opening it again.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("reveal_if_open"),
@@ -425,10 +425,10 @@ fn general_page(cx: &App) -> SettingsPage {
 
     fn workspace_restoration_section() -> [SettingsPageItem; 3] {
         [
-            SettingsPageItem::SectionHeader("Workspace Restoration"),
+            SettingsPageItem::SectionHeader("Restore at Startup"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Restore Unsaved Buffers",
-                description: "Whether or not to restore unsaved buffers on restart.",
+                title: "Restore Unsaved Files",
+                description: "Keep unsaved changes and new files when Feather restarts.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("session.restore_unsaved_buffers"),
@@ -1015,7 +1015,7 @@ fn appearance_page() -> SettingsPage {
 
     fn buffer_font_section() -> [SettingsPageItem; 7] {
         [
-            SettingsPageItem::SectionHeader("Buffer Font"),
+            SettingsPageItem::SectionHeader("Editor Font"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Font Family",
                 description: "Font family for editor text.",
@@ -1154,7 +1154,7 @@ fn appearance_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Font Features",
-                description: "The OpenType features to enable for rendering in text buffers.",
+                description: "The OpenType features of the editor font.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -1173,7 +1173,7 @@ fn appearance_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Font Fallbacks",
-                description: "The font fallbacks to use for rendering in text buffers.",
+                description: "The fonts used when the editor font lacks a character.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -1276,10 +1276,10 @@ fn appearance_page() -> SettingsPage {
 
     fn agent_panel_font_section() -> [SettingsPageItem; 5] {
         [
-            SettingsPageItem::SectionHeader("Agent Panel Font"),
+            SettingsPageItem::SectionHeader("Agent Font"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "UI Font Family",
-                description: "Font family for agent response text in the agent panel. Falls back to the regular UI font family.",
+                title: "Answer Font Family",
+                description: "Font for the answers of an agent. Without one, the UI font is used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent_ui_font_family"),
@@ -1298,8 +1298,8 @@ fn appearance_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "UI Font Size",
-                description: "Font size for agent response text in the agent panel. Falls back to the regular UI font size.",
+                title: "Answer Font Size",
+                description: "Font size for the answers of an agent. Without one, the UI font size is used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent_ui_font_size"),
@@ -1318,8 +1318,8 @@ fn appearance_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Buffer Font Family",
-                description: "Font family for user messages in the agent panel. Falls back to the regular buffer font family.",
+                title: "Message Font Family",
+                description: "Font for your messages to an agent. Without one, the editor font is used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent_buffer_font_family"),
@@ -1338,8 +1338,8 @@ fn appearance_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Buffer Font Size",
-                description: "Font size for user messages text in the agent panel.",
+                title: "Message Font Size",
+                description: "Font size for your messages to an agent.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent_buffer_font_size"),
@@ -1465,7 +1465,7 @@ fn appearance_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Mermaid Font"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Font Family",
-                description: "Font family for Mermaid diagrams in the agent panel and markdown preview. Falls back to the UI font family.",
+                description: "Font for Mermaid diagrams in the Agent tool window and the Markdown preview. Without one, the UI font is used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("mermaid_font_family"),
@@ -1853,7 +1853,7 @@ fn keymap_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Base Keymap"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Base Keymap",
-                description: "The name of a base set of key bindings to use.",
+                description: "The set of keyboard shortcuts to start from.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("base_keymap"),
@@ -1921,7 +1921,7 @@ fn editor_page() -> SettingsPage {
                 discriminant: SettingItem {
                     files: USER,
                     title: "Auto Save Mode",
-                    description: "When to auto save buffer changes.",
+                    description: "When changed files are saved by themselves.",
                     field: Box::new(SettingField {
                         organization_override: None,
                         json_path: Some("autosave$"),
@@ -2020,7 +2020,7 @@ fn editor_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Which-key Menu"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Which-key Menu",
-                description: "Display the which-key menu with matching bindings while a multi-stroke binding is pending. The pending keystrokes indicator remains visible, but its binding preview popover is disabled.",
+                description: "After the first keys of a shortcut with several steps, list the keys that can follow. The status bar then shows no list of its own.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("which_key.enabled"),
@@ -2061,10 +2061,10 @@ fn editor_page() -> SettingsPage {
 
     fn multibuffer_section() -> [SettingsPageItem; 7] {
         [
-            SettingsPageItem::SectionHeader("Multibuffer"),
+            SettingsPageItem::SectionHeader("Multi-File Views"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Double Click In Multibuffer",
-                description: "What to do when multibuffer is double-clicked in some of its excerpts.",
+                title: "Double Click in Multi-File View",
+                description: "What a double click does in a view of several files, such as search results or a diff.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("double_click_in_multibuffer"),
@@ -2079,8 +2079,8 @@ fn editor_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Expand Excerpt Lines",
-                description: "How many lines to expand the multibuffer excerpts by default.",
+                title: "Lines per Expand",
+                description: "How many lines an expand arrow adds in a view of several files.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("expand_excerpt_lines"),
@@ -2093,8 +2093,8 @@ fn editor_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Excerpt Context Lines",
-                description: "How many lines of context to provide in multibuffer excerpts by default.",
+                title: "Context Lines",
+                description: "How many lines a view of several files shows around each hit or change.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("excerpt_context_lines"),
@@ -2107,8 +2107,8 @@ fn editor_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Expand Outlines With Depth",
-                description: "Default depth to expand outline items in the current file.",
+                title: "Structure Levels to Expand",
+                description: "How many levels of a file the Structure tool window opens. 0 closes all of them.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.expand_outlines_with_depth"),
@@ -2230,7 +2230,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Mouse Wheel Zoom",
-                description: "Whether to zoom the editor font size with the mouse wheel while holding the primary modifier key.",
+                description: "Change the font size of the editor with Ctrl and the mouse wheel.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("mouse_wheel_zoom"),
@@ -2274,7 +2274,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Sticky Scroll",
-                description: "Whether to stick scopes to the top of the editor",
+                description: "Keep the first lines of the surrounding blocks, such as a function, at the top of the editor.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("sticky_scroll.enabled"),
@@ -2386,7 +2386,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Sticky",
-                description: "Whether the hover popover sticks when the mouse moves toward it, allowing interaction with its contents.",
+                description: "Keep the box open when the mouse moves to it, so that you can use what it holds.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("hover_popover_sticky"),
@@ -2401,7 +2401,7 @@ fn editor_page() -> SettingsPage {
             // todo(settings ui): add units to this number input
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hiding Delay",
-                description: "Time to wait in milliseconds before hiding the hover popover after the mouse moves away.",
+                description: "Time to wait in milliseconds before the box closes after the mouse moves away.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("hover_popover_hiding_delay"),
@@ -2501,7 +2501,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Relative Line Numbers",
-                description: "Controls line number display in the editor's gutter. \"disabled\" shows absolute line numbers, \"enabled\" shows relative line numbers for each absolute line, and \"wrapped\" shows relative line numbers for every line, absolute or wrapped.",
+                description: "Disabled shows the number of each line. Enabled shows the distance to the line of the cursor. Wrapped counts each row of a wrapped line too.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("relative_line_numbers"),
@@ -2514,8 +2514,8 @@ fn editor_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Runnables",
-                description: "Show runnable buttons in the gutter.",
+                title: "Show Run Buttons",
+                description: "Show the run buttons beside the line numbers.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("gutter.runnables"),
@@ -2632,7 +2632,7 @@ fn editor_page() -> SettingsPage {
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
                     title: "Git Gutter Width",
-                    description: "Width of the git diff indicators in the gutter. Default scales with the buffer font size.",
+                    description: "Width of the Git marks beside the line numbers. Default grows with the editor font size.",
                     field: Box::new(SettingField {
                         organization_override: None,
                         json_path: Some("gutter.git_gutter_width$"),
@@ -2722,7 +2722,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Inline Code Actions",
-                description: "Show code action button at start of buffer line.",
+                description: "Show the code action button at the start of the line.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("inline_code_actions"),
@@ -2807,7 +2807,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Search Results",
-                description: "Show buffer search result indicators in the scrollbar.",
+                description: "Mark the hits of Find in the scrollbar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("scrollbar.search_results"),
@@ -2907,7 +2907,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Horizontal Scrollbar",
-                description: "When false, forcefully disables the horizontal scrollbar.",
+                description: "Off: there is never a horizontal scrollbar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("scrollbar.axes.horizontal"),
@@ -2936,7 +2936,7 @@ fn editor_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Vertical Scrollbar",
-                description: "When false, forcefully disables the vertical scrollbar.",
+                description: "Off: there is never a vertical scrollbar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("scrollbar.axes.vertical"),
@@ -3590,7 +3590,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("File Types"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Type Associations",
-                description: "A mapping from languages to files and file extensions that should be treated as that language.",
+                description: "File names and extensions to treat as a given language.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -3615,7 +3615,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("Diagnostics"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Max Severity",
-                description: "Which level to use to filter out diagnostics displayed in the editor.",
+                description: "The least severe problem that the editor still marks.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("diagnostics_max_severity"),
@@ -3660,7 +3660,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("Inline Diagnostics"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Enabled",
-                description: "Whether to show diagnostics inline or not.",
+                description: "Show the message of a problem at the end of its line.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("diagnostics.inline.enabled"),
@@ -3774,7 +3774,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("LSP Pull Diagnostics"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Enabled",
-                description: "Whether to pull for language server-powered diagnostics or not.",
+                description: "Ask language servers for problems, besides waiting for their reports.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("diagnostics.lsp_pull_diagnostics.enabled"),
@@ -3802,7 +3802,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
             // todo(settings_ui): Needs unit
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Debounce",
-                description: "Minimum time to wait before pulling diagnostics from the language server(s).",
+                description: "The shortest time in milliseconds before the language servers are asked again.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("diagnostics.lsp_pull_diagnostics.debounce_ms"),
@@ -3835,7 +3835,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("LSP Highlights"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Debounce",
-                description: "The debounce delay before querying highlights from the language.",
+                description: "How long the cursor rests, in milliseconds, before the language server is asked what to highlight.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("lsp_highlight_debounce"),
@@ -4069,7 +4069,7 @@ fn search_and_files_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Seed Search Query From Cursor",
-                description: "When to populate a new search's query based on the text under the cursor.",
+                description: "When a new search starts with the word at the cursor.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("seed_search_query_from_cursor"),
@@ -4094,7 +4094,7 @@ fn search_and_files_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Command Palette"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use Command History",
-                description: "Whether to use command history ranking for sorting in the command palette.",
+                description: "List the actions you use often first in Find Action.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("command_palette.use_command_history"),
@@ -4124,7 +4124,7 @@ fn search_and_files_page() -> SettingsPage {
             // todo: null by default
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Include Ignored in Search",
-                description: "Use gitignored files when searching.",
+                description: "Also find the files that Git ignores.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("file_finder.include_ignored"),
@@ -4165,8 +4165,8 @@ fn search_and_files_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Skip Focus For Active In Search",
-                description: "Whether the file finder should skip focus for the active file in search results.",
+                title: "Skip the Open File",
+                description: "When the first hit of Go to File is the file in the editor, select the second one.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("file_finder.skip_focus_for_active_in_search"),
@@ -4189,7 +4189,7 @@ fn search_and_files_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Prefill Query From Selection",
-                description: "Whether to pre-fill the file finder's query with the text selected in the focused item (e.g. an editor or a terminal).",
+                description: "Start Go to File with the text that is selected in the editor or the terminal.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("file_finder.prefill_query_from_selection"),
@@ -4296,7 +4296,7 @@ fn search_and_files_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Restore File State",
-                description: "Restore previous file state when reopening.",
+                description: "Open a file again at the place where you left it.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("restore_on_file_reopen"),
@@ -4345,8 +4345,8 @@ fn window_and_layout_page() -> SettingsPage {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Project Panel Button",
-                description: "Show the project panel button in the status bar.",
+                title: "Project Button",
+                description: "Show the button of the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.button"),
@@ -4456,8 +4456,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Pending Keystrokes Indicator",
-                description: "Show an indicator while a multi-stroke key binding is pending. If the input has a timeout, a countdown is shown and hovering pauses it. Its binding preview popover is disabled when the which-key menu is enabled.",
+                title: "Unfinished Shortcut Indicator",
+                description: "Show the keys of a shortcut with several steps while it waits for the next one. A countdown that pauses under the mouse shows a time limit.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("status_bar.pending_keystrokes_indicator"),
@@ -4612,7 +4612,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Branch Status Icon",
-                description: "Show git status indicators on the branch icon in the titlebar.",
+                description: "Show the Git state on the branch icon in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_branch_status_icon"),
@@ -4635,7 +4635,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Branch Name",
-                description: "Show the branch name button in the titlebar.",
+                description: "Show the branch name button in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_branch_name"),
@@ -4658,7 +4658,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Worktree Name",
-                description: "Show the name of a linked worktree in the titlebar. The main one has no name.",
+                description: "Show the name of a linked Git worktree in the title bar. The main one has no name.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_worktree_name"),
@@ -4681,7 +4681,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Project Items",
-                description: "Show the project host and name in the titlebar.",
+                description: "Show the project host and name in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_project_items"),
@@ -4705,7 +4705,7 @@ fn window_and_layout_page() -> SettingsPage {
             // Feather: the run, search and settings buttons.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Main Toolbar",
-                description: "Show the run, search and settings buttons in the titlebar.",
+                description: "Show the run, search and settings buttons in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_main_toolbar"),
@@ -4752,7 +4752,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Onboarding Banner",
-                description: "Show banners announcing new features in the titlebar.",
+                description: "Show banners that announce new features in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_onboarding_banner"),
@@ -4775,7 +4775,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Sign In",
-                description: "Show the sign in button in the titlebar.",
+                description: "Show the sign in button in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_sign_in"),
@@ -4794,7 +4794,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show User Menu",
-                description: "Show the user menu button in the titlebar.",
+                description: "Show the user menu button in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_user_menu"),
@@ -4813,7 +4813,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show User Picture",
-                description: "Show user picture in the titlebar.",
+                description: "Show your picture in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_user_picture"),
@@ -4836,7 +4836,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Menus",
-                description: "Show the menus in the titlebar.",
+                description: "Show the menus in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.show_menus"),
@@ -4858,7 +4858,7 @@ fn window_and_layout_page() -> SettingsPage {
                     files: USER,
                     title: "Button Layout",
                     description:
-                        "(Linux only) choose how window control buttons are laid out in the titlebar.",
+                        "(Linux only) Where the window buttons stand in the title bar.",
                     field: Box::new(SettingField {
                         organization_override: None,
                         json_path: Some("title_bar.button_layout$"),
@@ -4973,7 +4973,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Open Menus on Hover",
-                description: "Automatically open menus in the titlebar on hover.",
+                description: "Open a menu of the title bar when the mouse is over it.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("title_bar.open_menus_on_hover"),
@@ -5057,7 +5057,7 @@ fn window_and_layout_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Maximum Tabs",
-                description: "Maximum open tabs in a pane. Will not close an unsaved tab.",
+                description: "The most tabs in one split of the editor. An unsaved tab is not closed.",
                 // todo(settings_ui): The default for this value is null and it's use in code
                 // is complex, so I'm going to come back to this later
                 field: Box::new(
@@ -5098,7 +5098,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Tab Bar Buttons",
-                description: "Show the tab bar buttons (New, Split Pane, Zoom).",
+                description: "Show the buttons beside the tabs: new, split and maximize.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("tab_bar.show_tab_bar_buttons"),
@@ -5168,7 +5168,7 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Tab Show Diagnostics",
+                title: "Show Diagnostics in Tabs",
                 description: "Which files containing diagnostic errors/warnings to mark in the tabs.",
                 field: Box::new(SettingField {
                     organization_override: None,
@@ -5231,8 +5231,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Preview From Project Panel",
-                description: "Whether to open tabs in preview mode when opened from the project panel with a single click or the Open action.",
+                title: "Preview From Project Tool Window",
+                description: "A single click in the Project tool window opens a preview tab.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("preview_tabs.enable_preview_from_project_panel"),
@@ -5254,8 +5254,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Preview From File Finder",
-                description: "Whether to open tabs in preview mode when selected from the file finder.",
+                title: "Preview From Go to File",
+                description: "A file chosen in Go to File opens in a preview tab.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("preview_tabs.enable_preview_from_file_finder"),
@@ -5277,8 +5277,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Preview From Multibuffer",
-                description: "Whether to open tabs in preview mode when opened from a multibuffer.",
+                title: "Preview From Multi-File View",
+                description: "A file opened from a view of several files gets a preview tab.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("preview_tabs.enable_preview_from_multibuffer"),
@@ -5300,8 +5300,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Preview Multibuffer From Code Navigation",
-                description: "Whether to open tabs in preview mode when code navigation is used to open a multibuffer.",
+                title: "Preview Multi-File View From Navigation",
+                description: "When Go to Definition or Find Usages opens a view of several files, it gets a preview tab.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("preview_tabs.enable_preview_multibuffer_from_code_navigation"),
@@ -5323,8 +5323,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Preview File From Code Navigation",
-                description: "Whether to open tabs in preview mode when code navigation is used to open a single file.",
+                title: "Preview File From Navigation",
+                description: "When Go to Definition or Find Usages opens one file, it gets a preview tab.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("preview_tabs.enable_preview_file_from_code_navigation"),
@@ -5346,8 +5346,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Keep Preview On Code Navigation",
-                description: "Whether to keep tabs in preview mode when code navigation is used to navigate away from them. If `enable_preview_file_from_code_navigation` or `enable_preview_multibuffer_from_code_navigation` is also true, the new tab may replace the existing one.",
+                title: "Keep Preview on Navigation",
+                description: "A preview tab stays a preview when you go to a definition from it. With one of the two settings for previews from navigation on, the new tab can replace it.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("preview_tabs.enable_keep_preview_on_code_navigation"),
@@ -5377,7 +5377,7 @@ fn window_and_layout_page() -> SettingsPage {
             // Feather: the tool window stripes.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Tool Window Stripes",
-                description: "Show the panel buttons in stripes at the left and right window edges, instead of in the status bar.",
+                description: "Show the tool window buttons in stripes at the left and right edges, instead of in the status bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("tool_window_stripes"),
@@ -5392,8 +5392,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Bottom Dock Layout",
-                description: "Layout mode for the bottom dock.",
+                title: "Bottom Tool Window Layout",
+                description: "How far the bottom tool windows reach to the left and right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("bottom_dock_layout"),
@@ -5457,7 +5457,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Focus Follows Mouse",
-                description: "Whether to change focus to a pane when the mouse hovers over it.",
+                description: "Give the editor or tool window under the mouse the keyboard focus.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("focus_follows_mouse.enabled"),
@@ -5480,8 +5480,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Focus Follows Mouse Debounce ms",
-                description: "Amount of time to wait before changing focus.",
+                title: "Focus Follows Mouse Delay (ms)",
+                description: "How long the mouse rests before the focus moves.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("focus_follows_mouse.debounce_ms"),
@@ -5531,7 +5531,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Title Separator",
-                description: "String substituted for `${separator}` in the window title format. Include any surrounding whitespace in the value.",
+                description: "The text that replaces `${separator}` in the title format, spaces included.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("window_title_separator"),
@@ -5598,10 +5598,10 @@ fn window_and_layout_page() -> SettingsPage {
 
     fn pane_modifiers_section() -> [SettingsPageItem; 5] {
         [
-            SettingsPageItem::SectionHeader("Pane Modifiers"),
+            SettingsPageItem::SectionHeader("Focus and Maximize"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Inactive Opacity",
-                description: "Opacity of inactive panels (0.0 - 1.0).",
+                description: "Opacity of the splits and tool windows without the focus (0.0 - 1.0).",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("active_pane_modifiers.inactive_opacity"),
@@ -5626,7 +5626,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Border Size",
-                description: "Size of the border surrounding the active pane.",
+                description: "Width of the border around the split that has the focus.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("active_pane_modifiers.border_size"),
@@ -5650,8 +5650,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Zoomed Padding",
-                description: "Show padding for zoomed panes.",
+                title: "Padding When Maximized",
+                description: "Leave a margin around a maximized editor or tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("zoomed_padding"),
@@ -5664,8 +5664,8 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Close Panel on Toggle",
-                description: "Whether invoking a panel's ToggleFocus action while it's already focused closes the panel, instead of just moving focus back to the editor.",
+                title: "Close Tool Window on Second Press",
+                description: "The shortcut of the tool window that has the focus closes it, instead of only going back to the editor.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("close_panel_on_toggle"),
@@ -5684,10 +5684,10 @@ fn window_and_layout_page() -> SettingsPage {
 
     fn pane_split_direction_section() -> [SettingsPageItem; 3] {
         [
-            SettingsPageItem::SectionHeader("Pane Split Direction"),
+            SettingsPageItem::SectionHeader("Split Direction"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Vertical Split Direction",
-                description: "Direction to split vertically.",
+                description: "Where the new editor opens when you split side by side.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("pane_split_direction_vertical"),
@@ -5706,7 +5706,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Horizontal Split Direction",
-                description: "Direction to split horizontally.",
+                description: "Where the new editor opens when you split one above the other.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("pane_split_direction_horizontal"),
@@ -5745,10 +5745,10 @@ fn window_and_layout_page() -> SettingsPage {
 fn panels_page() -> SettingsPage {
     fn project_panel_section() -> [SettingsPageItem; 31] {
         [
-            SettingsPageItem::SectionHeader("Project Panel"),
+            SettingsPageItem::SectionHeader("Project"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Project Panel Dock",
-                description: "Where to dock the project panel.",
+                title: "Project Window Position",
+                description: "Where the Project tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.dock"),
@@ -5761,8 +5761,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Project Panel Default Width",
-                description: "Default width of the project panel in pixels.",
+                title: "Project Window Default Width",
+                description: "Default width of the Project tool window in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.default_width"),
@@ -5785,8 +5785,8 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
-                    title: "Project Panel Title Tooltips Delay",
-                    description: "Delay in milliseconds before tooltips appear for project panel titles.",
+                    title: "Project Window Tooltip Delay",
+                    description: "Delay in milliseconds before a name in the Project tool window shows its tooltip.",
                     field: Box::new(SettingField {
                         organization_override: None,
                         json_path: Some("project_panel.title_tooltip_delay$"),
@@ -5846,7 +5846,7 @@ fn panels_page() -> SettingsPage {
                             vec![SettingItem {
                                 files: USER,
                                 title: "Custom Delay",
-                                description: "Delay in milliseconds of the project panel title tooltips.",
+                                description: "Delay in milliseconds of the tooltips in the Project tool window.",
                                 field: Box::new(SettingField {
                                     organization_override: None,
                                     json_path: Some("project_panel.title_tooltip_delay"),
@@ -5884,7 +5884,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hide .gitignore",
-                description: "Whether to hide the gitignore entries in the project panel.",
+                description: "Hide the files that Git ignores in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.hide_gitignore"),
@@ -5907,7 +5907,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Entry Spacing",
-                description: "Spacing between worktree entries in the project panel.",
+                description: "Space between the rows of the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.entry_spacing"),
@@ -5930,7 +5930,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Icons",
-                description: "Show file icons in the project panel.",
+                description: "Show file icons in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.file_icons"),
@@ -5949,7 +5949,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Folder Indicator",
-                description: "What to show for directories in the project panel.",
+                description: "What a folder shows in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.folder_indicator"),
@@ -5972,7 +5972,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Git Status",
-                description: "Show the Git status in the project panel.",
+                description: "Show the Git status in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.git_status"),
@@ -6014,7 +6014,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Auto Reveal Entries",
-                description: "Whether to reveal entries in the project panel automatically when a corresponding project entry becomes active.",
+                description: "Select the file of the editor in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.auto_reveal_entries"),
@@ -6060,7 +6060,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Starts Open",
-                description: "Whether the project panel should open on startup.",
+                description: "Open the Project tool window when Feather starts.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.starts_open"),
@@ -6083,7 +6083,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Auto Fold Directories",
-                description: "Whether to fold directories automatically and show compact folders when a directory has only one subdirectory inside.",
+                description: "Show a folder that holds only one folder in the same row.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.auto_fold_dirs"),
@@ -6106,7 +6106,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Bold Folder Labels",
-                description: "Whether to show folder names with bold text in the project panel.",
+                description: "Show folder names in bold in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.bold_folder_labels"),
@@ -6129,7 +6129,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Scrollbar",
-                description: "Show the scrollbar in the project panel.",
+                description: "Show the scrollbar in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.scrollbar.show"),
@@ -6158,7 +6158,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Horizontal Scroll",
-                description: "Whether to allow horizontal scrolling in the project panel. When disabled, the view is always locked to the leftmost position and long file names are clipped.",
+                description: "Scroll the Project tool window sideways. Off: long file names are cut off.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.scrollbar.horizontal_scroll"),
@@ -6185,7 +6185,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Diagnostics",
-                description: "Which files containing diagnostic errors/warnings to mark in the project panel.",
+                description: "Which files with errors or warnings the Project tool window marks.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.show_diagnostics"),
@@ -6208,7 +6208,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Diagnostic Badges",
-                description: "Show error and warning count badges next to file names in the project panel.",
+                description: "Show the number of errors and warnings beside file names in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.diagnostic_badges"),
@@ -6231,7 +6231,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Git Status Indicator",
-                description: "Show a git status indicator next to file names in the project panel.",
+                description: "Show a Git mark beside file names in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.git_status_indicator"),
@@ -6254,7 +6254,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Sticky Scroll",
-                description: "Whether to stick parent directories at top of the project panel.",
+                description: "Keep the parent folders at the top of the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.sticky_scroll"),
@@ -6278,7 +6278,7 @@ fn panels_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Show Indent Guides",
-                description: "Show indent guides in the project panel.",
+                description: "Show indent guides in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.indent_guides.show"),
@@ -6304,7 +6304,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Drag and Drop",
-                description: "Whether to enable drag-and-drop operations in the project panel.",
+                description: "Drag and drop files in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.drag_and_drop"),
@@ -6327,7 +6327,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hide Root",
-                description: "Whether to hide the root entry when only one folder is open in the window.",
+                description: "Hide the top folder when the window has only one.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.hide_root"),
@@ -6345,8 +6345,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Hide Hidden",
-                description: "Whether to hide the hidden entries in the project panel.",
+                title: "Hide Hidden Files",
+                description: "Do not show the files that count as hidden in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.hide_hidden"),
@@ -6369,7 +6369,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Sort Mode",
-                description: "Sort order for entries in the project panel.",
+                description: "What comes first in the Project tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.sort_mode"),
@@ -6388,7 +6388,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Sort Order",
-                description: "Whether to sort file and folder names case-sensitively in the project panel.",
+                description: "How upper and lower case count when the Project tool window sorts names.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     pick: |settings_content| {
@@ -6488,7 +6488,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hidden Files",
-                description: "Globs to match files that will be considered \"hidden\" and can be hidden from the project panel.",
+                description: "Patterns of the files that count as hidden.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -6510,10 +6510,10 @@ fn panels_page() -> SettingsPage {
 
     fn terminal_panel_section() -> [SettingsPageItem; 5] {
         [
-            SettingsPageItem::SectionHeader("Terminal Panel"),
+            SettingsPageItem::SectionHeader("Terminal"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Terminal Dock",
-                description: "Where to dock the terminal panel.",
+                title: "Terminal Window Position",
+                description: "Where the Terminal tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.dock"),
@@ -6527,7 +6527,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Starts Open",
-                description: "Whether the terminal panel should open on startup.",
+                description: "Open the Terminal tool window when Feather starts.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.starts_open"),
@@ -6545,8 +6545,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Terminal Panel Flexible Sizing",
-                description: "Whether the terminal panel should use flexible (proportional) sizing when docked to the left or right.",
+                title: "Terminal Window Flexible Size",
+                description: "At the left or right, take a share of the window width instead of a fixed width.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.flexible"),
@@ -6560,7 +6560,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Count Badge",
-                description: "Show a badge on the terminal panel icon with the count of open terminals.",
+                description: "Show the number of open terminals on the button of the Terminal tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.show_count_badge"),
@@ -6607,8 +6607,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Structure Dock",
-                description: "Where to dock the Structure tool window.",
+                title: "Structure Window Position",
+                description: "Where the Structure tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.dock"),
@@ -6729,7 +6729,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Auto Reveal Entries",
-                description: "Whether to reveal when a corresponding outline entry becomes active.",
+                description: "Select the symbol at the cursor in the Structure tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.auto_reveal_entries"),
@@ -6801,8 +6801,8 @@ fn panels_page() -> SettingsPage {
                 metadata: None,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Hide Symbols in Multi-Buffers",
-                description: "Whether to hide symbols, excerpts and search matches in the Structure tool window when a multi-buffer view is active.",
+                title: "Hide Symbols in Multi-File Views",
+                description: "In a view of several files, the Structure tool window lists only the files.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.multi_buffer_hide_symbols"),
@@ -6844,8 +6844,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Database Dock",
-                description: "Where to dock the Database tool window.",
+                title: "Database Window Position",
+                description: "Where the Database tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("database.dock"),
@@ -6877,8 +6877,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Database Results Dock",
-                description: "Where to dock the Database Results tool window.",
+                title: "Database Results Window Position",
+                description: "Where the Database Results tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("database.results_dock"),
@@ -6897,7 +6897,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Database Default Width",
-                description: "Default width of both database windows in pixels when docked to the left or right.",
+                description: "Default width in pixels of both database tool windows at the left or right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("database.default_width"),
@@ -6916,7 +6916,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Database Default Height",
-                description: "Default height of both database windows in pixels when docked to the bottom.",
+                description: "Default height in pixels of both database tool windows at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("database.default_height"),
@@ -6968,8 +6968,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "HTTP Client Dock",
-                description: "Where to dock the HTTP Client tool window.",
+                title: "HTTP Client Window Position",
+                description: "Where the HTTP Client tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("http_client.dock"),
@@ -6983,7 +6983,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "HTTP Client Default Width",
-                description: "Default width in pixels when docked to the left or right.",
+                description: "Default width in pixels at the left or right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("http_client.default_width"),
@@ -7006,7 +7006,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "HTTP Client Default Height",
-                description: "Default height in pixels when docked to the bottom.",
+                description: "Default height in pixels at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("http_client.default_height"),
@@ -7132,8 +7132,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "TODO Dock",
-                description: "Where to dock the TODO tool window.",
+                title: "TODO Window Position",
+                description: "Where the TODO tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("todo.dock"),
@@ -7147,7 +7147,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "TODO Default Width",
-                description: "Default width of the TODO tool window in pixels when docked to the left or right.",
+                description: "Default width of the TODO tool window in pixels at the left or right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("todo.default_width"),
@@ -7161,7 +7161,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "TODO Default Height",
-                description: "Default height of the TODO tool window in pixels when docked to the bottom.",
+                description: "Default height of the TODO tool window in pixels at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("todo.default_height"),
@@ -7241,8 +7241,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Bookmarks Dock",
-                description: "Where to dock the Bookmarks tool window.",
+                title: "Bookmarks Window Position",
+                description: "Where the Bookmarks tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("bookmarks_panel.dock"),
@@ -7261,7 +7261,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Bookmarks Default Width",
-                description: "Default width of the Bookmarks tool window in pixels when docked to the left or right.",
+                description: "Default width of the Bookmarks tool window in pixels at the left or right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("bookmarks_panel.default_width"),
@@ -7284,7 +7284,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Bookmarks Default Height",
-                description: "Default height of the Bookmarks tool window in pixels when docked to the bottom.",
+                description: "Default height of the Bookmarks tool window in pixels at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("bookmarks_panel.default_height"),
@@ -7326,8 +7326,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Run Window Dock",
-                description: "Where to dock the Run tool window.",
+                title: "Run Window Position",
+                description: "Where the Run tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("run_window.dock"),
@@ -7341,7 +7341,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Run Window Default Width",
-                description: "Default width of the Run tool window in pixels when docked to the left or right.",
+                description: "Default width of the Run tool window in pixels at the left or right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("run_window.default_width"),
@@ -7360,7 +7360,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Run Window Default Height",
-                description: "Default height of the Run tool window in pixels when docked to the bottom.",
+                description: "Default height of the Run tool window in pixels at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("run_window.default_height"),
@@ -7407,8 +7407,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Hierarchy Dock",
-                description: "Where to dock the Hierarchy tool window: right or bottom.",
+                title: "Hierarchy Window Position",
+                description: "Where the Hierarchy tool window stands: right or bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("hierarchy_panel.dock"),
@@ -7427,7 +7427,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hierarchy Default Width",
-                description: "Default width of the Hierarchy tool window in pixels when docked to the right.",
+                description: "Default width of the Hierarchy tool window in pixels at the right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("hierarchy_panel.default_width"),
@@ -7450,7 +7450,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hierarchy Default Height",
-                description: "Default height of the Hierarchy tool window in pixels when docked to the bottom.",
+                description: "Default height of the Hierarchy tool window in pixels at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("hierarchy_panel.default_height"),
@@ -7476,11 +7476,11 @@ fn panels_page() -> SettingsPage {
 
     fn git_panel_section() -> [SettingsPageItem; 21] {
         [
-            SettingsPageItem::SectionHeader("Git Panel"),
+            SettingsPageItem::SectionHeader("Git"),
             // Feather: a setting of its own.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Commit Window",
-                description: "Use the Commit window, with changelists and a shelf, instead of the Git panel. A project on another computer always uses the Git panel.",
+                description: "Use the Commit window, with changelists and a shelf, instead of the Git tool window. A project on another computer always uses the Git tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.commit_window"),
@@ -7512,8 +7512,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Git Panel Button",
-                description: "Show the Git panel button in the status bar.",
+                title: "Git Window Button",
+                description: "Show the button of the Git tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.button"),
@@ -7526,8 +7526,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Git Panel Dock",
-                description: "Where to dock the Git panel.",
+                title: "Git Window Position",
+                description: "Where the Git tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.dock"),
@@ -7541,7 +7541,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Starts Open",
-                description: "Whether the git panel should open on startup.",
+                description: "Open the Git tool window when Feather starts.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.starts_open"),
@@ -7559,8 +7559,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Git Panel Default Width",
-                description: "Default width of the Git panel in pixels.",
+                title: "Git Window Default Width",
+                description: "Default width of the Git tool window in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.default_width"),
@@ -7578,8 +7578,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Git Panel Status Style",
-                description: "How entry statuses are displayed.",
+                title: "Git Window Status Style",
+                description: "How the state of a file is shown.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.status_style"),
@@ -7598,7 +7598,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Fallback Branch Name",
-                description: "Default branch name will be when init.defaultbranch is not set in Git.",
+                description: "The name of the first branch when Git itself names none.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.fallback_branch_name"),
@@ -7621,7 +7621,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Sort By",
-                description: "How to sort entries in the git panel.",
+                description: "How the changed files are sorted.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.sort_by"),
@@ -7635,7 +7635,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Group By",
-                description: "How to group entries in the git panel.",
+                description: "How the changed files are grouped.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.group_by"),
@@ -7649,7 +7649,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Collapse Untracked Diff",
-                description: "Whether to collapse untracked files in the diff panel.",
+                description: "Show new files that Git does not track yet as closed in the diff.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.collapse_untracked_diff"),
@@ -7672,7 +7672,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Tree View",
-                description: "Enable to show entries in tree view list, disable to show in flat view list.",
+                description: "Show the changed files as a tree instead of a list.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.tree_view"),
@@ -7707,7 +7707,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Folder Indicator",
-                description: "What to show for directories in the git panel.",
+                description: "What a folder shows in the Git tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.folder_indicator"),
@@ -7730,7 +7730,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Diff Stats",
-                description: "Whether to show the addition/deletion change count next to each file in the Git panel.",
+                description: "Show the number of added and removed lines beside each file.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.diff_stats"),
@@ -7749,7 +7749,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Primary Click Behavior",
-                description: "Default action when clicking a changed file in the Git panel.",
+                description: "What a click on a changed file does.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.entry_primary_click_action"),
@@ -7772,7 +7772,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Commit Editor",
-                description: "Whether the commit message editor is shown in the Git panel by default.",
+                description: "Show the field for the commit message in the Git tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.commit_editor"),
@@ -7791,7 +7791,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Count Badge",
-                description: "Whether to show a badge on the git panel icon with the count of uncommitted changes.",
+                description: "Show the number of uncommitted changes on the button of the Git tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.show_count_badge"),
@@ -7869,7 +7869,7 @@ fn panels_page() -> SettingsPage {
 
     fn debugger_panel_section() -> [SettingsPageItem; 6] {
         [
-            SettingsPageItem::SectionHeader("Debugger Panel"),
+            SettingsPageItem::SectionHeader("Debug"),
             // Feather: the layout of the Debug window and running to a line.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Debug Window as Panes",
@@ -7914,8 +7914,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Debugger Panel Dock",
-                description: "The dock position of the debug panel.",
+                title: "Debug Window Position",
+                description: "Where the Debug tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.dock"),
@@ -7928,8 +7928,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Debugger Panel Default Width",
-                description: "Default width in pixels when the debug panel is docked to the left or right.",
+                title: "Debug Window Default Width",
+                description: "Default width in pixels at the left or right.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.default_width"),
@@ -7947,8 +7947,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Debugger Panel Default Height",
-                description: "Default height in pixels when the debug panel is docked to the bottom.",
+                title: "Debug Window Default Height",
+                description: "Default height in pixels at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.default_height"),
@@ -7970,10 +7970,10 @@ fn panels_page() -> SettingsPage {
 
     fn collaboration_panel_section() -> [SettingsPageItem; 4] {
         [
-            SettingsPageItem::SectionHeader("Collaboration Panel"),
+            SettingsPageItem::SectionHeader("Collaboration"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Collaboration Panel Button",
-                description: "Show the collaboration panel button in the status bar.",
+                title: "Collaboration Window Button",
+                description: "Show the button of the Collaboration tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("collaboration_panel.button"),
@@ -7995,8 +7995,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Collaboration Panel Dock",
-                description: "Where to dock the collaboration panel.",
+                title: "Collaboration Window Position",
+                description: "Where the Collaboration tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("collaboration_panel.dock"),
@@ -8014,8 +8014,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Collaboration Panel Default Width",
-                description: "Default width of the collaboration panel in pixels.",
+                title: "Collaboration Window Default Width",
+                description: "Default width of the Collaboration tool window in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("collaboration_panel.dock"),
@@ -8041,10 +8041,10 @@ fn panels_page() -> SettingsPage {
 
     fn agent_panel_section() -> [SettingsPageItem; 7] {
         [
-            SettingsPageItem::SectionHeader("Agent Panel"),
+            SettingsPageItem::SectionHeader("Agent"),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Button",
-                description: "Whether to show the agent panel button in the status bar.",
+                title: "Agent Window Button",
+                description: "Show the button of the Agent tool window.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.button"),
@@ -8057,8 +8057,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Dock",
-                description: "Where to dock the agent panel.",
+                title: "Agent Window Position",
+                description: "Where the Agent tool window stands.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.dock"),
@@ -8071,8 +8071,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Flexible Sizing",
-                description: "Whether the agent panel should use flexible (proportional) sizing when docked to the left or right. When enabled, the default width does not control the panel width, and resetting the panel restores the default proportion.",
+                title: "Agent Window Flexible Size",
+                description: "At the left or right, take a share of the window width. The default width is then not used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.flexible"),
@@ -8085,8 +8085,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Default Width",
-                description: "Default fixed width when the agent panel is docked to the left or right and flexible sizing is disabled.",
+                title: "Agent Window Default Width",
+                description: "Width at the left or right when the flexible size is off.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.default_width"),
@@ -8101,8 +8101,8 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Default Height",
-                description: "Default height when the agent panel is docked to the bottom.",
+                title: "Agent Window Default Height",
+                description: "Default height of the Agent tool window at the bottom.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.default_height"),
@@ -8123,7 +8123,7 @@ fn panels_page() -> SettingsPage {
                 discriminant: SettingItem {
                     files: USER,
                     title: "Limit Content Width",
-                    description: "Whether to constrain the agent panel content to a maximum width, centering it when the panel is wider, for optimal readability.",
+                    description: "Keep the text of the Agent tool window at most as wide as set, in the middle, so that it reads well.",
                     field: Box::new(SettingField::<bool> {
                         organization_override: None,
                         json_path: Some("agent.limit_content_width"),
@@ -8156,7 +8156,7 @@ fn panels_page() -> SettingsPage {
                     vec![SettingItem {
                         files: USER,
                         title: "Max Content Width",
-                        description: "Maximum content width in pixels. Content will be centered when the panel is wider than this value.",
+                        description: "Widest the text gets, in pixels. In a wider tool window it stands in the middle.",
                         field: Box::new(SettingField {
                             organization_override: None,
                             json_path: Some("agent.max_content_width"),
@@ -8301,7 +8301,7 @@ fn debugger_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("General"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Stepping Granularity",
-                description: "Determines the stepping granularity for debug operations.",
+                description: "How far one step of the debugger goes: a statement, a line or an instruction.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.stepping_granularity"),
@@ -8324,7 +8324,7 @@ fn debugger_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Save Breakpoints",
-                description: "Whether breakpoints should be reused across Feather sessions.",
+                description: "Keep breakpoints when Feather is closed.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.save_breakpoints"),
@@ -8347,7 +8347,7 @@ fn debugger_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Timeout",
-                description: "Time in milliseconds until timeout error when connecting to a TCP debug adapter.",
+                description: "How long to wait for a debug adapter over TCP, in milliseconds.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.timeout"),
@@ -8360,8 +8360,8 @@ fn debugger_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Log DAP Communications",
-                description: "Whether to log messages between active debug adapters and Feather.",
+                title: "Log Debug Adapter Messages",
+                description: "Keep a log of the messages between Feather and the debug adapters.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.log_dap_communications"),
@@ -8383,8 +8383,8 @@ fn debugger_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Format DAP Log Messages",
-                description: "Whether to format DAP messages when adding them to debug adapter logger.",
+                title: "Format Debug Adapter Messages",
+                description: "Format those messages in the log so that they are easier to read.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.format_dap_log_messages"),
@@ -8602,7 +8602,7 @@ fn terminal_page() -> SettingsPage {
                                 SettingItem {
                                     files: USER | PROJECT,
                                     title: "Title Override",
-                                    description: "An optional string to override the title of the terminal tab.",
+                                    description: "A title for terminal tabs that replaces the usual one.",
                                     field: Box::new(SettingField {
                                         organization_override: None,
                                         json_path: Some("terminal.shell.title_override"),
@@ -8713,7 +8713,7 @@ fn terminal_page() -> SettingsPage {
                             settings::WorkingDirectoryDiscriminants::Always => vec![SettingItem {
                                 files: USER | PROJECT,
                                 title: "Directory",
-                                description: "The directory path to use (will be shell expanded).",
+                                description: "The folder to start in. ~ and environment variables work.",
                                 field: Box::new(SettingField {
                                     organization_override: None,
                                     json_path: Some("terminal.working_directory.always"),
@@ -8744,7 +8744,7 @@ fn terminal_page() -> SettingsPage {
                 }),
                 SettingsPageItem::SettingItem(SettingItem {
                     title: "Environment Variables",
-                    description: "Key-value pairs to add to the terminal's environment.",
+                    description: "Names and values that are added to the environment of the terminal.",
                     field: Box::new(
                         SettingField {
                             organization_override: None,
@@ -8788,7 +8788,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Font"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Font Size",
-                description: "Font size for terminal text. If not set, defaults to buffer font size.",
+                description: "Font size for terminal text. Without one, the editor font size is used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.font_size"),
@@ -8808,7 +8808,7 @@ fn terminal_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Font Family",
-                description: "Font family for terminal text. If not set, defaults to buffer font family.",
+                description: "Font for terminal text. Without one, the editor font is used.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.font_family"),
@@ -8831,7 +8831,7 @@ fn terminal_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Font Fallbacks",
-                description: "Font fallbacks for terminal text. If not set, defaults to buffer font fallbacks.",
+                description: "Fonts used when the terminal font lacks a character. Without any, those of the editor are used.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -9092,7 +9092,7 @@ fn terminal_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Open Links In Mouse Mode",
-                description: "Whether cmd-click (ctrl-click on Linux and Windows) opens hyperlinks even when the terminal application has enabled mouse reporting. When disabled, these clicks are forwarded to the application; links can still be opened with shift-cmd-click.",
+                description: "Ctrl+click opens a link also when the program in the terminal takes the mouse. Off: the program gets the click, and Ctrl+Shift+click opens the link.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.open_links_in_mouse_mode"),
@@ -9115,7 +9115,7 @@ fn terminal_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Audible Bell",
-                description: "Whether to play a sound when the BEL character (`\\a`, `0x07`) is printed",
+                description: "Play a sound when a program in the terminal rings the bell.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.bell"),
@@ -9135,7 +9135,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Layout Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Default Width",
-                description: "Default width when the terminal is docked to the left or right (in pixels).",
+                description: "Default width of the terminal at the left or right, in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.default_width"),
@@ -9154,7 +9154,7 @@ fn terminal_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Default Height",
-                description: "Default height when the terminal is docked to the bottom (in pixels).",
+                description: "Default height of the terminal at the bottom, in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.default_height"),
@@ -9231,7 +9231,7 @@ fn terminal_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Toolbar"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Breadcrumbs",
-                description: "Display the terminal title in breadcrumbs inside the terminal pane.",
+                description: "Show the title of the terminal in a line above it.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.toolbar.breadcrumbs"),
@@ -10474,8 +10474,8 @@ fn ai_page(cx: &App) -> SettingsPage {
 
         items.extend([
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Single File Review",
-                description: "When enabled, agent edits will also be displayed in single-file buffers for review.",
+                title: "Review in the File",
+                description: "Also show the changes of an agent in the editor of each file, to review them there.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.single_file_review"),
@@ -10727,7 +10727,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Expand Edit Card",
-                description: "Whether to have edit cards in the agent panel expanded, showing a Preview of the diff.",
+                description: "Show the cards of file changes open in the Agent tool window, with a preview of the diff.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.expand_edit_card"),
@@ -10746,7 +10746,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Expand Terminal Card",
-                description: "Whether to have terminal cards in the agent panel expanded, showing the whole command output.",
+                description: "Show the cards of commands open in the Agent tool window, with their whole output.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.expand_terminal_card"),
@@ -10769,7 +10769,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Terminal Session Init Command",
-                description: "Command to automatically run when Feather creates the shell of a terminal session in the agent panel. Runs in your configured shell.",
+                description: "A command that runs in your shell when a terminal session in the Agent tool window starts.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.terminal_init_command"),
@@ -10845,7 +10845,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Cancel Generation On Terminal Stop",
-                description: "Whether clicking the stop button on a running terminal tool should also cancel the agent's generation. Note that this only applies to the stop button, not to ctrl+c inside the terminal.",
+                description: "The stop button of a running command also stops the answer of the agent. Ctrl+C in the terminal does not.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.cancel_generation_on_terminal_stop"),
@@ -10868,7 +10868,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use Modifier To Send",
-                description: "Whether to always use cmd-enter (or ctrl-enter on Linux or Windows) to send messages.",
+                description: "Send a message to an agent with Ctrl+Enter, so that Enter starts a new line.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.use_modifier_to_send"),
@@ -10890,8 +10890,8 @@ fn ai_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Message Editor Min Lines",
-                description: "Minimum number of lines to display in the agent message editor.",
+                title: "Minimum Message Lines",
+                description: "The fewest lines of the field for a message to an agent.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.message_editor_min_lines"),
@@ -11005,7 +11005,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Auto Compact Threshold",
-                description: "When auto compaction runs. A percentage string like \"90%\" is measured against the context window. A positive integer is the number of used tokens to compact after. A negative integer is the number of tokens remaining in the context window before compacting.",
+                description: "When Auto Compact runs: at \"90%\" of the context window, after a number of used tokens, or, with a negative number, when so many are left.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.auto_compact.threshold"),
@@ -11041,7 +11041,7 @@ fn ai_page(cx: &App) -> SettingsPage {
     fn edit_prediction_display_sub_section() -> [SettingsPageItem; 1] {
         [SettingsPageItem::SettingItem(SettingItem {
             title: "Display Mode",
-            description: "When to show edit predictions previews in buffer. The eager mode displays them inline, while the subtle mode displays them only when holding a modifier key.",
+            description: "When edit predictions show. Eager shows them in the line, Subtle only while you hold a modifier key.",
             field: Box::new(SettingField {
                 organization_override: None,
                 json_path: Some("edit_prediction.display_mode"),
@@ -11104,7 +11104,7 @@ fn network_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Server URL",
-                description: "The URL of the Zed server to connect to.",
+                description: "The address of the server that Feather connects to.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("server_url"),
@@ -11316,7 +11316,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Preferred Line Length",
-                description: "The column at which to soft-wrap lines, for buffers where soft-wrap is enabled.",
+                description: "The column where long lines wrap, when Soft Wrap uses it.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).preferred_line_length"),
@@ -11363,7 +11363,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Allow Rewrap",
-                description: "Controls where the `editor::rewrap` action is allowed for this language.",
+                description: "Where Rewrap may be used in this language.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).allow_rewrap"),
@@ -11607,7 +11607,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             SettingsPageItem::SectionHeader("Formatting"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Format On Save",
-                description: "On: format the whole buffer.\nOff: do not format.\nModifications: format only lines with unstaged changes; skips formatting when a git diff or LSP range formatting is unavailable.\nModifications If Available: same, but falls back to formatting the whole buffer.",
+                description: "On: format the whole file.\nOff: do not format.\nModifications: format only the lines with unstaged changes. Nothing is formatted without a Git diff or when the language server cannot format a part.\nModifications If Available: the same, but then the whole file is formatted.",
                 field: Box::new(
                     // TODO(settings_ui): this setting should just be a bool
                     SettingField {
@@ -11634,7 +11634,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Remove Trailing Whitespace On Save",
-                description: "Whether or not to remove any trailing whitespace from lines of a buffer before saving it.",
+                description: "Remove the spaces at the ends of lines when a file is saved.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).remove_trailing_whitespace_on_save"),
@@ -11654,7 +11654,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Ensure Final Newline On Save",
-                description: "Whether or not to ensure there's a single newline at the end of a buffer when saving it.",
+                description: "End a file with exactly one line break when it is saved.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).ensure_final_newline_on_save"),
@@ -11697,7 +11697,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Formatter",
-                description: "How to perform a buffer format.",
+                description: "What formats a file.",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -11724,7 +11724,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use On Type Format",
-                description: "Whether to use additional LSP queries to format (and amend) the code after every \"trigger\" symbol input, defined by LSP server capabilities",
+                description: "Let the language server format while you type, after the characters it asks for.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).use_on_type_format"),
@@ -11884,7 +11884,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Space Whitespace Indicator",
-                description: "Visible character used to render space characters when show_whitespaces is enabled (default: \"•\")",
+                description: "The character drawn for a space when Show Whitespaces is on (default: \"•\")",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -11911,7 +11911,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Tab Whitespace Indicator",
-                description: "Visible character used to render tab characters when show_whitespaces is enabled (default: \"→\")",
+                description: "The character drawn for a tab when Show Whitespaces is on (default: \"→\")",
                 field: Box::new(
                     SettingField {
                         organization_override: None,
@@ -12209,8 +12209,8 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 files: USER | PROJECT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Edit Debounce Ms",
-                description: "Whether or not to debounce inlay hints updates after buffer edits (set to 0 to disable debouncing).",
+                title: "Delay After Edits (ms)",
+                description: "Wait this long after a change before the hints are updated. 0 updates them at once.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).inlay_hints.edit_debounce_ms"),
@@ -12232,8 +12232,8 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 files: USER | PROJECT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Scroll Debounce Ms",
-                description: "Whether or not to debounce inlay hints updates after buffer scrolls (set to 0 to disable debouncing).",
+                title: "Delay After Scrolling (ms)",
+                description: "Wait this long after scrolling before the hints are updated. 0 updates them at once.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).inlay_hints.scroll_debounce_ms"),
@@ -12371,7 +12371,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             SettingsPageItem::SectionHeader("Miscellaneous"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Language Detection",
-                description: "Whether to enable automatic language detection in unsaved buffers.",
+                description: "Find out the language of a new file that is not saved yet.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("language_detection"),
@@ -12569,7 +12569,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 discriminant: SettingItem {
                     files: USER,
                     title: "Limit Markdown Preview Width",
-                    description: "Whether to constrain the markdown preview content to a maximum width, centering it when the pane is wider, for optimal readability.",
+                    description: "Keep the Markdown preview at most as wide as set, in the middle, so that it reads well.",
                     field: Box::new(SettingField::<bool> {
                         organization_override: None,
                         json_path: Some("markdown_preview.limit_content_width"),
@@ -12602,7 +12602,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                     vec![SettingItem {
                         files: USER,
                         title: "Max Width",
-                        description: "Maximum content width in pixels. Content will be centered when the pane is wider than this value.",
+                        description: "Widest the preview gets, in pixels. In a wider window it stands in the middle.",
                         field: Box::new(SettingField {
                             organization_override: None,
                             json_path: Some("markdown_preview.max_width"),
@@ -12626,7 +12626,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Drop Size Target",
-                description: "Relative size of the drop target in the editor that will open dropped file as a split pane.",
+                description: "How wide the edge of the editor is where a dropped file opens in a new split.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("drop_target_size"),
@@ -12761,7 +12761,7 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Linked Edits",
-                description: "Whether to perform linked edits of associated ranges, if the LS supports it. For example, when editing opening <html> tag, the contents of the closing </html> tag will be edited as well.",
+                description: "Change linked places together, if the language server can. A change of an opening <html> tag changes the closing </html> tag too.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).linked_edits"),
@@ -12816,7 +12816,7 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "LSP Results Location",
-                description: "Where to show LSP results that can contain multiple locations (Go to Definition, Go to Implementation, Find All References).",
+                description: "Where Go to Definition, Go to Implementation and Find All References show more than one place.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("lsp_results_location"),
@@ -12886,7 +12886,7 @@ fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "LSP Document Symbols",
-                description: "When enabled, use the language server's document symbols for outlines and breadcrumbs instead of tree-sitter.",
+                description: "Take the structure of a file and the breadcrumbs from the language server.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).document_symbols"),

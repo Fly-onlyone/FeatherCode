@@ -134,6 +134,9 @@
     "bindings": {
       "alt-left": "settings_editor::NavigateBack",
       "alt-right": "settings_editor::NavigateForward",
+      // The hits of a search in the settings. Enter in the search field goes on too.
+      "f3": "settings_editor::NextSearchHit",
+      "shift-f3": "settings_editor::PreviousSearchHit",
     },
   },
   {

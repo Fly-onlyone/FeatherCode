@@ -24,8 +24,9 @@ use workspace::WorkspaceSettings;
 
 use super::{
     DeleteBinding, KeymapEventChannel, binding_is_unbound_by_unbind,
-    disabled_binding_matches_context, keystroke_matches_partially, keystrokes_match_exactly,
-    normalized_ctx_eq,
+    disabled_binding_matches_context,
+    feather_context_names::describe_context,
+    keystroke_matches_partially, keystrokes_match_exactly, normalized_ctx_eq,
     ui_components::keystroke_input::{KeystrokeInput, StartRecording},
 };
 
@@ -401,6 +402,14 @@ impl Shortcut {
 
     fn is_same(&self, other: &Self) -> bool {
         self.looks_same(other) && self.context == other.context
+    }
+
+    /// Where the shortcut works, in plain words.
+    fn place(context: Option<&str>) -> String {
+        context.map_or_else(
+            || "Everywhere".to_string(),
+            |context| describe_context(context, &mut Vec::new()),
+        )
     }
 
     /// Whether the two are one shortcut to the user, who sees no context.
@@ -1435,6 +1444,18 @@ impl KeymapPage {
             .child(Label::new(format!("Keyboard Shortcut: {}", adding.title)))
             .child(adding.input.clone())
             .child(adding.context_field.clone())
+            .child(
+                Label::new(format!(
+                    "Works in: {}",
+                    Shortcut::place(
+                        self.new_shortcut(cx)
+                            .and_then(|(_, context)| context)
+                            .as_deref()
+                    )
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            )
             .when(!names.is_empty(), |this| {
                 this.child(
                     Label::new(format!("Already assigned to: {names}"))
@@ -1496,32 +1517,52 @@ impl KeymapPage {
                     .into_iter()
                     .enumerate()
                     .map(|(position, shortcut)| {
-                        let place: SharedString = row
+                        let contexts: BTreeSet<Option<SharedString>> = row
                             .shortcuts
                             .iter()
                             .filter(|other| other.looks_same(&shortcut))
-                            .map(|other| {
-                                other
-                                    .context
-                                    .clone()
-                                    .unwrap_or_else(|| "Everywhere".into())
-                                    .to_string()
-                            })
-                            .collect::<std::collections::BTreeSet<_>>()
+                            .map(|other| other.context.clone())
+                            .collect();
+                        let places = contexts
+                            .iter()
+                            .map(|context| Shortcut::place(context.as_deref()))
+                            .collect::<BTreeSet<_>>()
                             .into_iter()
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        // The key context as keymap.json has it.
+                        let written: SharedString = contexts
+                            .iter()
+                            .map(|context| context.as_deref().unwrap_or("Everywhere"))
                             .collect::<Vec<_>>()
                             .join(", ")
                             .into();
-                        Button::new(
-                            ("keymap-remove", position),
-                            format!("Remove {}", shortcut.text),
-                        )
-                        .style(ButtonStyle::OutlinedGhost)
-                        .tab_index(0_isize)
-                        .tooltip(Tooltip::text(place))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_shortcut(name, shortcut.clone(), cx)
-                        }))
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new(
+                                    ("keymap-remove", position),
+                                    format!("Remove {}", shortcut.text),
+                                )
+                                .style(ButtonStyle::OutlinedGhost)
+                                .tab_index(0_isize)
+                                .tooltip(Tooltip::text(written.clone()))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.remove_shortcut(name, shortcut.clone(), cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .id(("keymap-place", position))
+                                    .child(
+                                        Label::new(places)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    )
+                                    .tooltip(Tooltip::text(written)),
+                            )
                     }),
             )
             // A removed default leaves no binding behind, so this is offered for every action.

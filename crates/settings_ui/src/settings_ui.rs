@@ -8,6 +8,7 @@ mod feather_keymap;
 mod feather_live_templates;
 mod feather_pages;
 pub mod feather_quick_switch;
+mod feather_search_hits;
 mod idea_settings;
 mod page_data;
 pub mod pages;
@@ -119,7 +120,11 @@ actions!(
         /// Focuses and opens the next navigation entry without moving focus to content.
         FocusNextNavEntry,
         /// Focuses and opens the previous navigation entry without moving focus to content.
-        FocusPreviousNavEntry
+        FocusPreviousNavEntry,
+        /// Goes to the next hit of the search.
+        NextSearchHit,
+        /// Goes to the previous hit of the search.
+        PreviousSearchHit
     ]
 );
 
@@ -1102,7 +1107,8 @@ pub struct SettingsWindow {
 
 struct SearchDocument {
     id: usize,
-    words: Vec<String>,
+    // Feather: the words are kept by how much they say about the item, to rank the hits.
+    words: feather_search_hits::SearchWords,
 }
 
 struct SearchIndex {
@@ -2424,7 +2430,8 @@ impl SettingsWindow {
             page.fill(false);
         }
 
-        for match_index in match_indices {
+        let match_indices: Vec<usize> = match_indices.collect();
+        for &match_index in &match_indices {
             let SearchKeyLUTEntry {
                 page_index,
                 header_index,
@@ -2437,13 +2444,11 @@ impl SettingsWindow {
         }
         self.has_query = true;
         self.filter_matches_to_file();
-        // Feather: the matches are marked, and the other options stay where they are.
+        // Feather: the matches are marked, and the other options stay where they are. The page of
+        // the best hit is opened.
         self.keep_search_matches();
-        let query_lower = query.to_lowercase();
-        let query_words: Vec<&str> = query_lower.split_whitespace().collect();
-        self.open_best_matching_nav_page(&query_words);
-        self.reset_list_state();
-        self.scroll_content_to_best_match(&query_words);
+        self.choose_best_hit(&match_indices, query);
+        self.show_current_hit();
     }
 
     fn update_matches(&mut self, cx: &mut Context<SettingsWindow>) {
@@ -2477,21 +2482,12 @@ impl SettingsWindow {
                 let search_index = search_index.clone();
                 let query = query.clone();
                 async move {
-                    let query_lower = query.to_lowercase();
-                    let query_words: Vec<&str> = query_lower.split_whitespace().collect();
-                    if query_words.is_empty() {
-                        return Vec::new();
-                    }
+                    // Feather: the words are split like those of the items.
+                    let query_words = feather_search_hits::split_into_words(&[&query]);
                     search_index
                         .documents
                         .iter()
-                        .filter(|doc| {
-                            query_words.iter().all(|query_word| {
-                                doc.words
-                                    .iter()
-                                    .any(|doc_word| doc_word.starts_with(query_word))
-                            })
-                        })
+                        .filter(|doc| doc.words.rank(&query_words).is_some())
                         .map(|doc| doc.id)
                         .collect::<Vec<usize>>()
                 }
@@ -2536,20 +2532,10 @@ impl SettingsWindow {
             .collect::<Vec<_>>();
         // Feather: matches of other pages mean nothing any more.
         self.dialog.matches.clear();
+        self.dialog.current_hit = None;
     }
 
     fn build_search_index(&mut self) {
-        fn split_into_words(parts: &[&str]) -> Vec<String> {
-            parts
-                .iter()
-                .flat_map(|s| {
-                    s.split(|c: char| !c.is_alphanumeric())
-                        .filter(|w| !w.is_empty())
-                        .map(|w| w.to_lowercase())
-                })
-                .collect()
-        }
-
         let mut key_lut: Vec<SearchKeyLUTEntry> = vec![];
         let mut documents: Vec<SearchDocument> = Vec::default();
         let mut fuzzy_match_candidates = Vec::default();
@@ -2585,35 +2571,16 @@ impl SettingsWindow {
                             .field
                             .json_path()
                             .map(|path| path.trim_end_matches('$'));
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&[
-                                page.title,
-                                header_str,
-                                &title,
-                                &description,
-                            ]),
-                        });
                         push_candidates(&mut fuzzy_match_candidates, key_index, &title);
                         push_candidates(&mut fuzzy_match_candidates, key_index, &description);
                     }
                     SettingsPageItem::SectionHeader(header) => {
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&[header]),
-                        });
                         push_candidates(&mut fuzzy_match_candidates, key_index, header);
                         header_index = item_index;
                         header_str = *header;
                     }
                     SettingsPageItem::SubPageLink(sub_page_link) => {
                         json_path = sub_page_link.json_path;
-                        let mut parts = vec![page.title, header_str, sub_page_link.title.as_ref()];
-                        parts.extend(sub_page_link.search_aliases);
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&parts),
-                        });
                         push_candidates(
                             &mut fuzzy_match_candidates,
                             key_index,
@@ -2624,14 +2591,6 @@ impl SettingsWindow {
                         }
                     }
                     SettingsPageItem::ActionLink(action_link) => {
-                        documents.push(SearchDocument {
-                            id: key_index,
-                            words: split_into_words(&[
-                                page.title,
-                                header_str,
-                                action_link.title.as_ref(),
-                            ]),
-                        });
                         push_candidates(
                             &mut fuzzy_match_candidates,
                             key_index,
@@ -2641,6 +2600,10 @@ impl SettingsWindow {
                 }
                 push_candidates(&mut fuzzy_match_candidates, key_index, page.title);
                 push_candidates(&mut fuzzy_match_candidates, key_index, header_str);
+                documents.push(SearchDocument {
+                    id: key_index,
+                    words: feather_search_hits::words_of(page.title, header_str, item),
+                });
 
                 key_lut.push(SearchKeyLUTEntry {
                     page_index,
@@ -2826,70 +2789,6 @@ impl SettingsWindow {
         }
 
         self.sub_page_stack.clear();
-    }
-
-    fn open_best_matching_nav_page(&mut self, query_words: &[&str]) {
-        let mut entries = self.visible_navbar_entries().peekable();
-        let first_entry = entries.peek().map(|(index, _)| (0, *index));
-        let best_match = entries
-            .enumerate()
-            .filter(|(_, (_, entry))| !entry.is_root)
-            .map(|(logical_index, (index, entry))| {
-                let title_lower = entry.title.to_lowercase();
-                let matching_words = query_words
-                    .iter()
-                    .filter(|query_word| {
-                        title_lower
-                            .split_whitespace()
-                            .any(|title_word| title_word.starts_with(*query_word))
-                    })
-                    .count();
-                (logical_index, index, matching_words)
-            })
-            .filter(|(_, _, count)| *count > 0)
-            .max_by_key(|(_, _, count)| *count)
-            .map(|(logical_index, index, _)| (logical_index, index));
-        if let Some((logical_index, navbar_entry_index)) = best_match.or(first_entry) {
-            self.open_navbar_entry_page(navbar_entry_index);
-            // Feather: category headings are rows too.
-            let row = self.nav_row_of(navbar_entry_index).unwrap_or(logical_index);
-            self.navbar_scroll_handle
-                .scroll_to_item(row + 1, gpui::ScrollStrategy::Top);
-        }
-    }
-
-    fn scroll_content_to_best_match(&self, query_words: &[&str]) {
-        let position = self
-            .visible_page_items()
-            .enumerate()
-            .find(|(_, (_, item))| match item {
-                SettingsPageItem::SectionHeader(title) => {
-                    let title_lower = title.to_lowercase();
-                    query_words.iter().all(|query_word| {
-                        title_lower
-                            .split_whitespace()
-                            .any(|title_word| title_word.starts_with(query_word))
-                    })
-                }
-                _ => false,
-            })
-            .map(|(position, _)| position)
-            // Feather: without a matching section, the first matching option is shown.
-            .or_else(|| {
-                let page_index = self.current_page_index();
-                self.visible_page_items()
-                    .position(|(item_index, item)| {
-                        !matches!(item, SettingsPageItem::SectionHeader(_))
-                            && self.search_match(page_index, item_index) == Some(true)
-                    })
-                    .map(|position| position.saturating_sub(1))
-            });
-        if let Some(position) = position {
-            self.list_state.scroll_to(gpui::ListOffset {
-                item_ix: position + 1,
-                offset_in_item: px(0.),
-            });
-        }
     }
 
     fn open_first_nav_page(&mut self) {
@@ -3205,6 +3104,10 @@ impl SettingsWindow {
             .h(ui::Metrics::get(cx).control_height.rems())
             .mb_3()
             .gap_1p5()
+            // Feather: Enter goes to the next hit.
+            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
+                this.step_search_hit(true, cx);
+            }))
             // Feather: a Material text field.
             .map(|this| {
                 field_shape(
@@ -3400,13 +3303,18 @@ impl SettingsWindow {
                                             settings_dialog::NavRow::Entry(index) => index,
                                         };
                                         let entry = &this.navbar_entries[entry_index];
-                                        let item = TreeViewItem::new(
-                                            ("settings-ui-navbar-entry", entry_index),
+                                        // Feather: a search shows how many hits a row holds.
+                                        let label = feather_search_hits::counted_label(
                                             if entry.is_root {
                                                 settings_dialog::page_label(entry.title)
                                             } else {
                                                 entry.title
                                             },
+                                            this.hit_count(entry.page_index, entry.item_index),
+                                        );
+                                        let item = TreeViewItem::new(
+                                            ("settings-ui-navbar-entry", entry_index),
+                                            label,
                                         )
                                         .track_focus(&entry.focus_handle)
                                         .label_color(
@@ -3792,6 +3700,8 @@ impl SettingsWindow {
 
                 // Feather: a search marks the matches.
                 let matched = settings_window.search_match(current_page_index, actual_item_index);
+                let is_current = settings_window.dialog.current_hit
+                    == Some((current_page_index, actual_item_index));
                 let is_header = matches!(item, SettingsPageItem::SectionHeader(_));
                 let element = item.render(
                     settings_window,
@@ -3808,7 +3718,7 @@ impl SettingsWindow {
                     .w_full()
                     .min_w_0()
                     .child(feather_pages::mark_search_result(
-                        matched, is_header, element, cx,
+                        matched, is_header, is_current, element, cx,
                     ))
                     .into_any_element()
             });
@@ -4853,6 +4763,13 @@ impl Render for SettingsWindow {
                         })
                         // Feather: Escape cancels the dialog instead of closing it as it is.
                         .on_action(cx.listener(Self::escape_dialog))
+                        // Feather: the hits of a search, from anywhere in the window.
+                        .on_action(cx.listener(|this, _: &NextSearchHit, _, cx| {
+                            this.step_search_hit(true, cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &PreviousSearchHit, _, cx| {
+                            this.step_search_hit(false, cx);
+                        }))
                         .flex()
                         .flex_row()
                         .flex_1()

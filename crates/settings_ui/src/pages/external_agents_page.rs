@@ -131,7 +131,7 @@ fn render_no_project_state(cx: &App) -> AnyElement {
         .border_color(cx.theme().colors().border.opacity(0.6))
         .rounded_sm()
         .child(
-            Label::new("No active project found. Open a workspace to manage external agents.")
+            Label::new("No active project found. Open a project to manage external agents.")
                 .color(Color::Muted)
                 .size(LabelSize::Small),
         )
