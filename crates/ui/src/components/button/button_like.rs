@@ -1,8 +1,10 @@
+use std::rc::Rc;
+
 use documented::Documented;
 use gpui::{
-    AnyElement, AnyView, ClickEvent, CursorStyle, DefiniteLength, FocusHandle, Hsla, Length,
-    MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, Rems, Role, StyleRefinement,
-    Toggled, relative, transparent_black,
+    AnyElement, AnyView, ClickEvent, CursorStyle, DefiniteLength, FocusHandle, Global, Hsla,
+    KeyboardClickEvent, Length, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, Rems,
+    Role, StyleRefinement, Toggled, relative, transparent_black,
 };
 use smallvec::SmallVec;
 
@@ -769,8 +771,27 @@ impl ParentElement for ButtonLike {
     }
 }
 
+/// Feather: whether the click of a button runs, or an action that it dispatched.
+#[derive(Default)]
+struct ButtonClick(bool);
+
+impl Global for ButtonClick {}
+
+fn click(
+    on_click: &dyn Fn(&ClickEvent, &mut Window, &mut App),
+    event: &ClickEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    cx.default_global::<ButtonClick>().0 = true;
+    on_click(event, window, cx);
+    // Actions are dispatched with `defer` as well, so those of this click run before.
+    cx.defer(|cx| cx.default_global::<ButtonClick>().0 = false);
+}
+
 impl RenderOnce for ButtonLike {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let can_have_focus = self.tab_index.is_some() || self.focus_handle.is_some();
         let style = self
             .selected_style
             .filter(|_| self.selected)
@@ -917,10 +938,25 @@ impl RenderOnce for ButtonLike {
             .when_some(
                 self.on_click.filter(|_| !self.disabled),
                 |this, on_click| {
+                    let on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = on_click.into();
                     this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        // Feather: a dialog that answers Enter would take it from the button that
+                        // has the focus, and do on Cancel what OK does. A click that dispatches
+                        // this action itself means it for the dialog.
+                        .when(can_have_focus, |this| {
+                            let on_click = on_click.clone();
+                            this.on_action(move |_: &menu::Confirm, window, cx| {
+                                if cx.try_global::<ButtonClick>().is_some_and(|click| click.0) {
+                                    cx.propagate();
+                                    return;
+                                }
+                                let event = ClickEvent::Keyboard(KeyboardClickEvent::default());
+                                click(on_click.as_ref(), &event, window, cx);
+                            })
+                        })
                         .on_click(move |event, window, cx| {
                             cx.stop_propagation();
-                            (on_click)(event, window, cx)
+                            click(on_click.as_ref(), event, window, cx)
                         })
                 },
             )
@@ -1040,5 +1076,80 @@ impl Component for ButtonLike {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyBinding, KeyUpEvent, Keystroke, TestAppContext};
+
+    use super::*;
+    use crate::Button;
+
+    struct Dialog {
+        ok: FocusHandle,
+        cancel: FocusHandle,
+        done: Vec<&'static str>,
+    }
+
+    impl Render for Dialog {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .on_action(cx.listener(|this, _: &menu::Confirm, _, _| this.done.push("confirm")))
+                .child(
+                    Button::new("cancel", "Cancel")
+                        .track_focus(&self.cancel)
+                        .on_click(cx.listener(|this, _, _, _| this.done.push("cancel"))),
+                )
+                .child(
+                    Button::new("ok", "OK")
+                        .track_focus(&self.ok)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(menu::Confirm), cx)
+                        }),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn enter_presses_the_button_that_has_the_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.bind_keys([KeyBinding::new("enter", menu::Confirm, None)]);
+        });
+        let (dialog, cx) = cx.add_window_view(|_, cx| Dialog {
+            ok: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            done: Vec::new(),
+        });
+
+        for key in ["enter", "space"] {
+            dialog.update_in(cx, |dialog, window, cx| {
+                dialog.done.clear();
+                window.focus(&dialog.ok, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            });
+            assert_eq!(
+                dialog.read_with(cx, |dialog, _| dialog.done.clone()),
+                ["confirm"]
+            );
+        }
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.done.clear();
+            window.focus(&dialog.cancel, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            dialog.read_with(cx, |dialog, _| dialog.done.clone()),
+            ["cancel"]
+        );
     }
 }

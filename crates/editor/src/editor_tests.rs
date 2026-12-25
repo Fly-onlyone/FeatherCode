@@ -53319,16 +53319,16 @@ async fn test_a_click_on_a_line_number_sets_the_breakpoint(cx: &mut TestAppConte
         assert_eq!(breakpoint_rows(cx), vec![1]);
         assert_eq!(selection(cx), Point::zero()..Point::zero());
 
-        cx.simulate_click(number_of_row(1, cx), Modifiers::none());
+        cx.simulate_click(second, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(breakpoint_rows(cx), Vec::<u32>::new());
 
-        cx.simulate_click(number_of_row(2, cx), Modifiers::shift());
+        let (first, third) = (number_of_row(0, cx), number_of_row(2, cx));
+        cx.simulate_click(third, Modifiers::shift());
         cx.run_until_parked();
         assert_eq!(breakpoint_rows(cx), Vec::<u32>::new());
         assert!(!selection(cx).is_empty());
 
-        let (first, third) = (number_of_row(0, cx), number_of_row(2, cx));
         cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(third, Some(MouseButton::Left), Modifiers::none());
         cx.simulate_mouse_up(third, MouseButton::Left, Modifiers::none());
