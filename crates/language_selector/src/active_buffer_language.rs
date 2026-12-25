@@ -133,7 +133,8 @@ mod tests {
             item.acts_as = Some(editor.clone().into_any());
             item
         });
-        let indicator = workspace.update(cx, |workspace, cx| {
+        // Made in the window, so that `update_in` finds it.
+        let indicator = workspace.update_in(cx, |workspace, _, cx| {
             cx.new(|_| ActiveBufferLanguage::new(workspace))
         });
 
