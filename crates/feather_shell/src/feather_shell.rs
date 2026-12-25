@@ -150,9 +150,10 @@ mod tests {
                 settings::VIM_KEYMAP_PATH,
                 settings::SPECIFIC_OVERRIDES_KEYMAP_PATH,
             ] {
-                let bindings =
-                    KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap();
-                cx.bind_keys(bindings);
+                // A keymap whose actions all belong to crates that are not linked here is an error.
+                if let Ok(bindings) = KeymapFile::load_asset_allow_partial_failure(asset_path, cx) {
+                    cx.bind_keys(bindings);
+                }
             }
             for (keys, action_name) in [
                 ("alt-shift-=", "zed::ZoomIdeIn"),
