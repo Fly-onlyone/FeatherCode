@@ -79,8 +79,10 @@ pub struct SystemBackend {
 
 impl SystemBackend {
     pub fn new() -> Result<Self> {
+        let installation = Installation::of_this_program()?;
+        installation.repair_interrupted_update().log_err();
         Ok(Self {
-            installation: Installation::of_this_program()?,
+            installation,
             http_client: releases::http_client()?,
         })
     }

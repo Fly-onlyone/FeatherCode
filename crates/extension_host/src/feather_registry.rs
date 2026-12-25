@@ -25,8 +25,8 @@ use settings::Settings as _;
 use util::ResultExt as _;
 
 use crate::feather_install::{
-    InstallError, InstallOrigin, InstallRecord, StagedExtension, download, read_record,
-    staging_folder,
+    InstallError, InstallOrigin, InstallRecord, StagedExtension, download, put_back_previous,
+    read_record, staging_folder,
 };
 use crate::wasm_host::wit::wasm_api_version_range;
 use crate::{
@@ -508,6 +508,7 @@ impl ExtensionStore {
             .background_spawn({
                 let fs = fs.clone();
                 let entry = entry.clone();
+                let installed_dir = installed_dir.clone();
                 async move {
                     let archive = match source {
                         ArchiveSource::Release => {
@@ -541,8 +542,15 @@ impl ExtensionStore {
                         origin,
                         entry: RegistryEntry::clone(&entry),
                     };
-                    let staged =
-                        StagedExtension::new(&fs, &archive, record, &staging_dir, executor).await?;
+                    let staged = StagedExtension::new(
+                        &fs,
+                        &archive,
+                        record,
+                        &staging_dir,
+                        &installed_dir,
+                        executor,
+                    )
+                    .await?;
                     Ok::<_, InstallError>(staged)
                 }
             })
@@ -867,7 +875,16 @@ impl ExtensionStore {
             if fs.metadata(&extension_dir).await?.is_some() {
                 continue;
             }
-            // A crash in the middle of an update leaves the folder missing as well.
+            // A crash in the middle of an update leaves the folder missing as well, and so does an
+            // update that could neither be finished nor undone.
+            match put_back_previous(fs.as_ref(), &staging_folder, &extension_dir).await {
+                Ok(true) => {
+                    log::info!("extension {extension_id} is back from an unfinished update");
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => log::error!("failed to bring {extension_id} back: {error:#}"),
+            }
             let was_interrupted = fs.metadata(&staging_folder).await?.is_some();
             this.update(cx, |this, cx| {
                 this.registry.state.installed.remove(&extension_id);

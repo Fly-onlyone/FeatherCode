@@ -11,7 +11,7 @@ use feather_extensions::test_support::{
     extension_archive, index_json,
 };
 use feather_extensions::{RELEASE_ASSETS_URL, index_url};
-use fs::{FakeFs, Fs as _, RemoveOptions};
+use fs::{FakeFs, Fs, RemoveOptions, RenameOptions};
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::{AppContext as _, Entity, Task, TestAppContext, UpdateGlobal as _};
 use http_client::{AsyncBody, FakeHttpClient, HttpClientWithUrl, Response};
@@ -23,7 +23,7 @@ use settings::SettingsStore;
 use util::path;
 
 use crate::feather_install::{
-    InstallOrigin, InstallRecord, RECORD_FILE_NAME, entry_grant, read_record,
+    InstallOrigin, InstallRecord, RECORD_FILE_NAME, StagedExtension, entry_grant, read_record,
 };
 use crate::{
     ExtensionOperation, ExtensionStore, LanguageSupport, RELOAD_DEBOUNCE_DURATION,
@@ -813,6 +813,112 @@ async fn updates_follow_the_index_once_a_day(cx: &mut TestAppContext) {
         harness.installed_version("nix", cx).as_deref(),
         Some("1.0.0"),
         "an extension that the user chose is not updated silently"
+    );
+}
+
+#[gpui::test]
+async fn an_update_that_fails_twice_keeps_the_old_version(cx: &mut TestAppContext) {
+    let installed_dir = Path::new("/app/installed");
+    let staging_dir = Path::new("/app/staging");
+    let fake_fs = FakeFs::new(cx.executor());
+    fake_fs
+        .insert_tree("/app", json!({ "installed": { "gleam": { "old": "" } } }))
+        .await;
+    let fs: Arc<dyn Fs> = fake_fs.clone();
+    let archive = extension_archive("gleam", "1.1.0").await;
+    let record: InstallRecord = serde_json::from_value(json!({
+        "origin": "automatic",
+        "entry": entry_json("gleam", "1.1.0", &archive),
+    }))
+    .unwrap();
+    let executor = cx.executor();
+    let stage = || {
+        StagedExtension::new(
+            &fs,
+            &archive,
+            record.clone(),
+            staging_dir,
+            installed_dir,
+            executor.clone(),
+        )
+    };
+    let remove_all = RemoveOptions {
+        recursive: true,
+        ignore_if_not_exists: false,
+    };
+
+    let staged = stage().await.unwrap();
+    fs.remove_dir(Path::new("/app/staging/gleam/new"), remove_all)
+        .await
+        .unwrap();
+    let swap = cx.background_spawn({
+        let fs = fs.clone();
+        async move { staged.swap_in(&fs, installed_dir).await }
+    });
+    // The old version has made room, and the new one is tried again in a moment.
+    cx.run_until_parked();
+    let old_file = Path::new("/app/staging/gleam/previous/old");
+    assert!(fs.is_file(old_file).await);
+    fs.remove_dir(installed_dir, remove_all).await.unwrap();
+    fake_fs.insert_file(installed_dir, Vec::new()).await;
+    for _ in 0..10 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert!(swap.now_or_never().expect("the update is over").is_err());
+    assert!(
+        fs.is_file(old_file).await,
+        "the only copy of the old version"
+    );
+
+    assert!(stage().await.is_err(), "still in the way");
+    assert!(fs.is_file(old_file).await);
+
+    fs.remove_file(installed_dir, RemoveOptions::default())
+        .await
+        .unwrap();
+    let staged = stage().await.unwrap();
+    assert!(fs.is_file(Path::new("/app/installed/gleam/old")).await);
+
+    staged.swap_in(&fs, installed_dir).await.unwrap();
+    assert!(!fs.is_file(Path::new("/app/installed/gleam/old")).await);
+    assert!(
+        fs.is_file(Path::new("/app/installed/gleam/extension.toml"))
+            .await
+    );
+    assert!(!fs.is_dir(Path::new("/app/staging/gleam")).await);
+}
+
+#[gpui::test]
+async fn an_unfinished_update_is_not_a_removal(cx: &mut TestAppContext) {
+    let harness = Harness::new(cx).await;
+    let gleam = harness.server.publish_archive("gleam", "1.0.0").await;
+    harness.server.publish([gleam]);
+    assert_eq!(harness.open("main.gleam", cx), LanguageSupport::Installed);
+
+    harness
+        .fs
+        .rename(
+            Path::new("/extensions/installed/gleam"),
+            Path::new("/extensions/staging/gleam/previous"),
+            RenameOptions {
+                create_parents: true,
+                ..RenameOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    settle(cx);
+    assert_eq!(harness.installed_version("gleam", cx), None);
+
+    harness.server.go_offline();
+    assert_eq!(harness.open("main.gleam", cx), LanguageSupport::Unavailable);
+    settle(cx);
+    assert_eq!(
+        harness.installed_version("gleam", cx).as_deref(),
+        Some("1.0.0"),
+        "the old version is back without a network"
     );
 }
 

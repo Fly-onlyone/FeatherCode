@@ -424,6 +424,22 @@ fn read_process_memory(pid: u32, address: u64, len: usize) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
+/// Feather: writes the compressed form beside `path` and puts it in its place only when it is
+/// whole. On a full disk the uncompressed minidump stays, instead of a part of it.
+fn replace_by_compressed(original: impl io::Read, path: &Path) -> io::Result<()> {
+    let compressed_path = path.with_extension("zstd");
+    let result = File::create(&compressed_path)
+        .and_then(|compressed| zstd::stream::copy_encode(original, compressed, 0))
+        .and_then(|()| fs::rename(&compressed_path, path));
+    if result.is_err()
+        && let Err(error) = fs::remove_file(&compressed_path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("failed to delete {}: {error}", compressed_path.display());
+    }
+    result
+}
+
 impl minidumper::ServerHandler for CrashServer {
     fn create_minidump_file(&self) -> Result<(File, PathBuf), io::Error> {
         let dump_path = self
@@ -448,11 +464,11 @@ impl minidumper::ServerHandler for CrashServer {
                 file.flush().ok();
                 // TODO: clean this up once https://github.com/EmbarkStudios/crash-handling/issues/101 is addressed
                 drop(file);
-                let original_file = File::open(&path).unwrap();
-                let compressed_path = path.with_extension("zstd");
-                let compressed_file = File::create(&compressed_path).unwrap();
-                zstd::stream::copy_encode(original_file, compressed_file, 0).ok();
-                fs::rename(&compressed_path, path).unwrap();
+                if let Err(error) =
+                    File::open(&path).and_then(|original| replace_by_compressed(original, &path))
+                {
+                    log::error!("the minidump stays uncompressed: {error}");
+                }
                 None
             }
             Err(e) => Some(format!("{e:?}")),
@@ -789,6 +805,32 @@ mod tests {
             server.tags.lock().clone(),
             BTreeMap::from([("sentry[tags][custom]".to_string(), "second".to_string())])
         );
+    }
+
+    #[test]
+    fn a_minidump_that_cannot_be_compressed_stays_whole() -> io::Result<()> {
+        struct FullDisk;
+        impl io::Read for FullDisk {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+        }
+
+        let minidump = b"minidump ".repeat(100_000);
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("session.dmp");
+        fs::write(&path, &minidump)?;
+
+        let first_half = &minidump[..minidump.len() / 2];
+        let result = replace_by_compressed(io::Read::chain(first_half, FullDisk), &path);
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path)?, minidump);
+        assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+
+        replace_by_compressed(File::open(&path)?, &path)?;
+        assert_eq!(zstd::decode_all(File::open(&path)?)?, minidump);
+        assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+        Ok(())
     }
 
     /// A crash is reported by the build that starts next, so an upgrade always

@@ -185,6 +185,9 @@ pub struct AutoUpdater {
     update_check_type: UpdateCheckType,
     _wake_subscription: gpui::Subscription,
     dismissed_status: Option<AutoUpdateStatus>,
+    // Feather: the version that is installed as soon as the app restarts. Kept beside `status`,
+    // which every check overwrites, also one that fails.
+    waiting_update: Option<Version>,
     // Feather: where the tray application notes that the user went back to an older version.
     // None in tests, which must not touch the file of the computer they run on.
     update_hold_path: Option<PathBuf>,
@@ -467,6 +470,15 @@ impl AutoUpdater {
             update_check_type: UpdateCheckType::Automatic,
             _wake_subscription: wake_subscription,
             dismissed_status: None,
+            waiting_update: None,
+        }
+    }
+
+    /// The status while nothing is checked, downloaded or installed.
+    fn resting_status(&self) -> AutoUpdateStatus {
+        match self.waiting_update.clone() {
+            Some(version) => AutoUpdateStatus::Updated { version },
+            None => AutoUpdateStatus::Idle,
         }
     }
 
@@ -482,7 +494,7 @@ impl AutoUpdater {
 
         let check_type = self.update_check_type;
         self.pending_poll.take();
-        self.status = AutoUpdateStatus::Idle;
+        self.status = self.resting_status();
         self.poll(check_type, cx);
     }
 
@@ -547,7 +559,7 @@ impl AutoUpdater {
                         // Be quiet if the check was automated (e.g. when offline)
                         UpdateCheckType::Automatic => {
                             log::info!("auto-update check failed: error:{:?}", error);
-                            AutoUpdateStatus::Idle
+                            this.resting_status()
                         }
                         UpdateCheckType::Manual => {
                             log::error!("auto-update failed: error:{:?}", error);
@@ -718,7 +730,7 @@ impl AutoUpdater {
                 (
                     this.client.http_client(),
                     this.current_version.clone(),
-                    this.status.clone(),
+                    this.resting_status(),
                     ReleaseChannel::try_global(cx).unwrap_or(ReleaseChannel::Stable),
                 )
             });
@@ -780,6 +792,8 @@ impl AutoUpdater {
         };
 
         this.update(cx, |this, cx| {
+            // Feather: `InstallerDir::new` below deletes the update that waited.
+            this.waiting_update = None;
             this.status = AutoUpdateStatus::Downloading {
                 version: newer_version.clone(),
                 progress: None,
@@ -863,9 +877,8 @@ impl AutoUpdater {
         this.update(cx, |this, cx| {
             this.set_should_show_update_notification(true, cx)
                 .detach_and_log_err(cx);
-            this.status = AutoUpdateStatus::Updated {
-                version: newer_version,
-            };
+            this.waiting_update = Some(newer_version);
+            this.status = this.resting_status();
             cx.notify();
         });
         Ok(())
@@ -1336,7 +1349,8 @@ pub async fn finalize_auto_update_on_quit() {
         return;
     };
 
-    // The installer will create a flag file after it finishes updating
+    // The installer will create a flag file after it finishes updating. It is also still there
+    // when the helper was ended half way or has undone the update, which is then tried again.
     let flag_file = installer_path.join("versions.txt");
     if flag_file.exists()
         && let Some(helper) = installer_path
@@ -1400,6 +1414,7 @@ mod tests {
         cx.background_executor.allow_parking();
         zlog::init_test();
         let release_available = Arc::new(AtomicBool::new(false));
+        let is_offline = Arc::new(AtomicBool::new(false));
 
         let (dmg_tx, dmg_rx) = oneshot::channel::<String>();
 
@@ -1411,11 +1426,16 @@ mod tests {
 
             let clock = Arc::new(FakeSystemClock::new());
             let release_available = Arc::clone(&release_available);
+            let is_offline = Arc::clone(&is_offline);
             let dmg_rx = Arc::new(parking_lot::Mutex::new(Some(dmg_rx)));
             let fake_client_http = FakeHttpClient::create(move |req| {
                 let release_available = release_available.load(atomic::Ordering::Relaxed);
+                let is_offline = is_offline.load(atomic::Ordering::Relaxed);
                 let dmg_rx = dmg_rx.clone();
                 async move {
+                if is_offline {
+                    anyhow::bail!("no network");
+                }
                 if req.uri().path() == "/repos/Fly-onlyone/FeatherCode/releases" {
                     if release_available {
                         return Ok(Response::builder().status(200).body(
@@ -1533,6 +1553,32 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(UpdateHold::load(&hold_path).unwrap(), None);
+
+        // Feather: a later check that fails, or that the sleep of the computer cuts short, leaves
+        // the offer to restart. The one after that does not download the same version again, for
+        // which `dmg_rx` has no second answer.
+        for (offline, sleeps) in [(true, false), (true, true), (false, false)] {
+            is_offline.store(offline, atomic::Ordering::SeqCst);
+            auto_updater.update(cx, |updater, cx| {
+                updater.poll(UpdateCheckType::Automatic, cx);
+                if sleeps {
+                    updater.status = AutoUpdateStatus::Checking;
+                    updater.restart_after_wake(cx);
+                }
+            });
+            while auto_updater.read_with(cx, |updater, _| updater.pending_poll.is_some()) {
+                cx.background_executor.timer(Duration::from_millis(0)).await;
+                cx.run_until_parked();
+            }
+            assert_eq!(
+                auto_updater.read_with(cx, |updater, _| updater.status()),
+                AutoUpdateStatus::Updated {
+                    version: semver::Version::new(0, 100, 1)
+                },
+                "offline: {offline}, sleeps: {sleeps}"
+            );
+        }
+
         let will_restart = cx.expect_restart();
         cx.update(|cx| cx.restart());
         let (path, arguments) = will_restart.await.unwrap();

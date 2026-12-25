@@ -95,10 +95,13 @@ impl Installation {
         processes::running(&self.ide_program())
     }
 
+    pub fn is_being_updated(&self) -> Result<bool> {
+        Ok(!processes::running(&self.update_helper())?.is_empty())
+    }
+
     /// Whether the IDE is open, or the helper that it starts when it ends is still at work.
     pub fn ide_is_running(&self) -> Result<bool> {
-        Ok(!self.ide_process_ids()?.is_empty()
-            || !processes::running(&self.update_helper())?.is_empty())
+        Ok(!self.ide_process_ids()?.is_empty() || self.is_being_updated()?)
     }
 
     /// Does what a click on their close button does to the open windows of the IDE. It may ask
@@ -129,8 +132,7 @@ impl Installation {
             }
         };
         Ok(IdeState {
-            is_running: !process_ids.is_empty()
-                || !processes::running(&self.update_helper())?.is_empty(),
+            is_running: !process_ids.is_empty() || self.is_being_updated()?,
             has_window: !windows.is_empty(),
             is_asking: windows.iter().any(|window| !processes::is_enabled(*window)),
             hidden_agents,
@@ -151,6 +153,31 @@ impl Installation {
             processes::allow_foreground(process_id);
         }
         request.send()
+    }
+
+    /// Whether the update helper was ended, for example by a shutdown, between moving the program
+    /// away and putting the new one in its place. It mostly replaces the program in one move, and
+    /// needs two only when Windows refuses that.
+    fn lost_its_program(&self) -> Result<bool> {
+        Ok(!self.ide_program().try_exists()?
+            && self
+                .folder
+                .join("old")
+                .join("feathercode.exe")
+                .try_exists()?)
+    }
+
+    /// Lets the update helper finish what it was ended in. Without the program the IDE cannot
+    /// start it, so nobody else would.
+    pub fn repair_interrupted_update(&self) -> Result<()> {
+        if !self.lost_its_program()? || self.is_being_updated()? {
+            return Ok(());
+        }
+        log::warn!("the last update was ended half way, starting the update helper again");
+        let mut command = new_std_command(self.update_helper());
+        command.args(["--launch", "false"]);
+        start(&mut command)?;
+        Ok(())
     }
 
     /// Deletes an update that the IDE has downloaded and not yet applied. It would replace the
@@ -526,6 +553,25 @@ mod tests {
         assert!(!folder.path().join("updates").exists());
         assert!(!folder.path().join("install").exists());
         assert!(folder.path().join("tools").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_update_that_took_the_program_away_is_repaired() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let installation = Installation::at(folder.path());
+        let program = folder.path().join("feathercode.exe");
+        let old_program = folder.path().join("old").join("feathercode.exe");
+        assert!(!installation.lost_its_program()?, "nothing to put back");
+        installation.repair_interrupted_update()?;
+
+        fs::write(&program, "")?;
+        fs::create_dir_all(folder.path().join("old"))?;
+        fs::write(&old_program, "")?;
+        assert!(!installation.lost_its_program()?);
+
+        fs::remove_file(&program)?;
+        assert!(installation.lost_its_program()?);
         Ok(())
     }
 

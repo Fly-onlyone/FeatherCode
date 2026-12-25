@@ -4289,6 +4289,7 @@ dependencies = [
  "serde",
  "serde_json",
  "system_specs",
+ "tempfile",
  "windows 0.62.2",
  "zstd",
 ]

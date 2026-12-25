@@ -1,7 +1,8 @@
 use std::{
     ffi::{OsStr, OsString},
-    os::windows::ffi::OsStrExt,
-    path::Path,
+    io::Write as _,
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -21,258 +22,429 @@ use windows::{
 
 use crate::windows_impl::WM_JOB_UPDATED;
 
+/// How long a file may stay locked before the update is undone. A virus scanner needs some seconds
+/// to read the new program.
+const APPLY_LIMIT: Duration = Duration::from_secs(10);
+/// Longer, because giving up here leaves files of two versions in place.
+const UNDO_LIMIT: Duration = Duration::from_secs(30);
+const RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const OTHER_UPDATE_LIMIT: Duration = Duration::from_secs(120);
+
+const PROGRAM: &str = "feathercode.exe";
+/// The access right `DELETE` of Windows, which moving a file needs.
+const DELETE_ACCESS: u32 = 0x0001_0000;
+
+struct UpdatedFile {
+    /// Where it is in the folder of the app, and below `install` and `old`.
+    path: &'static str,
+    /// Whether every version has it.
+    is_required: bool,
+}
+
+/// Feather: the program is the last one, and is replaced in one move. When the helper is ended half
+/// way, for example because Windows shuts down, there is a program that starts, and `updates` still
+/// asks for the update.
+static FILES: [UpdatedFile; 7] = [
+    UpdatedFile::required("bin\\feathercode.exe"),
+    UpdatedFile::required("bin\\feathercode"),
+    // TODO: remove after a few weeks once everyone is on the new version and this file never exists
+    UpdatedFile::optional("OpenConsole.exe"),
+    UpdatedFile::optional("x64\\OpenConsole.exe"),
+    UpdatedFile::optional("arm64\\OpenConsole.exe"),
+    UpdatedFile::required("conpty.dll"),
+    UpdatedFile::required(PROGRAM),
+];
+
+impl UpdatedFile {
+    const fn required(path: &'static str) -> Self {
+        Self {
+            path,
+            is_required: true,
+        }
+    }
+
+    const fn optional(path: &'static str) -> Self {
+        Self {
+            path,
+            is_required: false,
+        }
+    }
+
+    fn current(&self, app_dir: &Path) -> PathBuf {
+        app_dir.join(self.path)
+    }
+
+    fn new_version(&self, app_dir: &Path) -> PathBuf {
+        app_dir.join("install").join(self.path)
+    }
+
+    fn old_version(&self, app_dir: &Path) -> PathBuf {
+        app_dir.join("old").join(self.path)
+    }
+
+    /// The folder below the one of the app that holds the file, if there is one.
+    fn folder(&self) -> Option<&'static str> {
+        self.path.rsplit_once('\\').map(|(folder, _)| folder)
+    }
+
+    /// Not deleting because installing new files can fail
+    fn move_old_away(&self, app_dir: &Path) -> Result<()> {
+        let current = self.current(app_dir);
+        if !current.try_exists()? {
+            return Ok(());
+        }
+        move_file(&current, &self.old_version(app_dir))
+    }
+
+    fn move_new_in(&self, app_dir: &Path) -> Result<()> {
+        let new_version = self.new_version(app_dir);
+        if !self.is_required && !new_version.try_exists()? {
+            return Ok(());
+        }
+        move_file(&new_version, &self.current(app_dir))
+    }
+
+    fn keep_beside(&self, app_dir: &Path) -> Result<()> {
+        let current = self.current(app_dir);
+        if !current.try_exists()? {
+            return Ok(());
+        }
+        duplicate_file(&current, &self.old_version(app_dir), app_dir)
+    }
+
+    /// Puts the new version over the current one in one move, so that neither is ever missing.
+    fn replace(&self, app_dir: &Path) -> Result<()> {
+        let current = self.current(app_dir);
+        let new_version = self.new_version(app_dir);
+        let old_version = self.old_version(app_dir);
+        let Err(error) = move_file(&new_version, &current) else {
+            return Ok(());
+        };
+        // Windows does not replace a program that still runs when the file has no second name, but
+        // lets it be moved away. That only helps when the new version can follow at once.
+        let can_follow = std::fs::File::options()
+            .access_mode(DELETE_ACCESS)
+            .open(&new_version)
+            .is_ok();
+        if !can_follow || !current.try_exists()? {
+            return Err(error);
+        }
+        log::warn!("moving the old version away first: {error:#}");
+        move_file(&current, &old_version)?;
+        move_file(&new_version, &current).inspect_err(|_| {
+            if let Err(error) = move_file(&old_version, &current) {
+                log::error!("{error:#}");
+            }
+        })
+    }
+
+    /// Can be repeated at every point where it can fail or be ended.
+    fn undo(&self, app_dir: &Path, was_added: bool, limit: Duration) -> Result<()> {
+        let current = self.current(app_dir);
+        let new_version = self.new_version(app_dir);
+        let old_version = self.old_version(app_dir);
+        let has_old_version = old_version.try_exists()?;
+
+        if current.try_exists()? {
+            // With the new version still in `install`, the current one is the old one: nothing puts
+            // a part of a file there. What is in `old` is then only a second name for it.
+            if new_version.try_exists()? || !has_old_version && !was_added {
+                return Ok(());
+            }
+            // The next try needs the new version.
+            retry(limit, || move_file(&current, &new_version))?;
+        }
+        if !has_old_version {
+            return Ok(());
+        }
+        let Err(error) = retry(limit, || move_file(&old_version, &current)) else {
+            return Ok(());
+        };
+        // Who keeps a file from being moved mostly lets others read it.
+        log::warn!("leaving the file in `old`: {error:#}");
+        retry(limit, || duplicate_file(&old_version, &current, app_dir))
+    }
+}
+
 pub(crate) struct Job {
-    pub apply: Box<dyn Fn(&Path) -> Result<()> + Send + Sync>,
-    pub rollback: Box<dyn Fn(&Path) -> Result<()> + Send + Sync>,
+    apply: Box<dyn Fn(&Path) -> Result<()> + Send + Sync>,
+    /// The new version is complete before the first of these runs, so nothing is undone when it
+    /// fails.
+    is_cleanup: bool,
 }
 
 impl Job {
-    pub fn mkdir(name: &'static Path) -> Self {
+    fn new(apply: impl Fn(&Path) -> Result<()> + Send + Sync + 'static) -> Self {
         Job {
-            apply: Box::new(move |app_dir| {
-                let dir = app_dir.join(name);
-                std::fs::create_dir_all(&dir)
-                    .context(format!("Failed to create directory {}", dir.display()))
-            }),
-            rollback: Box::new(move |app_dir| {
-                let dir = app_dir.join(name);
-                std::fs::remove_dir_all(&dir)
-                    .context(format!("Failed to remove directory {}", dir.display()))
-            }),
+            apply: Box::new(apply),
+            is_cleanup: false,
         }
     }
 
-    pub fn mkdir_if_exists(name: &'static Path, check: &'static Path) -> Self {
+    fn remove_dir(name: &'static str) -> Self {
         Job {
-            apply: Box::new(move |app_dir| {
-                let dir = app_dir.join(name);
-                let check = app_dir.join(check);
-
-                if check.exists() {
-                    std::fs::create_dir_all(&dir)
-                        .context(format!("Failed to create directory {}", dir.display()))?
-                }
-                Ok(())
-            }),
-            rollback: Box::new(move |app_dir| {
-                let dir = app_dir.join(name);
-
-                if dir.exists() {
-                    std::fs::remove_dir_all(&dir)
-                        .context(format!("Failed to remove directory {}", dir.display()))?
-                }
-
-                Ok(())
-            }),
-        }
-    }
-
-    pub fn move_file(filename: &'static Path, new_filename: &'static Path) -> Self {
-        Job {
-            apply: Box::new(move |app_dir| {
-                let old_file = app_dir.join(filename);
-                let new_file = app_dir.join(new_filename);
-                log::info!(
-                    "Moving file: {}->{}",
-                    old_file.display(),
-                    new_file.display()
-                );
-
-                std::fs::rename(&old_file, new_file)
-                    .context(format!("Failed to move file {}", old_file.display()))
-            }),
-            rollback: Box::new(move |app_dir| {
-                let old_file = app_dir.join(filename);
-                let new_file = app_dir.join(new_filename);
-                log::info!(
-                    "Rolling back file move: {}->{}",
-                    old_file.display(),
-                    new_file.display()
-                );
-
-                std::fs::rename(&new_file, &old_file).context(format!(
-                    "Failed to rollback file move {}->{}",
-                    new_file.display(),
-                    old_file.display()
-                ))
-            }),
-        }
-    }
-
-    pub fn move_if_exists(filename: &'static Path, new_filename: &'static Path) -> Self {
-        Job {
-            apply: Box::new(move |app_dir| {
-                let old_file = app_dir.join(filename);
-                let new_file = app_dir.join(new_filename);
-
-                if old_file.exists() {
-                    log::info!(
-                        "Moving file: {}->{}",
-                        old_file.display(),
-                        new_file.display()
-                    );
-
-                    std::fs::rename(&old_file, new_file)
-                        .context(format!("Failed to move file {}", old_file.display()))?;
-                }
-
-                Ok(())
-            }),
-            rollback: Box::new(move |app_dir| {
-                let old_file = app_dir.join(filename);
-                let new_file = app_dir.join(new_filename);
-
-                if new_file.exists() {
-                    log::info!(
-                        "Rolling back file move: {}->{}",
-                        old_file.display(),
-                        new_file.display()
-                    );
-
-                    std::fs::rename(&new_file, &old_file).context(format!(
-                        "Failed to rollback file move {}->{}",
-                        new_file.display(),
-                        old_file.display()
-                    ))?
-                }
-
-                Ok(())
-            }),
-        }
-    }
-
-    pub fn rmdir_nofail(filename: &'static Path) -> Self {
-        Job {
-            apply: Box::new(move |app_dir| {
-                let filename = app_dir.join(filename);
-                log::info!("Removing file: {}", filename.display());
-                if let Err(e) = std::fs::remove_dir_all(&filename) {
-                    log::warn!("Failed to remove directory: {}", e);
-                }
-
-                Ok(())
-            }),
-            rollback: Box::new(move |app_dir| {
-                let filename = app_dir.join(filename);
-                anyhow::bail!(
-                    "Delete operations cannot be rolled back, file: {}",
-                    filename.display()
-                )
-            }),
+            apply: Box::new(move |app_dir| remove_dir_if_exists(&app_dir.join(name))),
+            is_cleanup: true,
         }
     }
 }
 
-#[cfg(not(test))]
-pub(crate) static JOBS: LazyLock<[Job; 22]> = LazyLock::new(|| {
-    fn p(value: &str) -> &Path {
-        Path::new(value)
-    }
-    [
-        // Move old files
-        // Not deleting because installing new files can fail
-        Job::mkdir(p("old")),
-        Job::move_file(p("feathercode.exe"), p("old\\feathercode.exe")),
-        Job::mkdir(p("old\\bin")),
-        Job::move_file(p("bin\\feathercode.exe"), p("old\\bin\\feathercode.exe")),
-        Job::move_file(p("bin\\feathercode"), p("old\\bin\\feathercode")),
-        //
-        // TODO: remove after a few weeks once everyone is on the new version and this file never exists
-        Job::move_if_exists(p("OpenConsole.exe"), p("old\\OpenConsole.exe")),
-        Job::mkdir(p("old\\x64")),
-        Job::mkdir(p("old\\arm64")),
-        Job::move_if_exists(p("x64\\OpenConsole.exe"), p("old\\x64\\OpenConsole.exe")),
-        Job::move_if_exists(
-            p("arm64\\OpenConsole.exe"),
-            p("old\\arm64\\OpenConsole.exe"),
-        ),
-        //
-        Job::move_file(p("conpty.dll"), p("old\\conpty.dll")),
-        // Copy new files
-        Job::move_file(p("install\\feathercode.exe"), p("feathercode.exe")),
-        Job::move_file(
-            p("install\\bin\\feathercode.exe"),
-            p("bin\\feathercode.exe"),
-        ),
-        Job::move_file(p("install\\bin\\feathercode"), p("bin\\feathercode")),
-        //
-        Job::mkdir_if_exists(p("x64"), p("install\\x64")),
-        Job::mkdir_if_exists(p("arm64"), p("install\\arm64")),
-        Job::move_if_exists(
-            p("install\\x64\\OpenConsole.exe"),
-            p("x64\\OpenConsole.exe"),
-        ),
-        Job::move_if_exists(
-            p("install\\arm64\\OpenConsole.exe"),
-            p("arm64\\OpenConsole.exe"),
-        ),
-        //
-        Job::move_file(p("install\\conpty.dll"), p("conpty.dll")),
-        // Cleanup installer and updates folder
-        Job::rmdir_nofail(p("updates")),
-        Job::rmdir_nofail(p("install")),
-        // Cleanup old installation
-        Job::rmdir_nofail(p("old")),
-    ]
-});
+pub(crate) static JOBS: LazyLock<Vec<Job>> = LazyLock::new(jobs);
 
-#[cfg(test)]
-pub(crate) static JOBS: LazyLock<[Job; 9]> = LazyLock::new(|| {
-    fn p(value: &str) -> &Path {
-        Path::new(value)
+fn jobs() -> Vec<Job> {
+    let mut jobs = Vec::new();
+    for file in &FILES {
+        if file.path == PROGRAM {
+            jobs.push(Job::new(move |app_dir| file.keep_beside(app_dir)));
+            jobs.push(Job::new(move |app_dir| file.replace(app_dir)));
+        } else {
+            jobs.push(Job::new(move |app_dir| file.move_old_away(app_dir)));
+            jobs.push(Job::new(move |app_dir| file.move_new_in(app_dir)));
+        }
     }
-    [
-        Job {
-            apply: Box::new(|_| {
-                std::thread::sleep(Duration::from_millis(1000));
-                if let Ok(config) = std::env::var("ZED_AUTO_UPDATE") {
-                    match config.as_str() {
-                        "err1" => Err(std::io::Error::other("Simulated error")).context("Anyhow!"),
-                        "err2" => Ok(()),
-                        _ => panic!("Unknown ZED_AUTO_UPDATE value: {}", config),
-                    }
-                } else {
-                    Ok(())
-                }
-            }),
-            rollback: Box::new(|_| {
-                unsafe { std::env::set_var("ZED_AUTO_UPDATE_RB", "rollback1") };
-                Ok(())
-            }),
-        },
-        Job::mkdir(p("test1")),
-        Job::mkdir_if_exists(p("test_exists"), p("test1")),
-        Job::mkdir_if_exists(p("test_missing"), p("dont")),
-        Job {
-            apply: Box::new(|folder| {
-                std::fs::write(folder.join("test1/test"), "test")?;
-                Ok(())
-            }),
-            rollback: Box::new(|folder| {
-                std::fs::remove_file(folder.join("test1/test"))?;
-                Ok(())
-            }),
-        },
-        Job::move_file(p("test1/test"), p("test1/moved")),
-        Job::move_if_exists(p("test1/test"), p("test1/noop")),
-        Job {
-            apply: Box::new(|_| {
-                std::thread::sleep(Duration::from_millis(1000));
-                if let Ok(config) = std::env::var("ZED_AUTO_UPDATE") {
-                    match config.as_str() {
-                        "err1" => Ok(()),
-                        "err2" => Err(std::io::Error::other("Simulated error")).context("Anyhow!"),
-                        _ => panic!("Unknown ZED_AUTO_UPDATE value: {}", config),
-                    }
-                } else {
-                    Ok(())
-                }
-            }),
-            rollback: Box::new(|_| Ok(())),
-        },
-        Job::rmdir_nofail(p("test1/nofolder")),
-    ]
-});
+    // `updates` first: without it, nothing asks for this update again.
+    jobs.extend(["updates", "install", "old"].map(Job::remove_dir));
+    jobs
+}
+
+fn move_file(source: &Path, target: &Path) -> Result<()> {
+    log::info!("Moving file: {}->{}", source.display(), target.display());
+    if let Some(folder) = target.parent() {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("Failed to create directory {}", folder.display()))?;
+    }
+    std::fs::rename(source, target).with_context(|| {
+        format!(
+            "Failed to move file {}->{}",
+            source.display(),
+            target.display()
+        )
+    })
+}
+
+/// Gives the file a second name, which also works while others use it. Copies it where the volume
+/// has no hard links.
+fn duplicate_file(source: &Path, target: &Path, app_dir: &Path) -> Result<()> {
+    log::info!("Keeping file: {}->{}", source.display(), target.display());
+    if let Some(folder) = target.parent() {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("Failed to create directory {}", folder.display()))?;
+    }
+    let Err(error) = std::fs::hard_link(source, target) else {
+        return Ok(());
+    };
+    log::warn!("Copying the file, because it cannot be linked: {error}");
+    copy_file(source, target, app_dir)
+}
+
+/// The target only appears when it is whole.
+fn copy_file(source: &Path, target: &Path, app_dir: &Path) -> Result<()> {
+    let partial = app_dir.join("old").join("partial");
+    std::fs::copy(source, &partial)
+        .with_context(|| format!("Failed to copy file {}", source.display()))?;
+    move_file(&partial, target)
+}
+
+fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn remove_dir_if_exists(folder: &Path) -> Result<()> {
+    log::info!("Removing directory: {}", folder.display());
+    ignore_not_found(std::fs::remove_dir_all(folder))
+        .with_context(|| format!("Failed to remove directory {}", folder.display()))
+}
+
+fn remove_file_if_exists(file: &Path) -> Result<()> {
+    ignore_not_found(std::fs::remove_file(file))
+        .with_context(|| format!("Failed to remove file {}", file.display()))
+}
+
+fn retry<T>(limit: Duration, operation: impl Fn() -> Result<T>) -> Result<T> {
+    let start = Instant::now();
+    let mut is_first_failure = true;
+    loop {
+        let error = match operation() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let is_missing = error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if is_missing || start.elapsed() >= limit {
+            return Err(error);
+        }
+        if is_first_failure {
+            log::warn!("Operation failed (retrying): {error:#}");
+            is_first_failure = false;
+        }
+        std::thread::sleep(RETRY_INTERVAL);
+    }
+}
+
+/// Exists from before the first file is moved until the update is complete or undone. It is in
+/// `updates` because the next download and an installation by hand delete that folder, and make
+/// what it says about `old` worthless.
+fn started_file(app_dir: &Path) -> PathBuf {
+    app_dir.join("updates").join("started")
+}
+
+/// Brings the folder into the state in which the first job can run. Returns whether there is
+/// anything to install.
+fn prepare(app_dir: &Path, limits: Limits) -> Result<bool> {
+    let has_new_program = || app_dir.join("install").join(PROGRAM).try_exists();
+
+    // Without a new program, every file was moved, and only the cleanup was missing.
+    if started_file(app_dir).try_exists()? && has_new_program()? {
+        log::warn!("The last update was ended half way, undoing it");
+        undo(app_dir, limits.undo)?;
+    }
+    // Not what `undo` does: `old` can also be left from an update long ago.
+    for file in &FILES {
+        let old_version = file.old_version(app_dir);
+        let current = file.current(app_dir);
+        if !current.try_exists()? && old_version.try_exists()? {
+            retry(limits.undo, || move_file(&old_version, &current))?;
+        }
+    }
+    if !has_new_program()? {
+        log::warn!("There is no new version to install");
+        return Ok(false);
+    }
+
+    for file in &FILES {
+        anyhow::ensure!(
+            !file.is_required || file.new_version(app_dir).try_exists()?,
+            "Feather was not updated, because {} is missing in the update. Nothing was changed.",
+            file.path
+        );
+    }
+    let mut added = Vec::new();
+    for file in &FILES {
+        retry(limits.apply, || {
+            remove_file_if_exists(&file.old_version(app_dir))
+        })?;
+        for path in file.folder().into_iter().chain([file.path]) {
+            if !added.contains(&path) && !app_dir.join(path).try_exists()? {
+                added.push(path);
+            }
+        }
+    }
+    retry(limits.apply, || {
+        write_started_file(&started_file(app_dir), &added)
+    })?;
+    Ok(true)
+}
+
+/// Notes what is not in the folder of the app yet, for `undo`.
+fn write_started_file(path: &Path, added: &[&str]) -> Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("Failed to create directory {}", folder.display()))?;
+    }
+    let write = || {
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(added.join("\n").as_bytes())?;
+        file.sync_all()
+    };
+    write().with_context(|| format!("Failed to write {}", path.display()))
+}
+
+/// Puts the files of the old version back, and the ones of the new version into `install`. Works
+/// from what it finds on the disk, so that it also undoes an update of a helper that was ended.
+fn undo(app_dir: &Path, limit: Duration) -> Result<()> {
+    let started_file = started_file(app_dir);
+    let added = match std::fs::read_to_string(&started_file) {
+        Ok(added) => added,
+        Err(error) => {
+            log::error!("Failed to read {}: {error}", started_file.display());
+            String::new()
+        }
+    };
+
+    let mut left = Vec::new();
+    // The program first, which the user needs most.
+    for file in FILES.iter().rev() {
+        let was_added = added.lines().any(|path| path == file.path);
+        if let Err(error) = file.undo(app_dir, was_added, limit) {
+            log::error!("Failed to undo the update of {}: {error:#}", file.path);
+            left.push(file.path);
+        }
+    }
+    for folder in FILES.iter().filter_map(UpdatedFile::folder) {
+        // Only when it is empty.
+        if added.lines().any(|path| path == folder)
+            && let Err(error) = ignore_not_found(std::fs::remove_dir(app_dir.join(folder)))
+        {
+            log::warn!("Failed to remove the new directory {folder}: {error}");
+        }
+    }
+    anyhow::ensure!(
+        left.is_empty(),
+        "Feather was not updated, and these files could not be put back: {}. \
+         Restart the computer. If Feather does not start then, install it again.",
+        left.join(", ")
+    );
+
+    for result in [
+        remove_dir_if_exists(&app_dir.join("old")),
+        remove_file_if_exists(&started_file),
+    ] {
+        if let Err(error) = result {
+            log::warn!("{error:#}");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    apply: Duration,
+    undo: Duration,
+}
+
+/// Ends with all files of the new version in place, or with all files of the old one. Only when a
+/// file stays locked against both can it be neither, and the next call goes on from there.
+fn apply_update(
+    app_dir: &Path,
+    jobs: &[Job],
+    limits: Limits,
+    on_job_done: impl Fn(),
+) -> Result<()> {
+    let has_update = prepare(app_dir, limits)?;
+    for job in jobs {
+        if job.is_cleanup {
+            if let Err(error) = (job.apply)(app_dir) {
+                log::warn!("{error:#}");
+            }
+        } else if has_update && let Err(error) = retry(limits.apply, || (job.apply)(app_dir)) {
+            log::error!("Operation failed, rolling back: {error:#}");
+            undo(app_dir, limits.undo)?;
+            return Err(error.context("Feather was not updated. The version you had is back."));
+        }
+        on_job_done();
+    }
+    Ok(())
+}
+
+/// Keeps two helpers from moving the same files. Windows unlocks the file when this one ends, in
+/// whatever way.
+fn lock_app_dir(app_dir: &Path, limit: Duration) -> Result<std::fs::File> {
+    let path = app_dir.join("tools").join("auto_update_helper.lock");
+    retry(limit, || {
+        std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&path)
+            .with_context(|| format!("Failed to open {}", path.display()))
+    })
+    .context("Feather was not updated, because another update is still running")
+}
 
 /// Attempts to use Windows Restart Manager to release file handles held by other processes
 /// (e.g., Explorer.exe) on the files we need to move during the update.
@@ -380,66 +552,23 @@ pub(crate) fn perform_update(
     launch_arguments: &[OsString],
 ) -> Result<()> {
     let hwnd = hwnd.map(|ptr| HWND(ptr as _));
+    let _lock = lock_app_dir(app_dir, OTHER_UPDATE_LIMIT)?;
 
     // Try to release file handles before starting the update
     if let Err(e) = release_file_handles(app_dir) {
         log::warn!("Restart Manager failed (will continue anyway): {}", e);
     }
 
-    let mut last_successful_job = None;
-    'outer: for (i, job) in JOBS.iter().enumerate() {
-        let start = Instant::now();
-        loop {
-            if start.elapsed().as_secs() > 2 {
-                log::error!("Timed out, rolling back");
-                break 'outer;
-            }
-            match (job.apply)(app_dir) {
-                Ok(_) => {
-                    last_successful_job = Some(i);
-                    unsafe { PostMessageW(hwnd, WM_JOB_UPDATED, WPARAM(0), LPARAM(0))? };
-                    break;
-                }
-                Err(err) => match err.downcast_ref::<std::io::Error>() {
-                    Some(io_err) => match io_err.kind() {
-                        std::io::ErrorKind::NotFound => {
-                            log::error!("Operation failed with file not found, aborting: {}", err);
-                            break 'outer;
-                        }
-                        _ => {
-                            log::error!("Operation failed (retrying): {}", err);
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                    },
-                    None => {
-                        log::error!("Operation failed with unexpected error, aborting: {}", err);
-                        break 'outer;
-                    }
-                },
-            }
+    let limits = Limits {
+        apply: APPLY_LIMIT,
+        undo: UNDO_LIMIT,
+    };
+    apply_update(app_dir, &JOBS, limits, || {
+        // Only the progress bar needs the message, so the update goes on without it.
+        if let Err(error) = unsafe { PostMessageW(hwnd, WM_JOB_UPDATED, WPARAM(0), LPARAM(0)) } {
+            log::warn!("Failed to show the progress: {error}");
         }
-    }
-
-    if last_successful_job
-        .map(|job| job != JOBS.len() - 1)
-        .unwrap_or(true)
-    {
-        let Some(last_successful_job) = last_successful_job else {
-            anyhow::bail!("Autoupdate failed, nothing to rollback");
-        };
-
-        for job in (0..=last_successful_job).rev() {
-            let job = &JOBS[job];
-            if let Err(e) = (job.rollback)(app_dir) {
-                anyhow::bail!(
-                    "Job rollback failed, the app might be left in an inconsistent state: ({:?})",
-                    e
-                );
-            }
-        }
-
-        anyhow::bail!("Autoupdate failed, rollback successful");
-    }
+    })?;
 
     if launch {
         #[allow(clippy::disallowed_methods, reason = "doesn't run in the main binary")]
@@ -453,9 +582,17 @@ pub(crate) fn perform_update(
 
 #[cfg(test)]
 mod test {
-    use std::{ffi::OsString, path::Path};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        os::windows::process::CommandExt as _,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
-    use super::{perform_update, zed_launch_command};
+    use super::*;
 
     #[test]
     fn test_zed_launch_command_preserves_arguments() {
@@ -478,29 +615,403 @@ mod test {
         );
     }
 
+    const NO_WAIT: Limits = Limits {
+        apply: Duration::ZERO,
+        undo: Duration::ZERO,
+    };
+    const FILE_SHARE_READ: u32 = 1;
+
+    type Tree = BTreeMap<PathBuf, Option<String>>;
+
+    /// Every folder and file below `folder`, with the contents of the files.
+    fn tree(folder: &Path) -> Tree {
+        let mut tree = Tree::new();
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(current) = folders.pop() {
+            for entry in fs::read_dir(current).unwrap() {
+                let path = entry.unwrap().path();
+                let contents = if path.is_dir() {
+                    folders.push(path.clone());
+                    None
+                } else {
+                    Some(fs::read_to_string(&path).unwrap())
+                };
+                tree.insert(path.strip_prefix(folder).unwrap().to_path_buf(), contents);
+            }
+        }
+        tree
+    }
+
+    fn write(path: PathBuf, contents: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    /// An installation with a downloaded update, as the installer leaves it.
+    struct Installation {
+        _folder: tempfile::TempDir,
+        app_dir: PathBuf,
+        before: Tree,
+        after: Tree,
+    }
+
+    impl Installation {
+        /// `only_new` is a file that the old version did not have yet.
+        fn new(only_new: Option<&str>) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let app_dir = folder.path().join("Feather");
+            write(app_dir.join("unins000.exe"), "uninstaller");
+            write(app_dir.join("extensions\\index.json"), "extensions");
+            write(app_dir.join("tools\\auto_update_helper.exe"), "helper");
+            for file in shipped_files() {
+                if only_new != Some(file.path) {
+                    write(file.current(&app_dir), "old");
+                }
+            }
+            write(app_dir.join("updates\\FeatherCode.exe"), "installer");
+            write(app_dir.join("updates\\versions.txt"), "2.0.0");
+            Self::stage(&app_dir, "new");
+
+            let before = tree(&app_dir);
+            let mut after = before.clone();
+            after.retain(|path, _| !path.starts_with("updates") && !path.starts_with("install"));
+            for file in shipped_files() {
+                after.insert(file.path.into(), Some("new".into()));
+                after.extend(file.folder().map(|folder| (folder.into(), None)));
+            }
+            Self {
+                _folder: folder,
+                app_dir,
+                before,
+                after,
+            }
+        }
+
+        fn stage(app_dir: &Path, contents: &str) {
+            for file in shipped_files() {
+                write(file.new_version(app_dir), contents);
+            }
+        }
+
+        /// Does what a helper does that is ended after `job_count` jobs.
+        fn start_update(&self, job_count: usize) {
+            assert!(prepare(&self.app_dir, NO_WAIT).unwrap());
+            for job in jobs().iter().take(job_count) {
+                (job.apply)(&self.app_dir).unwrap();
+                self.assert_has_program();
+            }
+        }
+
+        fn update(&self, jobs: &[Job]) -> Result<()> {
+            let result = apply_update(&self.app_dir, jobs, NO_WAIT, || self.assert_has_program());
+            self.assert_has_program();
+            result
+        }
+
+        fn assert_has_program(&self) {
+            assert!(self.app_dir.join(PROGRAM).is_file());
+        }
+
+        /// Opens a file as a virus scanner does: others can read it, and not move or delete it.
+        fn hold(&self, path: &str) -> fs::File {
+            hold(&self.app_dir.join(path))
+        }
+    }
+
+    fn hold(path: &Path) -> fs::File {
+        fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    }
+
+    /// The builds have no `OpenConsole.exe` beside the program.
+    fn shipped_files() -> impl Iterator<Item = &'static UpdatedFile> {
+        FILES.iter().filter(|file| file.path != "OpenConsole.exe")
+    }
+
+    fn failing(job: usize) -> Vec<Job> {
+        let mut jobs = jobs();
+        jobs[job].apply = Box::new(|_| Err(std::io::Error::other("Simulated error").into()));
+        jobs
+    }
+
+    const LAYOUTS: [Option<&str>; 2] = [None, Some("arm64\\OpenConsole.exe")];
+
     #[test]
-    fn test_perform_update() {
-        let app_dir = tempfile::tempdir().unwrap();
-        let app_dir = app_dir.path();
-        assert!(perform_update(app_dir, None, false, &[]).is_ok());
+    fn an_update_replaces_all_files() {
+        for only_new in LAYOUTS {
+            let installation = Installation::new(only_new);
+            installation.update(&jobs()).unwrap();
+            assert_eq!(tree(&installation.app_dir), installation.after);
+        }
+    }
 
-        let app_dir = tempfile::tempdir().unwrap();
-        let app_dir = app_dir.path();
-        // Simulate a timeout
-        unsafe { std::env::set_var("ZED_AUTO_UPDATE", "err1") };
-        let ret = perform_update(app_dir, None, false, &[]);
-        assert!(
-            ret.is_err_and(|e| e.to_string().as_str() == "Autoupdate failed, nothing to rollback")
-        );
+    #[test]
+    fn a_step_that_fails_leaves_the_old_program() {
+        for only_new in LAYOUTS {
+            for (index, job) in jobs().iter().enumerate() {
+                let installation = Installation::new(only_new);
+                let result = installation.update(&failing(index));
+                if job.is_cleanup {
+                    result.unwrap();
+                    let mut files = tree(&installation.app_dir);
+                    files.retain(|path, _| installation.after.contains_key(path));
+                    assert_eq!(files, installation.after, "cleanup {index}");
+                } else {
+                    assert!(result.is_err(), "step {index}");
+                    assert_eq!(
+                        tree(&installation.app_dir),
+                        installation.before,
+                        "step {index}, only new: {only_new:?}"
+                    );
+                }
 
-        let app_dir = tempfile::tempdir().unwrap();
-        let app_dir = app_dir.path();
-        // Simulate a timeout
-        unsafe { std::env::set_var("ZED_AUTO_UPDATE", "err2") };
-        let ret = perform_update(app_dir, None, false, &[]);
-        assert!(
-            ret.is_err_and(|e| e.to_string().as_str() == "Autoupdate failed, rollback successful")
+                installation.update(&jobs()).unwrap();
+                assert_eq!(tree(&installation.app_dir), installation.after);
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_fails_once_is_tried_again() {
+        let limits = Limits {
+            apply: Duration::from_secs(60),
+            undo: Duration::ZERO,
+        };
+        let installation = Installation::new(None);
+        let jobs = jobs()
+            .into_iter()
+            .map(|job| {
+                let has_failed = AtomicBool::new(false);
+                Job {
+                    is_cleanup: job.is_cleanup,
+                    apply: Box::new(move |app_dir| {
+                        if !job.is_cleanup && !has_failed.swap(true, Ordering::SeqCst) {
+                            return Err(std::io::Error::other("Simulated error").into());
+                        }
+                        (job.apply)(app_dir)
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        apply_update(&installation.app_dir, &jobs, limits, || {}).unwrap();
+        assert_eq!(tree(&installation.app_dir), installation.after);
+    }
+
+    #[test]
+    fn a_locked_file_leaves_the_old_program() {
+        for file in shipped_files() {
+            for path in [file.path.to_string(), format!("install\\{}", file.path)] {
+                let installation = Installation::new(None);
+                let held = installation.hold(&path);
+                assert!(installation.update(&jobs()).is_err(), "{path}");
+                assert_eq!(tree(&installation.app_dir), installation.before, "{path}");
+
+                drop(held);
+                installation.update(&jobs()).unwrap();
+                assert_eq!(tree(&installation.app_dir), installation.after);
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_new_program_does_not_move_the_old_one() {
+        let installation = Installation::new(None);
+        let last_file = jobs().iter().rposition(|job| !job.is_cleanup).unwrap();
+        installation.start_update(last_file);
+        let _held = installation.hold("install\\feathercode.exe");
+        assert!((jobs()[last_file].apply)(&installation.app_dir).is_err());
+        installation.assert_has_program();
+        assert!(installation.app_dir.join("old").join(PROGRAM).is_file());
+    }
+
+    /// Ends the process also when the test fails.
+    struct RunningProgram(std::process::Child);
+
+    impl Drop for RunningProgram {
+        fn drop(&mut self) {
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "the test has no executor")]
+    fn a_program_that_runs_and_cannot_be_replaced_is_moved_away() {
+        let installation = Installation::new(None);
+        let app_dir = &installation.app_dir;
+        let program = app_dir.join(PROGRAM);
+        let old_program = app_dir.join("old").join(PROGRAM);
+        let system_folder = std::env::var_os("SystemRoot").unwrap();
+        let ping = Path::new(&system_folder).join("System32\\ping.exe");
+        fs::copy(&ping, &program).unwrap();
+        let last_file = jobs().iter().rposition(|job| !job.is_cleanup).unwrap();
+        installation.start_update(last_file);
+        // As on a volume without hard links. With a second name the file can be replaced.
+        fs::remove_file(&old_program).unwrap();
+        copy_file(&program, &old_program, app_dir).unwrap();
+
+        let _running = RunningProgram(
+            std::process::Command::new(&program)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .unwrap(),
         );
-        assert!(std::env::var("ZED_AUTO_UPDATE_RB").is_ok_and(|e| e == "rollback1"));
+        let other = app_dir.join("other");
+        write(other.clone(), "other");
+        assert!(fs::rename(&other, &program).is_err(), "not refused");
+
+        (jobs()[last_file].apply)(app_dir).unwrap();
+        assert_eq!(fs::read_to_string(&program).unwrap(), "new");
+        assert_eq!(fs::read(&old_program).unwrap(), fs::read(&ping).unwrap());
+        assert!(!app_dir.join("old\\partial").exists());
+    }
+
+    /// Runs the update up to its last file, whose step locks `path` and fails.
+    fn fail_while_holding(installation: &Installation, path: PathBuf) -> (fs::File, Result<()>) {
+        let held = Arc::new(Mutex::new(None));
+        let mut jobs = jobs();
+        let last_file = jobs.iter().rposition(|job| !job.is_cleanup).unwrap();
+        jobs[last_file].apply = Box::new({
+            let held = held.clone();
+            move |_: &Path| {
+                *held.lock().unwrap() = Some(hold(&path));
+                Err(std::io::Error::other("Simulated error").into())
+            }
+        });
+        let result = installation.update(&jobs);
+        let held = held.lock().unwrap().take().unwrap();
+        (held, result)
+    }
+
+    #[test]
+    fn an_old_file_that_cannot_be_moved_back_is_copied() {
+        for file in shipped_files() {
+            let installation = Installation::new(None);
+            let old_version = file.old_version(&installation.app_dir);
+            let (held, result) = fail_while_holding(&installation, old_version);
+            assert!(result.is_err());
+
+            let mut files = tree(&installation.app_dir);
+            files.retain(|path, _| !path.starts_with("old"));
+            assert_eq!(files, installation.before, "{}", file.path);
+
+            drop(held);
+            installation.update(&jobs()).unwrap();
+            assert_eq!(tree(&installation.app_dir), installation.after);
+        }
+    }
+
+    #[test]
+    fn undoing_goes_on_after_a_file_that_stays() {
+        let stuck = "bin\\feathercode.exe";
+        let installation = Installation::new(None);
+        let (held, result) = fail_while_holding(&installation, installation.app_dir.join(stuck));
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains(stuck), "{message}");
+
+        for file in shipped_files() {
+            let expected = if file.path == stuck { "new" } else { "old" };
+            assert_eq!(
+                fs::read_to_string(file.current(&installation.app_dir)).unwrap(),
+                expected,
+                "{}",
+                file.path
+            );
+        }
+
+        drop(held);
+        assert!(installation.update(&failing(0)).is_err());
+        assert_eq!(
+            tree(&installation.app_dir),
+            installation.before,
+            "the next start undoes the rest"
+        );
+    }
+
+    #[test]
+    fn an_update_that_was_ended_half_way_is_undone_or_finished() {
+        let steps = jobs();
+        let last_file = steps.iter().rposition(|job| !job.is_cleanup).unwrap();
+        for only_new in LAYOUTS {
+            for job_count in 0..=steps.len() {
+                let place = format!("ended after {job_count} jobs, only new: {only_new:?}");
+
+                let installation = Installation::new(only_new);
+                installation.start_update(job_count);
+                installation.update(&jobs()).unwrap();
+                assert_eq!(tree(&installation.app_dir), installation.after, "{place}");
+
+                let installation = Installation::new(only_new);
+                installation.start_update(job_count);
+                let result = installation.update(&failing(last_file));
+                if job_count > last_file {
+                    result.unwrap();
+                    assert_eq!(tree(&installation.app_dir), installation.after, "{place}");
+                } else {
+                    assert!(result.is_err());
+                    assert_eq!(tree(&installation.app_dir), installation.before, "{place}");
+                }
+
+                // The app runs again and downloads the next version before it is closed.
+                let installation = Installation::new(only_new);
+                installation.start_update(job_count);
+                remove_dir_if_exists(&installation.app_dir.join("updates")).unwrap();
+                Installation::stage(&installation.app_dir, "newer");
+                installation.update(&jobs()).unwrap();
+                for file in shipped_files() {
+                    assert_eq!(
+                        fs::read_to_string(file.current(&installation.app_dir)).unwrap(),
+                        "newer",
+                        "{place}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn files_of_an_update_long_ago_are_not_brought_back() {
+        let installation = Installation::new(None);
+        for file in shipped_files() {
+            write(file.old_version(&installation.app_dir), "very old");
+        }
+        let last_file = jobs().iter().rposition(|job| !job.is_cleanup).unwrap();
+        assert!(installation.update(&failing(last_file)).is_err());
+        assert_eq!(tree(&installation.app_dir), installation.before);
+    }
+
+    #[test]
+    fn an_update_that_is_not_whole_changes_nothing() {
+        for file in shipped_files().filter(|file| file.is_required) {
+            let installation = Installation::new(None);
+            fs::remove_file(file.new_version(&installation.app_dir)).unwrap();
+            let result = installation.update(&jobs());
+
+            let mut files = tree(&installation.app_dir);
+            if file.path == PROGRAM {
+                // Looks like an update that only had to be cleaned up.
+                result.unwrap();
+            } else {
+                assert!(result.is_err());
+            }
+            files.retain(|path, _| installation.after.contains_key(path));
+            for file in shipped_files() {
+                assert_eq!(files[Path::new(file.path)].as_deref(), Some("old"));
+            }
+        }
+    }
+
+    #[test]
+    fn two_helpers_do_not_work_at_the_same_time() {
+        let installation = Installation::new(None);
+        let lock = lock_app_dir(&installation.app_dir, Duration::ZERO).unwrap();
+        assert!(lock_app_dir(&installation.app_dir, Duration::ZERO).is_err());
+        drop(lock);
+        lock_app_dir(&installation.app_dir, Duration::ZERO).unwrap();
     }
 }
