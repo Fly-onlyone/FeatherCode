@@ -32,7 +32,7 @@
   },
   {
     // Tab moves between the fields and the buttons, the arrows along the commits.
-    "context": "FeatherPushDialog || FeatherPushDialog > Editor",
+    "context": "FeatherPushDialog || (FeatherPushDialog > Editor)",
     "use_key_equivalents": true,
     "bindings": {
       "tab": "feather_push::FocusNextTabStop",

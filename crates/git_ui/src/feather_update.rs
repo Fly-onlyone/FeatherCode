@@ -9,6 +9,7 @@ use crate::{
         save_unsaved_files, stopped_operation,
     },
     feather_git_window::git_actions,
+    feather_history::{check_box_row, tab_stops},
     git_panel::{GitPanel, feather_commit_window::uses_commit_window},
 };
 use anyhow::{Context as _, Result};
@@ -26,7 +27,8 @@ use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::{Project, git_store::Repository};
 use time::{OffsetDateTime, UtcOffset};
 use ui::{
-    Checkbox, ListItem, ListItemSpacing, Metrics, ToggleState, WithScrollbar as _, prelude::*,
+    Checkbox, ListItem, ListItemSpacing, Metrics, ToggleState, WithScrollbar as _,
+    focus_ring_color, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace, item::Item};
@@ -356,7 +358,7 @@ fn open_update(
     }
     let has_shelf = has_shelf(workspace.project(), cx);
     workspace.toggle_modal(window, cx, |_, cx| UpdateDialog {
-        focus_handle: cx.focus_handle(),
+        focus_handle: cx.focus_handle().tab_index(0).tab_stop(true),
         actions,
         repositories,
         method,
@@ -417,16 +419,26 @@ impl UpdateDialog {
             .when(is_chosen, |this| {
                 this.child(div().size(rems(0.4375)).rounded_full().bg(accent))
             });
-        ListItem::new(label)
-            .aria_label(label)
-            .spacing(ListItemSpacing::Sparse)
-            .toggle_state(is_chosen)
-            .start_slot(ring)
-            .child(Label::new(label))
+        // The row is around the item, because `ListItem` is no tab stop.
+        div()
+            .id(label)
+            .tab_index(0)
+            .cursor_pointer()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(focus_ring_color(cx)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 choose(this);
                 cx.notify();
             }))
+            .child(
+                ListItem::new(label)
+                    .aria_label(label)
+                    .spacing(ListItemSpacing::Sparse)
+                    .toggle_state(is_chosen)
+                    .start_slot(ring)
+                    .child(Label::new(label)),
+            )
     }
 }
 
@@ -445,10 +457,18 @@ impl Render for UpdateDialog {
         v_flex()
             .key_context("FeatherUpdateProject")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                // Enter on a choice or a button presses it and nothing else.
+                if this.focus_handle.is_focused(window) {
+                    this.confirm(&Confirm, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.toggle(cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.toggle(cx)))
+            .map(tab_stops)
             .elevation_2(cx)
             .w(rems(34.))
             .max_w(vw(0.95, window))
@@ -501,13 +521,17 @@ impl Render for UpdateDialog {
                         ))
                     })
                     .child(
-                        Checkbox::new("update-silent", ToggleState::from(self.is_silent))
-                            .label("Do not ask again")
-                            .label_size(LabelSize::Small)
-                            .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                                this.is_silent = state.selected();
-                                cx.notify();
-                            })),
+                        check_box_row(
+                            "update-silent",
+                            Checkbox::new("update-silent-box", ToggleState::from(self.is_silent))
+                                .label("Do not ask again")
+                                .label_size(LabelSize::Small),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.is_silent = !this.is_silent;
+                            cx.notify();
+                        })),
                     )
                     .when(self.is_silent, |this| {
                         this.child(
@@ -526,11 +550,13 @@ impl Render for UpdateDialog {
                     .child(
                         Button::new("cancel", "Cancel")
                             .for_dialog()
+                            .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
                         Button::new("update", "OK")
                             .for_dialog()
+                            .tab_index(0isize)
                             .style(ButtonStyle::Filled)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm(&Confirm, window, cx);

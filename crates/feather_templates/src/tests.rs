@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use editor::{Editor, MultiBufferOffset};
 use fs::FakeFs;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    App, Entity, KeyBinding, KeyUpEvent, Keystroke, Task, TestAppContext, VisualTestContext, Window,
+};
 use project::{Project, ProjectPath, WorktreeId};
 use serde_json::json;
 use task::{TaskVariables, VariableName};
@@ -455,4 +457,60 @@ async fn test_save_file_as_template(cx: &mut TestAppContext) {
     let open = form(&workspace, cx).expect("the form stays open");
     let error = open.read_with(cx, |form, _| form.error.clone());
     assert!(error.is_some_and(|error| error.contains("already exists")));
+}
+
+#[gpui::test]
+async fn test_tab_reaches_the_buttons_of_a_form(cx: &mut TestAppContext) {
+    let (workspace, _, cx) = open_project(json!({}), cx).await;
+    cx.update(|_, cx| {
+        cx.bind_keys([
+            KeyBinding::new("tab", menu::SelectNext, None),
+            KeyBinding::new("enter", menu::Confirm, None),
+        ]);
+    });
+    let submitted = Rc::new(Cell::new(0));
+    let open_form = |cx: &mut VisualTestContext| {
+        let submitted = submitted.clone();
+        workspace.update_in(cx, |workspace, window, cx| {
+            Form::open(
+                workspace,
+                FormOptions {
+                    title: "Form".into(),
+                    fields: vec![FormField {
+                        label: "Name".into(),
+                        value: String::new(),
+                    }],
+                    confirm_label: "OK".into(),
+                    second_label: None,
+                },
+                move |_, _, _, _| {
+                    submitted.set(submitted.get() + 1);
+                    Task::ready(Ok(Box::new(|_: &mut Window, _: &mut App| {}) as AfterForm))
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    };
+    // A focused button is pressed when the key is let go.
+    let press_enter = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("enter").expect("a keystroke"),
+        });
+        cx.run_until_parked();
+    };
+
+    open_form(cx);
+    cx.simulate_keystrokes("tab");
+    press_enter(cx);
+    assert!(form(&workspace, cx).is_none());
+    assert_eq!(submitted.get(), 0);
+
+    open_form(cx);
+    cx.simulate_keystrokes("tab tab");
+    press_enter(cx);
+    assert!(form(&workspace, cx).is_none());
+    assert_eq!(submitted.get(), 1);
 }

@@ -8,6 +8,7 @@ use crate::{
         is_restricted, run_operation, save_unsaved_files,
     },
     feather_git_window::git_actions,
+    feather_history::{check_box_row, tab_stops},
 };
 use anyhow::{Context as _, Result, bail};
 use collections::HashSet;
@@ -599,6 +600,8 @@ impl GitOptionsDialog {
             .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
             .child(
                 h_flex()
+                    // An editor is no tab stop by itself.
+                    .track_focus(&editor.focus_handle(cx).tab_index(0).tab_stop(true))
                     .min_h(metrics.control_height.rems())
                     .px(metrics.control_inset.rems())
                     .map(|this| field_shape(this, is_focused, cx))
@@ -625,10 +628,26 @@ impl Render for GitOptionsDialog {
         let suggestions = self.suggestions(cx);
         v_flex()
             .key_context("GitFieldsModal")
-            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                // Enter on a button or a check box presses it and nothing else.
+                let is_on_field = [
+                    &this.branch_editor,
+                    &this.onto_editor,
+                    &this.source_editor,
+                    &this.message_editor,
+                ]
+                .into_iter()
+                .any(|editor| editor.focus_handle(cx).is_focused(window));
+                if is_on_field {
+                    this.confirm(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(false, cx)))
+            .map(tab_stops)
             .elevation_2(cx)
             .w(rems(36.))
             .px(metrics.dialog_inset_x.rems())
@@ -678,11 +697,15 @@ impl Render for GitOptionsDialog {
             )
             .children(kind.options().iter().enumerate().map(|(index, option)| {
                 let option = *option;
-                Checkbox::new(("git-option", index), self.options.contains(&option).into())
-                    .label(option.label())
-                    .on_click(cx.listener(move |this, _: &ToggleState, _, cx| {
-                        this.toggle_option(option, cx);
-                    }))
+                check_box_row(
+                    ("git-option", index),
+                    Checkbox::new("git-option-box", self.options.contains(&option).into())
+                        .label(option.label()),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_option(option, cx);
+                }))
             }))
             .when(self.options.contains(&DialogOption::Message), |this| {
                 this.child(Self::render_field(
@@ -720,11 +743,13 @@ impl Render for GitOptionsDialog {
                     .child(
                         Button::new("cancel", "Cancel")
                             .for_dialog()
+                            .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
                         Button::new("start", kind.button())
                             .for_dialog()
+                            .tab_index(0isize)
                             .style(ButtonStyle::Filled)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm(window, cx);

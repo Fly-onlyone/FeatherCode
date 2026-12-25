@@ -48630,6 +48630,56 @@ async fn test_stay_in_restricted_mode_is_remembered(cx: &mut TestAppContext) {
     }
 }
 
+// Feather: Tab reaches the buttons of the trust dialog, and Enter presses the one with the focus.
+#[gpui::test]
+async fn test_tab_reaches_stay_in_restricted_mode(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        project::trusted_worktrees::init(HashMap::default(), cx);
+        cx.bind_keys([
+            gpui::KeyBinding::new("tab", menu::SelectNext, None),
+            gpui::KeyBinding::new("enter", menu::Confirm, None),
+        ]);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/unknown"), json!({"main.rs": ""}))
+        .await;
+    let project = Project::test_with_worktree_trust(fs, [path!("/unknown").as_ref()], cx).await;
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .expect("project should have a worktree")
+            .read(cx)
+            .id()
+    });
+    let trusted_worktrees =
+        cx.update(|cx| TrustedWorktrees::try_get_global(cx).expect("trust global should exist"));
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_worktree_trust_security_modal(false, window, cx);
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("tab enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a keystroke"),
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.active_modal::<SecurityModal>(cx).is_none());
+    });
+    assert!(!trusted_worktrees.update(cx, |store, cx| {
+        store.can_trust(&worktree_store, worktree_id, cx)
+    }));
+}
+
 #[gpui::test]
 async fn test_local_worktree_trust(cx: &mut TestAppContext) {
     init_test(cx, |_| {});

@@ -120,9 +120,19 @@ impl Render for SecurityModal {
             .width(rems(40.))
             .key_context("SecurityModal")
             .track_focus(&self.focus_handle(cx))
-            .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| {
-                this.trust_and_dismiss(cx);
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                // Feather: Enter on a button presses that button and does not trust by itself.
+                if this.focus_handle.is_focused(window)
+                    || this.trust_path_input.focus_handle(cx).contains_focused(window, cx)
+                {
+                    this.trust_and_dismiss(cx);
+                } else {
+                    cx.propagate();
+                }
             }))
+            // Feather: Tab reaches the buttons.
+            .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
                 security_modal.stay_restricted_and_dismiss(cx);
             }))
@@ -278,6 +288,7 @@ impl Render for SecurityModal {
                     .child(
                         Button::new("rm", "Stay in Restricted Mode")
                             .for_dialog()
+                            .tab_index(0isize)
                             .key_binding(
                                 KeyBinding::for_action(
                                     &ToggleWorktreeSecurity,
@@ -293,6 +304,7 @@ impl Render for SecurityModal {
                     .child(
                         Button::new("tc", "Trust and Continue")
                             .for_dialog()
+                            .tab_index(0isize)
                             .style(ButtonStyle::Filled)
                             .layer(ui::ElevationIndex::ModalSurface)
                             .key_binding(

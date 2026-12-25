@@ -1,11 +1,14 @@
 //! A dialog that asks for one name.
 
-use editor::{Editor, EditorEvent};
+use editor::{
+    Editor, EditorEvent,
+    actions::{Backtab, Tab},
+};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     SharedString, Subscription, Window,
 };
-use menu::{Cancel, Confirm};
+use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use ui::{Metrics, field_shape, prelude::*};
 use workspace::{ModalView, Workspace};
 
@@ -81,12 +84,31 @@ impl Focusable for NameModal {
 impl Render for NameModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.editor.read(cx).text(cx).trim().is_empty();
-        let is_focused = self.editor.focus_handle(cx).is_focused(window);
+        let focus_handle = self.editor.focus_handle(cx);
+        let is_focused = focus_handle.is_focused(window);
         let metrics = Metrics::get(cx);
         v_flex()
             .key_context("FeatherNameModal")
             .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                // Enter on a button presses that button and nothing else.
+                if this.editor.focus_handle(cx).is_focused(window) {
+                    this.confirm(&Confirm, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|_, _: &SelectNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &SelectPrevious, window, cx| window.focus_prev(cx)))
+            // Captured, as the field would otherwise take Tab for indentation.
+            .capture_action(cx.listener(|_, _: &Tab, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx);
+            }))
+            .capture_action(cx.listener(|_, _: &Backtab, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx);
+            }))
             .elevation_3(cx)
             .w(rems(28.))
             .px(metrics.dialog_inset_x.rems())
@@ -103,6 +125,8 @@ impl Render for NameModal {
                     )
                     .child(
                         field_shape(v_flex().justify_center(), is_focused, cx)
+                            // An editor is no tab stop by itself.
+                            .track_focus(&focus_handle.tab_index(0).tab_stop(true))
                             .min_h(metrics.control_height.rems())
                             .px(metrics.control_inset.rems())
                             .child(self.editor.clone()),

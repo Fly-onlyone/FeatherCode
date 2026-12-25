@@ -2,7 +2,10 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use editor::{Editor, EditorEvent};
+use editor::{
+    Editor, EditorEvent,
+    actions::{Backtab, Tab},
+};
 use file_icons::FileIcons;
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -128,7 +131,7 @@ fn delete_after_question(
     .detach();
 }
 
-struct PutLabelDialog {
+pub(crate) struct PutLabelDialog {
     project: Entity<Project>,
     editor: Entity<Editor>,
 }
@@ -174,8 +177,9 @@ impl Focusable for PutLabelDialog {
 }
 
 impl Render for PutLabelDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
+        let focus_handle = self.editor.focus_handle(cx);
         v_flex()
             .key_context("LocalHistoryLabel")
             .w(rems(LABEL_WIDTH_REMS))
@@ -183,11 +187,31 @@ impl Render for PutLabelDialog {
             .py(metrics.dialog_inset_y.rems())
             .gap(metrics.dialog_button_gap.rems())
             .elevation_3(cx)
-            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                // Enter on a button presses that button and nothing else.
+                if this.editor.focus_handle(cx).is_focused(window) {
+                    this.confirm(&menu::Confirm, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(|_, _: &menu::SelectNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &menu::SelectPrevious, window, cx| window.focus_prev(cx)))
+            // Captured, as the field would otherwise take Tab for indentation.
+            .capture_action(cx.listener(|_, _: &Tab, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx);
+            }))
+            .capture_action(cx.listener(|_, _: &Backtab, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx);
+            }))
             .child(Headline::new("Put Label").size(HeadlineSize::Small))
             .child(
-                ui::field_shape(h_flex(), true, cx)
+                ui::field_shape(h_flex(), focus_handle.is_focused(window), cx)
+                    // An editor is no tab stop by itself.
+                    .track_focus(&focus_handle.tab_index(0).tab_stop(true))
                     .w_full()
                     .min_h(metrics.control_height.rems())
                     .px(metrics.control_inset.rems())
@@ -200,6 +224,7 @@ impl Render for PutLabelDialog {
                     .child(
                         Button::new("local-history-label-cancel", "Cancel")
                             .for_dialog()
+                            .tab_index(0isize)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel(&menu::Cancel, window, cx)
                             })),
@@ -207,6 +232,7 @@ impl Render for PutLabelDialog {
                     .child(
                         Button::new("local-history-label-put", "Put Label")
                             .for_dialog()
+                            .tab_index(0isize)
                             .style(ButtonStyle::Filled)
                             .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
                             .on_click(cx.listener(|this, _, window, cx| {

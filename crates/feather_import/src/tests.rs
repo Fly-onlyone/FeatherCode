@@ -686,6 +686,37 @@ async fn test_dialog_by_keyboard(cx: &mut TestAppContext) {
     assert!(!fs.is_dir(&places().themes_dir).await);
 }
 
+#[gpui::test]
+async fn test_dialog_buttons_by_keyboard(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = fake_computer(cx, CHILD_KEYMAP).await;
+    let (modal, cx) = cx.add_window_view({
+        let fs = fs.clone();
+        move |_, cx| ImportModal::new(fs, places(), WeakEntity::new_invalid(), cx)
+    });
+    modal.update_in(cx, |modal, window, cx| {
+        let focus_handle = modal.focus_handle(cx);
+        window.focus(&focus_handle, cx);
+    });
+    cx.run_until_parked();
+
+    // Tab is bound to this: two IDEs and two boxes come before the buttons.
+    for _ in 0..4 {
+        cx.dispatch_action(menu::SelectNext);
+    }
+    modal.update_in(cx, |modal, window, _| {
+        assert!(modal.cancel_focus_handle.is_focused(window));
+    });
+    cx.dispatch_action(menu::SelectNext);
+    modal.update_in(cx, |modal, window, _| {
+        assert!(modal.import_focus_handle.is_focused(window));
+    });
+    cx.dispatch_action(menu::SelectNext);
+    modal.update_in(cx, |modal, window, cx| {
+        assert!(modal.focus_handle(cx).is_focused(window));
+    });
+}
+
 const COMPACT_LOOK: &str = r#"<application>
   <component name="UISettings">
     <option name="OPEN_IN_PREVIEW_TAB_IF_POSSIBLE" value="true" />

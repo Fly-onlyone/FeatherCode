@@ -1,3 +1,4 @@
+use crate::feather_history::tab_stops;
 use anyhow::Result;
 use editor::Editor;
 use gpui::{
@@ -90,7 +91,16 @@ impl FieldsModal {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.press(0, window, cx);
+        // Enter on a button presses that button and nothing else.
+        if self
+            .fields
+            .iter()
+            .any(|(_, editor)| editor.focus_handle(cx).is_focused(window))
+        {
+            self.press(0, window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn press(&mut self, button: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -158,6 +168,7 @@ impl Render for FieldsModal {
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 this.focus_field(-1, window, cx);
             }))
+            .map(tab_stops)
             .elevation_2(cx)
             .w(rems(34.))
             .px(metrics.dialog_inset_x.rems())
@@ -175,6 +186,8 @@ impl Render for FieldsModal {
                     )
                     .child(
                         h_flex()
+                            // An editor is no tab stop by itself.
+                            .track_focus(&editor.focus_handle(cx).tab_index(0).tab_stop(true))
                             .min_h(metrics.control_height.rems())
                             .px(metrics.control_inset.rems())
                             .map(|this| field_shape(this, is_focused, cx))
@@ -202,11 +215,13 @@ impl Render for FieldsModal {
                     .child(
                         Button::new("cancel", "Cancel")
                             .for_dialog()
+                            .tab_index(0isize)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .children(self.buttons.iter().enumerate().rev().map(|(index, label)| {
                         Button::new(("submit", index), *label)
                             .for_dialog()
+                            .tab_index(0isize)
                             .style(if index == 0 {
                                 ButtonStyle::Filled
                             } else {

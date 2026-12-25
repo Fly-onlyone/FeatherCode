@@ -6,7 +6,7 @@ use crate::{
     feather_fields_modal::{FieldsModal, ModalField, open_after_menu},
     feather_git_actions::{Finished, GitActions, ask, save_unsaved_files},
     feather_git_window::git_actions,
-    feather_history::tab_stops,
+    feather_history::{check_box_row, tab_stops},
     git_timestamp::format_git_timestamp,
 };
 use anyhow::Result;
@@ -1099,21 +1099,6 @@ impl Render for StashDialog {
         let metrics = Metrics::get(cx);
         let focus_handle = self.editor.focus_handle(cx);
         let is_focused = focus_handle.is_focused(window);
-        // A button can have the focus, and Enter or Space presses it.
-        let option = |id: &'static str, label: &'static str, is_on: bool| {
-            h_flex()
-                .id(id)
-                .tab_index(0)
-                .gap(metrics.checkbox_gap.rems())
-                .focus_visible(|style| style.border_color(focus_ring_color(cx)))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .child(
-                    Checkbox::new((id, 0usize), is_on.into())
-                        .label(label)
-                        .visualization_only(true),
-                )
-        };
         v_flex()
             .key_context("GitStashDialog")
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
@@ -1153,18 +1138,23 @@ impl Render for StashDialog {
                     ),
             )
             .child(
-                option("stash-keep-index", "Keep index", self.keep_index).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.keep_index = !this.keep_index;
-                        cx.notify();
-                    },
-                )),
+                check_box_row(
+                    "stash-keep-index",
+                    Checkbox::new("stash-keep-index-box", self.keep_index.into())
+                        .label("Keep index"),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.keep_index = !this.keep_index;
+                    cx.notify();
+                })),
             )
             .child(
-                option(
+                check_box_row(
                     "stash-include-untracked",
-                    "Include untracked",
-                    self.include_untracked,
+                    Checkbox::new("stash-include-untracked-box", self.include_untracked.into())
+                        .label("Include untracked"),
+                    cx,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.include_untracked = !this.include_untracked;

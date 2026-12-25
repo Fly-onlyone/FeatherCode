@@ -32,6 +32,8 @@ enum Row {
 
 pub(crate) struct ImportModal {
     focus_handle: FocusHandle,
+    pub(crate) cancel_focus_handle: FocusHandle,
+    pub(crate) import_focus_handle: FocusHandle,
     workspace: WeakEntity<Workspace>,
     fs: Arc<dyn Fs>,
     places: Places,
@@ -85,6 +87,8 @@ impl ImportModal {
 
         Self {
             focus_handle: cx.focus_handle(),
+            cancel_focus_handle: cx.focus_handle(),
+            import_focus_handle: cx.focus_handle(),
             workspace,
             fs,
             places,
@@ -167,30 +171,52 @@ impl ImportModal {
         cx.notify();
     }
 
-    fn move_focus(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.rows().len();
-        if count == 0 {
-            return;
-        }
+    /// The button that has the focus, which the rows then do not have.
+    fn is_on_button(&self, window: &Window) -> bool {
+        self.cancel_focus_handle.is_focused(window) || self.import_focus_handle.is_focused(window)
+    }
+
+    /// Goes through the rows, then Cancel, then Import while it can be chosen.
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        let buttons = std::iter::once(&self.cancel_focus_handle)
+            .chain(self.can_import().then_some(&self.import_focus_handle))
+            .cloned()
+            .collect::<Vec<_>>();
+        let count = rows.len() + buttons.len();
+        let current = buttons
+            .iter()
+            .position(|button| button.is_focused(window))
+            .map_or(self.focused_row, |index| rows.len() + index);
         let step = if forward { 1 } else { count - 1 };
-        self.focused_row = (self.focused_row + step) % count;
-        if let Some(Row::Ide(index)) = self.rows().get(self.focused_row) {
-            self.ide_scroll_handle.scroll_to_item(*index);
+        let next = (current + step) % count;
+        match next
+            .checked_sub(rows.len())
+            .and_then(|index| buttons.get(index))
+        {
+            Some(button) => window.focus(button, cx),
+            None => {
+                window.focus(&self.focus_handle, cx);
+                self.focused_row = next;
+                if let Some(Row::Ide(index)) = rows.get(next) {
+                    self.ide_scroll_handle.scroll_to_item(*index);
+                }
+            }
         }
         cx.notify();
     }
 
-    fn select_next(&mut self, _: &menu::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_focus(true, cx);
+    fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(true, window, cx);
     }
 
     fn select_previous(
         &mut self,
         _: &menu::SelectPrevious,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.move_focus(false, cx);
+        self.move_focus(false, window, cx);
     }
 
     fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
@@ -210,7 +236,12 @@ impl ImportModal {
         self.scroll_by(px(0.) - SCROLL_STEP, cx);
     }
 
-    fn confirm(&mut self, _: &menu::Confirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter on a button presses that button and nothing else.
+        if self.is_on_button(window) {
+            cx.propagate();
+            return;
+        }
         if let Some(row) = self.rows().get(self.focused_row).copied() {
             self.activate(row, cx);
         }
@@ -272,7 +303,13 @@ impl ImportModal {
         cx.notify();
     }
 
-    fn render_ide(&self, index: usize, ide: &Ide, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_ide(
+        &self,
+        index: usize,
+        ide: &Ide,
+        focused_row: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let choice = |choice: &Result<Option<String>, String>| match choice {
             Ok(Some(name)) => name.clone(),
             Ok(None) => "default".to_string(),
@@ -288,7 +325,7 @@ impl ImportModal {
             .rounded()
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(index == self.selected_ide)
-            .focused(self.focused_row == index)
+            .focused(focused_row == Some(index))
             .child(
                 h_flex()
                     .w_full()
@@ -313,6 +350,7 @@ impl ImportModal {
         row: Row,
         position: usize,
         label: &'static str,
+        focused_row: Option<usize>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let chosen = match row {
@@ -329,7 +367,7 @@ impl ImportModal {
             .aria_label(label)
             .rounded()
             .spacing(ListItemSpacing::Sparse)
-            .focused(self.focused_row == position)
+            .focused(focused_row == Some(position))
             .disabled(!available)
             .start_slot(Checkbox::new(("jetbrains-check", position), state).disabled(!available))
             .child(Label::new(label))
@@ -506,8 +544,9 @@ impl Render for ImportModal {
             .max_h(rems_from_px(160_f32))
             .overflow_y_scroll()
             .track_scroll(&self.ide_scroll_handle);
+        let focused_row = (!self.is_on_button(window)).then_some(self.focused_row);
         for (index, ide) in ides.iter().enumerate() {
-            ide_list = ide_list.child(self.render_ide(index, ide, cx));
+            ide_list = ide_list.child(self.render_ide(index, ide, focused_row, cx));
         }
         let metrics = Metrics::get(cx);
         // In a small window the details shrink, so that everything else stays visible.
@@ -521,11 +560,18 @@ impl Render for ImportModal {
         if !ides.is_empty() {
             let details = self.details(cx);
             list = list
-                .child(self.render_choice(Row::Keymap, ides.len(), "Import the keymap", cx))
+                .child(self.render_choice(
+                    Row::Keymap,
+                    ides.len(),
+                    "Import the keymap",
+                    focused_row,
+                    cx,
+                ))
                 .child(self.render_choice(
                     Row::Look,
                     ides.len() + 1,
                     "Import the editor colors and the UI density",
+                    focused_row,
                     cx,
                 ))
                 .child(
@@ -587,6 +633,8 @@ impl Render for ImportModal {
                             .child(
                                 Button::new("jetbrains-cancel", "Cancel")
                                     .for_dialog()
+                                    .track_focus(&self.cancel_focus_handle)
+                                    .tab_index(0isize)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel(&menu::Cancel, window, cx);
                                     })),
@@ -594,6 +642,8 @@ impl Render for ImportModal {
                             .child(
                                 Button::new("jetbrains-import-start", "Import")
                                     .for_dialog()
+                                    .track_focus(&self.import_focus_handle)
+                                    .tab_index(0isize)
                                     .style(ButtonStyle::Filled)
                                     .loading(self.importing)
                                     .disabled(!self.can_import())
