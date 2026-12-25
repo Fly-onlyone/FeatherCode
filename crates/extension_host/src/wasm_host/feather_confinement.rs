@@ -8,10 +8,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashMap;
 use extension::{ExtensionCapability, ExtensionManifest};
-use http_client::{AsyncBody, Inner, Method, Request};
+use http_client::http::header;
+use http_client::{
+    AsyncBody, HttpClient, HttpRequestExt as _, Inner, Method, RedirectPolicy, Request, Response,
+    StatusCode,
+};
 use url::Url;
 use util::paths::{SanitizedPath, normalize_path};
 
@@ -21,6 +25,7 @@ use crate::capability_granter::CapabilityGranter;
 const GITHUB_HOST: &str = "github.com";
 const GITHUB_API_HOST: &str = "api.github.com";
 const THIS_COMPUTER: &str = "localhost";
+const MAXIMUM_REDIRECTS: u32 = 10;
 
 /// The part of an index entry that says what the extension may do.
 #[derive(Debug, Clone, Default)]
@@ -82,7 +87,100 @@ impl CapabilityGranter {
             .map_or(command, String::as_str)
     }
 
-    pub(crate) fn grant_request(&self, request: &Request<AsyncBody>) -> Result<()> {
+    /// Makes a request of the extension, when it is allowed.
+    pub(super) async fn send(
+        &self,
+        http_client: &Arc<dyn HttpClient>,
+        request: Request<AsyncBody>,
+    ) -> Result<Response<AsyncBody>> {
+        self.grant_request(&request)?;
+        self.send_granted(http_client, request).await
+    }
+
+    /// Asks for a file at an address that `grant_download_file` has allowed.
+    pub(super) async fn download(
+        &self,
+        http_client: &Arc<dyn HttpClient>,
+        url: &str,
+    ) -> Result<Response<AsyncBody>> {
+        let request = Request::builder()
+            .uri(url)
+            .follow_redirects(RedirectPolicy::FollowAll)
+            .body(AsyncBody::empty())?;
+        self.send_granted(http_client, request).await
+    }
+
+    /// Follows the redirects of a confined extension itself, because the client would also follow
+    /// one to an address without encryption. Another host is fine: GitHub keeps the files of a
+    /// release on one that no entry names.
+    async fn send_granted(
+        &self,
+        http_client: &Arc<dyn HttpClient>,
+        request: Request<AsyncBody>,
+    ) -> Result<Response<AsyncBody>> {
+        if !self.is_confined() {
+            return http_client.send(request).await;
+        }
+        let (mut parts, mut body) = request.into_parts();
+        let limit = match parts.extensions.insert(RedirectPolicy::NoFollow) {
+            Some(RedirectPolicy::FollowAll) => MAXIMUM_REDIRECTS,
+            Some(RedirectPolicy::FollowLimit(limit)) => limit.min(MAXIMUM_REDIRECTS),
+            Some(RedirectPolicy::NoFollow) | None => {
+                return http_client.send(Request::from_parts(parts, body)).await;
+            }
+        };
+
+        let mut url = Url::parse(&parts.uri.to_string())?;
+        for _ in 0..=limit {
+            let request = Request::from_parts(parts.clone(), std::mem::take(&mut body));
+            let response = http_client.send(request).await?;
+            let is_redirect = matches!(
+                response.status(),
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            );
+            let Some(location) = response
+                .headers()
+                .get(header::LOCATION)
+                .filter(|_| is_redirect)
+            else {
+                return Ok(response);
+            };
+
+            let target = location
+                .to_str()
+                .ok()
+                .and_then(|location| url.join(location).ok())
+                .with_context(|| format!("{url} redirects to an unknown place"))?;
+            ensure!(
+                target.scheme() == "https"
+                    || self.may_talk_to_this_computer(&url)
+                        && self.may_talk_to_this_computer(&target),
+                "this extension may only download over https, but {url} redirects to {target}"
+            );
+            ensure!(
+                matches!(parts.method, Method::GET | Method::HEAD),
+                "what this extension sent to {url} is not sent on to {target}"
+            );
+            if target.origin() != url.origin() {
+                for secret in [
+                    header::AUTHORIZATION,
+                    header::COOKIE,
+                    header::PROXY_AUTHORIZATION,
+                ] {
+                    parts.headers.remove(secret);
+                }
+            }
+            parts.uri = target.as_str().parse()?;
+            url = target;
+        }
+        bail!("{url} is redirected more than {limit} times")
+    }
+
+    fn grant_request(&self, request: &Request<AsyncBody>) -> Result<()> {
         if !self.is_confined() {
             return Ok(());
         }
@@ -322,6 +420,9 @@ fn is_inside(path: &Path, folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestAppContext;
+    use http_client::FakeHttpClient;
+    use parking_lot::Mutex;
     use serde_json::json;
     use util::path;
 
@@ -416,6 +517,102 @@ mod tests {
             unconfined()
                 .grant_request(&get("http://example.com/"))
                 .is_ok()
+        );
+    }
+
+    /// Answers with the redirects in `redirects`, and with the asked address for all others.
+    /// Returns the client with the list of the requests: the address, and the secret if one came.
+    fn server(
+        redirects: &'static [(&'static str, &'static str)],
+    ) -> (Arc<dyn HttpClient>, Arc<Mutex<Vec<(String, bool)>>>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let client = FakeHttpClient::create({
+            let requests = requests.clone();
+            move |request| {
+                let url = request.uri().to_string();
+                assert_eq!(
+                    request.extensions().get::<RedirectPolicy>(),
+                    Some(&RedirectPolicy::NoFollow),
+                    "the client must not follow by itself"
+                );
+                let has_secret = request.headers().contains_key(header::AUTHORIZATION);
+                requests.lock().push((url.clone(), has_secret));
+                let target = redirects.iter().find(|(source, _)| *source == url);
+                let response = match target {
+                    Some((_, target)) => Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header(header::LOCATION, *target)
+                        .body(AsyncBody::empty()),
+                    None => Ok(Response::new(url.into())),
+                };
+                async move { Ok(response?) }
+            }
+        });
+        (client, requests)
+    }
+
+    #[gpui::test]
+    async fn redirects_of_a_download_must_stay_encrypted(_cx: &mut TestAppContext) {
+        const FILE: &str = "https://github.com/owner/file";
+        let granter = confined(json!([
+            { "kind": "download_file", "host": "github.com", "path": ["owner", "**"] },
+        ]));
+
+        let (client, requests) = server(&[(FILE, "http://files.example/file")]);
+        assert!(granter.download(&client, FILE).await.is_err());
+        assert_eq!(*requests.lock(), [(FILE.to_string(), false)]);
+
+        let (client, requests) = server(&[
+            (FILE, "/owner/moved"),
+            (
+                "https://github.com/owner/moved",
+                "https://files.example/file?key=1",
+            ),
+        ]);
+        let response = granter.download(&client, FILE).await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(
+            requests.lock().last(),
+            Some(&("https://files.example/file?key=1".to_string(), false)),
+            "a release of GitHub is on another host"
+        );
+
+        let (client, requests) = server(&[(FILE, FILE)]);
+        assert!(granter.download(&client, FILE).await.is_err());
+        assert_eq!(requests.lock().len(), MAXIMUM_REDIRECTS as usize + 1);
+    }
+
+    #[gpui::test]
+    async fn redirects_of_a_request_must_stay_encrypted(_cx: &mut TestAppContext) {
+        const FILE: &str = "https://github.com/owner/file";
+        let granter = confined(json!([
+            { "kind": "download_file", "host": "github.com", "path": ["owner", "**"] },
+        ]));
+        let request = |redirects: RedirectPolicy| {
+            Request::builder()
+                .uri(FILE)
+                .header(header::AUTHORIZATION, "secret")
+                .follow_redirects(redirects)
+                .body(AsyncBody::empty())
+                .unwrap()
+        };
+
+        let (client, requests) = server(&[(FILE, "http://files.example/file")]);
+        let response = granter.send(&client, request(RedirectPolicy::FollowAll));
+        assert!(response.await.is_err());
+        let response = granter.send(&client, request(RedirectPolicy::NoFollow));
+        assert_eq!(response.await.unwrap().status(), StatusCode::FOUND);
+        assert_eq!(requests.lock().len(), 2);
+
+        let (client, requests) = server(&[(FILE, "https://files.example/file")]);
+        let response = granter.send(&client, request(RedirectPolicy::FollowLimit(0)));
+        assert!(response.await.is_err());
+        let response = granter.send(&client, request(RedirectPolicy::FollowLimit(1)));
+        assert!(response.await.unwrap().status().is_success());
+        assert_eq!(
+            requests.lock().last(),
+            Some(&("https://files.example/file".to_string(), false)),
+            "a secret for one host is not for another"
         );
     }
 

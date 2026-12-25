@@ -166,12 +166,64 @@ pub(crate) fn staging_folder(staging_dir: &Path, extension_id: &str) -> PathBuf 
     staging_dir.join(extension_id)
 }
 
+fn previous_version(staging_folder: &Path) -> PathBuf {
+    staging_folder.join("previous")
+}
+
+async fn holds_only_copy(
+    fs: &dyn Fs,
+    staging_folder: &Path,
+    installed_extension: &Path,
+) -> Result<bool> {
+    Ok(fs
+        .metadata(&previous_version(staging_folder))
+        .await?
+        .is_some()
+        && fs.metadata(installed_extension).await?.is_none())
+}
+
+/// Brings back the version that an update has moved away, when the update ended without
+/// putting anything in its place. Returns whether there was one.
+pub(crate) async fn put_back_previous(
+    fs: &dyn Fs,
+    staging_folder: &Path,
+    installed_extension: &Path,
+) -> Result<bool> {
+    if !holds_only_copy(fs, staging_folder, installed_extension).await? {
+        return Ok(false);
+    }
+    let options = RenameOptions {
+        create_parents: true,
+        ..RenameOptions::default()
+    };
+    fs.rename(
+        &previous_version(staging_folder),
+        installed_extension,
+        options,
+    )
+    .await?;
+    remove_staging_folder(fs, staging_folder).await.log_err();
+    Ok(true)
+}
+
+async fn remove_staging_folder(fs: &dyn Fs, staging_folder: &Path) -> Result<()> {
+    fs.remove_dir(
+        staging_folder,
+        RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: true,
+        },
+    )
+    .await
+}
+
 impl StagedExtension {
     pub(crate) async fn new(
         fs: &Arc<dyn Fs>,
         archive: &[u8],
         record: InstallRecord,
         staging_dir: &Path,
+        installed_dir: &Path,
         executor: BackgroundExecutor,
     ) -> Result<Self> {
         verify_archive(archive, &record.entry.archive)?;
@@ -183,7 +235,13 @@ impl StagedExtension {
             executor,
         };
         fs.create_dir(staging_dir).await?;
-        staged.remove_folder(fs).await?;
+        put_back_previous(
+            fs.as_ref(),
+            &staged.folder,
+            &staged.installed_extension(installed_dir),
+        )
+        .await?;
+        remove_staging_folder(fs.as_ref(), &staged.folder).await?;
         let written = async {
             for file in files {
                 fs.write(&staged.unpacked_dir().join(file.path), &file.contents)
@@ -208,6 +266,10 @@ impl StagedExtension {
         self.folder.join("new").join(self.record.entry.id.as_ref())
     }
 
+    fn installed_extension(&self, installed_dir: &Path) -> PathBuf {
+        installed_dir.join(self.record.entry.id.as_ref())
+    }
+
     /// The app files an extension under the id in its manifest, so another id than the one in
     /// the index would put it in the place, and under the capabilities, of another extension.
     async fn check_manifest(&self, fs: &Arc<dyn Fs>) -> Result<()> {
@@ -224,16 +286,27 @@ impl StagedExtension {
         Ok(())
     }
 
-    /// Replaces what is installed, and puts it back when that fails half way.
+    /// Replaces what is installed, and puts it back when that fails half way. When that fails too,
+    /// the old version stays in the staging folder for `put_back_previous`.
     pub(crate) async fn swap_in(self, fs: &Arc<dyn Fs>, installed_dir: &Path) -> Result<()> {
         let result = self.swap_in_without_cleanup(fs, installed_dir).await;
-        self.discard(fs).await;
+        let holds_only_copy = holds_only_copy(
+            fs.as_ref(),
+            &self.folder,
+            &self.installed_extension(installed_dir),
+        )
+        .await;
+        match holds_only_copy {
+            Ok(false) => self.discard(fs).await,
+            Ok(true) => log::error!("the only copy of an extension is in {:?}", self.folder),
+            Err(error) => log::error!("{:?} is kept: {error:#}", self.folder),
+        }
         result
     }
 
     async fn swap_in_without_cleanup(&self, fs: &Arc<dyn Fs>, installed_dir: &Path) -> Result<()> {
-        let target = installed_dir.join(self.record.entry.id.as_ref());
-        let previous = self.folder.join("previous");
+        let target = self.installed_extension(installed_dir);
+        let previous = previous_version(&self.folder);
         let has_previous = match fs.metadata(&target).await? {
             Some(metadata) => {
                 ensure!(
@@ -278,17 +351,8 @@ impl StagedExtension {
     }
 
     pub(crate) async fn discard(&self, fs: &Arc<dyn Fs>) {
-        self.remove_folder(fs).await.log_err();
-    }
-
-    async fn remove_folder(&self, fs: &Arc<dyn Fs>) -> Result<()> {
-        fs.remove_dir(
-            &self.folder,
-            RemoveOptions {
-                recursive: true,
-                ignore_if_not_exists: true,
-            },
-        )
-        .await
+        remove_staging_folder(fs.as_ref(), &self.folder)
+            .await
+            .log_err();
     }
 }

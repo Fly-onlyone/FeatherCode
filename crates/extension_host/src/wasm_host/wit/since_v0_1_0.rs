@@ -315,8 +315,10 @@ impl http_client::Host for WasmState {
             let url = &request.url;
             let request = convert_request(&request)?;
             // Feather: a request can carry data out, so it needs a capability like a download.
-            self.capability_granter.grant_request(&request)?;
-            let mut response = self.host.http_client.send(request).await?;
+            let mut response = self
+                .capability_granter
+                .send(&self.host.http_client, request)
+                .await?;
 
             if response.status().is_client_error() || response.status().is_server_error() {
                 bail!("failed to fetch '{url}': status code {}", response.status())
@@ -332,13 +334,12 @@ impl http_client::Host for WasmState {
         request: http_client::HttpRequest,
     ) -> wasmtime::Result<Result<Resource<ExtensionHttpResponseStream>, String>> {
         let request = convert_request(&request).into_wasmtime_result()?;
-        // Feather: see `fetch`.
-        if let Err(error) = self.capability_granter.grant_request(&request) {
-            return Err(error).to_wasmtime_result();
-        }
-        let response = self.host.http_client.send(request);
         maybe!(async {
-            let response = response.await?;
+            // Feather: see `fetch`.
+            let response = self
+                .capability_granter
+                .send(&self.host.http_client, request)
+                .await?;
             let stream = Arc::new(Mutex::new(response));
             let resource = self.table.push(stream)?;
             Ok(resource)
@@ -536,10 +537,10 @@ impl ExtensionImports for WasmState {
                 .writeable_path_from_extension(&self.manifest.id, &path)
                 .await?;
 
+            // Feather: checks the redirects too.
             let mut response = self
-                .host
-                .http_client
-                .get(&url, Default::default(), true)
+                .capability_granter
+                .download(&self.host.http_client, &url)
                 .await
                 .context("downloading release")?;
 

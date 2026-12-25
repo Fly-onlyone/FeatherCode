@@ -48,6 +48,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en
 Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "{#ResourcesDir}\LICENSE-GPL.txt"
 
 [InstallDelete]
+; Feather: an update that waits, or that was ended half way, would later replace what is installed now.
+Type: filesandordirs; Name: "{app}\updates"; Check: not IsUpdating
+Type: filesandordirs; Name: "{app}\install"; Check: not IsUpdating
 ; Feather: test builds up to 0.1.0-pre.1 named their shortcuts "Feather IDE".
 Type: files; Name: "{autoprograms}\Feather IDE\Feather IDE.lnk"
 Type: dirifempty; Name: "{autoprograms}\Feather IDE"

@@ -32,6 +32,9 @@ use crate::{
 const COPIED_PROGRAM: &str = "feathercode-tray-install.exe";
 const REQUEST_FILE: &str = "install.json";
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+/// Longer than `APPLY_LIMIT` and `UNDO_LIMIT` in `crates/auto_update_helper/src/updater.rs`
+/// together, for the update that the IDE starts when it ends.
+const UPDATE_LIMIT: Duration = Duration::from_secs(120);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,14 +159,22 @@ fn change_version(
 
 fn wait_until_closed(installation: &Installation) -> Result<()> {
     let started = Instant::now();
-    while installation.ide_is_running()? {
-        ensure!(
-            started.elapsed() < CLOSE_LIMIT,
-            "Feather is open. Close it and try again. Nothing was changed."
-        );
+    loop {
+        if !installation.ide_process_ids()?.is_empty() {
+            ensure!(
+                started.elapsed() < CLOSE_LIMIT,
+                "Feather is open. Close it and try again. Nothing was changed."
+            );
+        } else if installation.is_being_updated()? {
+            ensure!(
+                started.elapsed() < UPDATE_LIMIT,
+                "Feather is still being updated. Try again later. Nothing was changed."
+            );
+        } else {
+            return Ok(());
+        }
         thread::sleep(CLOSE_INTERVAL);
     }
-    Ok(())
 }
 
 fn run_installer(installation: &Installation, request: &InstallRequest) -> Result<()> {

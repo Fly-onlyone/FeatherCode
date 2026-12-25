@@ -135,6 +135,9 @@ pub fn run() -> Result<()> {
     tray.add_or_retry();
     tray.set_timer(CHECK_TIMER, FIRST_CHECK_DELAY);
     install::remove_leftovers().log_err();
+    Installation::of_this_program()
+        .and_then(|installation| installation.repair_interrupted_update())
+        .log_err();
     run_message_loop()
 }
 
