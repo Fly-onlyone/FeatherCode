@@ -32,8 +32,20 @@ pub(super) fn start(cx: &mut App) {
     .detach();
 }
 
-/// `None` when the window went away or to the back meanwhile, where it does not have to draw.
+/// A minimized window still counts as active while no other one takes its place.
+fn has_to_draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
+    window
+        .update(cx, |_, window, _| {
+            window.is_window_active() && window.visibility().is_visible()
+        })
+        .unwrap_or(false)
+}
+
+/// `None` when the window does not have to draw, or went away or to the back meanwhile.
 async fn draws(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<bool> {
+    if !has_to_draw(window, cx) {
+        return None;
+    }
     let has_drawn = Rc::new(Cell::new(false));
     window
         .update(cx, {
@@ -42,10 +54,7 @@ async fn draws(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<bool> {
         })
         .ok()?;
     cx.background_executor().timer(FRAME_LIMIT).await;
-    let is_in_front = window
-        .update(cx, |_, window, _| window.is_window_active())
-        .ok()?;
-    is_in_front.then(|| has_drawn.get())
+    has_to_draw(window, cx).then(|| has_drawn.get())
 }
 
 fn report(window: AnyWindowHandle, cx: &mut AsyncApp) {
@@ -65,7 +74,7 @@ fn report(window: AnyWindowHandle, cx: &mut AsyncApp) {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Empty, TestAppContext};
+    use gpui::{Empty, TestAppContext, VisualTestContext, WindowVisibility};
 
     use super::*;
 
@@ -90,5 +99,10 @@ mod tests {
         cx.run_until_parked();
         cx.executor().advance_clock(FRAME_LIMIT);
         assert_eq!(still.await, Some(false));
+
+        VisualTestContext::from_window(handle, cx)
+            .simulate_visibility_change(WindowVisibility::Hidden);
+        let hidden = cx.spawn(async move |mut cx| draws(handle, &mut cx).await);
+        assert_eq!(hidden.await, None);
     }
 }
