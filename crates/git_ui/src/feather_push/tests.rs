@@ -5,6 +5,7 @@ use super::*;
 use crate::{
     feather_branches_dialogs::{GitOptionsDialog, MergeBranch},
     feather_git_window::{GitWindow, git_actions},
+    feather_history::tests::{assert_in_window, small_window_at_a_large_zoom},
     feather_update::{
         CommitListView, UpdateDialog, UpdateProjectOptions, WaitingPlace, open_update_project,
     },
@@ -266,6 +267,32 @@ async fn test_cancel_pushes_nothing_and_push_pushes(cx: &mut TestAppContext) {
     wait_for(cx, "the push", |_| {
         git(&repositories.origin(), &["rev-parse", "main"]) == head
     });
+}
+
+#[gpui::test]
+async fn test_push_and_update_fit_a_small_window_at_a_large_zoom(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    write(&repositories.work(), "c.txt", "two\n");
+    commit(&repositories.work(), "second");
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    open_dialog_of_push(&workspace, cx);
+    small_window_at_a_large_zoom(cx);
+
+    assert_in_window("push-title", cx);
+    assert_in_window("push-lists", cx);
+    assert_in_window("push-button", cx);
+    let lists = cx.debug_bounds("push-lists").unwrap();
+    assert!(lists.size.height >= px(100.), "{lists:?}");
+    assert!(lists.bottom() <= cx.debug_bounds("push-button").unwrap().top());
+
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        open_update_project(workspace, window, cx);
+    });
+    cx.run_until_parked();
+    assert_in_window("update-title", cx);
+    assert_in_window("update-buttons", cx);
 }
 
 #[gpui::test]

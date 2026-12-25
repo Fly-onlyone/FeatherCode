@@ -299,6 +299,9 @@ impl Render for ModalLayer {
             // Feather: this frame is as wide as the modal asks for, also when the modal limits
             // itself to less with a maximum.
             .justify_center()
+            // Feather: a modal that is taller than the room leaves it at the bottom only, so that
+            // its title stays in the window.
+            .items_start()
             .occlude()
             .child(active_modal.modal.view())
             .on_mouse_down(MouseButton::Left, |_, _, cx| {

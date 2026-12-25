@@ -726,7 +726,7 @@ impl PushDialog {
         v_flex()
             .id("push-files")
             .h(rems(10.))
-            .flex_none()
+            .min_h(rems(3.))
             .overflow_y_scroll()
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
@@ -748,7 +748,7 @@ impl PushDialog {
                         Label::new(file.path.clone())
                             .size(LabelSize::Small)
                             .color(color)
-                            .truncate(),
+                            .truncate_start(),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.show_difference(file.path.clone(), sha.clone(), cx);
@@ -796,7 +796,7 @@ impl PushDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let container = div().flex_1().min_h_0();
+        let container = div().flex_1().min_h(rems(4.));
         match &self.difference {
             None => container
                 .child(
@@ -828,6 +828,9 @@ impl Render for PushDialog {
         let metrics = Metrics::get(cx);
         let can_push = self.can_push();
         let can_force_push = self.can_force_push();
+        // In pixels, because a height with a maximum in percent counts in full for the height of
+        // the dialog.
+        let lists_height = (window.rem_size() * 28.).min(window.viewport_size().height * 0.65);
         let repositories = self
             .rows
             .iter()
@@ -863,25 +866,28 @@ impl Render for PushDialog {
             .elevation_2(cx)
             .w(rems(60.))
             .max_w(vw(0.95, window))
+            .max_h(modal_max_height(window))
             .child(
                 div()
+                    .flex_none()
                     .px(metrics.dialog_inset_x.rems())
                     .pt(metrics.dialog_inset_y.rems())
                     .pb_2()
+                    .debug_selector(|| "push-title".into())
                     .child(Headline::new("Push Commits").size(HeadlineSize::XSmall)),
             )
             .child(
                 h_flex()
-                    .h(rems(28.))
-                    .max_h(vh(0.65, window))
-                    .items_start()
+                    .debug_selector(|| "push-lists".into())
+                    .h(lists_height)
+                    .min_h_0()
+                    .items_stretch()
                     .border_y_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(
                         v_flex()
                             .id("push-commits")
                             .w(gpui::relative(0.5))
-                            .h_full()
                             .overflow_y_scroll()
                             .border_r_1()
                             .border_color(cx.theme().colors().border_variant)
@@ -891,13 +897,16 @@ impl Render for PushDialog {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .h_full()
+                            .overflow_hidden()
                             .child(self.render_files(cx))
                             .child(self.render_difference(window, cx)),
                     ),
             )
             .child(
                 h_flex()
+                    .flex_none()
+                    // The buttons get a line of their own where one line cannot hold everything.
+                    .flex_wrap()
                     .px(metrics.dialog_inset_x.rems())
                     .py(metrics.dialog_inset_y.rems())
                     .gap(metrics.dialog_button_gap.rems())
@@ -928,32 +937,44 @@ impl Render for PushDialog {
                             cx.notify();
                         })),
                     )
-                    .child(div().flex_1())
                     .child(
-                        Button::new("push-cancel", "Cancel")
-                            .for_dialog()
-                            .tab_index(0isize)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                    )
-                    .child(
-                        Button::new("push-force", "Force Push")
-                            .for_dialog()
-                            .tab_index(0isize)
-                            .disabled(!can_force_push)
-                            .tooltip(Tooltip::text(
-                                "Replace commits of the remote branch, only while it is as it was last fetched",
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.force_push(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("push", "Push")
-                            .for_dialog()
-                            .style(ButtonStyle::Filled)
-                            .tab_index(0isize)
-                            .disabled(!can_push)
-                            .on_click(cx.listener(|this, _, window, cx| this.push(window, cx))),
+                        h_flex()
+                            .ml_auto()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(metrics.dialog_button_gap.rems())
+                            .child(
+                                Button::new("push-cancel", "Cancel")
+                                    .for_dialog()
+                                    .tab_index(0isize)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                            )
+                            .child(
+                                Button::new("push-force", "Force Push")
+                                    .for_dialog()
+                                    .tab_index(0isize)
+                                    .disabled(!can_force_push)
+                                    .tooltip(Tooltip::text(
+                                        "Replace commits of the remote branch, only while it is as it was last fetched",
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.force_push(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div().debug_selector(|| "push-button".into()).child(
+                                    Button::new("push", "Push")
+                                        .for_dialog()
+                                        .style(ButtonStyle::Filled)
+                                        .tab_index(0isize)
+                                        .disabled(!can_push)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.push(window, cx)
+                                            }),
+                                        ),
+                                ),
+                            ),
                     ),
             )
     }

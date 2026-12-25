@@ -571,6 +571,7 @@ impl RebaseDialog {
             };
         h_flex()
             .flex_none()
+            .flex_wrap()
             .px_1()
             .gap_0p5()
             .border_b_1()
@@ -943,6 +944,9 @@ impl Render for RebaseDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = Metrics::get(cx);
         let problem = self.plan.problem();
+        // In pixels, because a height with a maximum in percent counts in full for the height of
+        // the dialog.
+        let lists_height = (window.rem_size() * 30.).min(window.viewport_size().height * 0.65);
         v_flex()
             .key_context("GitRebaseDialog")
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
@@ -963,8 +967,11 @@ impl Render for RebaseDialog {
             .elevation_3(cx)
             .w(rems(64.))
             .max_w(vw(0.95, window))
+            .max_h(modal_max_height(window))
             .child(
                 div()
+                    .debug_selector(|| "rebase-title".into())
+                    .flex_none()
                     .px(metrics.dialog_inset_x.rems())
                     .pt(metrics.dialog_inset_y.rems())
                     .pb_2()
@@ -972,15 +979,14 @@ impl Render for RebaseDialog {
             )
             .child(
                 h_flex()
-                    .h(rems(30.))
-                    .max_h(vh(0.65, window))
-                    .items_start()
+                    .h(lists_height)
+                    .min_h_0()
+                    .items_stretch()
                     .border_y_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(
                         v_flex()
                             .w(relative(0.55))
-                            .h_full()
                             .border_r_1()
                             .border_color(cx.theme().colors().border_variant)
                             .child(self.render_toolbar(cx))
@@ -990,13 +996,15 @@ impl Render for RebaseDialog {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .h_full()
+                            .overflow_hidden()
                             .child(self.render_message(window, cx))
                             .child(self.render_result(window, cx)),
                     ),
             )
             .child(
                 h_flex()
+                    .debug_selector(|| "rebase-buttons".into())
+                    .flex_none()
                     .px(metrics.dialog_inset_x.rems())
                     .py(metrics.dialog_inset_y.rems())
                     .gap(metrics.dialog_button_gap.rems())

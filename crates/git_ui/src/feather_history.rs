@@ -1518,26 +1518,43 @@ impl Render for CommitMessageModal {
             .map(tab_stops)
             .elevation_3(cx)
             .w(rems(40.))
+            .max_w(vw(0.95, window))
+            .max_h(modal_max_height(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap(metrics.dialog_button_gap.rems())
-            .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall))
             .child(
-                Label::new(self.description.clone())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                div()
+                    .debug_selector(|| "message-title".into())
+                    .flex_none()
+                    .child(Headline::new(self.title.clone()).size(HeadlineSize::XSmall)),
             )
-            .child(message_field(&self.editor, window, cx))
-            .when(!self.files.is_empty(), |this| {
-                this.child(self.render_files(window, cx))
-            })
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
+            .child(
+                // What a small window cannot hold scrolls, between the title and the buttons.
+                v_flex()
+                    .id("message-content")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(metrics.dialog_button_gap.rems())
+                    .child(
+                        Label::new(self.description.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(message_field(&self.editor, window, cx))
+                    .when(!self.files.is_empty(), |this| {
+                        this.child(self.render_files(window, cx))
+                    })
+                    .children(
+                        self.error.clone().map(|error| {
+                            Label::new(error).size(LabelSize::Small).color(Color::Error)
+                        }),
+                    ),
             )
             .child(
                 h_flex()
+                    .debug_selector(|| "message-buttons".into())
+                    .flex_none()
                     .justify_end()
                     .gap(metrics.dialog_button_gap.rems())
                     .child(

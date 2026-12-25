@@ -1027,6 +1027,7 @@ impl ConflictsDialog {
             .key_context("ConflictsList")
             .track_focus(&self.focus_handle)
             .h(rems(18.))
+            .min_h(rems(4.))
             .border_1()
             .border_color(cx.theme().colors().border)
             .rounded_sm()
@@ -1101,6 +1102,7 @@ impl ConflictsDialog {
             })
             .collect();
         v_flex()
+            .min_h_0()
             .gap(metrics.dialog_button_gap.rems())
             .child(Label::new(format!(
                 "All conflicts of {} can be resolved without a decision, because both sides changed \
@@ -1108,7 +1110,8 @@ impl ConflictsDialog {
                 count_files(proposal.solved.len())
             )))
             .child(
-                div()
+                v_flex()
+                    .min_h_0()
                     .key_context("ConflictsList")
                     .track_focus(&self.focus_handle)
                     .border_1()
@@ -1118,6 +1121,7 @@ impl ConflictsDialog {
                         v_flex()
                             .id("simple-conflicts")
                             .h(rems(18.))
+                            .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.proposal_scroll_handle)
                             .children(solved)
@@ -1186,6 +1190,9 @@ impl ConflictsDialog {
                 }))
         };
         h_flex()
+            .debug_selector(|| "conflicts-buttons".into())
+            .flex_none()
+            .flex_wrap()
             .gap(gap)
             .when(!is_resolved, |this| {
                 this.child(
@@ -1272,10 +1279,17 @@ impl Render for ConflictsDialog {
             .on_action(cx.listener(Self::select_all))
             .elevation_3(cx)
             .w(rems(50.))
+            .max_w(vw(0.95, window))
+            .max_h(modal_max_height(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap(metrics.dialog_button_gap.rems())
-            .child(Headline::new("Conflicts").size(HeadlineSize::XSmall));
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-title".into())
+                    .flex_none()
+                    .child(Headline::new("Conflicts").size(HeadlineSize::XSmall)),
+            );
         if let Some(proposal) = &self.proposal {
             return dialog.child(self.render_proposal(proposal, window, cx));
         }
@@ -1317,6 +1331,7 @@ impl Render for ConflictsDialog {
             .children(status.map(|(text, color)| {
                 div()
                     .id("conflicts-status")
+                    .flex_shrink_0()
                     .max_h(rems(8.))
                     .overflow_y_scroll()
                     .child(Label::new(text).size(LabelSize::Small).color(color))

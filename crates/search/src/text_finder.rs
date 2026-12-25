@@ -678,7 +678,7 @@ pub struct SearchMatch {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext, px};
     use project::{FakeFs, Project};
     use serde_json::json;
     use settings::SettingsStore;
@@ -1016,6 +1016,57 @@ mod tests {
         workspace.update(cx, |workspace, cx| {
             assert!(workspace.active_modal::<TextFinder>(cx).is_some());
         });
+    }
+
+    #[gpui::test]
+    async fn test_the_title_row_wraps_instead_of_overlapping(cx: &mut TestAppContext) {
+        let (_workspace, _picker, cx) = open_finder_with_two_file_types(cx).await;
+        for zoom in [125, 150, 200] {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.theme.ide_zoom = Some(zoom);
+                    });
+                });
+            });
+            cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+            cx.run_until_parked();
+
+            let row = cx
+                .debug_bounds("text-finder-title-row")
+                .expect("the row is painted");
+            let parts = [
+                "text-finder-title",
+                "text-finder-summary",
+                "text-finder-mask",
+                "text-finder-find-window",
+            ]
+            .map(|selector| (selector, cx.debug_bounds(selector).expect(selector)));
+            for (index, (name, bounds)) in parts.iter().enumerate() {
+                assert!(
+                    bounds.left() >= row.left()
+                        && bounds.right() <= row.right()
+                        && bounds.top() >= row.top()
+                        && bounds.bottom() <= row.bottom(),
+                    "at {zoom} percent {name} at {bounds:?} leaves the row at {row:?}"
+                );
+                for (other_name, other) in parts.iter().skip(index + 1) {
+                    assert!(
+                        !bounds.intersects(other),
+                        "at {zoom} percent {name} covers {other_name}"
+                    );
+                }
+            }
+            let field = cx
+                .debug_bounds("text-finder-mask-field")
+                .expect("the field is painted");
+            let rem_size = cx.update(|window, _| window.rem_size());
+            assert!(
+                field.size.width >= rem_size * 6.,
+                "at {zoom} percent the field is {:?} wide",
+                field.size.width
+            );
+        }
     }
 
     fn query_language_name(delegate: &Delegate, cx: &App) -> Option<String> {

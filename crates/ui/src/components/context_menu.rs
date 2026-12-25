@@ -1,14 +1,14 @@
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
-    ListSeparator, ListSubHeader, Metrics, Tooltip,
+    ListSeparator, ListSubHeader, Metrics, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
     utils::{RetainedFocusExt as _, WithRemSize},
 };
 use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, AnyView, App, Bounds, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable, Global, HoverListenerMode, KeyContext, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, Role, Size, Subscription, TaskExt, WeakEntity,
-    WeakFocusHandle, anchored, canvas, deferred, point, prelude::*, px, relative,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, Role, ScrollHandle, Size, Subscription, TaskExt,
+    WeakEntity, WeakFocusHandle, anchored, canvas, deferred, point, prelude::*, px, relative,
 };
 use gpui_util::ResultExt as _;
 use menu::{SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious};
@@ -317,6 +317,8 @@ pub struct ContextMenu {
     /// re-selects the first item before the next on_hover(true) clears it.
     /// Always true when accessibility support is disabled.
     suppress_focus_selection: bool,
+    /// Feather: the scroll position of a menu that is taller than the window.
+    scroll_handle: ScrollHandle,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -476,6 +478,7 @@ impl ContextMenu {
                     content_focus_handle: None,
                     ignore_blur_until: None,
                     suppress_focus_selection: !window.is_a11y_enabled(),
+                    scroll_handle: ScrollHandle::new(),
                 },
                 window,
                 cx,
@@ -521,6 +524,7 @@ impl ContextMenu {
                 content_focus_handle: None,
                 ignore_blur_until: None,
                 suppress_focus_selection: !window.is_a11y_enabled(),
+                scroll_handle: ScrollHandle::new(),
             },
             window,
             cx,
@@ -1385,6 +1389,7 @@ impl ContextMenu {
         let item = self.items.get(ix)?;
         if item.is_selectable() {
             self.selected_index = Some(ix);
+            self.scroll_to_entry(ix);
             match item {
                 ContextMenuItem::Entry(entry) => {
                     if let Some(callback) = &entry.documentation_aside {
@@ -1402,6 +1407,29 @@ impl ContextMenu {
             }
         }
         Some(ix)
+    }
+
+    /// Feather: a menu that is taller than the window scrolls to the entry that gets selected.
+    /// At the first and the last entry it scrolls to the end of the menu, so that the headers
+    /// there show too.
+    fn scroll_to_entry(&self, ix: usize) {
+        if !self
+            .items
+            .iter()
+            .take(ix)
+            .any(ContextMenuItem::is_selectable)
+        {
+            self.scroll_handle.set_offset(Point::default());
+        } else if !self
+            .items
+            .iter()
+            .skip(ix + 1)
+            .any(ContextMenuItem::is_selectable)
+        {
+            self.scroll_handle.scroll_to_bottom();
+        } else {
+            self.scroll_handle.scroll_to_item(ix);
+        }
     }
 
     fn create_submenu(
@@ -1472,6 +1500,7 @@ impl ContextMenu {
                 content_focus_handle: None,
                 ignore_blur_until: None,
                 suppress_focus_selection: !window.is_a11y_enabled(),
+                scroll_handle: ScrollHandle::new(),
             };
 
             menu = (builder)(menu, window, cx);
@@ -1657,8 +1686,13 @@ impl ContextMenu {
                             canvas(
                                 {
                                     let aside_trigger_bounds = aside_trigger_bounds.clone();
-                                    move |bounds, _window, _cx| {
-                                        aside_trigger_bounds.borrow_mut().insert(ix, bounds);
+                                    move |bounds, window, _cx| {
+                                        record_aside_trigger(
+                                            &aside_trigger_bounds,
+                                            ix,
+                                            bounds,
+                                            window,
+                                        );
                                     }
                                 },
                                 |_bounds, _state, _window, _cx| {},
@@ -1757,7 +1791,9 @@ impl ContextMenu {
             // while the user types. A keypress must not count as the pointer leaving.
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
-                if disabled {
+                // Feather: a menu that scrolls after a key can bring this entry under a pointer
+                // that rests, which must not take the selection away.
+                if disabled || (*hovered && window.last_input_was_keyboard()) {
                     return;
                 }
                 if *hovered {
@@ -2107,8 +2143,8 @@ impl ContextMenu {
                     canvas(
                         {
                             let aside_trigger_bounds = aside_trigger_bounds.clone();
-                            move |bounds, _window, _cx| {
-                                aside_trigger_bounds.borrow_mut().insert(ix, bounds);
+                            move |bounds, window, _cx| {
+                                record_aside_trigger(&aside_trigger_bounds, ix, bounds, window);
                             }
                         },
                         |_bounds, _state, _window, _cx| {},
@@ -2399,7 +2435,22 @@ impl ContextMenu {
             content_focus_handle: None,
             ignore_blur_until: None,
             suppress_focus_selection: !window.is_a11y_enabled(),
+            scroll_handle: ScrollHandle::new(),
         }
+    }
+}
+
+/// Feather: a documentation aside is placed by the bounds of the last frame, so it takes one
+/// more frame after its entry moved, as when the menu scrolls.
+fn record_aside_trigger(
+    aside_trigger_bounds: &RefCell<HashMap<usize, Bounds<Pixels>>>,
+    ix: usize,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let previous = aside_trigger_bounds.borrow_mut().insert(ix, bounds);
+    if previous.is_some_and(|previous| previous != bounds) {
+        window.request_animation_frame();
     }
 }
 
@@ -2482,111 +2533,136 @@ impl Render for ContextMenu {
                 .flex_row()
                 .flex_shrink_0()
                 .child(
+                    // Feather: the frame of the list does not scroll, so that the scrollbar stays
+                    // and the bounds that place the documentation aside are those one sees.
                     v_flex()
-                        .id("context-menu")
-                        .role(Role::Menu)
-                        // Feather: the whole window but the title bar, as in JetBrains IDEs.
-                        .max_h(window_size.height - px(48.))
+                        .relative()
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
                         .when_some(self.fixed_width, |this, width| {
-                            this.w(width).overflow_x_hidden()
+                            this.w(width).min_w_0().overflow_x_hidden()
                         })
                         .when(self.fixed_width.is_none(), |this| {
                             this.min_w(crate::utils::zoomed(CONTEXT_MENU_MIN_WIDTH, cx))
                                 .flex_1()
                         })
-                        .overflow_y_scroll()
-                        .track_focus(&self.focus_handle(cx))
-                        .key_context(self.key_context.as_ref())
-                        .on_action(cx.listener(ContextMenu::select_first))
-                        .on_action(cx.listener(ContextMenu::handle_select_last))
-                        .on_action(cx.listener(ContextMenu::select_next))
-                        .on_action(cx.listener(ContextMenu::select_previous))
-                        .on_action(cx.listener(ContextMenu::select_submenu_child))
-                        .on_action(cx.listener(ContextMenu::select_submenu_parent))
-                        .on_action(cx.listener(ContextMenu::confirm))
-                        .on_action(cx.listener(ContextMenu::secondary_confirm))
-                        .on_action(cx.listener(ContextMenu::cancel))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered {
-                                this.hover_target = HoverTarget::MainMenu;
-                                if let Some(parent) =
-                                    this.main_menu.as_ref().and_then(WeakEntity::upgrade)
-                                {
-                                    parent.update(cx, |parent, _| {
-                                        parent.hover_target = HoverTarget::Submenu;
-                                    });
-                                }
-                            }
-                        }))
-                        .on_mouse_down_out(cx.listener(
-                            |this, event: &MouseDownEvent, window, cx| {
-                                if matches!(&this.submenu_state, SubmenuState::Open(_)) {
-                                    if let Some(padded_bounds) = this.padded_submenu_bounds() {
-                                        if padded_bounds.contains(&event.position) {
-                                            return;
+                        .child(
+                            v_flex()
+                                .id("context-menu")
+                                .role(Role::Menu)
+                                // Feather: the whole window but the title bar, as in JetBrains IDEs.
+                                .max_h(window_size.height - px(48.))
+                                .when(self.fixed_width.is_some(), |this| this.overflow_x_hidden())
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                                .track_focus(&self.focus_handle(cx))
+                                .key_context(self.key_context.as_ref())
+                                .on_action(cx.listener(ContextMenu::select_first))
+                                .on_action(cx.listener(ContextMenu::handle_select_last))
+                                .on_action(cx.listener(ContextMenu::select_next))
+                                .on_action(cx.listener(ContextMenu::select_previous))
+                                .on_action(cx.listener(ContextMenu::select_submenu_child))
+                                .on_action(cx.listener(ContextMenu::select_submenu_parent))
+                                .on_action(cx.listener(ContextMenu::confirm))
+                                .on_action(cx.listener(ContextMenu::secondary_confirm))
+                                .on_action(cx.listener(ContextMenu::cancel))
+                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                    if *hovered {
+                                        this.hover_target = HoverTarget::MainMenu;
+                                        if let Some(parent) =
+                                            this.main_menu.as_ref().and_then(WeakEntity::upgrade)
+                                        {
+                                            parent.update(cx, |parent, _| {
+                                                parent.hover_target = HoverTarget::Submenu;
+                                            });
                                         }
                                     }
-                                }
+                                }))
+                                .on_mouse_down_out(cx.listener(
+                                    |this, event: &MouseDownEvent, window, cx| {
+                                        if matches!(&this.submenu_state, SubmenuState::Open(_)) {
+                                            if let Some(padded_bounds) =
+                                                this.padded_submenu_bounds()
+                                            {
+                                                if padded_bounds.contains(&event.position) {
+                                                    return;
+                                                }
+                                            }
+                                        }
 
-                                if let Some(parent) =
-                                    this.main_menu.as_ref().and_then(WeakEntity::upgrade)
-                                {
-                                    let parent = parent.read(cx);
-                                    let overridden_by_parent_trigger = match &parent.submenu_state {
-                                        SubmenuState::Open(open_submenu) => parent
-                                            .submenu_trigger_bounds
-                                            .borrow()
-                                            .get(&open_submenu.item_index)
-                                            .is_some_and(|bounds| bounds.contains(&event.position)),
-                                        SubmenuState::Closed => false,
-                                    };
-                                    if overridden_by_parent_trigger {
-                                        return;
-                                    }
-                                }
+                                        if let Some(parent) =
+                                            this.main_menu.as_ref().and_then(WeakEntity::upgrade)
+                                        {
+                                            let parent = parent.read(cx);
+                                            let overridden_by_parent_trigger =
+                                                match &parent.submenu_state {
+                                                    SubmenuState::Open(open_submenu) => parent
+                                                        .submenu_trigger_bounds
+                                                        .borrow()
+                                                        .get(&open_submenu.item_index)
+                                                        .is_some_and(|bounds| {
+                                                            bounds.contains(&event.position)
+                                                        }),
+                                                    SubmenuState::Closed => false,
+                                                };
+                                            if overridden_by_parent_trigger {
+                                                return;
+                                            }
+                                        }
 
-                                this.cancel(&menu::Cancel, window, cx)
-                            },
-                        ))
-                        .when_some(self.end_slot_action.as_ref(), |el, action| {
-                            el.on_boxed_action(&**action, cx.listener(ContextMenu::end_slot))
-                        })
-                        .when(!self.delayed, |mut el| {
-                            for item in self.items.iter() {
-                                if let ContextMenuItem::Entry(ContextMenuEntry {
-                                    action: Some(action),
-                                    disabled: false,
-                                    ..
-                                }) = item
-                                {
-                                    el = el.on_boxed_action(
+                                        this.cancel(&menu::Cancel, window, cx)
+                                    },
+                                ))
+                                .when_some(self.end_slot_action.as_ref(), |el, action| {
+                                    el.on_boxed_action(
                                         &**action,
-                                        cx.listener(ContextMenu::on_action_dispatch),
-                                    );
-                                }
-                            }
-                            el
-                        })
-                        .map(|this| {
-                            let inset_y = Metrics::get(cx).menu_inset_y.rems();
-                            let only_embedded_views = !self.items.is_empty()
-                                && self
-                                    .items
-                                    .iter()
-                                    .all(|item| matches!(item, ContextMenuItem::EmbeddedView(_)));
-                            let items = self
-                                .items
-                                .iter()
-                                .enumerate()
-                                .map(|(ix, item)| self.render_menu_item(ix, item, window, cx));
-                            if only_embedded_views {
-                                this.children(items)
-                            } else {
-                                this.child(v_flex().w_full().py(inset_y).children(items))
-                            }
-                        }),
+                                        cx.listener(ContextMenu::end_slot),
+                                    )
+                                })
+                                .when(!self.delayed, |mut el| {
+                                    for item in self.items.iter() {
+                                        if let ContextMenuItem::Entry(ContextMenuEntry {
+                                            action: Some(action),
+                                            disabled: false,
+                                            ..
+                                        }) = item
+                                        {
+                                            el = el.on_boxed_action(
+                                                &**action,
+                                                cx.listener(ContextMenu::on_action_dispatch),
+                                            );
+                                        }
+                                    }
+                                    el
+                                })
+                                .map(|this| {
+                                    let inset_y = Metrics::get(cx).menu_inset_y.rems();
+                                    let only_embedded_views = !self.items.is_empty()
+                                        && self.items.iter().all(|item| {
+                                            matches!(item, ContextMenuItem::EmbeddedView(_))
+                                        });
+                                    let items = self.items.iter().enumerate().map(|(ix, item)| {
+                                        self.render_menu_item(ix, item, window, cx)
+                                    });
+                                    if only_embedded_views {
+                                        this.children(items)
+                                    } else {
+                                        // Feather: each entry is a child of the scrolling element, which
+                                        // can then scroll to it.
+                                        this.py(inset_y).children(
+                                            items.map(|item| v_flex().flex_none().child(item)),
+                                        )
+                                    }
+                                }),
+                        )
+                        .custom_scrollbars(
+                            Scrollbars::always_visible(ScrollAxes::Vertical)
+                                .tracked_scroll_handle(&self.scroll_handle)
+                                .id(("context-menu-scrollbar", cx.entity_id()))
+                                .tracked_entity(cx.entity_id()),
+                            window,
+                            cx,
+                        ),
                 )
         };
 
@@ -2664,7 +2740,7 @@ impl Render for ContextMenu {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, size};
 
     use super::*;
 
@@ -3945,6 +4021,84 @@ mod tests {
                 "Should wrap around to first selectable entry"
             );
         });
+    }
+
+    /// Feather
+    #[gpui::test]
+    fn a_menu_taller_than_the_window_scrolls_to_the_selected_entry(cx: &mut TestAppContext) {
+        let (menu, mut visual) = submenu_test_window(cx, |window, cx| {
+            ContextMenu::build(window, cx, |mut menu, _, _| {
+                for number in 0..40 {
+                    menu = menu.entry(format!("Entry {number}"), None, |_, _| {});
+                }
+                menu.submenu("More", |submenu, _, _| {
+                    submenu.entry("Inside", None, |_, _| {})
+                })
+            })
+        });
+        let window_height = px(400.);
+        let shown = |menu: &Entity<ContextMenu>, cx: &mut VisualTestContext| {
+            menu.read_with(cx, |menu, _| menu.scroll_handle.bounds())
+        };
+        let entry_is_shown = |label: &'static str, cx: &mut VisualTestContext| {
+            let entry = cx.debug_bounds(label).expect("entry bounds");
+            let viewport = menu.read_with(cx, |menu, _| menu.scroll_handle.bounds());
+            entry.top() >= viewport.top() && entry.bottom() <= viewport.bottom()
+        };
+        assert!(shown(&menu, &mut visual).bottom() <= window_height);
+        assert!(
+            menu.read_with(&visual, |menu, _| menu.scroll_handle.max_offset().y
+                > px(0.))
+        );
+        assert!(!entry_is_shown("MENU_ITEM-Entry 39", &mut visual));
+
+        // Up from the first entry goes to the last one, which opens the submenu.
+        menu.update_in(&mut visual, |menu, window, cx| {
+            menu.select_first(&SelectFirst, window, cx);
+            menu.select_previous(&SelectPrevious, window, cx);
+        });
+        draw_frames(&mut visual);
+        assert!(entry_is_shown("MENU_ITEM-Entry 39", &mut visual));
+        let viewport = shown(&menu, &mut visual);
+        let trigger = submenu_trigger_bounds(&menu, 40, &mut visual);
+        assert!(trigger.top() >= viewport.top() && trigger.bottom() <= viewport.bottom());
+
+        let submenu = open_selected_submenu(&menu, &mut visual);
+        draw_frames(&mut visual);
+        let submenu_bounds = menu
+            .read_with(&visual, |menu, _| menu.submenu_bounds.get())
+            .expect("submenu bounds");
+        assert!((submenu_bounds.left() - trigger.right()).abs() <= px(4.));
+        assert!(submenu_bounds.top() <= trigger.bottom());
+        assert!(submenu_bounds.bottom() >= trigger.top());
+        assert!(submenu_bounds.bottom() <= window_height);
+
+        submenu.update_in(&mut visual, |submenu, window, cx| {
+            submenu.select_submenu_parent(&SelectParent, window, cx);
+        });
+        menu.update_in(&mut visual, |menu, window, cx| {
+            menu.select_next(&SelectNext, window, cx);
+        });
+        draw_frames(&mut visual);
+        assert!(entry_is_shown("MENU_ITEM-Entry 0", &mut visual));
+
+        for _ in 0..30 {
+            menu.update_in(&mut visual, |menu, window, cx| {
+                menu.select_next(&SelectNext, window, cx);
+            });
+            draw_frames(&mut visual);
+        }
+        assert!(entry_is_shown("MENU_ITEM-Entry 30", &mut visual));
+
+        let before = menu.read_with(&visual, |menu, _| menu.scroll_handle.offset().y);
+        let position = shown(&menu, &mut visual).center();
+        visual.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+            ..Default::default()
+        });
+        draw_frames(&mut visual);
+        assert!(menu.read_with(&visual, |menu, _| menu.scroll_handle.offset().y) > before);
     }
 
     #[gpui::test]

@@ -1377,8 +1377,14 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     .start_slot(file.icon(cx).color(Color::Muted))
                     .child(
                         content
-                            .child(Label::new(file.name.clone()))
-                            .child(detail(file.directory.clone())),
+                            // The directory gives way before the name does.
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w_full()
+                                    .child(Label::new(file.name.clone()).truncate_middle()),
+                            )
+                            .child(detail(file.directory.clone()).truncate_start()),
                     )
             }
             Row::Result(Section::Actions, result) => {

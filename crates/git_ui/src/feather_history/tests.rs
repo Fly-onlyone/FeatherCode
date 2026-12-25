@@ -8,10 +8,10 @@ use crate::{
     git_graph::GitGraph,
 };
 use ::fs::RealFs;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Bounds, TestAppContext, UpdateGlobal as _, VisualTestContext, point, size};
 use pretty_assertions::assert_eq;
 use project::trusted_worktrees::{self, DbTrustedPaths, PathTrust, TrustedWorktrees};
-use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile};
+use settings::{DEFAULT_KEYMAP_PATH, KeybindSource, KeymapFile, SettingsStore};
 use std::{fs, path::Path};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
@@ -81,6 +81,31 @@ pub(crate) const COMMITS: [(&str, &str, &str); 4] = [
     ("two.txt", "two\n", "two"),
     ("three.txt", "three\n", "three"),
 ];
+
+/// A window of 1024 by 768 pixels at a zoom of 200 percent.
+pub(crate) fn small_window_at_a_large_zoom(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+        });
+    });
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| window.rem_size()) >= px(28.));
+}
+
+#[track_caller]
+pub(crate) fn assert_in_window(selector: &'static str, cx: &mut VisualTestContext) {
+    let window = Bounds::new(point(px(0.), px(0.)), size(px(1024.), px(768.)));
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    assert!(
+        bounds.left() >= window.left()
+            && bounds.top() >= window.top()
+            && bounds.right() <= window.right()
+            && bounds.bottom() <= window.bottom(),
+        "{selector} is at {bounds:?}"
+    );
+}
 
 pub(crate) fn subjects(root: &Path) -> Vec<String> {
     git(root, &["log", "--format=%s"])
@@ -622,5 +647,25 @@ async fn test_a_side_window_puts_a_new_commit_into_its_target(cx: &mut TestAppCo
     });
     project.wait_until_idle(cx);
     assert_eq!(git(root, &["show", "HEAD~2:one.txt"]), "one\nfixed");
+    let_git_end(cx);
+}
+
+#[gpui::test]
+async fn test_the_message_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let directory = repository_with(&COMMITS[..1]);
+    let root = directory.path();
+    for number in 0..20 {
+        write(root, &format!("file{number}.txt"), "text\n");
+    }
+    commit(root, "many files");
+    let (project, cx) = open(root, cx).await;
+    let commit = oid(root, "HEAD");
+    project.act(cx, |actions, repository, window, cx| {
+        actions.extract_changes(commit, repository, window, cx);
+    });
+    project.wait_for_modal::<CommitMessageModal>(cx);
+    small_window_at_a_large_zoom(cx);
+    assert_in_window("message-title", cx);
+    assert_in_window("message-buttons", cx);
     let_git_end(cx);
 }
