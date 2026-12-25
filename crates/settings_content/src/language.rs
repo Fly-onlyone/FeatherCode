@@ -677,8 +677,8 @@ pub struct LanguageSettingsContent {
     ///
     /// Default: modified_lines
     pub remove_trailing_whitespace_on_save: Option<TrailingWhitespaceOnSave>,
-    /// Whether or not to ensure there's a single newline at the end of a buffer
-    /// when saving it.
+    /// Whether a file ends with a line break when it is saved. With
+    /// `remove_trailing_whitespace_on_save` set to `on`, also removes the blank lines at its end.
     ///
     /// Default: true
     pub ensure_final_newline_on_save: Option<bool>,

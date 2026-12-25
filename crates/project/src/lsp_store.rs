@@ -1779,9 +1779,17 @@ impl LocalLspStore {
 
         if settings.ensure_final_newline_on_save {
             zlog::trace!(logger => "ensuring final newline");
-            let diff = buffer.handle.read_with(cx, |buffer, _cx| {
-                buffer.ensure_final_newline(selection_row_ranges.as_deref())
-            });
+            // Feather: a save that does not trim every line leaves the end of the file as it is and
+            // only adds a missing line break, as in JetBrains IDEs.
+            let adds_only = trigger == FormatTrigger::Save
+                && settings.remove_trailing_whitespace_on_save != TrailingWhitespaceOnSave::On;
+            let whole_file = 0..u32::MAX;
+            let rows = selection_row_ranges
+                .as_deref()
+                .or(adds_only.then_some(std::slice::from_ref(&whole_file)));
+            let diff = buffer
+                .handle
+                .read_with(cx, |buffer, _cx| buffer.ensure_final_newline(rows));
             extend_formatting_transaction(buffer, formatting_transaction_id, cx, |buffer, cx| {
                 buffer.apply_diff(diff, cx);
             })?;

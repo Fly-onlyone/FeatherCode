@@ -1907,8 +1907,8 @@
   "extend_list_on_newline": true,
   // Whether to indent list items when pressing tab after a list marker.
   "indent_list_on_tab": true,
-  // Removes any lines containing only whitespace at the end of the file and
-  // ensures just one newline at the end.
+  // Ensures that the file ends with a line break. With "remove_trailing_whitespace_on_save" set
+  // to "on", also removes the lines at the end of the file that contain only whitespace.
   "ensure_final_newline_on_save": true,
   // How line endings should be handled for new files and during format and save.
   // This setting can take five values:

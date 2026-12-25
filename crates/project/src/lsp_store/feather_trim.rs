@@ -251,6 +251,37 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_the_end_of_the_file_keeps_what_was_not_changed(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/plain"),
+            json!({ "notes.txt": "one\nlast  ", "blank.txt": "one\n\n  \n" }),
+        )
+        .await;
+        let (project, last_line) = open(fs, path!("/plain"), cx).await;
+        assert_eq!(
+            format(&project, &last_line, FormatTrigger::Save, cx).await,
+            "one\nlast  \n"
+        );
+
+        let blank_lines = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/plain/blank.txt"), cx)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            format(&project, &blank_lines, FormatTrigger::Save, cx).await,
+            "one\n\n  \n"
+        );
+        assert_eq!(
+            format(&project, &blank_lines, FormatTrigger::Manual, cx).await,
+            "one\n"
+        );
+    }
+
+    #[gpui::test]
     async fn test_the_line_with_the_caret_keeps_its_spaces(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());

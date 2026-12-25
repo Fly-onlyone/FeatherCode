@@ -11753,7 +11753,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Ensure Final Newline On Save",
-                description: "End a file with exactly one line break when it is saved.",
+                description: "End a file with a line break when it is saved.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("languages.$(language).ensure_final_newline_on_save"),
