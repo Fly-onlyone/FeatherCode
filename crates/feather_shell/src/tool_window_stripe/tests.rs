@@ -13,6 +13,8 @@ const PROJECT: u8 = 0;
 const STRUCTURE: u8 = 1;
 const TERMINAL: u8 = 2;
 const DEBUGGER: u8 = 3;
+/// Has no button, as long as there is nothing in it.
+const FIND: u8 = 4;
 
 /// `KIND` gives each panel a type of its own, because a dock identifies a panel by its
 /// type's name and `toggle_panel_focus` finds one by type.
@@ -44,6 +46,7 @@ impl<const KIND: u8> Panel for TestToolWindow<KIND> {
             PROJECT => "Project",
             STRUCTURE => "Structure",
             TERMINAL => "Terminal",
+            FIND => "Find Panel",
             _ => "Debugger",
         }
     }
@@ -74,12 +77,13 @@ impl<const KIND: u8> Panel for TestToolWindow<KIND> {
     }
 
     fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
-        Some(match KIND {
-            PROJECT => IconName::FileTree,
-            STRUCTURE => IconName::ListTree,
-            TERMINAL => IconName::Terminal,
-            _ => IconName::Debug,
-        })
+        match KIND {
+            PROJECT => Some(IconName::FileTree),
+            STRUCTURE => Some(IconName::ListTree),
+            TERMINAL => Some(IconName::Terminal),
+            FIND => None,
+            _ => Some(IconName::Debug),
+        }
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
@@ -326,6 +330,41 @@ async fn test_a_window_taken_off_the_stripe_is_among_the_others(cx: &mut TestApp
 
     assert_eq!(all_titles(&workspace, cx)[0], vec!["Project"]);
     assert!(cx.debug_bounds("ICON-Ellipsis").is_some());
+}
+
+#[gpui::test]
+async fn test_a_window_without_a_button_has_one_while_it_is_open(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.register_action(|workspace, _: &ToggleTestToolWindow, window, cx| {
+            workspace.toggle_panel_focus::<TestToolWindow<FIND>>(window, cx);
+        });
+    });
+    let panel = add_tool_window::<FIND>(&workspace, DockPosition::Left, cx);
+    cx.run_until_parked();
+    assert!(all_titles(&workspace, cx)[0].is_empty());
+
+    let more = cx.debug_bounds("ICON-Ellipsis").expect("More button");
+    cx.simulate_click(more.center(), Modifiers::none());
+    cx.run_until_parked();
+    let entry = cx
+        .debug_bounds("ICON-MagnifyingGlass")
+        .expect("the icon of the entry");
+    cx.simulate_click(entry.center(), Modifiers::none());
+    cx.run_until_parked();
+    let is_open = |workspace: &Workspace, cx: &App| {
+        is_shown(workspace.left_dock().read(cx), panel.entity_id())
+    };
+    assert!(workspace.read_with(cx, is_open));
+    assert_eq!(all_titles(&workspace, cx)[0], vec!["Find Panel"]);
+
+    let button = cx
+        .debug_bounds("ICON-MagnifyingGlass")
+        .expect("Find button");
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, is_open));
+    assert!(all_titles(&workspace, cx)[0].is_empty());
 }
 
 #[gpui::test]

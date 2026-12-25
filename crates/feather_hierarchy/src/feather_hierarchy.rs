@@ -675,8 +675,9 @@ impl HierarchyPanel {
             })
             .collect::<Vec<_>>();
         header = header.tabs(tabs);
+        let window_actions = workspace::tool_window_actions(cx.entity_id(), cx);
         let Some(tab) = self.tab() else {
-            return header;
+            return header.action(window_actions);
         };
         let pinned = tab.pinned;
         header
@@ -691,6 +692,7 @@ impl HierarchyPanel {
                     .tooltip(Tooltip::text("Pin Tab"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
             )
+            .action(window_actions)
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {

@@ -3,7 +3,8 @@ use std::sync::Arc;
 use gpui::{Anchor, Entity, EntityId, Focusable as _, Stateful, Subscription, WeakEntity};
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    ContextMenu, CountBadge, Metrics, PopoverMenu, TintColor, Tooltip, prelude::*, right_click_menu,
+    ContextMenu, ContextMenuEntry, CountBadge, Metrics, PopoverMenu, TintColor, Tooltip,
+    prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -11,24 +12,26 @@ use workspace::{
     dock::{Dock, DockPosition, PanelHandle},
 };
 
-/// The order in which a JetBrains IDE lists its tool windows, until the user drags one.
-const DEFAULT_ORDER: [&str; 16] = [
-    "Notifications Panel",
-    "Project Panel",
-    "Agent Sessions Panel",
-    "CommitPanel",
-    "Outline Panel",
-    "Bookmarks Panel",
-    "Run Window",
-    "DebugPanel",
-    "TerminalPanel",
-    "Problems Panel",
-    "GitWindow",
-    "Find Panel",
-    "Todo Panel",
-    "Database Panel",
-    "Database Results Panel",
-    "HTTP Client Panel",
+/// The tool windows in the order in which a JetBrains IDE lists them, until the user drags one.
+/// The icon is for a window that has none itself, because it is empty or has no button.
+const TOOL_WINDOWS: [(&str, IconName); 17] = [
+    ("Notifications Panel", IconName::Bell),
+    ("Project Panel", IconName::FileTree),
+    ("Agent Sessions Panel", IconName::Thread),
+    ("CommitPanel", IconName::GitCommit),
+    ("Outline Panel", IconName::ListTree),
+    ("Bookmarks Panel", IconName::Bookmark),
+    ("Run Window", IconName::PlayOutlined),
+    ("DebugPanel", IconName::Debug),
+    ("TerminalPanel", IconName::TerminalAlt),
+    ("Problems Panel", IconName::Warning),
+    ("GitWindow", IconName::GitGraph),
+    ("Find Panel", IconName::MagnifyingGlass),
+    ("Todo Panel", IconName::ListTodo),
+    ("Database Panel", IconName::Server),
+    ("Database Results Panel", IconName::Table),
+    ("HTTP Client Panel", IconName::ToolWeb),
+    ("Hierarchy Panel", IconName::ListTree),
 ];
 
 /// The Git panel has no button of its own while the Commit window has one, so it is not offered
@@ -348,10 +351,12 @@ impl ToolWindowStripe {
         ]
         .into_iter()
         .flat_map(|dock| {
-            dock.read(cx)
+            let shown_dock = dock.read(cx);
+            shown_dock
                 .panels()
                 .filter(|panel| {
-                    !panel.shown_in_tabs(cx)
+                    !is_shown(shown_dock, panel.panel_id())
+                        && !panel.shown_in_tabs(cx)
                         && panel.enabled(cx)
                         && panel.persistent_name() != REPLACED_PANEL
                         && (ToolWindowLayout::preferences(panel.panel_key(), cx)
@@ -395,12 +400,23 @@ impl ToolWindowStripe {
                         move |mut menu, window, cx| {
                             for (dock, panel) in hidden {
                                 let title = title_of(panel.as_ref(), window, cx);
-                                menu = menu.entry(title, None, move |window, cx| {
-                                    ToolWindowLayout::set(panel.panel_key(), cx, |preferences| {
-                                        preferences.is_hidden_from_stripe = false
-                                    });
-                                    toggle_panel(&dock, panel.panel_id(), window, cx);
-                                });
+                                let icon = icon_of(panel.as_ref(), window, cx);
+                                menu = menu.item(
+                                    ContextMenuEntry::new(title)
+                                        .icon(icon)
+                                        .icon_position(IconPosition::Start)
+                                        .icon_color(Color::Muted)
+                                        .handler(move |window, cx| {
+                                            ToolWindowLayout::set(
+                                                panel.panel_key(),
+                                                cx,
+                                                |preferences| {
+                                                    preferences.is_hidden_from_stripe = false
+                                                },
+                                            );
+                                            toggle_panel(&dock, panel.panel_id(), window, cx);
+                                        }),
+                                );
                             }
                             menu
                         },
@@ -494,10 +510,19 @@ impl Render for ToolWindowStripe {
 }
 
 fn default_rank(name: &str) -> usize {
-    DEFAULT_ORDER
+    TOOL_WINDOWS
         .iter()
-        .position(|listed| *listed == name)
-        .unwrap_or(DEFAULT_ORDER.len())
+        .position(|(listed, _)| *listed == name)
+        .unwrap_or(TOOL_WINDOWS.len())
+}
+
+fn icon_of(panel: &dyn PanelHandle, window: &Window, cx: &App) -> IconName {
+    panel.icon(window, cx).unwrap_or_else(|| {
+        TOOL_WINDOWS
+            .iter()
+            .find(|(listed, _)| *listed == panel.persistent_name())
+            .map_or(IconName::Blocks, |(_, icon)| *icon)
+    })
 }
 
 fn dock_buttons(
@@ -515,13 +540,23 @@ fn dock_buttons(
         .panels()
         .filter(|panel| !panel.shown_in_tabs(cx))
         .filter_map(|panel| {
+            // An open window always has a button, so that a click can close it.
+            let is_open = is_shown(dock, panel.panel_id());
             let preferences = ToolWindowLayout::preferences(panel.panel_key(), cx);
-            if preferences.is_hidden_from_stripe || preferences.is_in_lower_half != is_in_lower_half
+            if (preferences.is_hidden_from_stripe && !is_open)
+                || preferences.is_in_lower_half != is_in_lower_half
             {
                 return None;
             }
-            let icon = panel.icon(window, cx)?;
-            let Some(title) = panel.icon_tooltip(window, cx) else {
+            let icon = if is_open {
+                icon_of(panel.as_ref(), window, cx)
+            } else {
+                panel.icon(window, cx)?
+            };
+            let title = panel
+                .icon_tooltip(window, cx)
+                .or_else(|| is_open.then(|| panel.persistent_name()));
+            let Some(title) = title else {
                 log::error!(
                     "can't render a tool window button without an icon tooltip: {}",
                     panel.persistent_name()
@@ -532,7 +567,7 @@ fn dock_buttons(
                 panel: panel.clone(),
                 icon,
                 title,
-                is_open: is_shown(dock, panel.panel_id()),
+                is_open,
             };
             // A button that was dragged keeps its place, and the others follow in the usual order.
             let place = match preferences.order {
