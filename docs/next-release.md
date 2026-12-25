@@ -6,6 +6,13 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
 
 ## Faults to repair
 
+- [ ] **An update that fails at its last files can leave no program behind.** The first one to repair.
+  When one of the last three files stays locked for more than two seconds, for example by a virus scanner, the update is undone. That removes the folder `x64` or `arm64`, also when it was there before. The old `OpenConsole.exe` then has no place to go back to, the undoing stops, and `feathercode.exe` stays in the folder `old`. Feather has to be installed again. Read in the code, not seen; the same in the original editor.
+  - Where: `Job::mkdir_if_exists` and `perform_update` in `crates/auto_update_helper/src/updater.rs`. The tests use a short list of steps of their own, so they do not cover it.
+  - Done when: undoing removes only a folder that the update made, goes on after a step that fails, and a test with the real list of steps lets each step fail once and finds the old files in their places.
+- [ ] **The offer to restart for an update disappears** when the next automatic check fails, for example without a network. The same version is downloaded again later.
+  - Where: `AutoUpdater::poll` in `crates/auto_update/src/auto_update.rs`. A failed automatic check sets the state to `Idle`, also after an update was installed.
+  - Done when: an update that waits for the restart stays offered after a failed check, with a test.
 - [ ] **The Rebase dialog is 25 pixels too far to the left** in a window narrower than about 1,080 pixels.
   The dialog limits its own width, but the frame around it keeps the full 64 rem, and the dialog stands at the left of that frame.
   - Where: `crates/git_ui/src/feather_history_rebase.rs`, `.w(rems(64.)).max_w(vw(0.95, window))`. The frame is in `crates/workspace/src/modal_layer.rs`.
