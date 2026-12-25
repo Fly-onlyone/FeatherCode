@@ -437,10 +437,11 @@ impl<D: PickerDelegate> Picker<D> {
         if let Shape::Resizing(pos) = self.shape
             && !cx.has_active_drag()
         {
-            let centered =
-                Shape::centered_and_relative(pos, self.preview_layout_rendered(window), window);
+            let shown_layout = self.preview_layout_rendered(window);
+            let centered = Shape::centered_and_relative(pos, shown_layout, window);
             persistence::store_shape_for_this_layout(
                 D::name(),
+                shown_layout,
                 self.preview_layout(),
                 centered,
                 window,

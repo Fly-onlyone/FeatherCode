@@ -208,7 +208,7 @@ struct VimSave {
     pub filename: String,
 }
 
-/// Deletes the specified marks from the editor.
+/// Opens the specified file in a new split.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = vim, no_json, no_register)]
 struct VimSplit {
@@ -216,6 +216,7 @@ struct VimSplit {
     pub filename: String,
 }
 
+/// Deletes the specified marks from the editor.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = vim, no_json, no_register)]
 enum DeleteMarks {
@@ -414,52 +415,66 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                         );
                         return;
                     }
+                };
+
+                // Feather: a window with new files only has no folder to write into.
+                let Some(worktree) = editor
+                    .project()
+                    .and_then(|project| project.read(cx).visible_worktrees(cx).next())
+                else {
+                    let _ = window.prompt(
+                        gpui::PromptLevel::Warning,
+                        &format!("Cannot write {filename}"),
+                        Some("Open a folder first. A part of a file can only be written into a folder."),
+                        &["Cancel"],
+                        cx,
+                    );
+                    return;
+                };
+
+                if action.filename.is_empty() {
                     editor.buffer().update(cx, |multi, cx| {
                         if let Some(buffer) = multi.as_singleton() {
                             buffer.update(cx, |buffer, _| buffer.set_conflict());
                         }
                     });
-                };
+                }
 
-                editor.project().unwrap().update(cx, |project, cx| {
-                    let worktree = project.visible_worktrees(cx).next().unwrap();
+                worktree.update(cx, |worktree, cx| {
+                    let path_style = worktree.path_style();
+                    let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
+                        return;
+                    };
 
-                    worktree.update(cx, |worktree, cx| {
-                        let path_style = worktree.path_style();
-                        let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
-                            return;
-                        };
-
-                        let rx = (worktree.entry_for_path(&path).is_some() && Some(SaveIntent::Overwrite) != action.save_intent).then(|| {
-                            window.prompt(
-                                gpui::PromptLevel::Warning,
-                                &format!("{path:?} already exists. Do you want to replace it?"),
-                                Some(
-                                    "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
-                                ),
-                                &["Replace", "Cancel"],
-                                cx
-                            )
-                        });
-                        let filename = filename.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            if let Some(rx) = rx
-                                && Ok(0) != rx.await
-                            {
-                                return;
-                            }
-
-                            let _ = this.update_in(cx, |worktree, window, cx| {
-                                let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
-                                    return;
-                                };
-                                worktree
-                                    .write_file(path.into_arc(), text.clone(), line_ending, encoding, has_bom, cx)
-                                    .detach_and_prompt_err("Failed to write lines", window, cx, |_, _, _| None);
-                            });
-                        })
-                        .detach();
+                    let rx = (worktree.entry_for_path(&path).is_some() && Some(SaveIntent::Overwrite) != action.save_intent).then(|| {
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            &format!("{path:?} already exists. Do you want to replace it?"),
+                            Some(
+                                "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
+                            ),
+                            &["Replace", "Cancel"],
+                            cx
+                        )
                     });
+                    let filename = filename.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        if let Some(rx) = rx
+                            && Ok(0) != rx.await
+                        {
+                            return;
+                        }
+
+                        let _ = this.update_in(cx, |worktree, window, cx| {
+                            let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
+                                return;
+                            };
+                            worktree
+                                .write_file(path.into_arc(), text.clone(), line_ending, encoding, has_bom, cx)
+                                .detach_and_prompt_err("Failed to write lines", window, cx, |_, _, _| None);
+                        });
+                    })
+                    .detach();
                 });
             });
             return;
@@ -3055,6 +3070,31 @@ mod test {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_command_write_range_without_folder(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+
+        cx.workspace(|workspace, _, cx| {
+            workspace.project().update(cx, |project, cx| {
+                let worktree_ids = project
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).id())
+                    .collect::<Vec<_>>();
+                for worktree_id in worktree_ids {
+                    project.remove_worktree(worktree_id, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+
+        cx.set_state("oneˇ\ntwo", Mode::Normal);
+        cx.simulate_keystrokes(": 1 w space x . t x t");
+        cx.simulate_keystrokes("enter");
+
+        let message = cx.pending_prompt().map(|(message, _)| message);
+        assert_eq!(message.as_deref(), Some("Cannot write x.txt"));
     }
 
     #[gpui::test]

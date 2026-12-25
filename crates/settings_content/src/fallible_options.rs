@@ -18,6 +18,8 @@ where
 
     let mut deserializer = serde_json_lenient::Deserializer::from_str(json);
     let value = serde_path_to_error::deserialize::<_, T>(&mut deserializer);
+    // Feather: taken before the early return, or a later strict parse on this thread stays lenient.
+    let errors = ERRORS.with_borrow_mut(|errors| errors.take());
     let value = match value {
         Ok(value) => value,
         Err(error) => {
@@ -30,7 +32,7 @@ where
         }
     };
 
-    if let Some(errors) = ERRORS.with_borrow_mut(|errors| errors.take().filter(|e| !e.is_empty())) {
+    if let Some(errors) = errors.filter(|errors| !errors.is_empty()) {
         let error = errors
             .into_iter()
             .map(|e| e.to_string())
@@ -209,5 +211,13 @@ mod tests {
             error,
             "invalid type: string \"foo\", expected usize at line 3 column 24\ninvalid type: integer `3`, expected a boolean at line 4 column 20".to_string()
         )
+    }
+
+    #[test]
+    fn test_a_broken_file_does_not_make_later_parsing_lenient() {
+        let (settings, _) = crate::fallible_options::parse_json::<Foo>("{");
+        assert!(settings.is_none());
+
+        assert!(settings_json::parse_json_with_comments::<Foo>(r#"{"baz": 3}"#).is_err());
     }
 }

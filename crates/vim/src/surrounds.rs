@@ -197,7 +197,8 @@ impl Vim {
             return;
         };
         let pair = surround_pair.to_bracket_pair();
-        let surround = pair.end != *text;
+        // Feather: `dsb` is `ds)` and `dsB` is `ds}`, which keep the inner spaces.
+        let surround = pair.end != surround_alias(&text);
 
         self.update_editor(cx, |_, editor, cx| {
             editor.transact(window, cx, |editor, window, cx| {
@@ -970,6 +971,18 @@ mod test {
     #[gpui::test]
     async fn test_delete_surrounds(cx: &mut gpui::TestAppContext) {
         let mut cx = VimTestContext::new(cx, true).await;
+
+        // the aliases of a closing bracket keep the inner spaces, as the bracket does
+        for (keystrokes, text) in [
+            ("d s b", "The ( quˇick ) brown"),
+            ("d s B", "The { quˇick } brown"),
+            ("d s r", "The [ quˇick ] brown"),
+            ("d s a", "The < quˇick > brown"),
+        ] {
+            cx.set_state(text, Mode::Normal);
+            cx.simulate_keystrokes(keystrokes);
+            cx.assert_state("The ˇ quick  brown", Mode::Normal);
+        }
 
         // test delete surround
         cx.set_state(

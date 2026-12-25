@@ -1664,6 +1664,8 @@ impl<D: PickerDelegate> Picker<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::window_controls::{LeftCorner, Side as _};
+    use crate::shape::{PositionAndShape, Shape};
     use gpui::TestAppContext;
     use std::cell::Cell;
     use std::sync::Mutex;
@@ -2115,6 +2117,68 @@ mod tests {
                 "leaving the mode should clear the selection"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_resize_in_a_narrow_window_is_kept_for_the_layout_shown(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            Picker::uniform_list_with_preview(
+                TestDelegate::new(vec![true]),
+                Arc::new(TestPreview(Arc::default())),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(400.), px(800.)));
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_preview_layout(preview::Layout::Right, window, cx);
+            let shown_layout = picker.preview_layout_rendered(window);
+            assert_eq!(shown_layout, Some(preview::Layout::Below));
+            picker.shape = Shape::Resizing(picker.shape.clamped_position_and_size(
+                shown_layout,
+                &picker.size_bounds,
+                window,
+            ));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let stored = |layout: preview::Layout| {
+                persistence::try_load_shape("test", layout, cx)
+                    .unwrap()
+                    .is_some()
+            };
+            assert!(stored(preview::Layout::Below));
+            assert!(!stored(preview::Layout::Right));
+            assert_eq!(
+                persistence::load_last_preview_layout("test", cx).unwrap(),
+                Some(preview::Layout::Right)
+            );
+        });
+    }
+
+    #[test]
+    fn test_left_corner_leaves_the_preview_at_the_side_alone() {
+        let before = PositionAndShape {
+            left: px(100.),
+            right: px(900.),
+            top: px(0.),
+            bottom: px(600.),
+            preview: px(300.),
+        };
+        let movement = gpui::point(px(-40.), px(20.));
+
+        let at_the_side =
+            LeftCorner(preview::Layout::Right).current_position_and_shape(before, movement);
+        assert_eq!(at_the_side.left, px(60.));
+        assert_eq!(at_the_side.preview, px(300.));
+
+        let below = LeftCorner(preview::Layout::Below).current_position_and_shape(before, movement);
+        assert_eq!(below.preview, px(320.));
     }
 
     struct TestPreview(Arc<Mutex<Vec<SharedString>>>);
