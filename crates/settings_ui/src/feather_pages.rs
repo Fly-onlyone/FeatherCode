@@ -160,6 +160,8 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
         "Version Control",
         &[
             ("Version Control", "Git Integration"),
+            ("Version Control", "Confirmation"),
+            ("Version Control", "Push"),
             ("Version Control", "Git Gutter"),
             ("Version Control", "Inline Git Blame"),
             ("Version Control", "Git Blame View"),
@@ -1753,7 +1755,7 @@ pub(crate) mod tests {
                     .switches
                     .iter()
                     .any(|switch| switch.page == "Code Style"
-                        && switch.title == "Remove Trailing Whitespace On Save")
+                        && switch.title == "Ensure Final Newline On Save")
             );
         });
     }
