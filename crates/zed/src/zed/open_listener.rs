@@ -996,6 +996,15 @@ async fn open_workspaces(
         && diff_paths.is_empty()
         && !matches!(open_behavior, cli::OpenBehavior::AlwaysNew)
     {
+        // Feather: who starts Feather again, as a click in the tray does, wants the window that
+        // there is, and not a new one with the welcome screen. One that hides comes first.
+        if cx.update(super::feather_background_windows::show_latest) {
+            return Ok(());
+        }
+        if let Some(window) = workspace::activate_any_workspace_window(cx) {
+            // It can still count as active while another program has come to the front.
+            return window.update(cx, |_, window, _| window.activate_window());
+        }
         return restore_or_create_workspace(app_state, cx).await;
     }
 
@@ -2914,6 +2923,36 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_a_start_without_a_path_shows_the_open_window(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({}))
+            .await;
+        cx.update(|cx| {
+            workspace::open_paths(
+                &[PathBuf::from(path!("/project"))],
+                app_state.clone(),
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), 1);
+
+        let request = make_cli_open_request(Vec::new(), cli::OpenBehavior::Default);
+        let (status, _) = run_cli_with_zed_handler(cx, app_state, request, None);
+        assert_eq!(status, 0);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows()), windows);
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(windows[0]));
     }
 
     fn make_cli_open_request(paths: Vec<String>, open_behavior: cli::OpenBehavior) -> CliRequest {
