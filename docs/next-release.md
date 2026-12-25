@@ -29,6 +29,9 @@ Feather only lists packages, under **External Libraries**, and completes version
 - [ ] **Closing a window with the keyboard can write two harmless error lines, "window not found".** Seen in the virtual machine.
   The cause is in the library: GPUI's `WindowsWindow` keeps its input callback while it is dropped, so the release of the key still arrives.
   - Where: the library GPUI 0.3.0, `WindowsWindow`.
+- [ ] **View, Active Editor marks nothing.** Soft wrap, line numbers and the others hold for one editor, and the menus are made before one is chosen. JetBrains IDEs mark what is on.
+- [ ] **Questions, messages and the count of Find have no name for UI Automation,** so a screen reader does not read them.
+- [ ] **A large zoom in a low window** leaves little of the Commit window: the unversioned files can be out of sight.
 - [ ] **Signing in to an MCP server can name the original editor.** Servers that take a client by its address get the one of the original project, `CIMD_URL` in `crates/context_server/src/oauth.rs`. Feather needs a page of its own for that, on a web host that serves it as JSON.
 
 ## What the JetBrains IDEs have and Feather has not

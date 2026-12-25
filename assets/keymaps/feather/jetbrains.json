@@ -8,6 +8,8 @@
     "use_key_equivalents": true,
     "unbind": {
       "ctrl-q": "zed::Quit",
+      // Goes to bookmark 0, bound below. The View menu would name the chord all the same.
+      "ctrl-0": ["zed::ResetBufferFontSize", { "persist": false }],
       // Stops a plain run as well, not only a debug session. Bound below by context, so that the
       // database console and the HTTP client keep the chord for their own requests.
       "ctrl-f2": "debugger::Stop",
@@ -137,6 +139,8 @@
     "use_key_equivalents": true,
     "unbind": {
       "ctrl-j": "workspace::ToggleBottomDock",
+      // Goes to the declaration in an editor, and does nothing elsewhere.
+      "ctrl-b": "workspace::ToggleLeftDock",
     },
     "bindings": {
       "ctrl-f2": "feather_shell::Stop",

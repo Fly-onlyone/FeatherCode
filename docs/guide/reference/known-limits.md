@@ -33,6 +33,7 @@ There is no remote development in Feather 1.0: it cannot open a project over SSH
 ## Run and debug
 
 * Run configurations of other types than [the listed ones](../run-and-debug/run-configurations.md#what-can-run), such as a Java application, are shown but cannot run.
+* In the Debug Console of Python, the list after an index, such as `shapes[0].`, has global names. It comes from the debugger, `debugpy`.
 * The tree of `cargo test` shows no time for a single test, because `cargo test` reports none.
 * Command completion in the terminal works in PowerShell and Git Bash only.
 
