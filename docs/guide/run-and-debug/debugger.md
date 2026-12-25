@@ -34,12 +34,14 @@ A button or an entry is grey when the debug adapter cannot do it. Its tooltip sa
 
 | To | Do |
 | --- | --- |
-| Add or remove a breakpoint | Press `Ctrl+F8`, or click the gutter |
-| Set one that goes once hit | Press `Ctrl+Alt+Shift+F8`, or `Alt` and click the gutter |
-| Set one that logs and does not stop | `Shift` and click the gutter |
+| Add or remove a breakpoint | Press `Ctrl+F8`, or click the line number |
+| Set one that goes once hit | Press `Ctrl+Alt+Shift+F8`, or `Alt` and click the line number |
+| Set one that logs and does not stop | `Shift` and click the dot that appears beside the line number |
 | Turn one off and on | `Alt` and click its mark |
-| Change one | Right-click its mark |
+| Change one | Right-click its mark or its line number |
 | See all of them | Press `Ctrl+Shift+F8` |
+
+A drag over the line numbers selects lines, and so does a click with `Ctrl` or `Shift`. In files that no debugger can stop in, such as text and Markdown files, a click on a number selects the line. With a keymap other than JetBrains, a click on a number selects the line. Click the dot that appears beside it instead.
 
 The small editor of a mark has **Enabled**, **Condition**, **Log message** and **Remove once hit**. **More** opens the dialog.
 
@@ -68,8 +70,12 @@ To run up to a line, press `Alt+F9` with the cursor in it, click the icon that a
 
 ## Inspect values
 
+While the program is paused, the values of the variables stand behind the lines of the current function, up to the line where the program stands.
+
+At an exception, its name and message stand above the variables and behind the line. Keep the pointer there to read the whole message.
+
 * Type an expression into the field above the variables. `Enter` evaluates it. `Ctrl+Shift+Enter` adds it to the watches.
-* Press `Alt+F8` for the **Evaluate Expression** window. It takes several lines, shows the result as a tree and keeps what you evaluated. `Alt+Up` and `Alt+Down` go through that history.
+* Press `Alt+F8` for the **Evaluate Expression** window. It takes an expression, which may have several lines, shows the result as a tree and keeps what you evaluated. With Python it also takes statements, such as `x = 5`. Type commands of the debugger into the **Console**. `Alt+Up` and `Alt+Down` go through that history.
 * Press `Ctrl+Alt+F8`, or `Alt` and click an expression, to see its value in a popup.
 
 In the list of variables:

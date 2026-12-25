@@ -19,6 +19,7 @@ pub mod inlay_hints;
 
 use std::sync::OnceLock;
 
+use collections::HashMap;
 use gpui::{Context, HighlightStyle, Hsla, Rgba, Task};
 use multi_buffer::Anchor;
 use project::{InlayHint, InlayId};
@@ -135,6 +136,8 @@ impl Inlay {
 pub struct InlineValueCache {
     pub enabled: bool,
     pub inlays: Vec<InlayId>,
+    /// Feather: what the pointer on one of the inlays shows.
+    pub tooltips: HashMap<InlayId, String>,
     pub refresh_task: Task<Option<()>>,
 }
 
@@ -143,6 +146,7 @@ impl InlineValueCache {
         Self {
             enabled,
             inlays: Vec::new(),
+            tooltips: HashMap::default(),
             refresh_task: Task::ready(None),
         }
     }

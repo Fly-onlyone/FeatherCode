@@ -133,12 +133,7 @@ impl RunningState {
         };
         result.update(cx, |result, cx| result.set_waiting(cx));
         let response = self.session.update(cx, |session, cx| {
-            session.evaluate_for_result(
-                expression.clone(),
-                dap::EvaluateArgumentsContext::Repl,
-                Some(frame_id),
-                cx,
-            )
+            session.evaluate_for_result(expression.clone(), Some(frame_id), cx)
         });
         let result = result.downgrade();
         self.feather._evaluation = cx.spawn(async move |_, cx| {

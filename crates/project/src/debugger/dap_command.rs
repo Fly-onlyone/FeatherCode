@@ -1317,8 +1317,9 @@ impl LocalDapCommand for super::session::CompletionsQuery {
         dap::CompletionsArguments {
             text: self.query.clone(),
             frame_id: self.frame_id,
-            column: self.column,
-            line: None,
+            // Feather: the adapter was told that lines and columns start at 1.
+            column: self.column + 1,
+            line: self.line.map(|line| line + 1),
         }
     }
 

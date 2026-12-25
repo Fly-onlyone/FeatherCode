@@ -12,13 +12,17 @@ use crate::{
     tests::{active_debug_session_panel, init_test, init_test_workspace, start_debug_session},
 };
 use dap::{
-    Scope, StackFrame, Variable,
+    ErrorResponse, Message, Scope, StackFrame, Variable,
     client::DebugAdapterClient,
     requests::{
-        Evaluate, Initialize, Next, Scopes, SetBreakpoints, StackTrace, Threads, Variables,
+        Completions, Evaluate, ExceptionInfo, Initialize, Next, Scopes, SetBreakpoints, StackTrace,
+        Threads, Variables,
     },
 };
-use gpui::{BackgroundExecutor, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use editor::Editor;
+use gpui::{
+    AppContext as _, BackgroundExecutor, Entity, Focusable as _, TestAppContext, VisualTestContext,
+};
 use language::Point;
 use project::{
     FakeFs, Project,
@@ -26,8 +30,10 @@ use project::{
         Breakpoint, BreakpointEditAction, BreakpointState, BreakpointWithPosition,
         FunctionBreakpointEntry,
     },
+    debugger::session::CompletionsQuery,
 };
 use serde_json::json;
+use ui::{ActiveTheme as _, Color};
 use util::{path, rel_path::RelPath};
 
 fn stopped(
@@ -118,8 +124,14 @@ fn answer_requests(client: &Arc<DebugAdapterClient>, count: Arc<Mutex<String>>) 
         })
     });
     client.on_request::<Evaluate, _>(|_, arguments| {
+        // As CodeLLDB does: what a console sends is one of the debugger's commands.
+        let result = if arguments.context == Some(dap::EvaluateArgumentsContext::Repl) {
+            format!("'{}' is not a valid command.", arguments.expression)
+        } else {
+            format!("value of {}", arguments.expression)
+        };
         Ok(dap::EvaluateResponse {
-            result: format!("value of {}", arguments.expression),
+            result,
             type_: None,
             presentation_hint: None,
             variables_reference: 0,
@@ -550,4 +562,379 @@ async fn start_in_a_side_window_is_about_its_file(
         .and_then(|context| context.task_variables.get(&task::VariableName::Filename))
         .map(str::to_string);
     assert_eq!(file.as_deref(), Some("main.js"));
+}
+
+#[gpui::test]
+async fn the_evaluate_window_and_the_popup_send_an_expression(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::default());
+    })
+    .expect("the session starts");
+    let client = session.update(cx, |session, _| {
+        session.adapter_client().expect("the adapter runs")
+    });
+    client
+        .fake_event(stopped(dap::StoppedEventReason::Pause, None))
+        .await;
+    cx.run_until_parked();
+
+    let target = feather_debug::DebugTarget {
+        session: session.clone(),
+        thread_id: None,
+        frame_id: Some(1),
+    };
+    let (dialog, popup) = cx.update(|window, cx| {
+        let dialog = cx.new(|cx| {
+            feather_debug::EvaluateDialog::new(
+                project.clone(),
+                target.clone(),
+                "total".into(),
+                None,
+                window,
+                cx,
+            )
+        });
+        let popup = cx.new(|cx| {
+            feather_debug::QuickEvaluatePopup::new(
+                project.clone(),
+                target,
+                "total".into(),
+                window,
+                cx,
+            )
+        });
+        (dialog, popup)
+    });
+    cx.run_until_parked();
+
+    let expected = ["total = value of total"];
+    dialog.read_with(cx, |dialog, cx| {
+        assert_eq!(dialog.result().read(cx).visible_rows(), expected);
+    });
+    popup.read_with(cx, |popup, cx| {
+        assert_eq!(popup.result().read(cx).visible_rows(), expected);
+    });
+}
+
+#[gpui::test]
+async fn a_stop_at_an_exception_names_it_above_the_variables(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    workspace
+        .update(cx, |workspace, window, cx| {
+            workspace.focus_panel::<DebugPanel>(window, cx);
+        })
+        .expect("the window is there");
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::default());
+        client.on_request::<Initialize, _>(|_, _| {
+            Ok(dap::Capabilities {
+                supports_exception_info_request: Some(true),
+                ..Default::default()
+            })
+        });
+        client.on_request::<ExceptionInfo, _>(|_, arguments| {
+            assert_eq!(arguments.thread_id, 1);
+            Ok(dap::ExceptionInfoResponse {
+                exception_id: "builtins.KeyError".into(),
+                description: Some("'b'".into()),
+                break_mode: dap::ExceptionBreakMode::Always,
+                details: Some(dap::ExceptionDetails {
+                    message: Some("'b'".into()),
+                    type_name: Some("KeyError".into()),
+                    full_type_name: None,
+                    evaluate_name: None,
+                    stack_trace: None,
+                    inner_exception: None,
+                }),
+            })
+        });
+    })
+    .expect("the session starts");
+    let client = session.update(cx, |session, _| {
+        session.adapter_client().expect("the adapter runs")
+    });
+    let running: Entity<RunningState> = active_debug_session_panel(workspace, cx)
+        .update(cx, |item, _| item.running_state().clone());
+
+    client
+        .fake_event(stopped(dap::StoppedEventReason::Exception, None))
+        .await;
+    cx.run_until_parked();
+    let variables = running.read_with(cx, |running, _| running.variable_list().clone());
+    variables.read_with(cx, |variables, cx| {
+        assert_eq!(
+            variables.exception_summary(cx),
+            Some("KeyError: 'b'".to_string())
+        );
+    });
+    // Beside the line as well.
+    let editor = workspace
+        .read_with(cx, |multi, cx| {
+            multi.workspace().read(cx).active_item_as::<Editor>(cx)
+        })
+        .expect("the window is there")
+        .expect("the line of the stop is open");
+    let shown = editor.update(cx, |editor, cx| editor.display_text(cx));
+    assert_eq!(shown, "let count = 1;  KeyError: 'b'\ncount += 1;\n");
+
+    client
+        .fake_event(stopped(dap::StoppedEventReason::Step, None))
+        .await;
+    cx.run_until_parked();
+    variables.read_with(cx, |variables, cx| {
+        assert_eq!(variables.exception_summary(cx), None);
+    });
+}
+
+#[gpui::test]
+async fn an_adapter_without_exception_info_names_the_exception_in_the_stop(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    workspace
+        .update(cx, |workspace, window, cx| {
+            workspace.focus_panel::<DebugPanel>(window, cx);
+        })
+        .expect("the window is there");
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::default());
+    })
+    .expect("the session starts");
+    let client = session.update(cx, |session, _| {
+        session.adapter_client().expect("the adapter runs")
+    });
+    let running: Entity<RunningState> = active_debug_session_panel(workspace, cx)
+        .update(cx, |item, _| item.running_state().clone());
+
+    client
+        .fake_event(dap::messages::Events::Stopped(dap::StoppedEvent {
+            reason: dap::StoppedEventReason::Exception,
+            description: Some("'b'".into()),
+            thread_id: Some(1),
+            preserve_focus_hint: None,
+            text: Some("KeyError".into()),
+            all_threads_stopped: None,
+            hit_breakpoint_ids: None,
+        }))
+        .await;
+    cx.run_until_parked();
+
+    let variables = running.read_with(cx, |running, _| running.variable_list().clone());
+    variables.read_with(cx, |variables, cx| {
+        assert_eq!(
+            variables.exception_summary(cx),
+            Some("KeyError: 'b'".to_string())
+        );
+    });
+}
+
+#[gpui::test]
+async fn only_a_watch_that_failed_is_red(executor: BackgroundExecutor, cx: &mut TestAppContext) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    workspace
+        .update(cx, |workspace, window, cx| {
+            workspace.focus_panel::<DebugPanel>(window, cx);
+        })
+        .expect("the window is there");
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::new(Mutex::new("{radius:1}".to_string())));
+        client.on_request::<Evaluate, _>(|_, _| {
+            Err(ErrorResponse {
+                error: Some(Message {
+                    id: 1,
+                    format: "name 'missing' is not defined".into(),
+                    variables: None,
+                    send_telemetry: None,
+                    show_user: None,
+                    url: None,
+                    url_label: None,
+                }),
+            })
+        });
+    })
+    .expect("the session starts");
+    let client = session.update(cx, |session, _| {
+        session.adapter_client().expect("the adapter runs")
+    });
+    let running: Entity<RunningState> = active_debug_session_panel(workspace, cx)
+        .update(cx, |item, _| item.running_state().clone());
+
+    client
+        .fake_event(stopped(dap::StoppedEventReason::Pause, None))
+        .await;
+    cx.run_until_parked();
+    session
+        .update(cx, |session, cx| {
+            session.add_watcher("missing".into(), 1, cx)
+        })
+        .await
+        .expect("the watch is kept");
+    cx.run_until_parked();
+
+    let variables = running.read_with(cx, |running, _| running.variable_list().clone());
+    variables.update(cx, |variables, cx| {
+        let text = cx.theme().colors().text;
+        let error = Color::Error.color(cx);
+        // The watches stand above the scopes.
+        assert_eq!(
+            variables.value_colors(cx),
+            [
+                ("missing".to_string(), Some(error)),
+                ("count".to_string(), Some(text)),
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+async fn completions_are_asked_for_at_a_line_and_a_column_that_start_at_1(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let asked_at = Arc::new(Mutex::new(None));
+    let session = start_debug_session(&workspace, cx, {
+        let asked_at = asked_at.clone();
+        move |client| {
+            client.on_request::<Initialize, _>(|_, _| {
+                Ok(dap::Capabilities {
+                    supports_completions_request: Some(true),
+                    ..Default::default()
+                })
+            });
+            let asked_at = asked_at.clone();
+            client.on_request::<Completions, _>(move |_, arguments| {
+                if let Ok(mut asked_at) = asked_at.lock() {
+                    *asked_at = Some((arguments.line, arguments.column));
+                }
+                Ok(dap::CompletionsResponse {
+                    targets: Vec::new(),
+                })
+            });
+        }
+    })
+    .expect("the session starts");
+
+    // The letter before the quote is two UTF-16 code units long.
+    let buffer = cx.new(|cx| language::Buffer::local("first\n'𝑎'.", cx));
+    let cursor = buffer.read_with(cx, |buffer, _| buffer.anchor_after(buffer.len()));
+    let query = buffer.read_with(cx, |buffer, _| CompletionsQuery::new(buffer, cursor, None));
+    session
+        .update(cx, |session, cx| session.completions(query, cx))
+        .await
+        .expect("the adapter answers");
+
+    assert_eq!(
+        asked_at.lock().map(|asked_at| *asked_at).ok().flatten(),
+        Some((Some(2), 6))
+    );
+}
+
+#[gpui::test]
+async fn debugpy_gets_an_expression_as_console_input_so_that_statements_run(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let session = start_debug_session(&workspace, cx, |client| {
+        answer_requests(client, Arc::default());
+        client.on_request::<Evaluate, _>(|_, arguments| {
+            assert_eq!(arguments.context, Some(dap::EvaluateArgumentsContext::Repl));
+            // What debugpy answers after it has run a statement.
+            Ok(dap::EvaluateResponse {
+                result: String::new(),
+                type_: None,
+                presentation_hint: None,
+                variables_reference: 0,
+                named_variables: None,
+                indexed_variables: None,
+                memory_reference: None,
+                value_location_reference: None,
+            })
+        });
+    })
+    .expect("the session starts");
+    session.update(cx, |session, _| session.set_adapter_name("Debugpy"));
+
+    let response = session
+        .update(cx, |session, cx| {
+            session.evaluate_for_result("import os".into(), Some(1), cx)
+        })
+        .await
+        .expect("the adapter answers");
+    assert_eq!(response.result, "None");
+}
+
+#[gpui::test]
+async fn the_memory_view_asks_for_an_expression_and_not_for_a_command(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let project = project(executor, cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let session = start_debug_session(&workspace, cx, {
+        let asked = asked.clone();
+        move |client| {
+            let asked = asked.clone();
+            client.on_request::<Evaluate, _>(move |_, arguments| {
+                if let Ok(mut asked) = asked.lock() {
+                    asked.push((arguments.expression, arguments.context));
+                }
+                Ok(dap::EvaluateResponse {
+                    result: "4".into(),
+                    type_: None,
+                    presentation_hint: None,
+                    variables_reference: 0,
+                    named_variables: None,
+                    indexed_variables: None,
+                    memory_reference: Some("0x10".into()),
+                    value_location_reference: None,
+                })
+            });
+        }
+    })
+    .expect("the session starts");
+
+    let size = session
+        .update(cx, |session, cx| {
+            session.data_access_size(Some(1), "total", cx)
+        })
+        .await;
+    assert_eq!(size, Some(4));
+    let reference = session
+        .update(cx, |session, cx| {
+            session.memory_reference_of_expr(Some(1), "${total}".into(), cx)
+        })
+        .await;
+    assert_eq!(reference, Some(("0x10".to_string(), None)));
+
+    let watch = Some(dap::EvaluateArgumentsContext::Watch);
+    assert_eq!(
+        asked.lock().map(|asked| asked.clone()).unwrap_or_default(),
+        [
+            ("${sizeof(total)}".to_string(), watch.clone()),
+            ("${total}".to_string(), watch),
+        ]
+    );
 }

@@ -53240,3 +53240,101 @@ fn completion_menu_state(cx: &mut EditorLspTestContext) -> Vec<String> {
             .collect()
     })
 }
+
+#[gpui::test]
+async fn test_a_click_on_a_line_number_sets_the_breakpoint(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let text = "fn main() {\n    one();\n    two();\n}\n";
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/a"), json!({ "main.rs": text, "notes.txt": text }))
+        .await;
+    let project = Project::test(fs, [path!("/a").as_ref()], cx).await;
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+
+    for (file, language) in [("main.rs", Some(rust_lang())), ("notes.txt", None)] {
+        let debuggable = language.is_some();
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_buffer((worktree_id, rel_path(file)), cx)
+            })
+            .await
+            .unwrap();
+        buffer.update(cx, |buffer, cx| buffer.set_language(language, cx));
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            Editor::new(
+                EditorMode::full(),
+                MultiBuffer::build_from_buffer(buffer, cx),
+                Some(project.clone()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let number_of_row = |row: u32, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, _| {
+                let position_map = editor.last_position_map.as_ref().unwrap();
+                let bounds = position_map.gutter_hitbox.bounds;
+                point(
+                    bounds.right() - editor.gutter_dimensions.right_padding - px(1.),
+                    bounds.top() + position_map.line_height * (row as f32 + 0.5),
+                )
+            })
+        };
+        let breakpoint_rows = |cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .breakpoint_store()
+                    .unwrap()
+                    .read(cx)
+                    .all_source_breakpoints(cx)
+                    .into_iter()
+                    .filter(|(path, _)| path.ends_with(file))
+                    .flat_map(|(_, breakpoints)| breakpoints)
+                    .map(|breakpoint| breakpoint.row)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let selection = |cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .selections
+                    .newest::<Point>(&editor.display_snapshot(cx))
+                    .range()
+            })
+        };
+
+        let second = number_of_row(1, cx);
+        cx.simulate_click(second, Modifiers::none());
+        cx.run_until_parked();
+        if !debuggable {
+            // Where no debugger can stop, the click selects the line.
+            assert_eq!(breakpoint_rows(cx), Vec::<u32>::new());
+            assert_eq!(selection(cx), Point::new(1, 0)..Point::new(2, 0));
+            continue;
+        }
+        assert_eq!(breakpoint_rows(cx), vec![1]);
+        assert_eq!(selection(cx), Point::zero()..Point::zero());
+
+        cx.simulate_click(number_of_row(1, cx), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(breakpoint_rows(cx), Vec::<u32>::new());
+
+        cx.simulate_click(number_of_row(2, cx), Modifiers::shift());
+        cx.run_until_parked();
+        assert_eq!(breakpoint_rows(cx), Vec::<u32>::new());
+        assert!(!selection(cx).is_empty());
+
+        let (first, third) = (number_of_row(0, cx), number_of_row(2, cx));
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(third, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(third, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(breakpoint_rows(cx), Vec::<u32>::new());
+        assert_eq!(selection(cx).start, Point::zero());
+        assert!(selection(cx).end >= Point::new(2, 0));
+    }
+}

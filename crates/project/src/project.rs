@@ -5001,16 +5001,32 @@ impl Project {
     ) -> Task<anyhow::Result<Vec<InlayHint>>> {
         let snapshot = buffer_handle.read(cx).snapshot();
 
-        let captures =
-            snapshot.debug_variables_query(Anchor::min_for_buffer(snapshot.remote_id())..range.end);
-
+        // Feather: `range` ends in the line at which the program stands.
         let row = snapshot
             .summary_for_anchor::<text::PointUtf16>(&range.end)
-            .row as usize;
+            .row;
+        let end_of_line = Point::new(row, snapshot.line_len(row));
+        let captures = snapshot.debug_variables_query(
+            Anchor::min_for_buffer(snapshot.remote_id())..snapshot.anchor_before(end_of_line),
+        );
+        // The start of the line's text, which is inside every block that the line is part of.
+        let stopped_offset =
+            snapshot.point_to_offset(Point::new(row, snapshot.indent_size_for_line(row).len));
 
-        let inline_value_locations = provide_inline_values(captures, &snapshot, row);
+        let mut inline_value_locations =
+            provide_inline_values(captures, &snapshot, row as usize, stopped_offset);
+        retain_values_of_frame(
+            &mut inline_value_locations,
+            &snapshot,
+            snapshot.point_to_offset(end_of_line),
+            stopped_offset,
+        );
 
         let stack_frame_id = active_stack_frame.stack_frame_id;
+        let exception = session
+            .read(cx)
+            .exception_at_frame(active_stack_frame.thread_id, stack_frame_id)
+            .map(|exception| (row, exception.clone()));
         cx.spawn(async move |this, cx| {
             this.update(cx, |project, cx| {
                 project.dap_store().update(cx, |dap_store, cx| {
@@ -5019,6 +5035,7 @@ impl Project {
                         stack_frame_id,
                         buffer_handle,
                         inline_value_locations,
+                        exception,
                         cx,
                     )
                 })
@@ -7526,12 +7543,11 @@ fn provide_inline_values(
     captures: impl Iterator<Item = (Range<usize>, language::DebuggerTextObject)>,
     snapshot: &language::BufferSnapshot,
     max_row: usize,
+    stopped_offset: usize,
 ) -> Vec<InlineValueLocation> {
     let mut variables = Vec::new();
     let mut variable_position = HashSet::default();
     let mut scopes = Vec::new();
-
-    let active_debug_line_offset = snapshot.point_to_offset(Point::new(max_row as u32, 0));
 
     for (capture_range, capture_kind) in captures {
         match capture_kind {
@@ -7554,7 +7570,7 @@ fn provide_inline_values(
 
                 let scope = if scopes
                     .last()
-                    .is_none_or(|scope| !scope.contains(&active_debug_line_offset))
+                    .is_none_or(|scope| !scope.contains(&stopped_offset))
                 {
                     VariableScope::Global
                 } else {
@@ -7587,6 +7603,33 @@ fn provide_inline_values(
     }
 
     variables
+}
+
+/// Feather: keeps the values of the function in which the program stands, or of the code outside of
+/// all functions when it stands there. A language whose functions are not known keeps all.
+fn retain_values_of_frame(
+    locations: &mut Vec<InlineValueLocation>,
+    snapshot: &language::BufferSnapshot,
+    end_offset: usize,
+    stopped_offset: usize,
+) {
+    let functions = snapshot
+        .text_object_ranges(0..end_offset, language::TreeSitterOptions::default())
+        .filter(|(_, object)| *object == language::TextObject::AroundFunction)
+        .map(|(range, _)| range)
+        .collect::<Vec<_>>();
+    let function_at = |offset: usize| {
+        functions
+            .iter()
+            .filter(|function| function.contains(&offset))
+            .min_by_key(|function| function.len())
+    };
+    let frame_function = function_at(stopped_offset);
+    locations.retain(|location| {
+        let end_of_name =
+            snapshot.point_to_offset(Point::new(location.row as u32, location.column as u32));
+        function_at(end_of_name.saturating_sub(1)) == frame_function
+    });
 }
 
 #[cfg(test)]

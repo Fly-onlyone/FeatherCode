@@ -2,12 +2,12 @@ use super::{
     breakpoint_store::BreakpointStore,
     dap_command::EvaluateCommand,
     locators,
-    session::{self, Session, SessionEndReason, SessionStateEvent},
+    session::{self, ExceptionStop, Session, SessionEndReason, SessionStateEvent},
 };
 use remote::Interactive;
 
 use crate::{
-    InlayHint, InlayHintLabel, ProjectEnvironment, ResolveState,
+    InlayHint, InlayHintLabel, InlayHintTooltip, ProjectEnvironment, ResolveState,
     debugger::session::SessionQuirks,
     project_settings::{DapBinary, ProjectSettings},
     worktree_store::WorktreeStore,
@@ -53,6 +53,38 @@ use std::{
 use task::{DebugScenario, SharedTaskContext, SpawnInTerminal, TaskTemplate};
 use util::{ResultExt as _, rel_path::RelPath};
 use worktree::Worktree;
+
+/// The most characters of one value beside the code.
+const VALUE_LIMIT: usize = 50;
+/// The most characters of all values behind one line.
+const VALUES_LIMIT: usize = 120;
+const EXCEPTION_LIMIT: usize = 80;
+
+/// The first line of a text, cut to a number of characters.
+fn shortened(text: &str, limit: usize) -> String {
+    let first_line = text.lines().next().unwrap_or_default();
+    match first_line.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}…", first_line.get(..end).unwrap_or_default()),
+        None if first_line.len() < text.len() => format!("{first_line}…"),
+        None => first_line.to_string(),
+    }
+}
+
+/// `  name = value  other = value`, to stand behind the end of a line.
+fn inline_values_label(values: &[(usize, String, String)]) -> String {
+    let mut label = String::new();
+    let mut length = 0;
+    for (_, name, value) in values {
+        let part = format!("  {name} = {}", shortened(value, VALUE_LIMIT));
+        length += part.chars().count();
+        if length > VALUES_LIMIT && !label.is_empty() {
+            label.push_str("  …");
+            break;
+        }
+        label.push_str(&part);
+    }
+    label
+}
 
 #[derive(Debug)]
 pub enum DapStoreEvent {
@@ -658,6 +690,7 @@ impl DapStore {
         stack_frame_id: StackFrameId,
         buffer_handle: Entity<Buffer>,
         inline_value_locations: Vec<dap::inline_value::InlineValueLocation>,
+        exception: Option<(u32, ExceptionStop)>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Vec<InlayHint>>> {
         let snapshot = buffer_handle.read(cx).snapshot();
@@ -670,37 +703,11 @@ impl DapStore {
                 .read(cx)
                 .variables_by_stack_frame_id(stack_frame_id, true, false);
 
-        fn format_value(mut value: String) -> String {
-            const LIMIT: usize = 100;
-
-            if let Some(index) = value.find("\n") {
-                value.truncate(index);
-                value.push_str("…");
-            }
-
-            if value.len() > LIMIT {
-                let mut index = LIMIT;
-                // If index isn't a char boundary truncate will cause a panic
-                while !value.is_char_boundary(index) {
-                    index -= 1;
-                }
-                value.truncate(index);
-                value.push_str("…");
-            }
-
-            format!(": {}", value)
-        }
-
         cx.spawn(async move |_, cx| {
-            let mut inlay_hints = Vec::with_capacity(inline_value_locations.len());
+            // Feather: the values of a line stand together behind its end, as in JetBrains IDEs.
+            let mut rows: BTreeMap<u32, Vec<(usize, String, String)>> = BTreeMap::new();
             for inline_value_location in inline_value_locations.iter() {
-                let point = snapshot.point_to_point_utf16(language::Point::new(
-                    inline_value_location.row as u32,
-                    inline_value_location.column as u32,
-                ));
-                let position = snapshot.anchor_after(point);
-
-                match inline_value_location.lookup {
+                let value = match inline_value_location.lookup {
                     VariableLookupKind::Variable => {
                         let variable_search =
                             if inline_value_location.scope
@@ -715,20 +722,7 @@ impl DapStore {
                                 })
                             };
 
-                        let Some(variable) = variable_search else {
-                            continue;
-                        };
-
-                        inlay_hints.push(InlayHint {
-                            position,
-                            label: InlayHintLabel::String(format_value(variable.value.clone())),
-                            kind: Some(InlayHintKind::Type),
-                            padding_left: false,
-                            padding_right: false,
-                            tooltip: None,
-                            text_edits: None,
-                            resolve_state: ResolveState::Resolved,
-                        });
+                        variable_search.map(|variable| variable.value.clone())
                     }
                     VariableLookupKind::Expression => {
                         let eval_task = session.read_with(cx, |session, _| {
@@ -740,21 +734,50 @@ impl DapStore {
                             })
                         });
 
-                        if let Some(response) = eval_task.await.log_err() {
-                            inlay_hints.push(InlayHint {
-                                position,
-                                label: InlayHintLabel::String(format_value(response.result)),
-                                kind: Some(InlayHintKind::Type),
-                                padding_left: false,
-                                padding_right: false,
-                                tooltip: None,
-                                text_edits: None,
-                                resolve_state: ResolveState::Resolved,
-                            });
-                        };
+                        eval_task.await.log_err().map(|response| response.result)
                     }
                 };
+                let Some(value) = value else {
+                    continue;
+                };
+
+                let values = rows.entry(inline_value_location.row as u32).or_default();
+                let name = &inline_value_location.variable_name;
+                if !values.iter().any(|(_, other, _)| other == name) {
+                    values.push((inline_value_location.column, name.clone(), value));
+                }
             }
+
+            if let Some((row, _)) = &exception {
+                rows.entry(*row).or_default();
+            }
+
+            let inlay_hints = rows
+                .into_iter()
+                .map(|(row, mut values)| {
+                    values.sort_by_key(|(column, _, _)| *column);
+                    let mut label = inline_values_label(&values);
+                    let tooltip = exception
+                        .as_ref()
+                        .filter(|(exception_row, _)| *exception_row == row)
+                        .map(|(_, exception)| {
+                            label.push_str("  ");
+                            label.push_str(&shortened(&exception.summary(), EXCEPTION_LIMIT));
+                            InlayHintTooltip::String(exception.full_text())
+                        });
+                    let end_of_line = language::Point::new(row, snapshot.line_len(row));
+                    InlayHint {
+                        position: snapshot.anchor_after(end_of_line),
+                        label: InlayHintLabel::String(label),
+                        kind: Some(InlayHintKind::Type),
+                        padding_left: false,
+                        padding_right: false,
+                        tooltip,
+                        text_edits: None,
+                        resolve_state: ResolveState::Resolved,
+                    }
+                })
+                .collect::<Vec<_>>();
 
             Ok(inlay_hints)
         })

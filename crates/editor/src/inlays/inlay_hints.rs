@@ -445,6 +445,26 @@ impl Editor {
     ) {
         self.hover_state.hint_hover_task = None;
         let hovered_hint = hint_glyph.and_then(|glyph| snapshot.inlay_hint_at(glyph));
+        // Feather: the values beside the code are not of a language server.
+        if let Some((hint, _)) = hovered_hint
+            && let Some(tooltip) = self.inline_value_cache.tooltips.get(&hint.id)
+        {
+            let inlay_hover = InlayHover {
+                tooltip: HoverBlock {
+                    text: tooltip.clone(),
+                    kind: HoverBlockKind::PlainText,
+                },
+                range: InlayHighlight {
+                    inlay: hint.id,
+                    inlay_position: hint.position,
+                    range: 0..hint.text().len(),
+                },
+            };
+            self.hide_hovered_link(cx);
+            self.hover_state.hint_hover_task =
+                hover_popover::hover_at_inlay(self, inlay_hover, window, cx);
+            return;
+        }
         let resolved_hint = hovered_hint.and_then(|(hint, _)| {
             if !self.lsp_data_enabled() {
                 return None;

@@ -3,7 +3,10 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Result, anyhow};
-use dap::{Capabilities, EvaluateArgumentsContext, StepInTargetsArguments, VariableReference};
+use dap::{
+    Capabilities, EvaluateArgumentsContext, StackFramePresentationHint, StepInTargetsArguments,
+    StoppedEvent, VariableReference,
+};
 use gpui::{App, AppContext as _, Context, Entity, Task, TaskExt as _};
 use util::ResultExt as _;
 
@@ -91,6 +94,74 @@ impl LocalDapCommand for StepIntoTargetCommand {
     }
 }
 
+/// The exception at which a thread has stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExceptionStop {
+    pub thread_id: ThreadId,
+    name: String,
+    message: String,
+    /// Which stop this is of, so that a late answer does not describe a newer one.
+    stop: u64,
+}
+
+impl ExceptionStop {
+    /// The name and the whole message, such as `KeyError: 'b'`.
+    pub fn full_text(&self) -> String {
+        let Self { name, message, .. } = self;
+        if message.is_empty() || message == name {
+            name.clone()
+        } else if message
+            .strip_prefix(name.as_str())
+            .is_some_and(|rest| rest.starts_with(':'))
+        {
+            message.clone()
+        } else {
+            format!("{name}: {message}")
+        }
+    }
+
+    /// The first line of [`Self::full_text`].
+    pub fn summary(&self) -> String {
+        let text = self.full_text();
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or_default();
+        if lines.next().is_some() {
+            format!("{first}…")
+        } else {
+            first.to_string()
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct ExceptionInfoCommand {
+    thread_id: i64,
+}
+
+impl LocalDapCommand for ExceptionInfoCommand {
+    type Response = dap::ExceptionInfoResponse;
+    type DapRequest = dap::requests::ExceptionInfo;
+
+    fn is_supported(capabilities: &Capabilities) -> bool {
+        capabilities
+            .supports_exception_info_request
+            .unwrap_or(false)
+    }
+
+    fn to_dap(&self) -> <Self::DapRequest as dap::requests::Request>::Arguments {
+        dap::ExceptionInfoArguments {
+            thread_id: self.thread_id,
+        }
+    }
+
+    fn response_from_dap(
+        &self,
+        message: <Self::DapRequest as dap::requests::Request>::Response,
+    ) -> Result<Self::Response> {
+        Ok(message)
+    }
+}
+
 impl RunningMode {
     pub(super) fn send_function_breakpoints(
         &self,
@@ -118,6 +189,109 @@ impl RunningMode {
 }
 
 impl Session {
+    /// Keeps what a stop says about its exception, and asks the adapter for more when it can tell.
+    pub(super) fn read_exception(&mut self, event: &StoppedEvent, cx: &mut Context<Self>) {
+        self.stop_count += 1;
+        self.active_snapshot.exception = None;
+        if event.reason != dap::StoppedEventReason::Exception {
+            return;
+        }
+        let Some(thread_id) = event.thread_id else {
+            return;
+        };
+
+        let filled = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+        let (name, message) = match (filled(&event.text), filled(&event.description)) {
+            // This description only repeats the reason of the stop.
+            (Some(text), Some(description)) if description != "Paused on exception" => {
+                (text, description)
+            }
+            (Some(text), _) => (text, String::new()),
+            (None, Some(description)) => (description, String::new()),
+            (None, None) => ("Exception".to_string(), String::new()),
+        };
+        let stop = self.stop_count;
+        self.active_snapshot.exception = Some(ExceptionStop {
+            thread_id: ThreadId(thread_id),
+            name,
+            message,
+            stop,
+        });
+
+        let command = ExceptionInfoCommand { thread_id };
+        if !ExceptionInfoCommand::is_supported(&self.capabilities) {
+            return;
+        }
+        let response = self.state.request_dap(command);
+        cx.spawn(async move |this, cx| {
+            let response = response.await?;
+            this.update(cx, |session, cx| {
+                let Some(exception) = session
+                    .active_snapshot
+                    .exception
+                    .as_mut()
+                    .filter(|exception| exception.stop == stop)
+                else {
+                    return;
+                };
+                let details = response.details.as_ref();
+                exception.name = details
+                    .and_then(|details| filled(&details.type_name))
+                    .unwrap_or(response.exception_id);
+                exception.message = details
+                    .and_then(|details| filled(&details.message))
+                    .or_else(|| filled(&response.description))
+                    .unwrap_or_default();
+                cx.emit(SessionEvent::Variables);
+                cx.emit(SessionEvent::InvalidateInlineValue);
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// The exception a thread has stopped at, while it stands there.
+    pub fn exception_of(&self, thread_id: ThreadId) -> Option<&ExceptionStop> {
+        let is_historic = self.selected_snapshot_index.is_some();
+        let snapshot = self.session_state();
+        snapshot.exception.as_ref().filter(|exception| {
+            exception.thread_id == thread_id
+                && (is_historic
+                    || snapshot.thread_states.thread_status(thread_id) == ThreadStatus::Stopped)
+        })
+    }
+
+    /// The exception to show beside the line of a frame: that of the frame it was raised in,
+    /// as far as the sources go.
+    pub fn exception_at_frame(
+        &self,
+        thread_id: ThreadId,
+        stack_frame_id: u64,
+    ) -> Option<&ExceptionStop> {
+        let raising_frame = self
+            .session_state()
+            .threads
+            .get(&thread_id)?
+            .stack_frames
+            .iter()
+            .find(|frame| {
+                !matches!(
+                    frame.dap.presentation_hint,
+                    Some(
+                        StackFramePresentationHint::Deemphasize
+                            | StackFramePresentationHint::Subtle
+                            | StackFramePresentationHint::Label
+                    )
+                ) && frame
+                    .dap
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.path.is_some())
+            })?;
+        self.exception_of(thread_id)
+            .filter(|_| raising_frame.dap.id == stack_frame_id)
+    }
+
     pub(super) fn update_function_breakpoints(&mut self, cx: &mut App) {
         let supported = self
             .capabilities
@@ -133,13 +307,32 @@ impl Session {
         }
     }
 
+    /// The context for an expression that was entered to have it evaluated, outside of the
+    /// Console. Debugpy evaluates what comes from a console and runs it when it is a statement,
+    /// such as `x = 5`. Other adapters can take such input for one of their commands, as CodeLLDB
+    /// does, and no capability tells them apart.
+    pub(super) fn expression_context(&self) -> EvaluateArgumentsContext {
+        if self.adapter.0.as_ref() == "Debugpy" {
+            EvaluateArgumentsContext::Repl
+        } else {
+            EvaluateArgumentsContext::Watch
+        }
+    }
+
+    /// Lets a session of the fake adapter stand for one of a real adapter.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_adapter_name(&mut self, name: &'static str) {
+        self.adapter = dap::adapters::DebugAdapterName(name.into());
+    }
+
     pub fn evaluate_for_result(
         &mut self,
         expression: String,
-        context: EvaluateArgumentsContext,
         frame_id: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Task<Result<dap::EvaluateResponse>> {
+        let context = self.expression_context();
+        let is_from_console = context == EvaluateArgumentsContext::Repl;
         let request = self.state.request_dap(EvaluateCommand {
             expression,
             context: Some(context),
@@ -147,7 +340,12 @@ impl Session {
             source: None,
         });
         cx.spawn(async move |this, cx| {
-            let response = request.await?;
+            let mut response = request.await?;
+            // Debugpy leaves `None` out of what it answers to a console. An empty string still
+            // has its quotes.
+            if is_from_console && response.result.is_empty() && response.variables_reference == 0 {
+                response.result = "None".to_string();
+            }
             // What was evaluated can have changed values.
             this.update(cx, |session, cx| {
                 session.invalidate_command_type::<VariablesCommand>();

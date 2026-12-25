@@ -35,6 +35,52 @@ fn row_backgrounds(is_selected: bool, cx: &App) -> (Hsla, Hsla) {
     }
 }
 
+// Feather: one row for a frame, as in JetBrains IDEs: `describe, main.py:7`, then the folder.
+#[derive(Debug, Default, PartialEq)]
+struct FramePlace {
+    /// The file and the line, such as `main.py:7`.
+    file_and_line: Option<String>,
+    /// The folder of the file, inside of the project from its root on.
+    folder: Option<String>,
+    /// The whole path and the line.
+    full: Option<String>,
+}
+
+impl FramePlace {
+    fn new(stack_frame: &dap::StackFrame, project_roots: &[Arc<Path>]) -> Self {
+        let Some(path) = stack_frame
+            .source
+            .as_ref()
+            .and_then(|source| source.path.as_deref().or(source.name.as_deref()))
+        else {
+            return Self::default();
+        };
+        // The paths of a remote program need not look like those of this computer.
+        let separators = ['/', '\\'];
+        let (folder, file) = match path.rfind(separators) {
+            Some(end) => (
+                path.get(..end).unwrap_or_default(),
+                path.get(end + 1..).unwrap_or_default(),
+            ),
+            None => ("", path),
+        };
+        let folder_in_project = project_roots
+            .iter()
+            .filter_map(|root| root.to_str())
+            .find_map(|root| {
+                let rest = folder.strip_prefix(root.trim_end_matches(separators))?;
+                (rest.is_empty() || rest.starts_with(separators))
+                    .then(|| rest.trim_start_matches(separators))
+            });
+        let folder = folder_in_project.unwrap_or(folder);
+        Self {
+            file_and_line: Some(format!("{file}:{}", stack_frame.line)),
+            folder: (!folder.is_empty()).then(|| folder.to_string()),
+            full: Some(format!("{path}:{}", stack_frame.line)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum StackFrameListEvent {
     SelectedStackFrameChanged(StackFrameId),
@@ -89,6 +135,7 @@ pub struct StackFrameList {
     list_state: ListState,
     list_filter: StackFrameFilter,
     filter_entries_indices: Vec<usize>,
+    project_roots: Vec<Arc<Path>>,
     error: Option<SharedString>,
     _refresh_task: Task<()>,
 }
@@ -148,6 +195,7 @@ impl StackFrameList {
             _subscription,
             entries: Default::default(),
             filter_entries_indices: Vec::default(),
+            project_roots: Vec::new(),
             error: None,
             selected_ix: None,
             opened_stack_frame_id: None,
@@ -301,6 +349,9 @@ impl StackFrameList {
                     .collect()
             })
             .unwrap_or_default();
+
+        // Feather
+        self.project_roots.clone_from(&worktree_prefixes);
 
         let mut filter_entries_indices = Vec::default();
         for stack_frame in stack_frames.iter() {
@@ -584,18 +635,10 @@ impl StackFrameList {
         stack_frame: &dap::StackFrame,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let source = stack_frame.source.clone();
         let is_selected_frame = Some(ix) == self.selected_ix;
-
-        let path = source.and_then(|s| s.path.or(s.name));
-        let formatted_path = path.map(|path| format!("{}:{}", path, stack_frame.line,));
-        let formatted_path = formatted_path.map(|path| {
-            Label::new(path)
-                .size(LabelSize::XSmall)
-                .line_height_style(LineHeightStyle::UiLabel)
-                .truncate()
-                .color(Color::Muted)
-        });
+        // Feather
+        let place = FramePlace::new(stack_frame, &self.project_roots);
+        let is_outside_project = self.filter_entries_indices.binary_search(&ix).is_err();
 
         let supports_frame_restart = self
             .session
@@ -613,6 +656,11 @@ impl StackFrameList {
         );
         // Feather: Material state layers. A selected row keeps its fill under the pointer.
         let (hover_background, pressed_background) = row_backgrounds(is_selected_frame, cx);
+        let text_color = if should_deemphasize || is_outside_project {
+            Color::Muted
+        } else {
+            Color::Default
+        };
 
         h_flex()
             .rounded_md()
@@ -633,17 +681,41 @@ impl StackFrameList {
             }))
             .hover(|style| style.bg(hover_background).cursor_pointer())
             .active(|style| style.bg(pressed_background))
-            .overflow_x_scroll()
+            .overflow_hidden()
+            .when_some(place.full, |this, full| this.tooltip(Tooltip::text(full)))
             .child(
-                v_flex()
-                    .gap_0p5()
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
                     .child(
-                        Label::new(stack_frame.name.clone())
-                            .size(LabelSize::Small)
-                            .truncate()
-                            .when(should_deemphasize, |this| this.color(Color::Muted)),
+                        h_flex()
+                            .min_w_0()
+                            .child(
+                                Label::new(stack_frame.name.clone())
+                                    .size(LabelSize::Small)
+                                    .single_line()
+                                    .truncate()
+                                    .color(text_color),
+                            )
+                            .children(place.file_and_line.map(|file_and_line| {
+                                div().flex_none().child(
+                                    Label::new(format!(", {file_and_line}"))
+                                        .size(LabelSize::Small)
+                                        .single_line()
+                                        .color(text_color),
+                                )
+                            })),
                     )
-                    .children(formatted_path),
+                    .children(place.folder.map(|folder| {
+                        div().flex_1().min_w_0().child(
+                            Label::new(folder)
+                                .size(LabelSize::XSmall)
+                                .single_line()
+                                .truncate_start()
+                                .color(Color::Muted),
+                        )
+                    })),
             )
             .when(
                 supports_frame_restart && stack_frame.can_restart.unwrap_or(true),
@@ -1000,6 +1072,56 @@ mod tests {
     use project::{FakeFs, Project};
     use serde_json::json;
     use util::path;
+
+    #[test]
+    fn a_frame_names_its_file_and_line_before_the_folder() {
+        let frame = |path: &str| dap::StackFrame {
+            id: 1,
+            name: "describe".into(),
+            source: Some(dap::Source {
+                name: None,
+                path: Some(path.into()),
+                source_reference: None,
+                presentation_hint: None,
+                origin: None,
+                sources: None,
+                adapter_data: None,
+                checksums: None,
+            }),
+            line: 7,
+            column: 1,
+            end_line: None,
+            end_column: None,
+            can_restart: None,
+            instruction_pointer_reference: None,
+            module_id: None,
+            presentation_hint: None,
+        };
+        let roots: [Arc<Path>; 1] = [Path::new(r"C:\work\shapes").into()];
+        let place = |path: &str| {
+            let place = FramePlace::new(&frame(path), &roots);
+            (place.file_and_line, place.folder, place.full)
+        };
+
+        assert_eq!(
+            place(r"C:\work\shapes\main.py"),
+            (
+                Some("main.py:7".into()),
+                None,
+                Some(r"C:\work\shapes\main.py:7".into())
+            )
+        );
+        assert_eq!(
+            place(r"C:\work\shapes\area\circle.py").1,
+            Some("area".into())
+        );
+        // A folder that only starts like the project is not in it.
+        assert_eq!(
+            place(r"C:\work\shapes-old\main.py").1,
+            Some(r"C:\work\shapes-old".into())
+        );
+        assert_eq!(place("/usr/lib/runpy.py").1, Some("/usr/lib".into()));
+    }
 
     #[gpui::test]
     async fn test_arrows_skip_labels_and_hidden_frames(cx: &mut TestAppContext) {

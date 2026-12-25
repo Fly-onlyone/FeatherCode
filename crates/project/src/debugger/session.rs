@@ -69,6 +69,7 @@ use worktree::Worktree;
 
 // Feather: what the Debug window needs on top of upstream.
 mod feather_session;
+pub use feather_session::ExceptionStop;
 
 const MAX_TRACKED_OUTPUT_EVENTS: usize = 5000;
 const DEBUG_HISTORY_LIMIT: usize = 10;
@@ -145,6 +146,8 @@ pub struct Watcher {
     pub value: SharedString,
     pub variables_reference: u64,
     pub presentation_hint: Option<VariablePresentationHint>,
+    /// Feather: `value` says why the expression could not be evaluated.
+    pub is_error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -696,6 +699,8 @@ pub struct SessionSnapshot {
     locations: HashMap<u64, dap::LocationsResponse>,
     modules: Vec<dap::Module>,
     loaded_sources: Vec<dap::Source>,
+    // Feather: the exception at which the program stands.
+    exception: Option<ExceptionStop>,
 }
 
 type IsEnabled = bool;
@@ -725,6 +730,7 @@ pub struct Session {
     stopped_at_breakpoint: Option<ThreadId>,
     // Feather: set while "Force Run to Cursor" runs.
     skips_breakpoints_until_stop: bool,
+    stop_count: u64,
     exception_breakpoints: BTreeMap<String, (ExceptionBreakpointsFilter, IsEnabled)>,
     data_breakpoints: BTreeMap<String, DataBreakpointState>,
     background_tasks: Vec<Task<()>>,
@@ -912,6 +918,7 @@ impl Session {
                 // Feather
                 stopped_at_breakpoint: None,
                 skips_breakpoints_until_stop: false,
+                stop_count: 0,
                 breakpoint_store,
                 data_breakpoints: Default::default(),
                 exception_breakpoints: Default::default(),
@@ -1554,6 +1561,8 @@ impl Session {
         self.invalidate_generic();
         self.active_snapshot.threads.clear();
         self.active_snapshot.variables.clear();
+        // Feather
+        self.read_exception(&event, cx);
         cx.emit(SessionEvent::Stopped(
             event
                 .thread_id
@@ -1912,10 +1921,11 @@ impl Session {
     ) -> Task<Option<u64>> {
         let request = self.request(
             EvaluateCommand {
-                expression: format!("?${{sizeof({evaluate_name})}}"),
+                // Feather: CodeLLDB needs no `?` outside of its console.
+                expression: format!("${{sizeof({evaluate_name})}}"),
                 frame_id,
 
-                context: Some(EvaluateArgumentsContext::Repl),
+                context: Some(self.expression_context()),
                 source: None,
             },
             |_, response, _| response.ok(),
@@ -1938,7 +1948,7 @@ impl Session {
                 expression,
                 frame_id,
 
-                context: Some(EvaluateArgumentsContext::Repl),
+                context: Some(self.expression_context()),
                 source: None,
             },
             |_, response, _| response.ok(),
@@ -2751,6 +2761,7 @@ impl Session {
                                 value: error.to_string().into(),
                                 variables_reference: 0,
                                 presentation_hint: None,
+                                is_error: true,
                             },
                         );
                         cx.emit(SessionEvent::Watchers);
@@ -2766,6 +2777,7 @@ impl Session {
                         value: response.result.into(),
                         variables_reference: response.variables_reference,
                         presentation_hint: response.presentation_hint,
+                        is_error: false,
                     },
                 );
                 cx.emit(SessionEvent::Watchers);

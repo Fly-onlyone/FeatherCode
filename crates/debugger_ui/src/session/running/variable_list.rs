@@ -20,7 +20,7 @@ use itertools::Itertools;
 use menu::{SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::debugger::{
     dap_command::DataBreakpointContext,
-    session::{Session, SessionEvent, Watcher},
+    session::{ExceptionStop, Session, SessionEvent, Watcher},
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use ui::{ContextMenu, ListItem, ScrollAxes, ScrollableHandle, Tooltip, WithScrollbar, prelude::*};
@@ -1170,15 +1170,104 @@ impl VariableList {
                 VariablePresentationHintKind::Unknown | _ => syntax_color_for("variable"),
             }
         };
+        // Feather: red is for errors, and many themes paint `variable.special` red.
         let value = self
             .disabled
             .then(|| Color::Disabled.color(cx))
             .or_else(|| {
-                syntax_color_for(Self::syntax_token_for_value(value, type_hint))
-                    .or_else(|| syntax_color_for("variable.special"))
+                match Self::syntax_token_for_value(value, type_hint) {
+                    "variable.special" => None,
+                    token => syntax_color_for(token),
+                }
+                .or_else(|| Some(cx.theme().colors().text))
             });
 
         VariableColor { name, value }
+    }
+
+    fn watcher_color(
+        &self,
+        entry: &ListEntry,
+        watcher: &Watcher,
+        cx: &Context<Self>,
+    ) -> VariableColor {
+        let mut color = self.mark_changed(
+            entry,
+            &watcher.value,
+            self.variable_color(watcher.presentation_hint.as_ref(), &watcher.value, None, cx),
+            cx,
+        );
+        if watcher.is_error {
+            color.value = Some(Color::Error.color(cx));
+        }
+        color
+    }
+
+    /// The colour of the value of every variable and watch, by name.
+    #[cfg(test)]
+    pub(crate) fn value_colors(&self, cx: &Context<Self>) -> Vec<(String, Option<Hsla>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.entry {
+                DapEntry::Variable(variable) => Some((
+                    variable.name.clone(),
+                    self.variable_color(
+                        variable.presentation_hint.as_ref(),
+                        &variable.value,
+                        variable.type_.as_deref(),
+                        cx,
+                    )
+                    .value,
+                )),
+                DapEntry::Watcher(watcher) => Some((
+                    watcher.expression.to_string(),
+                    self.watcher_color(entry, watcher, cx).value,
+                )),
+                DapEntry::Scope(_) => None,
+            })
+            .collect()
+    }
+
+    /// Feather: the exception at which the selected thread stands.
+    fn exception(&self, cx: &App) -> Option<ExceptionStop> {
+        let thread_id = self
+            .weak_running
+            .read_with(cx, |running, _| running.thread_id)
+            .ok()
+            .flatten()?;
+        self.session.read(cx).exception_of(thread_id).cloned()
+    }
+
+    /// The name and the message of the exception, as shown above the variables.
+    #[cfg(test)]
+    pub(crate) fn exception_summary(&self, cx: &App) -> Option<String> {
+        self.exception(cx).map(|exception| exception.summary())
+    }
+
+    fn render_exception(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let exception = self.exception(cx)?;
+        Some(
+            h_flex()
+                .id("variable-list-exception")
+                .w_full()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::XCircle)
+                        .size(IconSize::Small)
+                        .color(Color::Error),
+                )
+                .child(
+                    Label::new(exception.summary())
+                        .size(LabelSize::Small)
+                        .color(Color::Error)
+                        .single_line()
+                        .truncate(),
+                )
+                .tooltip(Tooltip::text(exception.full_text())),
+        )
     }
 
     // pattern match by variable value as types are called different things
@@ -1345,12 +1434,7 @@ impl VariableList {
         };
 
         // Feather
-        let variable_color = self.mark_changed(
-            entry,
-            &watcher.value,
-            self.variable_color(watcher.presentation_hint.as_ref(), &watcher.value, None, cx),
-            cx,
-        );
+        let variable_color = self.watcher_color(entry, watcher, cx);
 
         let is_selected = self
             .selection
@@ -1720,6 +1804,7 @@ impl Render for VariableList {
             .on_action(cx.listener(Self::jump_to_source))
             .on_action(cx.listener(Self::jump_to_type_source))
             .on_action(cx.listener(Self::view_full_value))
+            .children(self.render_exception(cx))
             .child(
                 uniform_list(
                     "variable-list",
@@ -1733,8 +1818,9 @@ impl Render for VariableList {
                 .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
                 .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
                 .gap_1_5()
-                .size_full()
-                .flex_grow_1(),
+                .w_full()
+                .flex_1()
+                .min_h_0(),
             )
             .children(self.open_context_menu.as_ref().map(|(menu, position, _)| {
                 deferred(

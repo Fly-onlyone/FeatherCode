@@ -21,8 +21,12 @@ use crate::{
     CURSORS_VISIBLE_FOR, ColumnarMode, DisplayDiffHunk, DisplayPoint, DisplayRow, Editor,
     EditorSettings, EditorSnapshot, GutterHoverButton, HoveredCursor, JumpData,
     PhantomDiffReviewIndicator, SelectPhase, Selection, SelectionDragState,
-    display_map::ToDisplayPoint, editor_settings::DoubleClickInMultibuffer,
-    hover_popover::hover_at, inlays::inlay_hints::HintTarget, mouse_context_menu,
+    display_map::ToDisplayPoint,
+    editor_settings::DoubleClickInMultibuffer,
+    feather_breakpoint::{LineNumberPress, line_numbers_set_breakpoints},
+    hover_popover::hover_at,
+    inlays::inlay_hints::HintTarget,
+    mouse_context_menu,
     scroll::ScrollPixelOffset,
 };
 
@@ -586,6 +590,7 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        editor.line_number_press = None;
         if window.default_prevented() {
             return;
         }
@@ -619,6 +624,11 @@ impl EditorElement {
             cx.notify();
             return;
         } else if gutter_hitbox.is_hovered(window) {
+            // Feather: a click on a line number is about its breakpoint.
+            if Self::press_line_number(editor, event, position_map, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             click_count = 3; // Simulate triple-click when clicking the gutter to select lines
         } else if !text_hitbox.is_hovered(window) {
             return;
@@ -810,6 +820,48 @@ impl EditorElement {
         cx.stop_propagation();
     }
 
+    /// The row whose line number, or whose space for a mark, is at a place of the gutter.
+    fn line_number_row(
+        editor: &Editor,
+        position_map: &PositionMap,
+        position: gpui::Point<Pixels>,
+    ) -> Option<DisplayRow> {
+        let bounds = position_map.gutter_hitbox.bounds;
+        let dimensions = &editor.gutter_dimensions;
+        let left = bounds.left() + dimensions.git_blame_entries_width.unwrap_or_default();
+        let right = bounds.right() - dimensions.right_padding;
+        if position.x < left || position.x >= right || !bounds.contains(&position) {
+            return None;
+        }
+        // Not below the last line, and not on what stands between the lines.
+        let point = position_map.point_for_position(position);
+        (point.exact_unclipped.row() == point.nearest_valid.row())
+            .then(|| point.nearest_valid.row())
+    }
+
+    fn press_line_number(
+        editor: &mut Editor,
+        event: &MouseDownEvent,
+        position_map: &PositionMap,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) -> bool {
+        let modifiers = event.modifiers;
+        // With these keys the click selects, as before.
+        if modifiers.shift || modifiers.control || modifiers.platform {
+            return false;
+        }
+        let Some(row) = Self::line_number_row(editor, position_map, event.position) else {
+            return false;
+        };
+        if !editor.line_number_is_for_breakpoints(row, window, cx) {
+            return false;
+        }
+        editor.line_number_press = Some(LineNumberPress { row, modifiers });
+        window.focus(&gpui::Focusable::focus_handle(editor, cx), cx);
+        true
+    }
+
     fn mouse_right_down(
         editor: &mut Editor,
         event: &MouseDownEvent,
@@ -827,7 +879,9 @@ impl EditorElement {
             {
                 let point_for_position = position_map.point_for_position(event.position);
                 // Feather: a click on the mark of a breakpoint opens its small editor.
-                if event.position.x < hitbox.bounds.left() + editor.gutter_dimensions.left_padding
+                // Where the numbers set breakpoints, they open their editor too.
+                if (event.position.x < hitbox.bounds.left() + editor.gutter_dimensions.left_padding
+                    || line_numbers_set_breakpoints(cx))
                     && editor.open_breakpoint_popup(
                         point_for_position.nearest_valid.row(),
                         window,
@@ -906,6 +960,17 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        // Feather
+        if event.button == MouseButton::Left
+            && let Some(press) = editor.line_number_press.take()
+        {
+            if Self::line_number_row(editor, position_map, event.position) == Some(press.row) {
+                editor.click_line_number(press, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // Handle diff review drag completion
         if editor.diff_review_drag_state.is_some() {
             editor.end_diff_review_drag(window, cx);
@@ -1079,9 +1144,34 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
-        if editor.has_autoscroll_request()
-            || !editor.has_pending_selection()
-                && matches!(editor.selection_drag_state, SelectionDragState::None)
+        // Feather: a drag over the line numbers selects the lines.
+        let mut selects_lines_from_number = false;
+        if let Some(press) = editor.line_number_press {
+            if position_map
+                .point_for_position(event.position)
+                .nearest_valid
+                .row()
+                == press.row
+            {
+                return;
+            }
+            editor.line_number_press = None;
+            editor.select(
+                SelectPhase::Begin {
+                    position: DisplayPoint::new(press.row, 0),
+                    add: false,
+                    click_count: 3,
+                },
+                window,
+                cx,
+            );
+            selects_lines_from_number = true;
+        }
+
+        if !selects_lines_from_number
+            && (editor.has_autoscroll_request()
+                || !editor.has_pending_selection()
+                    && matches!(editor.selection_drag_state, SelectionDragState::None))
         {
             return;
         }
