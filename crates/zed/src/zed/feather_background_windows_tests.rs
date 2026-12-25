@@ -786,6 +786,27 @@ async fn test_an_exit_does_not_wait_for_jobs_that_are_not_known(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn test_an_exit_ends_a_session_that_only_went_on_for_unknown_jobs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+
+    cx.update(|cx| crate::zed::quit(&Quit, cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_hidden(cx), "no window comes back for a question");
+}
+
+#[gpui::test]
 async fn test_a_window_asks_about_jobs_that_are_not_known(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     set_unknown_jobs_on_close(UnknownJobsOnClose::Ask, cx);
