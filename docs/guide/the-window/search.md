@@ -42,6 +42,8 @@ The filter at the right of that row (`Alt+F`) keeps matches in comments, in stri
 
 Press `Ctrl+Enter` or click **Open in Find Window** to keep the results in the Find tool window.
 
+The preview of a match hides when the window has no room for it, for example a small window at a large zoom. The results use the room.
+
 ![Find in Files with the matches of three files and a preview](../.gitbook/assets/find-in-files.png)
 
 ## Find usages
