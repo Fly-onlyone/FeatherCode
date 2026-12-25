@@ -181,7 +181,6 @@ fn path_match_helper<'a>(
     path_prefix: &Arc<RelPath>,
     root_is_file: bool,
     relative_to: &Option<Arc<RelPath>>,
-    path_style: PathStyle,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(), Cancelled> {
     // Feather: `/` on every system, as in the rest of the path and in the query.
@@ -304,7 +303,6 @@ pub fn match_fixed_path_set(
         &path_prefix,
         root_is_file,
         &None,
-        path_style,
         cancel_flag,
     );
     matcher::return_matcher(matcher);
@@ -378,7 +376,6 @@ pub async fn match_path_sets<'a, Set: PathMatchCandidateSet<'a>>(
                                 &candidate_set.prefix(),
                                 candidate_set.root_is_file(),
                                 &relative_to,
-                                path_style,
                                 cancel_flag,
                             )
                             .is_err()
