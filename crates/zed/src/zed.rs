@@ -105,6 +105,7 @@ use terminal_view::terminal_panel::{self, TerminalPanel};
 use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
 use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
+use util::feather_guide::{TROUBLESHOOTING, guide_url};
 use util::markdown::MarkdownString;
 use util::rel_path::RelPath;
 use util::{ResultExt, asset_str, maybe};
@@ -125,8 +126,8 @@ use zed_actions::{
     OpenSettingsFile, OpenZedUrl, Quit,
 };
 
-// Feather: documentation lives in the repository README; there is no status page or merchandise.
-const DOCS_URL: &str = "https://github.com/Fly-onlyone/FeatherCode#readme";
+// Feather: documentation is the guide of Feather; there is no status page or merchandise.
+const DOCS_URL: &str = util::feather_guide::GUIDE_URL;
 
 pub struct CrashHandler(pub Arc<crashes::Client>);
 
@@ -717,9 +718,10 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             db::indoc! {r#"
             inotify_init returned {}
 
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://github.com/Fly-onlyone/FeatherCode#readme
+            This may be due to system-wide limits on inotify instances. For troubleshooting see: {}
             "#},
-            e
+            e,
+            guide_url(TROUBLESHOOTING)
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
@@ -731,7 +733,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
-                    cx.open_url(DOCS_URL);
+                    cx.open_url(&guide_url(TROUBLESHOOTING));
                     cx.quit();
                 });
             }
@@ -748,9 +750,10 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
             db::indoc! {r#"
             ReadDirectoryChangesW initialization failed: {}
 
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://github.com/Fly-onlyone/FeatherCode#readme
+            This may occur on network filesystems and WSL paths. For troubleshooting see: {}
             "#},
-            e
+            e,
+            guide_url(TROUBLESHOOTING)
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
@@ -762,7 +765,7 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
-                    cx.open_url(DOCS_URL);
+                    cx.open_url(&guide_url(TROUBLESHOOTING));
                     cx.quit()
                 });
             }
@@ -777,10 +780,12 @@ fn show_software_emulation_warning_if_needed(
     cx: &mut Context<Workspace>,
 ) {
     if specs.is_software_emulated && std::env::var("ZED_ALLOW_EMULATED_GPU").is_err() {
-        let (graphics_api, docs_url, open_url) = if cfg!(target_os = "windows") {
-            ("DirectX", DOCS_URL, DOCS_URL)
+        let docs_url = guide_url(TROUBLESHOOTING);
+        let open_url = docs_url.clone();
+        let graphics_api = if cfg!(target_os = "windows") {
+            "DirectX"
         } else {
-            ("Vulkan", DOCS_URL, DOCS_URL)
+            "Vulkan"
         };
         let message = format!(
             db::indoc! {r#"
@@ -804,7 +809,7 @@ fn show_software_emulation_warning_if_needed(
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(1) {
                 cx.update(|cx| {
-                    cx.open_url(open_url);
+                    cx.open_url(&open_url);
                     cx.quit();
                 });
             }

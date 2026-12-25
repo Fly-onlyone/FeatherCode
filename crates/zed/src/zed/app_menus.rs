@@ -417,7 +417,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action(
                     "Documentation",
                     super::OpenBrowser {
-                        url: "https://github.com/Fly-onlyone/FeatherCode#readme".into(),
+                        url: util::feather_guide::GUIDE_URL.into(),
                     },
                 ),
                 MenuItem::action(

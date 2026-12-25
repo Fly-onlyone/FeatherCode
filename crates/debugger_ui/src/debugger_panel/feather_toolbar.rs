@@ -26,10 +26,13 @@ use ui::{
     ContextMenu, ContextMenuEntry, Divider, DocumentationSide, Indicator, PopoverMenu,
     ToolWindowHeader, ToolWindowTab, Tooltip, prelude::*,
 };
-use util::ResultExt as _;
+use util::{
+    ResultExt as _,
+    feather_guide::{DEBUGGER, guide_url},
+};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
-use super::{DOCUMENTATION_URL, DebugPanel};
+use super::DebugPanel;
 use crate::{
     Continue, ContinueThread, Detach, Pause, Rerun, RerunSession, StepInto, StepOut, StepOver,
     Stop, ToggleIgnoreBreakpoints,
@@ -898,7 +901,7 @@ fn more_menu(
                 debugger_tools::OpenDebugAdapterLogs.boxed_clone(),
             )
             .entry("Documentation", None, |_, cx| {
-                cx.open_url(DOCUMENTATION_URL)
+                cx.open_url(&guide_url(DEBUGGER))
             })
     })
 }

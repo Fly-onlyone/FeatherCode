@@ -31,7 +31,10 @@ use ui::{
     Clickable, ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconButtonShape,
     Indicator, PopoverMenu, PopoverMenuHandle, ProgressBar, Tooltip, prelude::*,
 };
-use util::ResultExt as _;
+use util::{
+    ResultExt as _,
+    feather_guide::{PRIVACY, guide_url},
+};
 
 use workspace::{
     HideStatusItem, StatusItemView, Toast, Workspace, create_and_open_local_file, item::ItemHandle,
@@ -51,8 +54,6 @@ actions!(
 
 const COPILOT_SETTINGS_PATH: &str = "/settings/copilot";
 const COPILOT_SETTINGS_URL: &str = concat!("https://github.com", "/settings/copilot");
-const PRIVACY_DOCS: &str =
-    "https://github.com/Fly-onlyone/FeatherCode/blob/feather/docs/guide/reference/privacy.md";
 
 struct CopilotErrorToast;
 
@@ -1016,7 +1017,7 @@ impl EditPredictionButton {
                         "Edit Prediction Menu Action",
                         action = "view_docs",
                     );
-                    cx.open_url(PRIVACY_DOCS);
+                    cx.open_url(&guide_url(PRIVACY));
                 })
         );
 

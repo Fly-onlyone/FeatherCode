@@ -46,7 +46,7 @@ The list also shows the past sessions of your projects that you did not start in
 | Claude Code | All its sessions in the folders of the list and in their Git worktrees, from any terminal or program. If `CLAUDE_CONFIG_DIR` is set, Feather looks there. |
 | Another agent in the chat view | What the agent lists, if it can. Feather asks it only when it runs already. |
 
-Runs of `claude -p`, such as those of a script, are not in the list. Claude Code leaves them out of its own list too.
+Sessions of `claude -p`, such as those of a script, are not in the list: Claude Code leaves them out of its own list, and a script can make very many. To see them, turn on **View Options > Sessions of claude -p**, or set `agent.show_claude_print_sessions` to `true`. They open and continue like the others, and a project still shows only its number of rows. This needs **Sessions of Other Programs**.
 
 Click such a session to go on with it. Claude Code opens in the chat view if it is [connected](connect.md) there, and otherwise in a terminal.
 

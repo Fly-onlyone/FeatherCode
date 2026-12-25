@@ -40,6 +40,7 @@ use ui::{
     ButtonLike, ContextMenu, Divider, ElevationIndex, PopoverMenu, PopoverMenuHandle, SplitButton,
     TintColor, ToolWindowHeader, Tooltip, prelude::*,
 };
+use util::feather_guide::{DEBUGGER, guide_url};
 use util::redact::redact_command;
 use util::rel_path::RelPath;
 use util::{ResultExt, debug_panic, maybe};
@@ -64,8 +65,6 @@ impl FeatureFlag for DebuggerHistoryFeatureFlag {
 register_feature_flag!(DebuggerHistoryFeatureFlag);
 
 const DEBUG_PANEL_KEY: &str = "DebugPanel";
-const DOCUMENTATION_URL: &str =
-    "https://github.com/Fly-onlyone/FeatherCode/blob/feather/docs/guide/run-and-debug/debugger.md";
 
 pub struct DebugPanel {
     active_session: Option<Entity<DebugSession>>,
@@ -703,7 +702,7 @@ impl DebugPanel {
             IconButton::new("debug-open-documentation", IconName::CircleHelp)
                 .icon_size(IconSize::Small)
                 .aria_label("Open Documentation")
-                .on_click(move |_, _, cx| cx.open_url(DOCUMENTATION_URL))
+                .on_click(move |_, _, cx| cx.open_url(&guide_url(DEBUGGER)))
                 .tooltip(Tooltip::text("Open Documentation"))
         };
 
@@ -1939,7 +1938,7 @@ impl Render for DebugPanel {
                                         .size(IconSize::Small)
                                         .color(Color::Muted),
                                 )
-                                .on_click(|_, _, cx| cx.open_url(DOCUMENTATION_URL)),
+                                .on_click(|_, _, cx| cx.open_url(&guide_url(DEBUGGER))),
                         )
                         // Feather: the extension window is turned off.
                         .when(zed_actions::EXTENSION_WINDOW_ENABLED, |this| {

@@ -51,16 +51,19 @@ const START_TOLERANCE: i64 = 60;
 #[derive(Clone, Copy, Debug, RegisterSetting)]
 pub(crate) struct OutsideSessionsSettings {
     pub is_on: bool,
+    pub shows_print_runs: bool,
 }
 
 impl Settings for OutsideSessionsSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
+        let agent = content.agent.as_ref();
         Self {
-            is_on: content
-                .agent
-                .as_ref()
+            is_on: agent
                 .and_then(|agent| agent.show_outside_sessions)
                 .unwrap_or(true),
+            shows_print_runs: agent
+                .and_then(|agent| agent.show_claude_print_sessions)
+                .unwrap_or(false),
         }
     }
 }
@@ -85,6 +88,8 @@ fn claude_folder(cx: &App) -> PathBuf {
 pub(crate) struct Found {
     pub project: ProjectKey,
     pub session: Rc<OutsideSession>,
+    /// A session of `claude -p`, which the list shows only when asked to.
+    pub is_print_run: bool,
 }
 
 /// An agent that runs already.
@@ -168,6 +173,7 @@ struct ListedByAgent {
 pub(crate) struct OutsideSessions {
     fs: Option<Arc<dyn Fs>>,
     is_on: bool,
+    shows_print_runs: bool,
     /// The lists that are shown, and their windows.
     viewers: HashMap<EntityId, WindowId>,
     known_viewers: HashSet<EntityId>,
@@ -185,9 +191,11 @@ pub(crate) struct OutsideSessions {
 
 impl OutsideSessions {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let settings = *OutsideSessionsSettings::get_global(cx);
         Self {
             fs: None,
-            is_on: OutsideSessionsSettings::get_global(cx).is_on,
+            is_on: settings.is_on,
+            shows_print_runs: settings.shows_print_runs,
             viewers: HashMap::default(),
             known_viewers: HashSet::default(),
             listed_folders: Vec::new(),
@@ -206,6 +214,10 @@ impl OutsideSessions {
         self.is_on
     }
 
+    pub fn shows_print_runs(&self) -> bool {
+        self.shows_print_runs
+    }
+
     /// Those of the folders in the list, each once, in no order.
     pub fn found(&self) -> &[Found] {
         &self.found
@@ -222,7 +234,15 @@ impl OutsideSessions {
     }
 
     pub fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        let is_on = OutsideSessionsSettings::get_global(cx).is_on;
+        let OutsideSessionsSettings {
+            is_on,
+            shows_print_runs,
+        } = *OutsideSessionsSettings::get_global(cx);
+        // All sessions are known either way, so nothing has to be read again for this.
+        if self.shows_print_runs != shows_print_runs {
+            self.shows_print_runs = shows_print_runs;
+            cx.notify();
+        }
         if self.is_on == is_on {
             return;
         }
@@ -696,6 +716,7 @@ fn found_in_file(file: &KnownFile, name: &str, places: &[&Place]) -> Option<Foun
     let modified = DateTime::<Utc>::from(file.on_disk.modified.timestamp_for_user());
     Some(Found {
         project: place.project.clone(),
+        is_print_run: session.is_print_run,
         session: Rc::new(OutsideSession {
             conversation: SessionConversation::Thread(outside_thread_id(
                 CLAUDE_AGENT_ID,
@@ -717,6 +738,7 @@ fn found_in_file(file: &KnownFile, name: &str, places: &[&Place]) -> Option<Foun
 fn found_at_agent(listed: &ListedByAgent, session: &AgentSessionInfo, place: &Place) -> Found {
     Found {
         project: place.project.clone(),
+        is_print_run: false,
         session: Rc::new(OutsideSession {
             conversation: SessionConversation::Thread(outside_thread_id(
                 listed.agent_id.as_ref(),

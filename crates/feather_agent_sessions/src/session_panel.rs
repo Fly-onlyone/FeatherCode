@@ -11,10 +11,11 @@ use feather_schedules::ScheduledJob;
 use feather_shell::{FocusFilter, empty_state, filter_field, tree_row, tree_side_padding};
 use feather_terminal_agents::TerminalAgent;
 use gpui::{
-    Action, Animation, AnimationExt as _, AnyElement, App, AsyncWindowContext, ClickEvent, Context,
-    Entity, EventEmitter, FocusHandle, Focusable, KeyContext, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, point, uniform_list,
+    Action, Animation, AnimationExt as _, AnyElement, App, AsyncWindowContext, AvailableSpace,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyContext,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollStrategy,
+    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, anchored,
+    container_query, deferred, point, uniform_list,
 };
 use menu::{
     Cancel, Confirm, SecondaryConfirm, SelectChild, SelectFirst, SelectLast, SelectNext,
@@ -698,14 +699,17 @@ impl AgentSessionsPanel {
 
     fn render_header(&self, cx: &mut Context<Self>) -> ToolWindowHeader {
         let counters = counters(&self.list.read(cx).sessions);
-        let needs_input = self.render_counter(Status::NeedsInput, counters.needs_input, cx);
-        let working = self.render_counter(Status::Working, counters.working, cx);
-        let done = self.render_counter(Status::Done, counters.done, cx);
+        let counts = [
+            (Status::NeedsInput, counters.needs_input),
+            (Status::Working, counters.working),
+            (Status::Done, counters.done),
+        ];
+        // The buttons are there twice, because one set is used up by measuring it.
+        let measured =
+            counts.map(|(status, count)| (self.render_counter(status, count, cx), count == 0));
+        let shown = counts.map(|(status, count)| self.render_counter(status, count, cx));
         ToolWindowHeader::new("agent-sessions-header")
-            .title("Agent Sessions")
-            .child(needs_input)
-            .child(working)
-            .child(done)
+            .child(title_with_counters(measured, shown))
             .action(self.render_header_menu(cx))
             .action(workspace::hide_tool_window_button(cx.entity_id()))
     }
@@ -1079,6 +1083,95 @@ impl AgentSessionsPanel {
             "The sessions of your projects appear here.".into()
         }
     }
+}
+
+/// The name of the window and the counters, in the room that the actions leave them. Each counter
+/// to measure comes with whether it counts nothing.
+fn title_with_counters(
+    measured: [(AnyElement, bool); 3],
+    counters: [AnyElement; 3],
+) -> impl IntoElement {
+    container_query(move |room, window, cx| {
+        let metrics = Metrics::get(cx);
+        let title_gap = metrics.action_gap.scaled(cx);
+        let counter_gap = metrics.row_icon_gap.scaled(cx);
+        let title = || {
+            Label::new("Agent Sessions")
+                .size(metrics.bar_label_size())
+                .weight(FontWeight::SEMIBOLD)
+                .truncate()
+        };
+        let natural = gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        let title_width = title()
+            .into_any_element()
+            .layout_as_root(natural, window, cx)
+            .width;
+        let measured = measured.map(|(mut counter, is_zero)| {
+            (counter.layout_as_root(natural, window, cx).width, is_zero)
+        });
+        let shown = fitting_counters(room.width, title_width, title_gap, counter_gap, measured);
+        h_flex()
+            .debug_selector(|| "agent-sessions-title-row".into())
+            .size_full()
+            .gap(title_gap)
+            .child(
+                div()
+                    .debug_selector(|| "agent-sessions-title".into())
+                    .min_w_0()
+                    .child(title()),
+            )
+            .child(
+                h_flex().flex_none().gap(counter_gap).children(
+                    counters
+                        .into_iter()
+                        .zip(shown)
+                        .enumerate()
+                        .filter(|(_, (_, is_shown))| *is_shown)
+                        .map(|(index, (counter, _))| {
+                            div()
+                                .debug_selector(move || format!("agent-sessions-counter-{index}"))
+                                .child(counter)
+                        }),
+                ),
+            )
+    })
+}
+
+/// Which counters stand beside the name in `room`. A count of 0 gives way first, the last one
+/// first. Then the name gets shorter. A number is shown whole or not at all.
+pub(crate) fn fitting_counters(
+    room: Pixels,
+    title: Pixels,
+    title_gap: Pixels,
+    counter_gap: Pixels,
+    counters: [(Pixels, bool); 3],
+) -> [bool; 3] {
+    let width_of = |shown: [bool; 3]| {
+        counters
+            .iter()
+            .zip(shown)
+            .filter(|(_, is_shown)| *is_shown)
+            .map(|((width, _), _)| *width)
+            .reduce(|total, width| total + counter_gap + width)
+            .unwrap_or_default()
+    };
+    let mut shown = [true; 3];
+    for (index, (_, is_zero)) in counters.iter().enumerate().rev() {
+        if *is_zero
+            && title + title_gap + width_of(shown) > room
+            && let Some(is_shown) = shown.get_mut(index)
+        {
+            *is_shown = false;
+        }
+    }
+    for index in (0..counters.len()).rev() {
+        if width_of(shown) > room
+            && let Some(is_shown) = shown.get_mut(index)
+        {
+            *is_shown = false;
+        }
+    }
+    shown
 }
 
 fn shown_session(workspace: &Workspace, cx: &App) -> Option<SessionConversation> {

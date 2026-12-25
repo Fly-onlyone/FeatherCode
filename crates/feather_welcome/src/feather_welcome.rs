@@ -25,7 +25,10 @@ use ui::{
     WithScrollbar as _, prelude::*, right_click_menu,
 };
 use ui_input::{ErasedEditorEvent, InputField};
-use util::ResultExt as _;
+use util::{
+    ResultExt as _,
+    feather_guide::{LEARN_PAGES, guide_url},
+};
 use workspace::{
     AppState, MultiWorkspace, OpenMode, OpenOptions, RecentWorkspace, SerializedWorkspaceLocation,
     Workspace, WorkspaceDb, notifications::DetachAndPromptErr as _, open_new, open_paths,
@@ -45,20 +48,6 @@ actions!(
         FocusPrevious
     ]
 );
-
-const GUIDE_URL: &str = "https://github.com/Fly-onlyone/FeatherCode/blob/feather/docs/guide/";
-
-const GUIDE_PAGES: [(&str, &str); 6] = [
-    ("User Guide", "README.md"),
-    ("Your first project", "getting-started/first-project.md"),
-    (
-        "Coming from a JetBrains IDE",
-        "getting-started/coming-from-jetbrains.md",
-    ),
-    ("Keyboard shortcuts", "the-window/shortcuts.md"),
-    ("Tool windows", "the-window/tool-windows.md"),
-    ("Run and debug", "run-and-debug/README.md"),
-];
 
 /// Set while this crate draws the welcome screen. Without it the first start shows the upstream
 /// onboarding.
@@ -280,6 +269,8 @@ pub struct WelcomeScreen {
     search: Option<Entity<InputField>>,
     recent: Option<Vec<RecentProject>>,
     groups: ProjectGroups,
+    /// Why the saved groups could not be read. Nothing is saved over them then.
+    unread_groups: Option<SharedString>,
     naming: Option<Naming>,
     name_field: Option<Entity<InputField>>,
     /// The index of the marked project among those that match the search.
@@ -321,6 +312,7 @@ impl WelcomeScreen {
             search: None,
             recent: None,
             groups: ProjectGroups::default(),
+            unread_groups: None,
             naming: None,
             name_field: None,
             selected: 0,
@@ -380,10 +372,18 @@ impl WelcomeScreen {
             });
             this.update(cx, |this, cx| {
                 match groups {
-                    Ok(groups) => this.groups = groups,
+                    Ok(groups) => {
+                        this.groups = groups;
+                        this.unread_groups = None;
+                    }
                     Err(error) => {
-                        this.error =
-                            Some(format!("The project groups cannot be read: {error:#}").into());
+                        let message: SharedString = format!(
+                            "The project groups cannot be read, so changes to them are not kept: \
+                             {error:#}"
+                        )
+                        .into();
+                        this.error = Some(message.clone());
+                        this.unread_groups = Some(message);
                     }
                 }
                 match loaded {
@@ -458,6 +458,10 @@ impl WelcomeScreen {
 
     fn save_groups(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        if let Some(message) = &self.unread_groups {
+            self.error = Some(message.clone());
+            return;
+        }
         let text = match serde_json::to_string(&self.groups) {
             Ok(text) => text,
             Err(error) => {
@@ -1212,7 +1216,7 @@ impl WelcomeScreen {
             .gap_2()
             .items_start()
             .child(Headline::new("Learn").size(HeadlineSize::Small))
-            .children(GUIDE_PAGES.into_iter().map(|(label, page)| {
+            .children(LEARN_PAGES.into_iter().map(|(label, page)| {
                 Button::new(page, label)
                     .end_icon(
                         Icon::new(IconName::ArrowUpRight)
@@ -1220,7 +1224,7 @@ impl WelcomeScreen {
                             .color(Color::Muted),
                     )
                     .tab_index(0isize)
-                    .on_click(move |_, _, cx| cx.open_url(&format!("{GUIDE_URL}{page}")))
+                    .on_click(move |_, _, cx| cx.open_url(&guide_url(page)))
             }))
     }
 }

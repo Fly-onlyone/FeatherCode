@@ -7,8 +7,8 @@ use std::{borrow::Cow, env, str::FromStr, sync::LazyLock};
 use gpui::{App, Global};
 use semver::Version;
 
-// Feather: docs live in the repository README; there is no separate docs site.
-const ZED_DOCS_URL: &str = "https://github.com/Fly-onlyone/FeatherCode/blob/feather/README.md";
+// Feather: the docs are the guide of Feather.
+const ZED_DOCS_URL: &str = util::feather_guide::GUIDE_URL;
 
 /// Replaces the upstream product name in `text` with this product's name.
 /// Quoted or backticked text names setting values and stays as written.
@@ -305,7 +305,7 @@ impl ReleaseChannel {
     }
 
     /// Returns the docs URL for this [`ReleaseChannel`]. Every slug maps to the
-    /// repository README, because the upstream docs describe Zed, not Feather.
+    /// start of the guide, because the upstream docs describe Zed, not Feather.
     pub fn docs_url(&self, _slug: &str) -> String {
         ZED_DOCS_URL.to_string()
     }
@@ -372,7 +372,7 @@ mod tests {
         for channel in ReleaseChannel::ALL {
             assert_eq!(
                 channel.docs_url("settings"),
-                "https://github.com/Fly-onlyone/FeatherCode/blob/feather/README.md"
+                "https://fly-3.gitbook.io/feather/"
             );
         }
     }

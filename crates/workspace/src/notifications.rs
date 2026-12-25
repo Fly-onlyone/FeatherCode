@@ -1985,7 +1985,7 @@ pub mod simple_message_notification {
                 fn primary_action(&self) -> ErrorAction {
                     ErrorAction::link(
                         "See Docs",
-                        "https://github.com/Fly-onlyone/FeatherCode#readme",
+                        util::feather_guide::guide_url(util::feather_guide::TROUBLESHOOTING),
                     )
                 }
             }

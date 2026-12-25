@@ -18,7 +18,7 @@ use agent_ui::{
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use fs::{FakeFs, Fs, RemoveOptions};
-use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _, VisualTestContext, px};
 use project::{AgentId, Project, WorktreePaths};
 use serde_json::{Value, json};
 use settings::SettingsStore;
@@ -652,6 +652,58 @@ async fn a_session_of_a_worktree_stands_under_its_project(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn a_narrow_tool_window_shows_each_counter_whole_or_not(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    save(&window, SHOP, FIRST, "Fix the cart", 10, cx).await;
+    // One session is done and not read; no other counts.
+    window.panel.update(cx, |panel, cx| {
+        panel.toggle_unread(vec![outside(FIRST)], cx);
+    });
+    settle(cx);
+    let resize = |width: f32, cx: &mut VisualTestContext| {
+        window.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.resize_panel_sizes(Some(px(width)), None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    resize(600., cx);
+    let title = cx.debug_bounds("agent-sessions-title").unwrap().size.width;
+    let done = cx
+        .debug_bounds("agent-sessions-counter-2")
+        .unwrap()
+        .size
+        .width;
+    assert!(cx.debug_bounds("agent-sessions-counter-0").is_some());
+    assert!(cx.debug_bounds("agent-sessions-counter-1").is_some());
+
+    for width in (30..=120).rev().map(|step| (step * 5) as f32) {
+        resize(width, cx);
+        let row = cx.debug_bounds("agent-sessions-title-row").unwrap();
+        let counter = cx
+            .debug_bounds("agent-sessions-counter-2")
+            .expect("the number");
+        assert!((counter.size.width - done).abs() <= px(1.), "at {width}");
+        assert!(counter.right() <= row.right() + px(1.), "cut at {width}");
+        let zeros = ["agent-sessions-counter-0", "agent-sessions-counter-1"]
+            .into_iter()
+            .filter(|selector| cx.debug_bounds(*selector).is_some())
+            .count();
+        if zeros > 0 {
+            let shown = cx.debug_bounds("agent-sessions-title").unwrap();
+            assert!(
+                shown.size.width >= title - px(1.),
+                "the name is cut at {width}"
+            );
+        }
+    }
+    assert!(cx.debug_bounds("agent-sessions-counter-0").is_none());
+    assert!(cx.debug_bounds("agent-sessions-title").unwrap().size.width < title);
+}
+
+#[gpui::test]
 async fn strange_files_show_nothing(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;
@@ -731,6 +783,44 @@ async fn nothing_is_read_while_the_list_is_hidden_or_switched_off(cx: &mut TestA
     assert_eq!(count(cx), 0);
     set_on(true, cx);
     assert_eq!(count(cx), 1);
+}
+
+#[gpui::test]
+async fn sessions_of_claude_print_are_listed_only_with_their_switch(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    save(&window, SHOP, FIRST, "Typed", 10, cx).await;
+    // As `claude -p` marks its lines.
+    let mut script = message("user", "Asked by a script", SHOP, 19);
+    script["entrypoint"] = json!("sdk-cli");
+    let mut answer = message("assistant", "Done.", SHOP, 20);
+    answer["entrypoint"] = json!("sdk-cli");
+    write(&window, SHOP, SECOND, format!("{script}\n{answer}\n")).await;
+    settle(cx);
+    assert_eq!(titles(&window, cx), ["Typed"]);
+
+    let set = |shows: bool, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let agent = content.agent.get_or_insert_default();
+                    agent.show_claude_print_sessions = Some(shows);
+                });
+            });
+        });
+        settle(cx);
+    };
+    set(true, cx);
+    assert_eq!(titles(&window, cx), ["Asked by a script", "Typed"]);
+    set(false, cx);
+    assert_eq!(titles(&window, cx), ["Typed"]);
+
+    // One that was opened goes on like the others, and stays when the switch is off again.
+    set(true, cx);
+    open(&window, SECOND, None, cx);
+    assert_eq!(titles(&window, cx).len(), 2);
+    set(false, cx);
+    assert_eq!(titles(&window, cx).len(), 2);
 }
 
 #[gpui::test]

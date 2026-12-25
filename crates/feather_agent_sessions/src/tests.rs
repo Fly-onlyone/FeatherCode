@@ -13,7 +13,7 @@ use feather_schedules::ScheduledJob;
 use feather_terminal_agents::ReportedState;
 use fs::{FakeFs, Fs};
 use gpui::{
-    AppContext as _, Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext,
+    AppContext as _, Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext, px,
 };
 use project::{AgentId, Project as FolderProject, WorktreePaths};
 use serde_json::json;
@@ -30,6 +30,7 @@ use crate::{
         Status, View, ViewOptions, age, build_rows, cost_text, counters,
     },
     session_list::REFRESH_DELAY,
+    session_panel::fitting_counters,
 };
 
 fn key(folder: &str) -> ProjectKey {
@@ -193,6 +194,25 @@ fn pinned_sessions_and_groups_come_first() {
             "# beta",
         ]
     );
+}
+
+#[test]
+fn a_narrow_header_drops_zero_counts_first_and_cuts_no_number() {
+    let shown = |room: f32, zeros: [bool; 3]| {
+        let counters = zeros.map(|is_zero| (px(30.), is_zero));
+        fitting_counters(px(room), px(100.), px(4.), px(5.), counters)
+    };
+    let zeros = [true, false, true];
+    // The name, the gap and three counters take 204.
+    assert_eq!(shown(204., zeros), [true, true, true]);
+    assert_eq!(shown(203., zeros), [true, true, false]);
+    assert_eq!(shown(168., zeros), [false, true, false]);
+    // The name gets shorter now, and the number stays.
+    assert_eq!(shown(40., zeros), [false, true, false]);
+    assert_eq!(shown(29., zeros), [false, false, false]);
+    // Numbers that count something stay while they fit whole.
+    assert_eq!(shown(120., [false; 3]), [true, true, true]);
+    assert_eq!(shown(99., [false; 3]), [true, true, false]);
 }
 
 #[test]
