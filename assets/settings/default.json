@@ -3218,7 +3218,7 @@
     //   }
     // ]
     //
-    // Default rules are viewable via the "zed: show default semantic token rules" action.
+    // Default rules are viewable via the "feather: show default semantic token rules" action.
     "semantic_token_rules": [],
   },
   // Jupyter settings

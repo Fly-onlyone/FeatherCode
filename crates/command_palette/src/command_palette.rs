@@ -926,6 +926,8 @@ pub fn humanize_action_name(name: &str) -> String {
             _ => Cow::Borrowed(name),
         },
     };
+    // Feather: also where the name of the upstream product is part of the name of an action.
+    let name = name.replace("Zed", "Feather");
     let chars = name.chars().collect::<Vec<_>>();
     let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
     let mut result = String::with_capacity(capacity);
@@ -1047,6 +1049,18 @@ mod tests {
         assert_eq!(
             named("feather_search::ToggleSearchEverywhere"),
             pair("Toggle Search Everywhere", "Search")
+        );
+    }
+
+    #[test]
+    fn feather_command_names_show_the_product() {
+        assert_eq!(
+            humanize_action_name("zed::OpenZedRepo"),
+            "feather: open feather repo"
+        );
+        assert_eq!(
+            humanize_action_name("install_cli::RegisterZedScheme"),
+            "install cli: register feather scheme"
         );
     }
 
