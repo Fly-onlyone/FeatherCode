@@ -11,6 +11,7 @@ use gpui::{
     TaskExt as _, WeakEntity,
 };
 use project::{Project, ProjectPath, WorktreeId};
+use title_bar::FittingParts;
 use ui::{ListItem, ListItemSpacing, Metrics, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -21,6 +22,10 @@ use zed_actions::editor::{MoveDown, MoveUp};
 
 /// A popup lists no more entries than this, so that opening one stays quick.
 const POPUP_LIMIT: usize = 300;
+
+/// What a segment keeps in a narrow window before a whole one is left out: the arrow before it
+/// and a few letters of its name.
+const LEAST_SEGMENT_WIDTH: Rems = rems(4.5);
 
 /// The status bar item that shows where the cursor is: the project, the folders and the
 /// file of the active item, then the symbols around the cursor.
@@ -229,7 +234,8 @@ impl NavigationBar {
         let button = button
             .label_size(Metrics::get(cx).bar_label_size())
             .color(Color::Muted)
-            .tab_index(0isize);
+            .tab_index(0isize)
+            .truncate(true);
         let project = self.project.clone();
         let workspace = self.workspace.clone();
         // A popup handle keeps this closure, so a closed editor must not be kept alive by it.
@@ -262,6 +268,7 @@ impl NavigationBar {
             });
         // The button shows whether its popup is open, so the mark of the keyboard is around it.
         div()
+            .min_w_0()
             .rounded_sm()
             .when(is_focused, |this| {
                 this.bg(cx.theme().colors().element_selected)
@@ -745,12 +752,15 @@ impl Render for NavigationBar {
             .enumerate()
             .map(|(index, segment)| {
                 h_flex()
-                    .flex_shrink_0()
+                    .w_full()
+                    .debug_selector(move || format!("navigation-bar-part-{index}"))
                     .when(index > 0, |this| {
                         this.child(
-                            Icon::new(IconName::ChevronRight)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
+                            div().flex_none().child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
                         )
                     })
                     .child(self.render_segment(index, segment, worktree_id, revealable, cx))
@@ -776,7 +786,7 @@ impl Render for NavigationBar {
             .min_w_0()
             .overflow_x_hidden()
             .whitespace_nowrap()
-            .children(children)
+            .child(FittingParts::new(children, LEAST_SEGMENT_WIDTH).keeping(self.focused_segment))
             .into_any_element()
     }
 }
@@ -806,6 +816,10 @@ impl StatusItemView for NavigationBar {
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
         None
+    }
+
+    fn gives_way(&self) -> bool {
+        true
     }
 }
 
@@ -933,6 +947,43 @@ mod tests {
         });
 
         assert_eq!(*revealed.borrow(), vec![entry_id]);
+    }
+
+    #[gpui::test]
+    async fn test_a_long_name_is_shortened_in_a_narrow_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let root = path!("/a-project-with-a-name-that-is-much-longer-than-a-narrow-window");
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(root, serde_json::json!({})).await;
+        let project = Project::test(fs, [Path::new(root)], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let navigation_bar = cx.new(|cx| NavigationBar::new(workspace, cx));
+            workspace.status_bar().update(cx, |status_bar, cx| {
+                status_bar.add_left_item(navigation_bar, window, cx)
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(600.)));
+        cx.run_until_parked();
+        let whole = cx
+            .debug_bounds("navigation-bar-part-0")
+            .expect("the project");
+
+        cx.simulate_resize(gpui::size(px(250.), px(600.)));
+        cx.run_until_parked();
+        let narrow = cx
+            .debug_bounds("navigation-bar-part-0")
+            .expect("the project");
+        assert!(narrow.size.width < whole.size.width, "{narrow:?}");
+        assert!(narrow.right() <= px(250.), "{narrow:?}");
     }
 
     #[gpui::test]

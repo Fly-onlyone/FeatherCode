@@ -710,8 +710,14 @@ impl AgentSessionsPanel {
         let shown = counts.map(|(status, count)| self.render_counter(status, count, cx));
         ToolWindowHeader::new("agent-sessions-header")
             .child(title_with_counters(measured, shown))
-            .action(self.render_header_menu(cx))
-            .action(workspace::hide_tool_window_button(cx.entity_id()))
+            // One element, so that Options stays in view as Hide does.
+            .action(
+                h_flex()
+                    .flex_none()
+                    .gap(Metrics::get(cx).action_gap.rems())
+                    .child(self.render_header_menu(cx))
+                    .child(workspace::hide_tool_window_button(cx.entity_id())),
+            )
     }
 
     fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -719,8 +725,11 @@ impl AgentSessionsPanel {
         let view_options = self.render_view_options(cx);
         let metrics = Metrics::get(cx);
         h_flex()
+            .debug_selector(|| "agent-sessions-toolbar".into())
             .flex_none()
             .w_full()
+            // A narrow tool window has no room for all of them in one row.
+            .flex_wrap()
             .px(metrics.panel_toolbar_inset_x.rems())
             .py(metrics.panel_toolbar_inset_y.rems())
             .gap(metrics.action_gap.rems())
@@ -733,18 +742,22 @@ impl AgentSessionsPanel {
                     .tooltip(Tooltip::text("Add Folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
             )
-            .child(div().flex_1())
-            .child(view_options)
             .child(
-                IconButton::new("agent-sessions-search", IconName::MagnifyingGlass)
-                    .icon_size(IconSize::Medium)
-                    .toggle_state(self.is_searching)
-                    .tab_index(0_isize)
-                    .aria_label("Search")
-                    .tooltip(Tooltip::text("Search (Ctrl+F)"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus_filter(&FocusFilter, window, cx);
-                    })),
+                h_flex()
+                    .ml_auto()
+                    .gap(metrics.action_gap.rems())
+                    .child(view_options)
+                    .child(
+                        IconButton::new("agent-sessions-search", IconName::MagnifyingGlass)
+                            .icon_size(IconSize::Medium)
+                            .toggle_state(self.is_searching)
+                            .tab_index(0_isize)
+                            .aria_label("Search")
+                            .tooltip(Tooltip::text("Search (Ctrl+F)"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus_filter(&FocusFilter, window, cx);
+                            })),
+                    ),
             )
     }
 

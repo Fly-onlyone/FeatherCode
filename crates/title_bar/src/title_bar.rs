@@ -63,11 +63,13 @@ use workspace::{
 
 use zed_actions::OpenRemote;
 
-pub use feather_room::TitleBarRoom;
+pub use feather_room::{FittingParts, TitleBarRoom};
 pub use onboarding_banner::restore_banner;
 
 const MAX_PROJECT_NAME_LENGTH: usize = 40;
 const MAX_BRANCH_NAME_LENGTH: usize = 40;
+/// Feather: the icon of the branch and a few letters of its name.
+const LEAST_BRANCH_WIDTH: Rems = rems(4.);
 const MAX_SHORT_SHA_LENGTH: usize = 8;
 
 actions!(
@@ -1201,6 +1203,7 @@ impl TitleBar {
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         .for_main_toolbar(cx)
                         .tab_index(0isize)
+                        .truncate(true)
                         .start_icon(
                             Icon::new(IconName::GitBranchPlus)
                                 .size(IconSize::Medium)
@@ -1214,6 +1217,8 @@ impl TitleBar {
                         .for_main_toolbar(cx)
                         .color(Color::Muted)
                         .tab_index(0isize)
+                        // Feather: see `FittingParts` below.
+                        .truncate(true)
                         .start_icon(
                             Icon::new(branch_icon)
                                 .size(IconSize::Medium)
@@ -1252,8 +1257,21 @@ impl TitleBar {
             .then(|| render_tracking_arrows(incoming, outgoing))
             .flatten();
 
+        // Feather: in a narrow window the branch name ends in an ellipsis, and where not even a
+        // few letters have room, the button is left out.
+        let branch_picker = branch_picker.map(|branch_picker| {
+            FittingParts::new(
+                [div()
+                    .w_full()
+                    .debug_selector(|| "title-bar-branch".into())
+                    .child(branch_picker)],
+                LEAST_BRANCH_WIDTH,
+            )
+        });
+
         Some(
             h_flex()
+                .min_w_0()
                 .gap_px()
                 .children(worktree_button)
                 .when(show_separator, |this| {
@@ -1782,6 +1800,77 @@ mod tests {
             toolbar.left() >= menu_button.right(),
             "{menu_button:?} {toolbar:?}"
         );
+    }
+
+    struct ToolbarOfWidth(gpui::Pixels);
+
+    impl Render for ToolbarOfWidth {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "toolbar-of-a-width".into())
+                .flex_none()
+                .w(self.0)
+                .h_4()
+        }
+    }
+
+    #[gpui::test]
+    async fn test_the_branch_is_shortened_or_left_out(cx: &mut TestAppContext) {
+        let (workspace, cx) = init_test(TitleBarVisibility::Always, cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+        fs.create_dir(Path::new(util::path!("/project/.git")))
+            .await
+            .expect("the folder of git is made");
+        fs.insert_file(util::path!("/project/file"), Vec::new())
+            .await;
+        fs.set_branch_name(
+            Path::new(util::path!("/project/.git")),
+            Some("a-branch-with-a-long-name"),
+        );
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(util::path!("/project"), true, cx)
+            })
+            .await
+            .expect("the folder is added");
+        cx.run_until_parked();
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let title_bar = workspace
+            .read_with(cx, |workspace, _| workspace.titlebar_item())
+            .and_then(|item| item.downcast::<TitleBar>().ok())
+            .expect("the workspace has its title bar");
+        let toolbar = cx.new(|_| ToolbarOfWidth(px(0.)));
+        title_bar.update(cx, |title_bar, cx| {
+            title_bar.set_main_toolbar(toolbar.clone().into(), cx);
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let whole = cx.debug_bounds("title-bar-branch").expect("the branch");
+
+        let (mut is_shortened, mut is_left_out) = (false, false);
+        for width in (100..=1200).step_by(10) {
+            toolbar.update(cx, |toolbar, cx| {
+                toolbar.0 = px(width as f32);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let toolbar_bounds = cx.debug_bounds("toolbar-of-a-width").expect("the toolbar");
+            match cx.debug_bounds("title-bar-branch") {
+                Some(branch) => {
+                    is_shortened |= branch.size.width < whole.size.width;
+                    assert!(
+                        branch.right() <= toolbar_bounds.left() + px(1.),
+                        "{width}: {branch:?} {toolbar_bounds:?}"
+                    );
+                }
+                None => is_left_out = true,
+            }
+        }
+        assert!(is_shortened && is_left_out);
     }
 
     #[gpui::test]

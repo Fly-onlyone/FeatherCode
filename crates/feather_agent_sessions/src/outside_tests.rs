@@ -652,6 +652,28 @@ async fn a_session_of_a_worktree_stands_under_its_project(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn a_narrow_tool_window_wraps_its_toolbar(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    for width in (30..=120).rev().map(|step| (step * 5) as f32) {
+        window.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.resize_panel_sizes(Some(px(width)), None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let toolbar = cx.debug_bounds("agent-sessions-toolbar").unwrap();
+        for selector in ["ICON-FolderAdd", "ICON-MagnifyingGlass"] {
+            let icon = cx.debug_bounds(selector).expect("the button");
+            assert!(
+                icon.right() <= toolbar.right() - px(3.),
+                "{selector} is cut at {width}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 async fn a_narrow_tool_window_shows_each_counter_whole_or_not(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;
