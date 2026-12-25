@@ -4,6 +4,26 @@ What is still open after 1.0.1. Tick an item when its change is on `feather`, an
 
 What Feather does not do at all is in the guide, in [Known limits](guide/reference/known-limits.md).
 
+## First in 1.1.0: a Packages tool window
+
+Feather only lists packages, under **External Libraries**, and completes versions in `package.json`. A tool window shall manage them, as Python Packages in PyCharm, NuGet in Rider and the Cargo window in RustRover do.
+
+- [ ] **The list:** the packages of each project in the window, with the version that is installed, the newest one, and whether the project asks for it itself. A filter for those with an update.
+- [ ] **Details:** what the package is, its license, its page and its source, and a list of versions to choose from.
+- [ ] **Search in the registry,** then **Install**, also as a development dependency.
+- [ ] **Update** one or all, and **Remove**. Each runs the command of the project's own package manager in the Run window, so that nothing is done which the user cannot see. Feather does not edit the files itself.
+- [ ] **In the file:** a newer version is marked in the manifest, with a quick fix that updates it.
+- [ ] **Four groups from the start:**
+
+  | Group | Files | Commands | Registry |
+  | --- | --- | --- | --- |
+  | Cargo | `Cargo.toml`, `Cargo.lock`, workspaces | `cargo add`, `update`, `remove` | crates.io |
+  | npm, pnpm, Yarn | `package.json` and the lock file, which names the manager | the manager's own | npm |
+  | pip and uv | `pyproject.toml`, `requirements.txt`, the environment | `uv add`, `uv remove`, `pip install`, `pip uninstall` | PyPI, which has no search: look up by name |
+  | NuGet and Go | `.csproj`, `Directory.Packages.props`, `go.mod` | `dotnet add package`, `go get` | nuget.org, the Go module proxy, which has no search |
+
+- [ ] **Privacy:** Feather asks a registry only while the window is open, and the page [Privacy](guide/reference/privacy.md) names the four hosts. Registries of a company from the settings of the package manager must work or be left out, never replaced by the public one.
+
 ## Faults to repair
 
 - [ ] **Closing a window with the keyboard can write two harmless error lines, "window not found".** Seen in the virtual machine.
