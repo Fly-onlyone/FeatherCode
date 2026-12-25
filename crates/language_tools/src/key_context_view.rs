@@ -11,6 +11,7 @@ use ui::{
     LabelSize, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     h_flex, px, v_flex,
 };
+use util::feather_guide::{SHORTCUTS, guide_url};
 use workspace::{Item, SplitDirection, Workspace};
 use zed_actions::dev::OpenKeyContextView;
 
@@ -210,7 +211,7 @@ impl Render for KeyContextView {
                     .child(
                         Button::new("open_documentation", "Open Documentation")
                             .style(ButtonStyle::Filled)
-                            .on_click(|_, _, cx| cx.open_url("https://zed.dev/docs/key-bindings")),
+                            .on_click(|_, _, cx| cx.open_url(&guide_url(SHORTCUTS))),
                     )
                     .child(
                         Button::new("view_default_keymap", "View Default Keymap")

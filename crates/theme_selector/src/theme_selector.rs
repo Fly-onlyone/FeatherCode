@@ -15,7 +15,10 @@ use theme_settings::{
     ThemeAppearanceMode, ThemeName, ThemeSelection, ThemeSettings, appearance_to_mode,
 };
 use ui::{KeyBinding, ListItem, ListItemSpacing, prelude::*, v_flex};
-use util::ResultExt;
+use util::{
+    ResultExt,
+    feather_guide::{THEMES, guide_url},
+};
 use workspace::{ModalView, Workspace, ui::HighlightedLabel, with_active_or_new_workspace};
 use zed_actions::{EXTENSION_WINDOW_ENABLED, ExtensionCategoryFilter, Extensions};
 
@@ -715,7 +718,7 @@ impl PickerDelegate for ThemeSelectorDelegate {
                                 .color(Color::Muted),
                         )
                         .on_click(cx.listener(|_, _, _, cx| {
-                            cx.open_url("https://zed.dev/docs/themes");
+                            cx.open_url(&guide_url(THEMES));
                         })),
                 )
                 .child(h_flex().gap_2().children(compare_button).when(

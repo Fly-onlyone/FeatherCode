@@ -1,7 +1,7 @@
 // Server-specific settings
 //
 // For a full list of overridable settings, and general information on settings,
-// see the documentation: https://zed.dev/docs/configuring-zed#settings-files
+// see the documentation: https://fly-3.gitbook.io/feather/reference/settings-and-files
 {
   "lsp": {},
 }

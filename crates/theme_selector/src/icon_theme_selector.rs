@@ -10,7 +10,10 @@ use std::sync::Arc;
 use theme::{Appearance, SystemAppearance, ThemeMeta, ThemeRegistry};
 use theme_settings::{IconThemeName, IconThemeSelection, ThemeSettings};
 use ui::{ListItem, ListItemSpacing, prelude::*, v_flex};
-use util::ResultExt;
+use util::{
+    ResultExt,
+    feather_guide::{THEMES, guide_url},
+};
 use workspace::{ModalView, ui::HighlightedLabel};
 use zed_actions::{EXTENSION_WINDOW_ENABLED, ExtensionCategoryFilter, Extensions};
 
@@ -458,7 +461,7 @@ impl PickerDelegate for IconThemeSelectorDelegate {
                                 .color(Color::Muted),
                         )
                         .on_click(|_event, _window, cx| {
-                            cx.open_url("https://zed.dev/docs/icon-themes");
+                            cx.open_url(&guide_url(THEMES));
                         }),
                 )
                 .child(h_flex().gap_2().children(compare_button).when(
