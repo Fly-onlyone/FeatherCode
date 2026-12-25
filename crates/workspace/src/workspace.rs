@@ -153,6 +153,8 @@ use sqlez::{
 };
 use status_bar::StatusBar;
 pub use status_bar::{HideStatusItem, StatusItemView, add_hide_button_entry};
+// Feather: the menu View shows and hides widgets.
+pub use status_bar::{is_status_widget_hidden, observe_status_widgets, set_status_widget_hidden};
 use std::{
     any::TypeId,
     borrow::Cow,

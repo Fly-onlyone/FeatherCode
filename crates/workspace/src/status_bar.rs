@@ -16,6 +16,9 @@ use ui::{
 // Feather: the list of widgets, their order and their drag.
 mod feather_status_widgets;
 pub(crate) use feather_status_widgets::init_widgets;
+pub use feather_status_widgets::{
+    is_status_widget_hidden, observe_status_widgets, set_status_widget_hidden,
+};
 
 /// Describes how a status-bar item can be hidden by the user.
 ///

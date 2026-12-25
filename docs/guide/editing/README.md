@@ -7,6 +7,10 @@ icon: pen-to-square
 
 The editor colors brackets and indentation levels, and marks wrong indentation. `Ctrl`+right-click or `Alt`+right-click highlights the scope around the click.
 
+## What the editor shows
+
+**View**, **Active Editor** switches **Soft-Wrap**, **Show Line Numbers**, **Show Whitespaces**, **Show Indent Guides** and **Show Inlay Hints**. Soft-wrap, indent guides and inlay hints change in the editor you are in. Line numbers change in all editors for now; the lasting switch is in Settings. Whitespaces are kept in your settings. A right-click on the line numbers has **Soft-Wrap**, **Show Line Numbers** and **Open Git Blame**.
+
 ## Saving
 
 Feather saves your files by itself when you switch to another program. It also saves them before a run, a commit or a Git operation, and when you close a file or the window. These saves do not format your code. `Ctrl+S` saves and formats.

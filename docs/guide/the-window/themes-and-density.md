@@ -84,6 +84,6 @@ Ligatures are under **Editor**, **Font** in Settings, with a preview.
 
 ## Density
 
-**UI Density** in Settings sets how much space the interface takes. Choose **Default** or **Compact**. In the settings file, the key is `unstable.ui_density`.
+**UI Density** in Settings sets how much space the interface takes. Choose **Default** or **Compact**. **View**, **Appearance**, **Compact Mode** switches between the two. In the settings file, the key is `unstable.ui_density`.
 
 To put a picture behind the code, see [Background image](background-image.md).

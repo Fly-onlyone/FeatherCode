@@ -62,6 +62,21 @@ impl StatusWidgets {
     }
 }
 
+/// Whether the user took the widget of this type off the status bar.
+pub fn is_status_widget_hidden<Widget>(cx: &App) -> bool {
+    StatusWidgets::is_hidden(std::any::type_name::<Widget>(), cx)
+}
+
+/// Takes the widget of this type off the status bar, or puts it back.
+pub fn set_status_widget_hidden<Widget>(is_hidden: bool, cx: &mut App) {
+    StatusWidgets::set_hidden(std::any::type_name::<Widget>(), is_hidden, cx);
+}
+
+/// Tells when a widget was hidden, shown or moved.
+pub fn observe_status_widgets(cx: &mut App, on_change: fn(&mut App)) -> gpui::Subscription {
+    cx.observe_global::<StatusWidgets>(on_change)
+}
+
 pub(crate) fn init_widgets(cx: &mut App) {
     let widgets = KeyValueStore::global(cx)
         .read_kvp(WIDGETS_KEY)

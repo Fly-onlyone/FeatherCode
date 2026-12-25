@@ -4574,6 +4574,10 @@ impl Editor {
             "Set Breakpoint"
         };
 
+        // Feather: what JetBrains IDEs offer on the line numbers.
+        let is_soft_wrapped = !matches!(self.soft_wrap_mode(cx), SoftWrap::None);
+        let shows_line_numbers = self.line_numbers_enabled(cx);
+
         let git_blame_msg = if self.show_git_blame_gutter {
             "Close Git Blame"
         } else {
@@ -4762,6 +4766,46 @@ impl Editor {
                             .log_err();
                     }
                 })
+                .toggleable_entry(
+                    "Soft-Wrap",
+                    is_soft_wrapped,
+                    ui::IconPosition::Start,
+                    Some(crate::actions::ToggleSoftWrap.boxed_clone()),
+                    {
+                        let weak_editor = weak_editor.clone();
+                        move |window, cx| {
+                            weak_editor
+                                .update(cx, |this, cx| {
+                                    this.toggle_soft_wrap(
+                                        &crate::actions::ToggleSoftWrap,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        }
+                    },
+                )
+                .toggleable_entry(
+                    "Show Line Numbers",
+                    shows_line_numbers,
+                    ui::IconPosition::Start,
+                    Some(crate::actions::ToggleLineNumbers.boxed_clone()),
+                    {
+                        let weak_editor = weak_editor.clone();
+                        move |window, cx| {
+                            weak_editor
+                                .update(cx, |this, cx| {
+                                    this.toggle_line_numbers(
+                                        &crate::actions::ToggleLineNumbers,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        }
+                    },
+                )
                 .separator()
                 .entry(set_bookmark_msg, Some(ToggleBookmark.boxed_clone()), {
                     let weak_editor = weak_editor.clone();

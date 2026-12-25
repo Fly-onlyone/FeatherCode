@@ -1,5 +1,6 @@
 mod app_menus;
 pub mod edit_prediction_registry;
+mod feather_view_menu;
 // Feather: windows that hide while their agents work.
 mod feather_background_state;
 pub(crate) mod feather_background_windows;
@@ -453,6 +454,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     init_global_config_error_notifications(cx);
     // Feather
     offer_own_windows(cx);
+    feather_view_menu::init(cx);
 
     cx.observe_new(|multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -6719,6 +6721,7 @@ mod tests {
                 "feather_todo",
                 "feather_tool_window",
                 "feather_vcs",
+                "feather_view",
                 "feather_welcome",
                 "feedback",
                 "file_finder",

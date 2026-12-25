@@ -324,6 +324,36 @@ fn general_page(cx: &App) -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
+                title: "Read-Only Files",
+                description: "Files that match one of these patterns open read-only. Put a semicolon between patterns.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("read_only_files"),
+                    pick: |settings_content| {
+                        settings_content.project.worktree.read_only_files.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.project.worktree.read_only_files = value;
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Confirm Before Exiting",
+                description: "Ask before Feather quits.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("confirm_quit"),
+                    pick: |settings_content| settings_content.workspace.confirm_quit.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.confirm_quit = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
                 title: "CLI Default Open Behavior",
                 description: "How a folder opens from the command line when no option says so.",
                 field: Box::new(SettingField {
@@ -4380,9 +4410,37 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn status_bar_section() -> [SettingsPageItem; 13] {
+    fn status_bar_section() -> [SettingsPageItem; 15] {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Status Bar",
+                description: "Show the status bar at the bottom of the window.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("status_bar.experimental.show"),
+                    pick: |settings_content| settings_content.status_bar.as_ref()?.show.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.status_bar.get_or_insert_default().show = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Caret Position Format",
+                description: "How the status bar counts a selection beside the line and column: Long says \"2 lines, 32 characters\", Short \"2 l, 32 c\".",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("line_indicator_format"),
+                    pick: |settings_content| settings_content.line_indicator_format.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.line_indicator_format = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Project Button",
                 description: "Show the button of the Project tool window.",
@@ -4874,7 +4932,7 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Menus",
+                title: "Show Menu Bar",
                 description: "Show the menus in the title bar.",
                 field: Box::new(SettingField {
                     organization_override: None,

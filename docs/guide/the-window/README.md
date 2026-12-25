@@ -9,6 +9,8 @@ The toolbar at the top holds the project and the branch at the left, and the run
 
 To change the toolbar, right-click one of its buttons and choose **Customize Toolbar…**, or use **Customize…** in Settings. Add an action, add a separator, remove an item or move it up and down. The toolbar has a left, a middle and a right part, and an item moves within its part. The project and branch buttons stay at the start of the left part; you can remove them. **Restore Defaults** brings back the usual toolbar.
 
+**View**, **Appearance** shows and hides the main menu, the toolbar, the navigation bar, the tool window buttons and the status bar. A mark shows what is on. It also has **Full Screen** and **Compact Mode**. A hidden part comes back from the same menu: the main menu is always behind the button at the top left (`F10`), and Find Action (`Ctrl+Shift+A`) finds each switch by its name. In Settings, **Appearance** has **Show Menu Bar**, **Show Main Toolbar**, **Tool Window Stripes** and **Show Status Bar**.
+
 The status bar at the bottom shows where you are. Right-click it to show or hide its widgets, and drag a widget to move it. A lock shows that a file is read-only. While a Markdown preview has the focus, the status bar shows the values of its file. Click a running task to see all background tasks and to cancel those that can be cancelled.
 
 ![The Feather window on a Rust project, with seven numbered areas](../.gitbook/assets/window-areas.png)
