@@ -426,18 +426,18 @@ async fn test_buttons_without_room_are_among_the_others(cx: &mut TestAppContext)
     );
     assert!(cx.debug_bounds("ICON-Ellipsis").is_none());
 
-    zoom_to_200_percent(768., cx);
+    zoom_to_200_percent(500., cx);
 
     for name in names {
         if let Some(bounds) = cx.debug_bounds(name) {
-            assert!(bounds.bottom() <= px(768.), "{name}: {bounds:?}");
+            assert!(bounds.bottom() <= px(500.), "{name}: {bounds:?}");
         }
     }
     assert!(cx.debug_bounds("stripe-button-Project").is_some());
     assert!(cx.debug_bounds("stripe-button-Terminal").is_some());
     assert!(cx.debug_bounds("stripe-button-Window 8").is_none());
     let more = cx.debug_bounds("ICON-Ellipsis").expect("More button");
-    assert!(more.bottom() <= px(768.), "{more:?}");
+    assert!(more.bottom() <= px(500.), "{more:?}");
 
     cx.simulate_click(more.center(), Modifiers::none());
     cx.run_until_parked();
@@ -457,7 +457,7 @@ async fn test_buttons_without_room_are_among_the_others(cx: &mut TestAppContext)
     let button = cx
         .debug_bounds("stripe-button-Window 8")
         .expect("an open window has its button");
-    assert!(button.bottom() <= px(768.), "{button:?}");
+    assert!(button.bottom() <= px(500.), "{button:?}");
 
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
@@ -505,9 +505,10 @@ async fn test_a_zoomed_tool_window_is_as_wide_as_its_header_needs(cx: &mut TestA
     zoom_to_200_percent(768., cx);
 
     let zoomed = cx.debug_bounds("Project").expect("Project window");
-    assert!(zoomed.size.width > px(500.), "{zoomed:?}");
-    // The editor keeps its own width, 10 rems of 32 pixels.
-    assert!(zoomed.right() <= px(1024. - 320.), "{zoomed:?}");
+    // 17 rems of 28 pixels, less the line at the edge.
+    assert!(zoomed.size.width > px(470.), "{zoomed:?}");
+    // The editor keeps its own width, 10 rems.
+    assert!(zoomed.right() <= px(1024. - 280.), "{zoomed:?}");
 }
 
 #[gpui::test]

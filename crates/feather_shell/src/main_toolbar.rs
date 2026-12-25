@@ -827,16 +827,16 @@ mod tests {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
         });
-        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        // 32 rems wide, as 1024 pixels are with the usual font.
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
 
-        let toolbar = cx.debug_bounds("main-toolbar").expect("the toolbar");
-        assert!(toolbar.size.width < px(1024.), "{toolbar:?}");
         assert!(cx.debug_bounds("ICON-MagnifyingGlass").is_none());
         assert!(cx.debug_bounds("ICON-Settings").is_none());
 
         let more = cx.debug_bounds("ICON-Ellipsis").expect("the More button");
+        assert!(more.right() <= px(900.), "{more:?}");
         cx.simulate_click(more.center(), Modifiers::none());
         cx.run_until_parked();
         assert!(cx.debug_bounds("MENU_ITEM-Settings…").is_some());
