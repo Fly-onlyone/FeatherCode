@@ -69,7 +69,8 @@ impl StatusItemView for IndentIndicator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = active_pane_item.and_then(|item| item.downcast::<Editor>()) {
+        // Also the source of a preview.
+        if let Some(editor) = active_pane_item.and_then(|item| item.act_as_one_file::<Editor>(cx)) {
             self._observe_active_editor = Some(cx.observe_in(&editor, window, Self::update));
             self.active_editor = Some(editor.downgrade());
         } else {
@@ -88,6 +89,9 @@ impl StatusItemView for IndentIndicator {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use language::Buffer;
+    use project::Project;
+    use workspace::{AppState, MultiWorkspace, item::test::TestItem};
 
     #[gpui::test]
     fn test_indent_text(_cx: &mut TestAppContext) {
@@ -98,5 +102,35 @@ mod tests {
         assert_eq!(indent_text(false, two), "2 spaces");
         assert_eq!(indent_text(false, NonZeroU32::MIN), "1 space");
         assert_eq!(indent_text(true, four), "Tab");
+    }
+
+    #[gpui::test]
+    async fn test_preview_shows_the_indentation_of_its_file(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            editor::init(cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (_multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let buffer = cx.new(|cx| Buffer::local("text", cx));
+        let editor =
+            cx.update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer, None, window, cx)));
+        let preview = cx.new(|cx| {
+            let mut item = TestItem::new(cx);
+            item.acts_as = Some(editor.clone().into_any());
+            item
+        });
+        let indicator = cx.new(IndentIndicator::new);
+
+        indicator.update_in(cx, |indicator, window, cx| {
+            indicator.set_active_pane_item(Some(&preview), window, cx);
+            let shown = indicator
+                .active_editor
+                .as_ref()
+                .and_then(WeakEntity::upgrade);
+            assert_eq!(shown, Some(editor.clone()));
+        });
     }
 }

@@ -10,7 +10,10 @@ const PICKERS_NAMESPACE: &str = "pickers_v2";
 
 pub(crate) fn store_shape_for_this_layout(
     picker_delegate: &'static str,
-    preview_layout: Option<preview::Layout>,
+    shown_layout: Option<preview::Layout>,
+    // Feather: a narrow window shows the preview below though the side is chosen. The shape
+    // belongs to what is shown, the choice stays.
+    chosen_layout: Option<preview::Layout>,
     shape: shape::Centered,
     window: &ui::Window,
     cx: &App,
@@ -21,7 +24,7 @@ pub(crate) fn store_shape_for_this_layout(
     db::write_and_log(cx, async move || {
         kvp.scoped(PICKERS_NAMESPACE)
             .write(
-                shape_key(picker_delegate, preview_layout),
+                shape_key(picker_delegate, shown_layout),
                 serde_json::to_string(&shape).context("Could not serialize size of picker")?,
             )
             .await?;
@@ -30,7 +33,7 @@ pub(crate) fn store_shape_for_this_layout(
         kvp.scoped(PICKERS_NAMESPACE)
             .write(
                 last_layout_key(picker_delegate),
-                layout_as_str(preview_layout).to_string(),
+                layout_as_str(chosen_layout).to_string(),
             )
             .await
     });

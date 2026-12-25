@@ -84,6 +84,8 @@ impl SearchActionsRegistrar for Workspace {
                         } else {
                             cx.propagate();
                         }
+                    } else {
+                        cx.propagate();
                     }
                 })
             });
@@ -182,5 +184,38 @@ impl<A: Action> ActionExecutor<A> for WithResultsOrExternalQuery<A> {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::TestAppContext;
+    use project::{FakeFs, Project};
+    use workspace::MultiWorkspace;
+
+    use crate::SelectNextMatch;
+
+    #[gpui::test]
+    async fn test_action_goes_on_without_a_search_bar(cx: &mut TestAppContext) {
+        let reached = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            editor::init(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            crate::buffer_search::init(cx);
+            let reached = reached.clone();
+            cx.on_action(move |_: &SelectNextMatch, _| reached.set(true));
+        });
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (_multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.run_until_parked();
+
+        cx.dispatch_action(SelectNextMatch);
+
+        assert!(reached.get());
     }
 }

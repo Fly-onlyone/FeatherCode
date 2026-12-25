@@ -82,7 +82,8 @@ impl StatusItemView for ActiveBufferLanguage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = active_pane_item.and_then(|item| item.downcast::<Editor>()) {
+        // Feather: also the source of a preview.
+        if let Some(editor) = active_pane_item.and_then(|item| item.act_as_one_file::<Editor>(cx)) {
             self._observe_active_editor =
                 Some(cx.observe_in(&editor, window, Self::update_language));
             self.update_language(editor, window, cx);
@@ -101,5 +102,44 @@ impl StatusItemView for ActiveBufferLanguage {
                 .get_or_insert_default()
                 .active_language_button = Some(false);
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use language::Buffer;
+    use project::Project;
+    use workspace::{AppState, MultiWorkspace, item::test::TestItem};
+
+    #[gpui::test]
+    async fn test_preview_shows_the_language_of_its_file(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            editor::init(cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let buffer = cx.new(|cx| Buffer::local("text", cx));
+        let editor =
+            cx.update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer, None, window, cx)));
+        let preview = cx.new(|cx| {
+            let mut item = TestItem::new(cx);
+            item.acts_as = Some(editor.clone().into_any());
+            item
+        });
+        let indicator = workspace.update(cx, |workspace, cx| {
+            cx.new(|_| ActiveBufferLanguage::new(workspace))
+        });
+
+        indicator.update_in(cx, |indicator, window, cx| {
+            indicator.set_active_pane_item(Some(&preview), window, cx);
+            assert_eq!(indicator.active_language, Some(None));
+        });
     }
 }

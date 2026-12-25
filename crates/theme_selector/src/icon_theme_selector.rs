@@ -91,6 +91,8 @@ pub(crate) struct IconThemeSelectorDelegate {
     themes: Vec<ThemeMeta>,
     matches: Vec<StringMatch>,
     original_theme: IconThemeName,
+    // Feather: may name one icon theme for light and one for dark, which the name above cannot.
+    original_selection: IconThemeSelection,
     compare_button_held: bool,
     compare_key_held: bool,
     selection_completed: bool,
@@ -111,6 +113,7 @@ impl IconThemeSelectorDelegate {
         let original_theme = theme_settings
             .icon_theme
             .name(SystemAppearance::global(cx).0);
+        let original_selection = theme_settings.icon_theme.clone();
 
         let registry = ThemeRegistry::global(cx);
         let mut themes = registry
@@ -145,6 +148,7 @@ impl IconThemeSelectorDelegate {
             themes,
             matches,
             original_theme: original_theme.clone(),
+            original_selection,
             compare_button_held: false,
             compare_key_held: window.modifiers().alt,
             selected_index: 0,
@@ -232,7 +236,12 @@ impl IconThemeSelectorDelegate {
 
     fn revert_theme(&mut self, cx: &mut App) {
         if !self.selection_completed {
-            Self::set_icon_theme(self.original_theme.clone(), cx);
+            let original_selection = self.original_selection.clone();
+            SettingsStore::update_global(cx, |store, _| {
+                let mut theme_settings = store.get::<ThemeSettings>(None).clone();
+                theme_settings.icon_theme = original_selection;
+                store.override_global(theme_settings);
+            });
             self.selection_completed = true;
         }
     }
@@ -745,5 +754,31 @@ mod tests {
         cx.simulate_mouse_up(button_center, MouseButton::Left, Modifiers::none());
         assert_eq!(shown_theme_name(cx), "Test Icons A");
         assert_ne!(shown_theme_name(cx), original_theme_name);
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_list_keeps_the_light_and_dark_pair(cx: &mut TestAppContext) {
+        let (workspace, cx) = setup_workspace(cx).await;
+        let pair = IconThemeSelection::Dynamic {
+            mode: settings::ThemeAppearanceMode::Dark,
+            light: IconThemeName("Test Icons B".into()),
+            dark: IconThemeName("Test Icons A".into()),
+        };
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, _| {
+                let mut theme_settings = store.get::<ThemeSettings>(None).clone();
+                theme_settings.icon_theme = pair.clone();
+                store.override_global(theme_settings);
+            });
+        });
+
+        let picker = open_icon_theme_selector(&workspace, cx);
+        select_theme(&picker, "Test Icons B", cx);
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.dismissed(window, cx);
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| assert_eq!(ThemeSettings::get_global(cx).icon_theme, pair));
     }
 }

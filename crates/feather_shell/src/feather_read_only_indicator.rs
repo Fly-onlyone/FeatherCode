@@ -1,6 +1,7 @@
 //! The lock that JetBrains IDEs show in the status bar while the file of the active tab cannot
 //! be edited.
 
+use editor::Editor;
 use gpui::Subscription;
 use language::Capability;
 use ui::{Tooltip, prelude::*};
@@ -62,8 +63,12 @@ impl StatusItemView for ReadOnlyIndicator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_item = active_pane_item.map(|item| item.boxed_clone());
-        self._active_item_events = active_pane_item.map(|item| {
+        // A preview of one file shows the mark of that file.
+        let active_item = active_pane_item.map(|item| match item.act_as_one_file::<Editor>(cx) {
+            Some(editor) => Box::new(editor) as Box<dyn ItemHandle>,
+            None => item.boxed_clone(),
+        });
+        self._active_item_events = active_item.as_ref().map(|item| {
             let this = cx.entity().downgrade();
             item.subscribe_to_item_events(
                 window,
@@ -75,10 +80,51 @@ impl StatusItemView for ReadOnlyIndicator {
                 }),
             )
         });
+        self.active_item = active_item;
         cx.notify();
     }
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use language::Buffer;
+    use project::Project;
+    use workspace::{AppState, MultiWorkspace, item::test::TestItem};
+
+    #[gpui::test]
+    async fn test_preview_shows_the_mark_of_its_file(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            editor::init(cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (_multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let buffer = cx.new(|cx| Buffer::local("text", cx));
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+        let editor =
+            cx.update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer, None, window, cx)));
+        let preview = cx.new(|cx| {
+            let mut item = TestItem::new(cx);
+            item.acts_as = Some(editor.clone().into_any());
+            item
+        });
+        let indicator = cx.new(|_| ReadOnlyIndicator::default());
+
+        indicator.update_in(cx, |indicator, window, cx| {
+            indicator.set_active_pane_item(Some(&preview), window, cx);
+            let capability = indicator
+                .active_item
+                .as_ref()
+                .map(|item| item.capability(cx));
+            assert_eq!(capability, Some(Capability::Read));
+        });
     }
 }

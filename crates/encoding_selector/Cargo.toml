@@ -11,7 +11,6 @@ workspace = true
 [lib]
 path = "src/encoding_selector.rs"
 doctest = false
-test = false
 
 [dependencies]
 editor.workspace = true
@@ -24,3 +23,10 @@ project.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
+
+[dev-dependencies]
+editor = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

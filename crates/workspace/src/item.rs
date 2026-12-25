@@ -648,6 +648,18 @@ impl dyn ItemHandle {
             .and_then(|t| t.downcast().ok())
     }
 
+    /// Feather: what the status bar describes and acts on: the item itself, or what stands behind a
+    /// view of one file, such as the source editor of a preview. A list of many files does not count.
+    pub fn act_as_one_file<V: 'static>(&self, cx: &App) -> Option<Entity<V>> {
+        self.downcast::<V>().or_else(|| {
+            if self.buffer_kind(cx) == ItemBufferKind::Singleton {
+                self.act_as::<V>(cx)
+            } else {
+                None
+            }
+        })
+    }
+
     /// Returns the project path of the single file this item stands for.
     ///
     /// Returns `None` for items like multibuffers, whose project path is just
@@ -1523,13 +1535,17 @@ pub mod test {
         item::{ItemBufferKind, SaveOptions},
     };
     use gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Focusable,
-        InteractiveElement, IntoElement, ParentElement, Render, SharedString, Task, WeakEntity,
-        Window,
+        AnyElement, AnyEntity, App, AppContext as _, Context, Entity, EntityId, EventEmitter,
+        Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Task,
+        WeakEntity, Window,
     };
     use language::Capability;
     use project::{Project, ProjectEntryId, ProjectPath, WorktreeId};
-    use std::{any::Any, cell::Cell, sync::Arc};
+    use std::{
+        any::{Any, TypeId},
+        cell::Cell,
+        sync::Arc,
+    };
     use util::rel_path::rel_path;
 
     pub struct TestProjectItem {
@@ -1560,6 +1576,8 @@ pub mod test {
         serialize: Option<Box<dyn Fn() -> Option<Task<anyhow::Result<()>>>>>,
         focus_handle: gpui::FocusHandle,
         pub child_focus_handles: Vec<gpui::FocusHandle>,
+        // Feather: stands for the view that a preview shows.
+        pub acts_as: Option<AnyEntity>,
     }
 
     impl project::ProjectItem for TestProjectItem {
@@ -1648,6 +1666,7 @@ pub mod test {
                 tab_descriptions: None,
                 tab_detail: Default::default(),
                 workspace_id: Default::default(),
+                acts_as: None,
                 focus_handle: cx.focus_handle(),
                 serialize: None,
                 child_focus_handles: Vec::new(),
@@ -1766,6 +1785,21 @@ pub mod test {
             None
         }
 
+        fn act_as_type<'a>(
+            &'a self,
+            type_id: TypeId,
+            self_handle: &'a Entity<Self>,
+            _: &'a App,
+        ) -> Option<AnyEntity> {
+            if type_id == TypeId::of::<Self>() {
+                Some(self_handle.clone().into())
+            } else {
+                self.acts_as
+                    .clone()
+                    .filter(|entity| entity.entity_type() == type_id)
+            }
+        }
+
         fn tab_content(&self, params: TabContentParams, _window: &Window, _cx: &App) -> AnyElement {
             self.tab_detail.set(params.detail);
             gpui::div().into_any_element()
@@ -1854,6 +1888,7 @@ pub mod test {
                     tab_descriptions: None,
                     tab_detail: Default::default(),
                     workspace_id: self.workspace_id,
+                    acts_as: self.acts_as.clone(),
                     focus_handle: cx.focus_handle(),
                     serialize: None,
                     child_focus_handles: self

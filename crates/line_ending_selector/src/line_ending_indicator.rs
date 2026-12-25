@@ -16,6 +16,11 @@ pub struct LineEndingIndicator {
 }
 
 impl LineEndingIndicator {
+    #[cfg(test)]
+    pub(crate) fn line_ending(&self) -> Option<LineEnding> {
+        self.line_ending
+    }
+
     fn update(&mut self, editor: Entity<Editor>, _: &mut Window, cx: &mut Context<Self>) {
         self.line_ending = None;
         self.active_editor = None;
@@ -59,7 +64,8 @@ impl StatusItemView for LineEndingIndicator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = active_pane_item.and_then(|item| item.downcast::<Editor>()) {
+        // Feather: also the source of a preview.
+        if let Some(editor) = active_pane_item.and_then(|item| item.act_as_one_file::<Editor>(cx)) {
             self._observe_active_editor = Some(cx.observe_in(&editor, window, Self::update));
             self.update(editor, window, cx);
         } else {

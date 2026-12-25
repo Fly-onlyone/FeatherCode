@@ -181,7 +181,10 @@ impl TabSwitcher {
         let original_items: Vec<_> = workspace
             .panes()
             .iter()
-            .map(|p| (p.clone(), p.read(cx).active_item_index()))
+            .map(|pane| {
+                let item_id = pane.read(cx).active_item().map(|item| item.item_id());
+                (pane.clone(), item_id)
+            })
             .collect();
         workspace.toggle_modal(window, cx, |window, cx| {
             let delegate = TabSwitcherDelegate::new(
@@ -287,7 +290,8 @@ pub struct TabSwitcherDelegate {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     matches: Vec<TabMatch>,
-    original_items: Vec<(Entity<Pane>, usize)>,
+    // Feather: by item, as closing a tab in the switcher moves the places of the tabs after it.
+    original_items: Vec<(Entity<Pane>, Option<EntityId>)>,
     restored_items: bool,
 }
 
@@ -374,7 +378,7 @@ impl TabSwitcherDelegate {
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<TabSwitcher>,
-        original_items: Vec<(Entity<Pane>, usize)>,
+        original_items: Vec<(Entity<Pane>, Option<EntityId>)>,
     ) -> Self {
         Self::subscribe_to_updates(&workspace, window, cx);
         Self {
@@ -612,6 +616,19 @@ impl TabSwitcherDelegate {
         0
     }
 
+    fn restore_original_items(&self, window: &mut Window, cx: &mut App) {
+        for (pane, item_id) in &self.original_items {
+            pane.update(cx, |pane, cx| {
+                let index = item_id
+                    .and_then(|item_id| pane.items().position(|item| item.item_id() == item_id));
+                // A tab that was closed in the meantime stays closed.
+                if let Some(index) = index {
+                    pane.activate_item(index, false, false, window, cx);
+                }
+            })
+        }
+    }
+
     fn close_item_at(
         &mut self,
         ix: usize,
@@ -823,11 +840,7 @@ impl PickerDelegate for TabSwitcherDelegate {
         };
 
         self.restored_items = true;
-        for (pane, index) in self.original_items.iter() {
-            pane.update(cx, |this, cx| {
-                this.activate_item(*index, false, false, window, cx);
-            })
-        }
+        self.restore_original_items(window, cx);
 
         if self.mode.opens_in_active_pane() {
             self.confirm_open_in_active_pane(selected_match, window, cx);
@@ -845,11 +858,7 @@ impl PickerDelegate for TabSwitcherDelegate {
 
     fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Picker<TabSwitcherDelegate>>) {
         if !self.restored_items {
-            for (pane, index) in self.original_items.iter() {
-                pane.update(cx, |this, cx| {
-                    this.activate_item(*index, false, false, window, cx);
-                })
-            }
+            self.restore_original_items(window, cx);
         }
 
         self.tab_switcher

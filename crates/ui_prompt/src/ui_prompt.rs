@@ -79,12 +79,12 @@ impl ZedPromptRenderer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_action_id = self.actions.len().saturating_sub(1);
+        self.active_action_id = 0;
         cx.notify();
     }
 
     fn select_last(&mut self, _: &menu::SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
-        self.active_action_id = 0;
+        self.active_action_id = self.actions.len().saturating_sub(1);
         cx.notify();
     }
 
@@ -214,5 +214,43 @@ impl EventEmitter<PromptResponse> for ZedPromptRenderer {}
 impl Focusable for ZedPromptRenderer {
     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyBinding, TestAppContext};
+
+    #[gpui::test]
+    async fn test_keys_for_the_first_and_the_last_button(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.set_prompt_builder(zed_prompt_renderer);
+            cx.bind_keys([
+                KeyBinding::new("home", menu::SelectFirst, None),
+                KeyBinding::new("end", menu::SelectLast, None),
+                KeyBinding::new("enter", menu::Confirm, None),
+            ]);
+        });
+        let cx = cx.add_empty_window();
+
+        // The buttons stand one below the other, the first one on top.
+        for (keystrokes, button) in [("end enter", 2), ("end home enter", 0)] {
+            let answer = cx.update(|window, cx| {
+                window.prompt(
+                    PromptLevel::Info,
+                    "Question",
+                    None,
+                    &["One", "Two", "Three"],
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(keystrokes);
+            assert_eq!(answer.await.ok(), Some(button), "{keystrokes}");
+        }
     }
 }

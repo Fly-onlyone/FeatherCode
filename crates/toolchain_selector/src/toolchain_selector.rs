@@ -878,6 +878,42 @@ impl ToolchainSelectorDelegate {
             add_toolchain_text: Arc::from("Add Toolchain"),
         }
     }
+    fn remove_row(&mut self, row: usize, cx: &mut Context<Picker<Self>>) {
+        // Feather: while a search is typed, a row is not at the place of its toolchain in the list.
+        let Some(removed) = self
+            .matches
+            .get(row)
+            .map(|string_match| string_match.candidate_id)
+        else {
+            return;
+        };
+        let Some((toolchain, Some(scope))) = self.candidates.get(removed).cloned() else {
+            return;
+        };
+        self.project.update(cx, |project, cx| {
+            project.remove_toolchain(toolchain, scope, cx)
+        });
+
+        self.matches.retain_mut(|string_match| {
+            if string_match.candidate_id == removed {
+                return false;
+            } else if string_match.candidate_id > removed {
+                string_match.candidate_id -= 1;
+            }
+            true
+        });
+        self.candidates = self
+            .candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(index, candidate)| (index != removed).then_some(candidate.clone()))
+            .collect();
+
+        if self.selected_index >= row {
+            self.selected_index = self.selected_index.saturating_sub(1);
+        }
+    }
+
     fn relativize_path(
         path: SharedString,
         worktree_root: &Path,
@@ -1075,42 +1111,15 @@ impl PickerDelegate for ToolchainSelectorDelegate {
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
-                .when_some(scope.as_ref(), |this, scope| {
+                .when_some(scope.as_ref(), |this, _| {
                     let id: SharedString = format!(
                         "delete-custom-toolchain-{}-{}",
                         toolchain.name, toolchain.path
                     )
                     .into();
-                    let toolchain = toolchain.clone();
-                    let scope = scope.clone();
-
                     this.end_slot(IconButton::new(id, IconName::Trash).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            this.delegate.project.update(cx, |this, cx| {
-                                this.remove_toolchain(toolchain.clone(), scope.clone(), cx)
-                            });
-
-                            this.delegate.matches.retain_mut(|m| {
-                                if m.candidate_id == ix {
-                                    return false;
-                                } else if m.candidate_id > ix {
-                                    m.candidate_id -= 1;
-                                }
-                                true
-                            });
-
-                            this.delegate.candidates = this
-                                .delegate
-                                .candidates
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(i, toolchain)| (ix != i).then_some(toolchain.clone()))
-                                .collect();
-
-                            if this.delegate.selected_index >= ix {
-                                this.delegate.selected_index =
-                                    this.delegate.selected_index.saturating_sub(1);
-                            }
+                            this.delegate.remove_row(ix, cx);
                             cx.stop_propagation();
                             cx.notify();
                         },
@@ -1157,5 +1166,76 @@ impl PickerDelegate for ToolchainSelectorDelegate {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use workspace::AppState;
+
+    #[gpui::test]
+    async fn test_trash_removes_the_toolchain_of_its_row(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            editor::init(cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let language_name = LanguageName::new("Made up");
+        let (picker, cx) = cx.add_window_view(|window, cx| {
+            let delegate = ToolchainSelectorDelegate::new(
+                None,
+                WeakEntity::new_invalid(),
+                WeakEntity::new_invalid(),
+                WorktreeId::from_usize(0),
+                Arc::from(Path::new("root")),
+                project.clone(),
+                RelPath::empty_arc(),
+                language_name.clone(),
+                window,
+                cx,
+            );
+            Picker::uniform_list(delegate, window, cx)
+        });
+        cx.run_until_parked();
+
+        let toolchain = |name: &str| {
+            (
+                Toolchain {
+                    name: name.to_string().into(),
+                    path: format!("/bin/{name}").into(),
+                    language_name: language_name.clone(),
+                    as_json: Default::default(),
+                },
+                Some(ToolchainScope::Global),
+            )
+        };
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.candidates =
+                [toolchain("alpha"), toolchain("beta"), toolchain("gamma")]
+                    .into_iter()
+                    .collect();
+            picker
+                .delegate
+                .update_matches("gamma".to_string(), window, cx)
+                .detach();
+        });
+        cx.run_until_parked();
+
+        picker.update(cx, |picker, cx| {
+            assert_eq!(picker.delegate.match_count(), 1);
+            picker.delegate.remove_row(0, cx);
+
+            let names = picker
+                .delegate
+                .candidates
+                .iter()
+                .map(|(toolchain, _)| toolchain.name.to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["alpha", "beta"]);
+            assert_eq!(picker.delegate.match_count(), 0);
+        });
     }
 }

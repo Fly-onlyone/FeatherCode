@@ -334,10 +334,9 @@ impl Side for LeftCorner {
         mut shape_before: PositionAndShape,
         mouse_movement: Point<Pixels>,
     ) -> PositionAndShape {
-        match self.0 {
-            Layout::Hidden => (),
-            Layout::Below => shape_before.preview += mouse_movement.y,
-            Layout::Right => shape_before.preview += mouse_movement.x,
+        // Feather: the preview at the side is at the right edge, which this corner does not move.
+        if let Layout::Below = self.0 {
+            shape_before.preview += mouse_movement.y;
         }
         shape_before.left += mouse_movement.x;
         shape_before.bottom += mouse_movement.y;

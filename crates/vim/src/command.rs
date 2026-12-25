@@ -208,7 +208,7 @@ struct VimSave {
     pub filename: String,
 }
 
-/// Deletes the specified marks from the editor.
+/// Opens the specified file in a new split.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = vim, no_json, no_register)]
 struct VimSplit {
@@ -216,6 +216,7 @@ struct VimSplit {
     pub filename: String,
 }
 
+/// Deletes the specified marks from the editor.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = vim, no_json, no_register)]
 enum DeleteMarks {
@@ -282,6 +283,17 @@ impl Deref for WrappedAction {
     fn deref(&self) -> &dyn Action {
         &*self.0
     }
+}
+
+/// Feather: says why a command with a file name does nothing in a window without a folder.
+fn prompt_no_folder(verb: &str, filename: &str, window: &mut Window, cx: &mut App) {
+    let _ = window.prompt(
+        gpui::PromptLevel::Warning,
+        &format!("Cannot {verb} {filename}"),
+        Some("Open a folder first."),
+        &["Cancel"],
+        cx,
+    );
 }
 
 pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
@@ -414,52 +426,60 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                         );
                         return;
                     }
+                };
+
+                // Feather: a window with new files only has no folder to write into.
+                let Some(worktree) = editor
+                    .project()
+                    .and_then(|project| project.read(cx).visible_worktrees(cx).next())
+                else {
+                    prompt_no_folder("write", &filename, window, cx);
+                    return;
+                };
+
+                if action.filename.is_empty() {
                     editor.buffer().update(cx, |multi, cx| {
                         if let Some(buffer) = multi.as_singleton() {
                             buffer.update(cx, |buffer, _| buffer.set_conflict());
                         }
                     });
-                };
+                }
 
-                editor.project().unwrap().update(cx, |project, cx| {
-                    let worktree = project.visible_worktrees(cx).next().unwrap();
+                worktree.update(cx, |worktree, cx| {
+                    let path_style = worktree.path_style();
+                    let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
+                        return;
+                    };
 
-                    worktree.update(cx, |worktree, cx| {
-                        let path_style = worktree.path_style();
-                        let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
-                            return;
-                        };
-
-                        let rx = (worktree.entry_for_path(&path).is_some() && Some(SaveIntent::Overwrite) != action.save_intent).then(|| {
-                            window.prompt(
-                                gpui::PromptLevel::Warning,
-                                &format!("{path:?} already exists. Do you want to replace it?"),
-                                Some(
-                                    "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
-                                ),
-                                &["Replace", "Cancel"],
-                                cx
-                            )
-                        });
-                        let filename = filename.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            if let Some(rx) = rx
-                                && Ok(0) != rx.await
-                            {
-                                return;
-                            }
-
-                            let _ = this.update_in(cx, |worktree, window, cx| {
-                                let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
-                                    return;
-                                };
-                                worktree
-                                    .write_file(path.into_arc(), text.clone(), line_ending, encoding, has_bom, cx)
-                                    .detach_and_prompt_err("Failed to write lines", window, cx, |_, _, _| None);
-                            });
-                        })
-                        .detach();
+                    let rx = (worktree.entry_for_path(&path).is_some() && Some(SaveIntent::Overwrite) != action.save_intent).then(|| {
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            &format!("{path:?} already exists. Do you want to replace it?"),
+                            Some(
+                                "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
+                            ),
+                            &["Replace", "Cancel"],
+                            cx
+                        )
                     });
+                    let filename = filename.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        if let Some(rx) = rx
+                            && Ok(0) != rx.await
+                        {
+                            return;
+                        }
+
+                        let _ = this.update_in(cx, |worktree, window, cx| {
+                            let Some(path) = RelPath::new(Path::new(&filename), path_style).ok() else {
+                                return;
+                            };
+                            worktree
+                                .write_file(path.into_arc(), text.clone(), line_ending, encoding, has_bom, cx)
+                                .detach_and_prompt_err("Failed to write lines", window, cx, |_, _, _| None);
+                        });
+                    })
+                    .detach();
                 });
             });
             return;
@@ -483,6 +503,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                 return;
             };
             let Some(worktree) = project.read(cx).visible_worktrees(cx).next() else {
+                prompt_no_folder("write", &action.filename, window, cx);
                 return;
             };
             let path_style = worktree.read(cx).path_style();
@@ -549,6 +570,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
         workspace.update(cx, |workspace, cx| {
             let project = workspace.project().clone();
             let Some(worktree) = project.read(cx).visible_worktrees(cx).next() else {
+                prompt_no_folder("open", &action.filename, window, cx);
                 return;
             };
             let path_style = worktree.read(cx).path_style();
@@ -647,6 +669,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                 return;
             };
             let Some(worktree) = project.read(cx).visible_worktrees(cx).next() else {
+                prompt_no_folder("open", &action.filename, window, cx);
                 return;
             };
             let path_style = worktree.read(cx).path_style();
@@ -711,22 +734,17 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                         .unwrap_or_default(),
                 );
             } else {
-                if let Some(project) = editor.project().cloned() {
-                    project.update(cx, |project, cx| {
-                        let Some(worktree) = project.visible_worktrees(cx).next() else {
-                            return;
-                        };
-                        let path_style = worktree.read(cx).path_style();
-                        let Some(path) =
-                            RelPath::new(Path::new(&action.filename), path_style).log_err()
-                        else {
-                            return;
-                        };
-                        task =
-                            Some(worktree.update(cx, |worktree, cx| worktree.load_file(&path, cx)));
-                    });
-                } else {
+                let Some(project) = editor.project().cloned() else {
                     return;
+                };
+                let Some(worktree) = project.read(cx).visible_worktrees(cx).next() else {
+                    prompt_no_folder("read", &action.filename, window, cx);
+                    return;
+                };
+                let path_style = worktree.read(cx).path_style();
+                if let Some(path) = RelPath::new(Path::new(&action.filename), path_style).log_err()
+                {
+                    task = Some(worktree.update(cx, |worktree, cx| worktree.load_file(&path, cx)));
                 }
             };
 
@@ -3055,6 +3073,58 @@ mod test {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_commands_with_a_file_name_without_folder(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        remove_folders(&mut cx);
+        cx.set_state("oneˇ\ntwo", Mode::Normal);
+
+        for (keystrokes, expected) in [
+            (": w space x . t x t", "Cannot write x.txt"),
+            (": e space x . t x t", "Cannot open x.txt"),
+            (": r space x . t x t", "Cannot read x.txt"),
+            (": s p space x . t x t", "Cannot open x.txt"),
+            (": v s space x . t x t", "Cannot open x.txt"),
+        ] {
+            cx.simulate_keystrokes(keystrokes);
+            cx.simulate_keystrokes("enter");
+
+            let message = cx.pending_prompt().map(|(message, _)| message);
+            assert_eq!(message.as_deref(), Some(expected), "{keystrokes}");
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+        }
+        cx.assert_state("oneˇ\ntwo", Mode::Normal);
+    }
+
+    fn remove_folders(cx: &mut VimTestContext) {
+        cx.workspace(|workspace, _, cx| {
+            workspace.project().update(cx, |project, cx| {
+                let worktree_ids = project
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).id())
+                    .collect::<Vec<_>>();
+                for worktree_id in worktree_ids {
+                    project.remove_worktree(worktree_id, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_command_write_range_without_folder(cx: &mut TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        remove_folders(&mut cx);
+
+        cx.set_state("oneˇ\ntwo", Mode::Normal);
+        cx.simulate_keystrokes(": 1 w space x . t x t");
+        cx.simulate_keystrokes("enter");
+
+        let message = cx.pending_prompt().map(|(message, _)| message);
+        assert_eq!(message.as_deref(), Some("Cannot write x.txt"));
     }
 
     #[gpui::test]
