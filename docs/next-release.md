@@ -120,6 +120,10 @@ Read in the code; each needs an unusual setup or another failure first.
   - The README instead of the guide: **Help**, **Documentation** (`crates/zed/src/zed/app_menus.rs`, `DOCS_URL` in `crates/zed/src/zed.rs`, `docs_url` in `crates/client/src/zed_urls.rs`, `ZED_DOCS_URL` in `crates/release_channel/src/lib.rs`).
   - Messages that say "for troubleshooting see": the page Troubleshooting of the guide fits better (`crates/zed/src/main.rs`, `crates/zed/src/zed.rs`, `crates/workspace/src/notifications.rs`).
   - The addresses of the site have no `.md`, and a `README.md` is the address of its folder. Keep the address in one place.
+- [ ] **Zoom the whole window**, wanted by the owner. **Zoom In** and the mouse wheel change only the code. The menus, tool windows and tabs follow the **UI Font** size, which stands in Settings only.
+  - One zoom for everything, like the one of the JetBrains IDEs, in **View**, **Appearance**, with keys and with the size in percent while it changes. The menu entries of today have to say that they zoom the code.
+  - The commands are there already: `IncreaseUiFontSize`, `DecreaseUiFontSize` and `ResetUiFontSize` in `crates/zed_actions/src/lib.rs`.
+  - Done when: the text, the icons and the rows of every tool window grow with it, looked at in the virtual machine at 100, 125 and 150 percent.
 - [ ] **Zoom with keys in the editor.** With the JetBrains keymap no key zooms in there: `Ctrl+=` and `Ctrl+-` unfold and fold, and `Ctrl+Shift+.` gives the selection to an agent, although `assets/keymaps/linux/jetbrains.json` wants to zoom with it.
   - Look up the keys that the JetBrains IDEs use on Windows today, bind them for the code and for the whole window, and show them in **View**, **Appearance**.
   - Decide whether `mouse_wheel_zoom` is on by default.
