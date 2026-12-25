@@ -324,13 +324,15 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
         .map(ToOwned::to_owned)
         .or_else(|| env::var("ZED_UPDATE_EXPLANATION").ok())
     {
-        drop(window.prompt(
+        // Feather: the dialog of the system closes at once when nothing waits for its answer.
+        let answer = window.prompt(
             gpui::PromptLevel::Info,
             "Feather was installed via a package manager.",
             Some(&message),
             &["OK"],
             cx,
-        ));
+        );
+        cx.background_executor().spawn(answer).detach();
         return;
     }
 
@@ -341,13 +343,14 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
     if let Some(updater) = AutoUpdater::get(cx) {
         updater.update(cx, |updater, cx| updater.poll(UpdateCheckType::Manual, cx));
     } else {
-        drop(window.prompt(
+        let answer = window.prompt(
             gpui::PromptLevel::Info,
             "Could not check for updates",
             Some("Auto-updates disabled for non-bundled app."),
             &["OK"],
             cx,
-        ));
+        );
+        cx.background_executor().spawn(answer).detach();
     }
 }
 

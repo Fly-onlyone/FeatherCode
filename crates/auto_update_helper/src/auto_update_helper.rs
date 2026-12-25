@@ -9,7 +9,7 @@ mod updater;
 fn main() {
     if let Err(e) = windows_impl::run() {
         log::error!("Error: Feather update failed, {:?}", e);
-        windows_impl::show_error(format!("Error: {:?}", e));
+        windows_impl::show_error(&e);
     }
 }
 
@@ -20,11 +20,11 @@ fn main() {}
 mod windows_impl {
     use std::{
         ffi::{OsStr, OsString},
-        path::Path,
+        path::{Path, PathBuf},
     };
 
     use super::dialog::create_dialog_window;
-    use super::updater::perform_update;
+    use super::updater::{perform_update, user_message};
     use anyhow::{Context as _, Result};
     use windows::{
         Win32::{
@@ -39,6 +39,8 @@ mod windows_impl {
 
     pub(crate) const WM_JOB_UPDATED: u32 = WM_USER + 1;
     pub(crate) const WM_TERMINATE: u32 = WM_USER + 2;
+
+    const LOG_FILE: &str = "auto_update_helper.log";
 
     #[derive(Debug, PartialEq, Eq)]
     struct Args {
@@ -87,7 +89,7 @@ mod windows_impl {
             std::fs::File::options()
                 .append(true)
                 .create(true)
-                .open(helper_dir.join("auto_update_helper.log"))?,
+                .open(helper_dir.join(LOG_FILE))?,
         )?;
         Ok(())
     }
@@ -114,16 +116,17 @@ mod windows_impl {
         args
     }
 
-    pub(crate) fn show_error(mut content: String) {
-        if content.len() > 600 {
-            content.truncate(600);
-            content.push_str("...\n");
-        }
+    pub(crate) fn show_error(error: &anyhow::Error) {
+        // Without the folder of the helper there is at least the name of the log.
+        let log_file = std::env::current_exe()
+            .ok()
+            .and_then(|helper| Some(helper.parent()?.join(LOG_FILE)))
+            .unwrap_or_else(|| PathBuf::from(LOG_FILE));
         let _ = unsafe {
             MessageBoxW(
                 None,
-                &HSTRING::from(content),
-                windows::core::w!("Error: Feather update failed."),
+                &HSTRING::from(user_message(error, &log_file)),
+                windows::core::w!("Feather Update"),
                 MB_ICONERROR | MB_SYSTEMMODAL,
             )
         };

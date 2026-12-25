@@ -507,12 +507,15 @@ pub async fn handle_import_vscode_settings(
             Ok(vscode_settings) => vscode_settings,
             Err(err) => {
                 zlog::error!("{err:?}");
-                let _ = cx.prompt(
+                // Feather: the dialog of the system closes at once when nothing waits for its
+                // answer.
+                let answer = cx.prompt(
                     gpui::PromptLevel::Info,
                     &format!("Could not find or load a {source} settings file"),
                     None,
                     &["OK"],
                 );
+                cx.background_spawn(answer).detach();
                 return;
             }
         };

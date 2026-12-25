@@ -34,6 +34,85 @@ const PROGRAM: &str = "feathercode.exe";
 /// The access right `DELETE` of Windows, which moving a file needs.
 const DELETE_ACCESS: u32 = 0x0001_0000;
 
+/// How the messages about an update that left the old version in place begin.
+const RESTORED: &str = "Feather was not updated. The version you had is back.";
+const UNTOUCHED: &str = "Feather was not updated. Nothing was changed.";
+const NOT_STARTED: &str = "Failed to launch Feather after update";
+
+/// A step on a file that failed. The log has the whole step, the user reads the name of the file.
+#[derive(Debug)]
+struct FileStep {
+    step: String,
+    file: String,
+}
+
+impl FileStep {
+    fn new(step: String, file: &Path) -> Self {
+        let file = file.file_name().unwrap_or(file.as_os_str());
+        Self {
+            step,
+            file: file.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+impl std::fmt::Display for FileStep {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.step)
+    }
+}
+
+/// What to tell the user about an update that failed. The error itself belongs into the log.
+pub(crate) fn user_message(error: &anyhow::Error, log_file: &Path) -> String {
+    let outermost = error.to_string();
+    let message = if outermost == RESTORED || outermost == UNTOUCHED {
+        format!(
+            "Feather was not updated.\n\n{}\n\nThe version from before is in place and works.",
+            reason(error)
+        )
+    } else if outermost == NOT_STARTED {
+        "Feather was updated, but it did not start. Start it yourself.".to_string()
+    } else if outermost.starts_with("Feather was not updated") {
+        // These are written for the user.
+        outermost
+    } else {
+        format!("Feather was not updated.\n\n{}", reason(error))
+    };
+    format!(
+        "{message}\n\nDetails are in the log:\n{}",
+        log_file.display()
+    )
+}
+
+fn reason(error: &anyhow::Error) -> String {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    const HANDLE_DISK_FULL: i32 = 39;
+    const DISK_FULL: i32 = 112;
+
+    let code = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error);
+    let file = error.downcast_ref::<FileStep>().map(|step| &step.file);
+    match (code, file) {
+        (Some(HANDLE_DISK_FULL | DISK_FULL), _) => {
+            "The disk is full. Free some space, then try again.".to_string()
+        }
+        (Some(SHARING_VIOLATION | LOCK_VIOLATION), Some(file)) => {
+            format!("Another program uses {file}. Close it, then try again.")
+        }
+        (Some(ACCESS_DENIED), Some(file)) => format!(
+            "Windows did not allow to replace {file}. Close the programs that may use it, \
+             then try again."
+        ),
+        (_, Some(file)) => {
+            format!("{file} could not be replaced. Restart the computer, then try again.")
+        }
+        (_, None) => "Restart the computer, then try again.".to_string(),
+    }
+}
+
 struct UpdatedFile {
     /// Where it is in the folder of the app, and below `install` and `old`.
     path: &'static str,
@@ -214,11 +293,12 @@ fn move_file(source: &Path, target: &Path) -> Result<()> {
             .with_context(|| format!("Failed to create directory {}", folder.display()))?;
     }
     std::fs::rename(source, target).with_context(|| {
-        format!(
+        let step = format!(
             "Failed to move file {}->{}",
             source.display(),
             target.display()
-        )
+        );
+        FileStep::new(step, source)
     })
 }
 
@@ -240,8 +320,9 @@ fn duplicate_file(source: &Path, target: &Path, app_dir: &Path) -> Result<()> {
 /// The target only appears when it is whole.
 fn copy_file(source: &Path, target: &Path, app_dir: &Path) -> Result<()> {
     let partial = app_dir.join("old").join("partial");
-    std::fs::copy(source, &partial)
-        .with_context(|| format!("Failed to copy file {}", source.display()))?;
+    std::fs::copy(source, &partial).with_context(|| {
+        FileStep::new(format!("Failed to copy file {}", source.display()), source)
+    })?;
     move_file(&partial, target)
 }
 
@@ -260,7 +341,7 @@ fn remove_dir_if_exists(folder: &Path) -> Result<()> {
 
 fn remove_file_if_exists(file: &Path) -> Result<()> {
     ignore_not_found(std::fs::remove_file(file))
-        .with_context(|| format!("Failed to remove file {}", file.display()))
+        .with_context(|| FileStep::new(format!("Failed to remove file {}", file.display()), file))
 }
 
 fn retry<T>(limit: Duration, operation: impl Fn() -> Result<T>) -> Result<T> {
@@ -326,7 +407,8 @@ fn prepare(app_dir: &Path, limits: Limits) -> Result<bool> {
     for file in &FILES {
         retry(limits.apply, || {
             remove_file_if_exists(&file.old_version(app_dir))
-        })?;
+        })
+        .context(UNTOUCHED)?;
         for path in file.folder().into_iter().chain([file.path]) {
             if !added.contains(&path) && !app_dir.join(path).try_exists()? {
                 added.push(path);
@@ -335,7 +417,8 @@ fn prepare(app_dir: &Path, limits: Limits) -> Result<bool> {
     }
     retry(limits.apply, || {
         write_started_file(&started_file(app_dir), &added)
-    })?;
+    })
+    .context(UNTOUCHED)?;
     Ok(true)
 }
 
@@ -423,7 +506,7 @@ fn apply_update(
         } else if has_update && let Err(error) = retry(limits.apply, || (job.apply)(app_dir)) {
             log::error!("Operation failed, rolling back: {error:#}");
             undo(app_dir, limits.undo)?;
-            return Err(error.context("Feather was not updated. The version you had is back."));
+            return Err(error.context(RESTORED));
         }
         on_job_done();
     }
@@ -574,7 +657,7 @@ pub(crate) fn perform_update(
         #[allow(clippy::disallowed_methods, reason = "doesn't run in the main binary")]
         let _child = zed_launch_command(app_dir, launch_arguments)
             .spawn()
-            .context("Failed to launch Feather after update")?;
+            .context(NOT_STARTED)?;
     }
     log::info!("Update completed successfully");
     Ok(())
@@ -738,6 +821,28 @@ mod test {
     }
 
     const LAYOUTS: [Option<&str>; 2] = [None, Some("arm64\\OpenConsole.exe")];
+
+    #[test]
+    fn a_file_in_use_is_named_in_plain_words() {
+        let installation = Installation::new(None);
+        let held = installation.hold("conpty.dll");
+        let error = installation.update(&jobs()).unwrap_err();
+        drop(held);
+
+        let message = user_message(&error, Path::new("helper.log"));
+        assert_eq!(
+            message,
+            "Feather was not updated.\n\n\
+             Another program uses conpty.dll. Close it, then try again.\n\n\
+             The version from before is in place and works.\n\n\
+             Details are in the log:\nhelper.log"
+        );
+        // The log still has the whole story.
+        assert!(
+            format!("{error:?}").contains("Failed to move file"),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn an_update_replaces_all_files() {

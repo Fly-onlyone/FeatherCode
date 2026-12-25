@@ -1,12 +1,13 @@
 //! Feather: what happens when the encoding of a file cannot hold all of its text. A save that the
-//! user starts asks what to do. Every other save leaves the file unsaved and says why.
+//! user starts asks what to do. Every other save leaves the file unsaved, says why and offers to
+//! ask.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use anyhow::Result;
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, Global, PromptLevel,
-    SharedString, Task, Window,
+    SharedString, Task, TaskExt as _, WeakEntity, Window,
 };
 use language::Buffer;
 use project::{
@@ -16,18 +17,19 @@ use project::{
 use util::{ResultExt as _, markdown::MarkdownInlineCode};
 
 use crate::{
-    Pane, Workspace,
-    item::{ItemBufferKind, ItemHandle, SaveOptions},
+    Pane, SaveIntent, Workspace,
+    item::{ItemBufferKind, ItemHandle, SaveOptions, WeakItemHandle},
     notifications::{NotificationId, simple_message_notification::MessageNotification},
     pane::shows_system_prompts,
 };
 
 const SAVE_AS_UTF_8: &str = "Save as UTF-8";
 const SAVE_ANYWAY: &str = "Save anyway";
+const CHOOSE: &str = "Choose What to Do";
 
-/// The buffers whose message was shown and which have not been saved since.
+/// The text that the user knows about, of each buffer that has not been saved since.
 #[derive(Default)]
-struct Told(HashSet<EntityId>);
+struct Told(HashMap<EntityId, clock::Global>);
 
 impl Global for Told {}
 
@@ -92,6 +94,9 @@ pub(crate) async fn ask_until_saved(
         }
 
         let answer = pane.update_in(cx, |pane, window, cx| {
+            // The question takes the focus from the window, which saves by itself then.
+            know_about(&buffer, cx);
+            dismiss_message(buffer.entity_id(), project.clone(), cx);
             if let Some(index) = pane.index_for_item(item) {
                 pane.activate_item(index, true, true, window, cx);
             }
@@ -116,7 +121,8 @@ pub(crate) async fn ask_until_saved(
     }
 }
 
-/// For a save that nobody asked for: the message appears once for each file.
+/// For a save that nobody asked for: the message appears once for each file and text. Such a
+/// refusal is expected, so it is not an error of the save.
 pub(crate) fn report_unsaved(
     item: Box<dyn ItemHandle>,
     project: Entity<Project>,
@@ -125,15 +131,71 @@ pub(crate) fn report_unsaved(
 ) -> Task<Result<()>> {
     cx.spawn(async move |cx| {
         let result = save.await;
-        cx.update(|cx| match &result {
-            Ok(()) => forget(item.as_ref(), &project, cx),
-            Err(error) if error.is::<UnencodableCharacter>() => {
-                tell(item.as_ref(), &project, false, cx)
+        cx.update(|cx| match result {
+            Ok(()) => {
+                forget(item.as_ref(), &project, cx);
+                Ok(())
             }
-            Err(_) => {}
-        });
-        result
+            Err(error) if error.is::<UnencodableCharacter>() => {
+                tell(item.as_ref(), &project, false, cx);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        })
     })
+}
+
+/// Whether the user did not know yet that this text cannot be written.
+fn know_about(buffer: &Entity<Buffer>, cx: &mut App) -> bool {
+    let version = buffer.read(cx).version();
+    let told = cx.default_global::<Told>();
+    told.0.insert(buffer.entity_id(), version.clone()) != Some(version)
+}
+
+fn dismiss_message(buffer: EntityId, project: Entity<Project>, cx: &mut App) {
+    let id = notification_id(buffer);
+    in_windows_of(project, cx, move |workspace, cx| {
+        workspace.dismiss_notification(&id, cx);
+    });
+}
+
+/// Saves the tab as the user does, which asks what to do. The tab can be in any window of the
+/// project.
+fn choose(
+    item: &dyn WeakItemHandle,
+    project: Entity<Project>,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(item) = item.upgrade() else {
+        return;
+    };
+    let own = (window.window_handle(), workspace.clone());
+    let others = crate::feather_side_windows::other_windows_of(workspace.entity_id(), cx);
+    // Deferred, because a window cannot be reached from its own update.
+    cx.defer(move |cx| {
+        for (window, workspace) in std::iter::once(own).chain(others) {
+            let Some(pane) = workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).pane_for(item.as_ref()))
+            else {
+                continue;
+            };
+            window
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    window
+                        .spawn(cx, async move |cx| {
+                            Pane::save_item(project, pane, item.as_ref(), SaveIntent::Save, cx)
+                                .await
+                        })
+                        .detach_and_log_err(cx);
+                })
+                .log_err();
+            return;
+        }
+    });
 }
 
 /// Puts into the text what the file would get, so that both stay the same.
@@ -207,18 +269,38 @@ fn question(
 /// Says why the files of a tab were not saved. `again` also when it was said before.
 fn tell(item: &dyn ItemHandle, project: &Entity<Project>, again: bool, cx: &mut App) {
     for (buffer, character) in unwritable_buffers(item, project, cx) {
-        let is_new = cx.default_global::<Told>().0.insert(buffer.entity_id());
+        let is_new = know_about(&buffer, cx);
         if !is_new && !again {
             continue;
         }
         let message = SharedString::from(format!(
-            "“{}” is not saved: {character}. Save this file by itself to choose what happens.",
+            "“{}” is not saved: {character}.",
             file_name(&buffer, cx)
         ));
+        if is_new {
+            log::warn!("{message}");
+        }
         let id = notification_id(buffer.entity_id());
+        let item = item.downgrade_item();
+        let asked_project = project.clone();
         in_windows_of(project.clone(), cx, move |workspace, cx| {
+            let weak_workspace = cx.weak_entity();
             workspace.show_notification(id.clone(), cx, |cx| {
-                cx.new(|cx| MessageNotification::new(message.clone(), cx))
+                let item = item.boxed_clone();
+                let project = asked_project.clone();
+                cx.new(|cx| {
+                    MessageNotification::new(message.clone(), cx)
+                        .primary_message(CHOOSE)
+                        .primary_on_click(move |window, cx| {
+                            choose(
+                                item.as_ref(),
+                                project.clone(),
+                                weak_workspace.clone(),
+                                window,
+                                cx,
+                            )
+                        })
+                })
             });
         });
     }
@@ -234,11 +316,8 @@ fn forget(item: &dyn ItemHandle, project: &Entity<Project>, cx: &mut App) {
             continue;
         };
         let buffer = buffer.entity_id();
-        if cx.default_global::<Told>().0.remove(&buffer) {
-            let id = notification_id(buffer);
-            in_windows_of(project.clone(), cx, move |workspace, cx| {
-                workspace.dismiss_notification(&id, cx);
-            });
+        if cx.default_global::<Told>().0.remove(&buffer).is_some() {
+            dismiss_message(buffer, project.clone(), cx);
         }
     }
 }
@@ -416,6 +495,14 @@ mod tests {
             save
         }
 
+        /// What a change of the window does with the tab in front.
+        fn autosave_active_item(&self, cx: &mut VisualTestContext) -> Task<Result<()>> {
+            self.workspace.update_in(cx, |workspace, window, cx| {
+                let item = workspace.active_item(cx).expect("the tab");
+                Pane::autosave_item(item.as_ref(), workspace.project().clone(), window, cx)
+            })
+        }
+
         async fn save_automatically(&self, cx: &mut VisualTestContext) {
             self.workspace
                 .update_in(cx, |workspace, window, cx| {
@@ -521,6 +608,56 @@ mod tests {
         test.save_automatically(cx).await;
         assert!(!test.has_message(&buffer, cx));
         assert_eq!(test.bytes("notes.txt").await, LINE.repeat(3));
+        // The refusal is expected, so no caller logs it as an error.
+        let save = test.autosave_active_item(cx);
+        save.await.unwrap();
+
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "more ")], None, cx));
+        test.save_automatically(cx).await;
+        assert!(test.has_message(&buffer, cx));
+    }
+
+    #[gpui::test]
+    async fn test_nothing_is_said_after_a_cancelled_save(cx: &mut TestAppContext) {
+        let (test, cx) = Test::new(cx).await;
+        let buffer = test.open("notes.txt", "→ ", cx).await;
+
+        let save = test.save(cx);
+        // The dialog takes the focus, and the window saves by itself while it is open.
+        test.autosave_active_item(cx).await.unwrap();
+        cx.run_until_parked();
+        assert!(!test.has_message(&buffer, cx));
+        cx.simulate_prompt_answer("Cancel");
+        save.await.unwrap();
+
+        test.autosave_active_item(cx).await.unwrap();
+        cx.run_until_parked();
+        assert!(!test.has_message(&buffer, cx));
+    }
+
+    #[gpui::test]
+    async fn test_the_message_offers_the_question(cx: &mut TestAppContext) {
+        let (test, cx) = Test::new(cx).await;
+        let buffer = test.open("notes.txt", "→ ", cx).await;
+        test.autosave_active_item(cx).await.unwrap();
+        cx.run_until_parked();
+        assert!(test.has_message(&buffer, cx));
+
+        test.workspace.update_in(cx, |workspace, window, cx| {
+            let item = workspace.active_item(cx).expect("the tab");
+            choose(
+                item.downgrade_item().as_ref(),
+                workspace.project().clone(),
+                cx.weak_entity(),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(!test.has_message(&buffer, cx));
+        cx.simulate_prompt_answer(SAVE_AS_UTF_8);
+        cx.run_until_parked();
+        assert_eq!(test.bytes("notes.txt").await, typed_text("→ ").into_bytes());
     }
 
     #[gpui::test]

@@ -190,7 +190,7 @@ unsafe extern "system" fn wnd_proc(
                     && let Err(e) = result
                 {
                     log::error!("Failed to update Feather: {:?}", e);
-                    show_error(format!("Error: {:?}", e));
+                    show_error(&e);
                 }
             });
             unsafe { PostQuitMessage(0) };
