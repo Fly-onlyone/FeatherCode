@@ -20,7 +20,9 @@ param(
     # The parts to run, in this order. Empty: all.
     [string[]]$Part,
     [switch]$Interactive,
-    [string]$GitZip
+    [string]$GitZip,
+    # Memory the guest starts with, in MB. 0: what the checkpoint has.
+    [int]$MemoryMb = 0
 )
 $ErrorActionPreference = "Stop"
 if ($Part) { $Part = @($Part | ForEach-Object { $_ -split "," } | Where-Object { $_ }) }
@@ -455,6 +457,10 @@ Edit-File 'README.md' 'The till and the web page' 'The till, the stock and the w
 Set-File 'src\wishlist.rs' "/// Books that a customer waits for.`npub struct Wishlist {`n    pub titles: Vec<String>,`n}`n"
 "commits=$(@(git log --all --format=%h).Count)"
 '@
+    # This script can be checked out with either kind of line break. A file with both cannot be
+    # shelved in part.
+    foreach ($name in @($files.Keys)) { $files[$name] = $files[$name].Replace("`r`n", "`n") }
+    $script = $script.Replace("`r`n", "`n")
     Get-Fixture -Project $shop -Files $files -Script $script -GitFolder $script:guestGit
 }
 
@@ -830,6 +836,9 @@ $parts["views"] = {
     Send-Click -X 137 -Y 357 -Button right
     Get-GuidePicture "project-menu" 2
     Send-Keys "esc"
+    # One tool window only, so that "Options" is that of the Project window.
+    Invoke-Palette "workspace: close all docks"
+    Show-ToolWindow -Key "alt+1" -Marker "Collapse All"
     Set-ViewMode "Float"
     Move-Pointer -X 900 -Y 700
     Get-GuidePicture "floating-tool-window" 2
@@ -967,10 +976,11 @@ $parts["agents"] = {
 
 $parts["background-image"] = {
     Set-ShopSettings
-    New-GuestPicture "$guestHome\Pictures\evening.png" 1600 900
+    # Not in the profile: the path is in the picture.
+    New-GuestPicture "C:\Pictures\evening.png" 1600 900
     Open-ShopFile "src\catalog.rs" 36
     Invoke-Palette "set background image"
-    Send-Text "$guestHome\Pictures\evening.png"
+    Send-Text "C:\Pictures\evening.png"
     Get-GuidePicture "background-image" 3
     Send-Keys "esc", "esc"
 }
@@ -1009,7 +1019,8 @@ New-Item -ItemType Directory -Force 'C:\Projects\totals' | Out-Null
     $stopped = Wait-Name "Add to Watches" 180
     if (-not $stopped.Ok) { throw "the program did not stop: $($stopped.Names)" }
     Send-Keys "f9"
-    Wait-ScreenSettled -TimeoutSec 10 -MinSec 3 -What "the second stop"
+    # The variables of the second stop come after the screen has stood still once.
+    Start-Sleep -Seconds 8
     Get-GuidePicture "debug-window" 4
     Send-Keys "ctrl+f2"
 }
@@ -1076,7 +1087,7 @@ function Start-GuideGuest {
     $script:videoBefore = Get-VMVideo -VMName $VmName
     Restore-Guest -Snapshot $Snapshot
     Set-VMVideo -VMName $VmName -ResolutionType Single -HorizontalResolution 1440 -VerticalResolution 900
-    Start-Guest -MinMemoryMb 2048
+    Start-Guest -MemoryMb $MemoryMb -MinMemoryMb 2048
     Wait-Guest -TimeoutSec 600
     [void](Wait-GuestIdle -BelowPercent 25 -TimeoutSec 30)
     $size = Get-GuestScreenSize
