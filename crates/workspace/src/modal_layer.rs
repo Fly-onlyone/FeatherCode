@@ -344,7 +344,7 @@ impl Render for ModalLayer {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, size};
+    use gpui::{Focusable, TestAppContext, size};
 
     use super::*;
 

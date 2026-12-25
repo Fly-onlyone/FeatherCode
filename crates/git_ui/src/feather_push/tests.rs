@@ -18,7 +18,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use workspace::{MultiWorkspace, feather_side_windows::open_for_test};
+use workspace::{MultiWorkspace, NotificationLog, feather_side_windows::open_for_test};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POLL_COUNT: usize = 1500;
@@ -312,8 +312,31 @@ async fn test_a_failed_save_does_not_hide_what_was_pushed(cx: &mut TestAppContex
     actions.update_in(cx, |actions, window, cx| {
         actions.push_commits(jobs, window, cx);
     });
-    wait_for(cx, "the message", |cx| cx.has_pending_prompt());
-    let (_, detail) = cx.pending_prompt().expect("the user is told");
+    let id = workspace.entity_id();
+    let failure = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            NotificationLog::entries(id, cx)
+                .into_iter()
+                .find(|entry| entry.record.text.starts_with("Push failed"))
+        })
+    };
+    wait_for(cx, "the message", |cx| failure(cx).is_some());
+    // The toast has room for one line, and "View Log" has all of it.
+    let view_log = failure(cx)
+        .and_then(|entry| {
+            entry
+                .record
+                .actions
+                .first()
+                .map(|action| action.run.clone())
+        })
+        .expect("the toast offers the log");
+    cx.update(|window, cx| view_log(window, cx));
+    cx.run_until_parked();
+    let detail = workspace.read_with(cx, |workspace, cx| {
+        let log = workspace.active_item_as::<editor::Editor>(cx);
+        log.expect("the log is open").read(cx).text(cx)
+    });
     assert!(detail.contains("Pushed to origin/side"), "{detail}");
     assert!(
         detail.contains("Nothing was pushed to origin/main"),
