@@ -211,9 +211,16 @@ pub struct ProjectPanel {
 struct UpdateVisibleEntriesTask {
     _visible_entries_task: Task<()>,
     // Feather: an update that replaces another one takes this over, or the file stays unmarked.
-    new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
+    new_selected_entry: Option<PendingSelection>,
     focus_filename_editor: bool,
     autoscroll: bool,
+}
+
+/// Feather: what an update is to select, and what was selected when it was asked for.
+struct PendingSelection {
+    entry: SelectedEntry,
+    selection_before: Option<SelectedEntry>,
+    node_before: Option<feather_nodes::NodeId>,
 }
 
 #[derive(Debug)]
@@ -4624,6 +4631,15 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let new_selected_entry =
+            new_selected_entry.map(|(worktree_id, entry_id)| PendingSelection {
+                entry: SelectedEntry {
+                    worktree_id,
+                    entry_id,
+                },
+                selection_before: self.selection,
+                node_before: self.feather.extra.selected.clone(),
+            });
         let now = Instant::now();
         let settings = ProjectPanelSettings::get_global(cx);
         let auto_collapse_dirs = settings.auto_fold_dirs;
@@ -4951,13 +4967,13 @@ impl ProjectPanel {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.state = new_state;
-                if let Some((worktree_id, entry_id)) =
-                    this.update_visible_entries_task.new_selected_entry.take()
+                // Feather: what was selected since the update was asked for is newer than it.
+                if let Some(pending) = this.update_visible_entries_task.new_selected_entry.take()
+                    && this.selection == pending.selection_before
+                    && this.feather.extra.selected == pending.node_before
+                    && this.is_listed(pending.entry, cx)
                 {
-                    this.selection = Some(SelectedEntry {
-                        worktree_id,
-                        entry_id,
-                    });
+                    this.selection = Some(pending.entry);
                 }
                 let elapsed = now.elapsed();
                 if this.last_reported_update.elapsed() > Duration::from_secs(3600) {
@@ -4992,7 +5008,7 @@ impl ProjectPanel {
         self.update_visible_entries_task = UpdateVisibleEntriesTask {
             _visible_entries_task: visible_entries_task,
             new_selected_entry: new_selected_entry
-                .or(self.update_visible_entries_task.new_selected_entry),
+                .or_else(|| self.update_visible_entries_task.new_selected_entry.take()),
             focus_filename_editor: focus_filename_editor
                 || self.update_visible_entries_task.focus_filename_editor,
             autoscroll: autoscroll || self.update_visible_entries_task.autoscroll,
@@ -5607,6 +5623,21 @@ impl ProjectPanel {
                 .detach();
             }
         }
+    }
+
+    /// Feather: whether a row stands for the entry, alone or folded together with others. A hidden
+    /// root counts too, which the menu of the empty space selects.
+    fn is_listed(&self, entry: SelectedEntry, cx: &App) -> bool {
+        self.index_for_selection(entry).is_some()
+            || self
+                .state
+                .ancestors
+                .values()
+                .any(|folded| folded.ancestors.contains(&entry.entry_id))
+            || self
+                .project
+                .read(cx)
+                .entry_is_worktree_root(entry.entry_id, cx)
     }
 
     fn index_for_entry(
