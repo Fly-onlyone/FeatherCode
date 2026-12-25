@@ -270,6 +270,7 @@ pub struct CommitPanel {
     menu: Option<OpenMenu>,
     message_history_button: PopoverMenuHandle<ContextMenu>,
     options_button: PopoverMenuHandle<ContextMenu>,
+    view_options_button: PopoverMenuHandle<ContextMenu>,
     pub(crate) stash: Entity<StashTab>,
     save_messages: Option<Task<()>>,
     live: LivePanel,
@@ -586,6 +587,7 @@ impl CommitPanel {
                 menu: None,
                 message_history_button: PopoverMenuHandle::default(),
                 options_button: PopoverMenuHandle::default(),
+                view_options_button: PopoverMenuHandle::default(),
                 stash,
                 save_messages: None,
                 live,
@@ -2229,7 +2231,7 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let button = self.message_history_button.clone();
+        let button = (self.tab == PanelTab::Commit).then(|| self.message_history_button.clone());
         self.open_menu_of_button(button, Self::message_history_menu, window, cx);
     }
 
@@ -2239,23 +2241,22 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let button = self.options_button.clone();
+        let button = (self.tab == PanelTab::Commit).then(|| self.options_button.clone());
         self.open_menu_of_button(button, Self::options_menu, window, cx);
     }
 
-    /// Only the tab `Commit` shows the buttons. In the other tabs the menu opens at the list.
+    /// `button` is `None` in a tab that does not show it. The menu opens at the list then.
     fn open_menu_of_button(
         &mut self,
-        button: PopoverMenuHandle<ContextMenu>,
+        button: Option<PopoverMenuHandle<ContextMenu>>,
         build: fn(WeakEntity<Self>, &mut Window, &mut App) -> Option<Entity<ContextMenu>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        let shows_button = self.tab == PanelTab::Commit;
         // The menu reads this panel, which is being updated right now.
         window.defer(cx, move |window, cx| {
-            if shows_button {
+            if let Some(button) = button {
                 button.show(window, cx);
                 return;
             }

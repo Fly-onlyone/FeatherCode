@@ -8,7 +8,9 @@ use crate::{
 };
 use gpui::{Action, Anchor, AnyElement, App, Context, Entity, WeakEntity, Window};
 use menu::Confirm;
-use ui::{ContextMenu, Metrics, PopoverMenu, ToolWindowHeader, Tooltip, prelude::*};
+use ui::{
+    ContextMenu, Metrics, PopoverMenu, PopoverMenuHandle, ToolWindowHeader, Tooltip, prelude::*,
+};
 use util::ResultExt as _;
 
 impl CommitPanel {
@@ -49,6 +51,7 @@ impl CommitPanel {
                 IconName::ListTree,
                 "Changelists",
                 Self::changelists_menu,
+                PopoverMenuHandle::default(),
                 cx,
             ))
             .child(self.toolbar_button(
@@ -63,6 +66,7 @@ impl CommitPanel {
                 IconName::FileDiff,
                 "Patches",
                 Self::patches_menu,
+                PopoverMenuHandle::default(),
                 cx,
             ))
         } else {
@@ -87,6 +91,7 @@ impl CommitPanel {
                 IconName::Eye,
                 "View Options",
                 Self::view_options_menu,
+                self.view_options_button.clone(),
                 cx,
             ))
             .child(self.toolbar_button(
@@ -135,6 +140,7 @@ impl CommitPanel {
         icon: IconName,
         title: &'static str,
         build: fn(WeakEntity<Self>, &mut Window, &mut App) -> Option<Entity<ContextMenu>>,
+        handle: PopoverMenuHandle<ContextMenu>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
@@ -146,6 +152,7 @@ impl CommitPanel {
                 Tooltip::text(title),
             )
             .menu(move |window, cx| build(this.clone(), window, cx))
+            .with_handle(handle)
             .anchor(Anchor::TopLeft)
     }
 
@@ -312,7 +319,8 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_built_menu(Self::view_options_menu, window, cx);
+        let button = (self.tab != PanelTab::Stash).then(|| self.view_options_button.clone());
+        self.open_menu_of_button(button, Self::view_options_menu, window, cx);
     }
 
     pub(super) fn expand_all(&mut self, _: &ExpandAll, _: &mut Window, cx: &mut Context<Self>) {
