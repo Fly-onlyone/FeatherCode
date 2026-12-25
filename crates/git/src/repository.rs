@@ -457,6 +457,33 @@ impl Upstream {
             .strip_prefix("refs/remotes/")
             .and_then(|stripped| stripped.split_once('/').map(|(_, name)| name))
     }
+
+    /// Feather: [`Self::branch_name`] for a remote with a slash in its name too. When none of
+    /// `remotes` fits, the first slash counts.
+    pub fn branch_name_among<'a, 'b>(
+        &'a self,
+        remotes: impl IntoIterator<Item = &'b str>,
+    ) -> Option<&'a str> {
+        let name = self.ref_name.strip_prefix("refs/remotes/")?;
+        split_remote_branch(name, remotes)
+            .map(|(_, branch)| branch)
+            .or_else(|| self.branch_name())
+    }
+}
+
+/// Feather: splits `team/fork/main` into a remote and its branch. The name of a remote may contain a
+/// slash, so the names of the `remotes` tell where it ends; the longest one that fits counts.
+pub fn split_remote_branch<'a, 'b>(
+    name: &'a str,
+    remotes: impl IntoIterator<Item = &'b str>,
+) -> Option<(&'a str, &'a str)> {
+    remotes
+        .into_iter()
+        .filter_map(|remote| {
+            let branch = name.strip_prefix(remote)?.strip_prefix('/')?;
+            Some((name.get(..remote.len())?, branch))
+        })
+        .max_by_key(|(remote, _)| remote.len())
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2521,8 +2548,9 @@ impl GitRepository for RealGitRepository {
                             .unwrap_or(name),
                         Err(_) => name,
                     };
-                    let (_, branch_name) =
-                        name.split_once('/').context("Unexpected branch format")?;
+                    let remotes = git_binary.run(&["remote"]).await?;
+                    let (_, branch_name) = split_remote_branch(&name, remotes.lines())
+                        .context("Unexpected branch format")?;
                     let local_branch_ref = format!("refs/heads/{branch_name}");
                     if git_binary
                         .run(&["show-ref", "--verify", "--quiet", &local_branch_ref])
@@ -3079,14 +3107,16 @@ impl GitRepository for RealGitRepository {
                 if !output.status.success() {
                     return Ok(None);
                 }
-                let remote_name = String::from_utf8_lossy(&output.stdout)
-                    .split('/')
-                    .next()
-                    .map(|name| Remote {
-                        name: name.trim().to_string().into(),
-                    });
-
-                Ok(remote_name)
+                let tracking = String::from_utf8_lossy(&output.stdout);
+                let remotes = git.run(&["remote"]).await?;
+                // It can be a local branch too, which belongs to no remote.
+                Ok(
+                    split_remote_branch(tracking.trim(), remotes.lines()).map(|(remote, _)| {
+                        Remote {
+                            name: remote.to_string().into(),
+                        }
+                    }),
+                )
             })
             .boxed()
     }
@@ -5490,6 +5520,53 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_remote_with_a_slash_in_its_name(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let (_remote_directory, clone_directory) =
+            clone_remote_repository_with_main_and_feature(temp_dir.path());
+        git_command(
+            &clone_directory,
+            ["remote", "rename", "origin", "team/fork"],
+        );
+
+        let repository = RealGitRepository::new(
+            &clone_directory.join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        repository
+            .change_branch("team/fork/feature".to_string())
+            .await
+            .unwrap();
+
+        let git = repository.git_binary_in_worktree().unwrap();
+        assert_eq!(
+            git.run(&["branch", "--show-current"]).await.unwrap(),
+            "feature"
+        );
+        assert_eq!(
+            git.run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}",])
+                .await
+                .unwrap(),
+            "team/fork/feature"
+        );
+        assert_eq!(
+            repository
+                .get_push_remote("feature".to_string())
+                .await
+                .unwrap(),
+            Some(Remote {
+                name: "team/fork".into()
+            })
+        );
+    }
+
+    #[gpui::test]
     fn test_real_git_repository_new_rejects_malformed_git_file(cx: &mut TestAppContext) {
         disable_git_global_config();
 
@@ -6431,6 +6508,16 @@ mod tests {
 
     #[test]
     fn test_upstream_branch_name() {
+        let upstream = Upstream {
+            ref_name: "refs/remotes/team/fork/feature/one".into(),
+            tracking: UpstreamTracking::Gone,
+        };
+        assert_eq!(
+            upstream.branch_name_among(["origin", "team/fork"]),
+            Some("feature/one")
+        );
+        assert_eq!(upstream.branch_name_among([]), Some("fork/feature/one"));
+
         let upstream = Upstream {
             ref_name: "refs/remotes/origin/feature/branch".into(),
             tracking: UpstreamTracking::Tracked(UpstreamTrackingStatus {

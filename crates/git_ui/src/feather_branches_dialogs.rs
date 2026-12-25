@@ -18,7 +18,7 @@ use git::{
         GitOperation, GitRequest, GitResetMode, GitResponse, MergeOption, RebaseOption,
         short_reference,
     },
-    repository::{FetchOptions, Remote, UpdateMethod},
+    repository::{FetchOptions, Remote, UpdateMethod, split_remote_branch},
 };
 use git_ui_core::notifications::show_error_toast;
 use gpui::{
@@ -347,7 +347,7 @@ impl GitOptionsDialog {
                 .as_ref()
                 .and_then(|upstream| upstream.branch_name().map(String::from)),
         };
-        if let Some(initial) = initial {
+        if let Some(initial) = initial.clone() {
             branch_editor.update(cx, |editor, cx| {
                 editor.set_text(initial, window, cx);
                 editor.select_all(&Default::default(), window, cx);
@@ -361,12 +361,10 @@ impl GitOptionsDialog {
             }
         });
         let load_remotes = if kind == DialogKind::Pull {
-            let upstream_remote = upstream
-                .as_ref()
-                .and_then(|upstream| upstream.remote_name().map(String::from));
+            let tracked_reference = upstream.map(|upstream| upstream.ref_name);
             let remotes =
                 repository.update(cx, |repository, _| repository.get_remotes(None, false));
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 let Some(remotes) = remotes
                     .await
                     .log_err()
@@ -374,13 +372,32 @@ impl GitOptionsDialog {
                 else {
                     return;
                 };
-                this.update(cx, |this, cx| {
+                this.update_in(cx, |this, window, cx| {
                     this.remotes = remotes.into_iter().map(|remote| remote.name).collect();
+                    // The name of a remote may contain a slash, so only its names tell where the
+                    // tracked branch begins.
+                    let tracked = tracked_reference
+                        .as_deref()
+                        .and_then(|reference| reference.strip_prefix("refs/remotes/"))
+                        .and_then(|name| {
+                            split_remote_branch(name, this.remotes.iter().map(AsRef::as_ref))
+                        });
+                    let tracked_remote = tracked.map(|(remote, _)| remote);
                     this.remote = this
                         .remotes
                         .iter()
-                        .position(|remote| Some(remote.as_ref()) == upstream_remote.as_deref())
+                        .position(|remote| Some(remote.as_ref()) == tracked_remote)
                         .unwrap_or_default();
+                    // What the user has typed by now stays.
+                    if let Some((_, branch)) = tracked
+                        && initial.as_deref() != Some(branch)
+                        && initial.as_deref() == Some(this.branch_editor.read(cx).text(cx).as_str())
+                    {
+                        this.branch_editor.update(cx, |editor, cx| {
+                            editor.set_text(branch, window, cx);
+                            editor.select_all(&Default::default(), window, cx);
+                        });
+                    }
                     cx.notify();
                 })
                 .log_err();

@@ -5460,21 +5460,33 @@ impl GitPanel {
     }
 
     pub fn create_pull_request(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.create_pull_request_url(cx) {
-            Ok(url) => cx.open_url(url.as_str()),
-            Err(err) => {
-                log::error!("Error while creating pull request {:?}", err);
-                cx.defer_in(window, |panel, _window, cx| {
-                    panel.show_error_toast("create pull request", err, cx);
-                });
-            }
-        }
+        // Feather: the name of a remote may contain a slash, so the names of the remotes tell
+        // where that of the branch begins.
+        let remotes = self.active_repository.as_ref().map(|repository| {
+            repository.update(cx, |repository, _| repository.get_remotes(None, false))
+        });
+        cx.spawn_in(window, async move |panel, cx| {
+            let remotes = match remotes {
+                Some(remotes) => remotes.await??,
+                None => Vec::new(),
+            };
+            panel.update(cx, |panel, cx| {
+                match panel.create_pull_request_url(&remotes, cx) {
+                    Ok(url) => cx.open_url(url.as_str()),
+                    Err(err) => {
+                        log::error!("Error while creating pull request {:?}", err);
+                        panel.show_error_toast("create pull request", err, cx);
+                    }
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     /// Builds the URL for creating a pull request for the current branch using
     /// the repository's git hosting provider. Used both by the
     /// `CreatePullRequest` action and the post-push toast.
-    fn create_pull_request_url(&self, cx: &App) -> anyhow::Result<Url> {
+    fn create_pull_request_url(&self, remotes: &[Remote], cx: &App) -> anyhow::Result<Url> {
         let repository = self
             .active_repository
             .as_ref()
@@ -5488,7 +5500,9 @@ impl GitPanel {
             .upstream
             .as_ref()
             .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
-            .and_then(|upstream| upstream.branch_name())
+            .and_then(|upstream| {
+                upstream.branch_name_among(remotes.iter().map(|remote| remote.name.as_ref()))
+            })
             .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
 
         let remote_url = branch
@@ -6854,7 +6868,7 @@ impl GitPanel {
                         // matching the `CreatePullRequest` action, and only
                         // fall back to the link printed by the remote.
                         let url = git_panel
-                            .read_with(cx, |panel, cx| panel.create_pull_request_url(cx))
+                            .read_with(cx, |panel, cx| panel.create_pull_request_url(&[], cx))
                             .ok()
                             .and_then(|url| url.log_err());
                         cx.open_url(url.as_ref().map_or(fallback_url.as_str(), Url::as_str));
