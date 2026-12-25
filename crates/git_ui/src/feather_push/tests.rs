@@ -305,6 +305,7 @@ async fn test_a_failed_save_does_not_hide_what_was_pushed(cx: &mut TestAppContex
                 set_upstream: false,
                 force_from: None,
                 tags: None,
+                protected_branches: Vec::new(),
             },
             commits: 0,
         })

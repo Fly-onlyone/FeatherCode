@@ -16,6 +16,7 @@ mod document_links;
 mod document_symbols;
 mod dynamic_registration;
 pub mod emmet_ext;
+mod feather_trim;
 mod folding_ranges;
 mod inlay_hints;
 pub mod json_language_server_ext;
@@ -115,7 +116,7 @@ use rpc::{
 use semver::Version;
 use serde::Serialize;
 use serde_json::Value;
-use settings::{Settings, SettingsLocation, SettingsStore};
+use settings::{Settings, SettingsLocation, SettingsStore, TrailingWhitespaceOnSave};
 use sha2::{Digest, Sha256};
 use snippet::Snippet;
 use std::{
@@ -1759,14 +1760,17 @@ impl LocalLspStore {
         });
 
         // handle whitespace formatting
-        if settings.remove_trailing_whitespace_on_save {
+        if settings.remove_trailing_whitespace_on_save != TrailingWhitespaceOnSave::Off {
             zlog::trace!(logger => "removing trailing whitespace");
-            let diff = buffer
-                .handle
-                .read_with(cx, |buffer, cx| {
-                    buffer.remove_trailing_whitespace(selection_row_ranges.as_deref(), cx)
-                })
-                .await;
+            let diff = feather_trim::trailing_whitespace_diff(
+                &lsp_store,
+                &buffer.handle,
+                settings.remove_trailing_whitespace_on_save,
+                trigger,
+                selection_row_ranges.as_deref(),
+                cx,
+            )
+            .await;
             extend_formatting_transaction(buffer, formatting_transaction_id, cx, |buffer, cx| {
                 buffer.apply_diff(diff, cx);
             })?;
@@ -4989,6 +4993,8 @@ pub struct LspStore {
     lsp_data: HashMap<BufferId, BufferLspData>,
     buffer_reload_tasks: HashMap<BufferId, Task<anyhow::Result<()>>>,
     next_hint_id: Arc<AtomicUsize>,
+    // Feather: a save that trims the changed lines asks Git which those are.
+    feather_git_store: Option<WeakEntity<crate::git_store::GitStore>>,
 }
 
 #[derive(Debug)]
@@ -5394,6 +5400,7 @@ impl LspStore {
             lsp_data: HashMap::default(),
             buffer_reload_tasks: HashMap::default(),
             next_hint_id: Arc::default(),
+            feather_git_store: None,
             active_entry: None,
             _maintain_workspace_config,
             _maintain_buffer_languages: Self::maintain_buffer_languages(languages, cx),
@@ -5459,6 +5466,7 @@ impl LspStore {
             lsp_server_text_document_registrations: HashMap::default(),
             semantic_token_config: SemanticTokenConfig::new(cx),
             next_hint_id: Arc::default(),
+            feather_git_store: None,
             lsp_data: HashMap::default(),
             buffer_reload_tasks: HashMap::default(),
             active_entry: None,

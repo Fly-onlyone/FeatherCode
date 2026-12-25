@@ -633,9 +633,135 @@ impl std::fmt::Debug for ContextServerCommand {
     }
 }
 
+/// Feather: what happens with a file that is made in Feather, in a Git repository.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CreatedFiles {
+    /// Feather asks whether to add the file to Git.
+    #[default]
+    Ask,
+    /// The file is added to Git.
+    AddSilently,
+    /// The file stays unversioned.
+    DoNotAdd,
+}
+
+/// Feather: what happens with a file that is deleted in Feather and that Git has.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletedFiles {
+    /// Feather asks whether to remove the file from Git.
+    #[default]
+    Ask,
+    /// The removal is added to Git.
+    RemoveSilently,
+    /// The file stays in Git's index, and Git shows it as deleted.
+    DoNotRemove,
+}
+
+/// Feather: the branches that a forced push must not overwrite. The settings file has them as a
+/// list, and the settings window as one line with commas between them.
+#[derive(Clone, Debug, PartialEq, Eq, MergeFrom)]
+pub struct ProtectedBranches(String);
+
+impl ProtectedBranches {
+    /// The names and patterns. `*` in a pattern stands for any text.
+    pub fn patterns(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .split(',')
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+    }
+}
+
+impl Default for ProtectedBranches {
+    fn default() -> Self {
+        Self("main, master".to_string())
+    }
+}
+
+impl From<String> for ProtectedBranches {
+    fn from(line: String) -> Self {
+        Self(line)
+    }
+}
+
+impl From<ProtectedBranches> for String {
+    fn from(branches: ProtectedBranches) -> Self {
+        branches.0
+    }
+}
+
+impl AsRef<str> for ProtectedBranches {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Serialize for ProtectedBranches {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.patterns())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProtectedBranches {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(Vec::<String>::deserialize(deserializer)?.join(", ")))
+    }
+}
+
+impl JsonSchema for ProtectedBranches {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ProtectedBranches".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        Vec::<String>::json_schema(generator)
+    }
+}
+
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct GitSettings {
+    /// What happens with a file that is made in Feather, in a Git repository.
+    ///
+    /// Default: ask
+    pub when_files_are_created: Option<CreatedFiles>,
+    /// What happens with a file that is deleted in Feather and that Git has.
+    ///
+    /// Default: ask
+    pub when_files_are_deleted: Option<DeletedFiles>,
+    /// The branches that a forced push must not overwrite, as names and patterns such as
+    /// "release/*".
+    ///
+    /// Default: ["main", "master"]
+    pub protected_branches: Option<ProtectedBranches>,
     /// Format for absolute Git dates: "locale", "iso", or a strftime format
     /// such as "%Y-%m-%d %H:%M" or "%b %d, %Y". Invalid formats fall back to "locale".
     ///

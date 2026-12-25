@@ -921,3 +921,33 @@ async fn files_and_revisions_of_other_commits(cx: &mut TestAppContext) {
         ["main"]
     );
 }
+
+#[gpui::test]
+async fn test_the_files_that_can_be_added_and_removed(cx: &mut TestAppContext) {
+    let repository = TestRepository::new(cx);
+    repository.write(".gitignore", "*.log\n");
+    repository.write("kept.txt", "kept\n");
+    repository.write("gone.txt", "gone\n");
+    repository.commit_all("base");
+    repository.write("folder/new.txt", "new\n");
+    repository.write("folder/build.log", "ignored\n");
+    repository.remove("gone.txt");
+
+    let paths = [
+        repo_path("folder"),
+        repo_path("kept.txt"),
+        repo_path("gone.txt"),
+    ];
+    let added = repository
+        .git
+        .files_not_added(&paths, &repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(added, [repo_path("folder/new.txt")]);
+    let deleted = repository
+        .git
+        .files_deleted(&paths, &repository.environment)
+        .await
+        .unwrap();
+    assert_eq!(deleted, [repo_path("gone.txt")]);
+}

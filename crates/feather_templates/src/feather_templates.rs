@@ -26,6 +26,7 @@ use settings::LineEndingSetting;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     OpenOptions, OpenVisible, SaveIntent, Toast, Workspace,
+    feather_user_files::{UserFileChange, user_changed_files},
     item::ItemHandle,
     notifications::{NotificationId, NotifyTaskExt as _},
 };
@@ -239,6 +240,14 @@ fn open_created_file(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let project = workspace.project().clone();
+    user_changed_files(
+        &project,
+        UserFileChange::Created,
+        vec![created.project_path.clone()],
+        window.window_handle(),
+        cx,
+    );
     let opened = match created.excluded_path {
         Some(path) => open_outside_project(workspace, path, window, cx),
         None => workspace.open_path(created.project_path, None, true, window, cx),

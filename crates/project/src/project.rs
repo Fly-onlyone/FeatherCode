@@ -1449,6 +1449,9 @@ impl Project {
                     cx,
                 )
             });
+            lsp_store.update(cx, |lsp_store, _| {
+                lsp_store.feather_set_git_store(git_store.downgrade())
+            });
 
             let agent_server_store = cx.new(|cx| {
                 AgentServerStore::local(

@@ -639,7 +639,9 @@ impl VsCodeSettings {
             linked_edits: self.read_bool("editor.linkedEditing"),
             preferred_line_length: self.read_u32("editor.wordWrapColumn"),
             prettier: None,
-            remove_trailing_whitespace_on_save: self.read_bool("editor.trimAutoWhitespace"),
+            remove_trailing_whitespace_on_save: self
+                .read_bool("editor.trimAutoWhitespace")
+                .map(Into::into),
             show_completion_documentation: None,
             colorize_brackets: self.read_bool("editor.bracketPairColorization.enabled"),
             show_completions_on_input: self.read_bool("editor.suggestOnTriggerCharacters"),

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, fmt::Display, num::NonZeroU32};
 
 use collections::{HashMap, HashSet};
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use settings_macros::{MergeFrom, with_fallible_options};
 use std::sync::Arc;
@@ -551,6 +551,83 @@ pub enum SoftWrapIndent {
     ExtraTwo,
 }
 
+/// Feather: which lines lose their trailing whitespace when a file is saved. `true` and `false`,
+/// as older settings have them, stand for `on` and `off`.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TrailingWhitespaceOnSave {
+    /// Every line of the file.
+    On,
+    /// No line.
+    Off,
+    /// The lines that were changed: against the version in Git, and for a file that has none
+    /// there, since it was opened or last saved.
+    ModifiedLines,
+}
+
+impl From<bool> for TrailingWhitespaceOnSave {
+    fn from(removes: bool) -> Self {
+        if removes { Self::On } else { Self::Off }
+    }
+}
+
+impl<'de> Deserialize<'de> for TrailingWhitespaceOnSave {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Name {
+            On,
+            Off,
+            ModifiedLines,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(
+            untagged,
+            expecting = "true, false, \"on\", \"off\" or \"modified_lines\""
+        )]
+        enum Written {
+            Switch(bool),
+            Name(Name),
+        }
+
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Switch(removes) => removes.into(),
+            Written::Name(Name::On) => Self::On,
+            Written::Name(Name::Off) => Self::Off,
+            Written::Name(Name::ModifiedLines) => Self::ModifiedLines,
+        })
+    }
+}
+
+impl JsonSchema for TrailingWhitespaceOnSave {
+    fn schema_name() -> Cow<'static, str> {
+        "TrailingWhitespaceOnSave".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "anyOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["on", "off", "modified_lines"] }
+            ]
+        })
+    }
+}
+
 /// The settings for a particular language.
 #[with_fallible_options]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
@@ -596,11 +673,10 @@ pub struct LanguageSettingsContent {
     ///
     /// Default: off
     pub format_on_save: Option<FormatOnSave>,
-    /// Whether or not to remove any trailing whitespace from lines of a buffer
-    /// before saving it.
+    /// Which lines lose their trailing whitespace when a file is saved.
     ///
-    /// Default: true
-    pub remove_trailing_whitespace_on_save: Option<bool>,
+    /// Default: modified_lines
+    pub remove_trailing_whitespace_on_save: Option<TrailingWhitespaceOnSave>,
     /// Whether or not to ensure there's a single newline at the end of a buffer
     /// when saving it.
     ///

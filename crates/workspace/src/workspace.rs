@@ -14,6 +14,7 @@ pub mod feather_remote;
 pub mod feather_tab_bar;
 pub mod feather_tool_window;
 mod feather_unsaved_characters;
+pub mod feather_user_files;
 pub mod feather_zoom;
 pub mod history_manager;
 pub mod invalid_item_view;
