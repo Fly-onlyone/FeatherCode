@@ -17,6 +17,8 @@ You can use an installed agent in two ways. The menu of **New Session** lists bo
 
 An entry that ends in **in Terminal** appears when Feather finds the agent's command on your `PATH`. You do not need to change a setting. Feather does not list a command that lies inside the project, nor any agent when the terminal of the project runs WSL.
 
+![The menu of New Session with Feather Agent, Claude Code in Terminal and Terminal](../.gitbook/assets/agent-menu.png)
+
 ## Feather Agent
 
 Open the settings (`Ctrl+Alt+S`), go to **AI**, open **LLM Providers** and set up your provider. Then choose **Feather Agent** in the menu of **New Session**.

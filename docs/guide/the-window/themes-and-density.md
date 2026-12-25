@@ -26,6 +26,8 @@ To follow the Windows light or dark mode, set the mode to `system`:
 }
 ```
 
+![The window with the light theme Material Lighter Contrast](../.gitbook/assets/light-theme.png)
+
 ## Color schemes
 
 A color scheme is a theme. In Settings, open **Editor**, **Color Scheme**. Choose a scheme and change the colors of the text, the language elements and version control. A preview shows them.
@@ -58,6 +60,8 @@ To change the accent of any theme, set `accent_color`:
 To zoom the code for now, open the main menu and choose **View**, **Appearance**, then **Zoom In**, **Zoom Out** or **Reset Zoom**. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel zoom too. In the editor, `Ctrl+=` and `Ctrl+-` do not zoom: they unfold and fold.
 
 Ligatures are under **Editor**, **Font** in Settings, with a preview.
+
+![The Settings window on the page Appearance, with the theme mode and the themes](../.gitbook/assets/settings-window.png)
 
 ## Density
 

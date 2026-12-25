@@ -49,6 +49,8 @@ A breakpoint that goes once hit has a `1` in its mark. Muted breakpoints are gre
 
 Feather keeps your line and function breakpoints after a restart. **Run > Clear All Breakpoints** removes them all.
 
+![The Breakpoints dialog with two line breakpoints and the properties of one](../.gitbook/assets/breakpoints-dialog.png)
+
 ## Control the program
 
 | To | Press |

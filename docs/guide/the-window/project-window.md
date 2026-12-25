@@ -47,6 +47,8 @@ The keys are those of the JetBrains keymap.
 
 **Override File Type** makes Feather treat one file as a file of another language. **Restore Default** in the same menu takes that back.
 
+![The menu of a file in the Project window](../.gitbook/assets/project-menu.png)
+
 ## Move, copy and delete
 
 Move and Copy show a dialog with the target directory. The dialog also opens after drag and drop. **Do not ask again** turns that off. **Search for references** is offered when a language server can update the places that name the file. A file is never written over another one.

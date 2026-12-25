@@ -14,6 +14,8 @@ Click the branch name at the top of the window, or press ``Alt+` ``. Type to sea
 
 An arrow down counts commits that wait on the remote. An arrow up counts commits that you have not pushed. Feather fetches for these numbers in the background and never asks for a password then.
 
+![The branch widget with its actions and the local and remote branches](../.gitbook/assets/branch-popup.png)
+
 ## Push
 
 Press `Ctrl+Shift+K`. **Push Commits** lists the commits of each repository. Select a commit to see its files, and a file to see what changes.
@@ -28,6 +30,8 @@ Press `Ctrl+Shift+K`. **Push Commits** lists the commits of each repository. Sel
 
 If the remote has new commits, a push is rejected. Feather then offers to **Merge** or **Rebase** and push again.
 
+![The dialog Push Commits with three commits, their files and the difference of one file](../.gitbook/assets/push-commits.png)
+
 ## Update Project
 
 Press `Ctrl+T`. Choose **Merge** or **Rebase**, and whether your uncommitted changes wait in a **Stash** or on the **Shelf** of the Commit window. Feather remembers the choice. With **Do not ask again**, `Ctrl+T` updates at once. **Git**, **Update Project Options…** brings the questions back. Every repository of the project is updated, and a tab **Update Info**, with the time in its title, lists the new commits.
@@ -38,6 +42,8 @@ Your uncommitted changes come back afterwards. If the update stops at a conflict
 * A shelved image, or another file that no patch can hold, comes back only when the update has not changed it. Otherwise it stays on the shelf, and Feather says so.
 * If you close Feather while an update waits, **Continue** and **Abort** still bring the changes back from the stash. For changes on the shelf, Feather names the list.
 * If the update would write over a file that Git does not track, also one that it ignores, Feather names the file and changes nothing.
+
+![The dialog Update Project with Merge or Rebase and Stash or Shelve](../.gitbook/assets/update-project.png)
 
 ## Merge, rebase and pull
 

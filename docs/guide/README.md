@@ -9,7 +9,7 @@ Feather is an IDE for every language. It runs on 64-bit Windows 11. It has the w
 
 Feather is not affiliated with or endorsed by JetBrains. See the [notices](https://github.com/Fly-onlyone/FeatherCode/blob/feather/NOTICE-FEATHER.md) for where Feather comes from.
 
-![The Feather window with the Structure tool window on the left and a Rust file in the editor](.gitbook/assets/main-window.png)
+![The Feather window with the Project tool window on the left and a Rust file in the editor](.gitbook/assets/main-window.png)
 
 ## What you get
 

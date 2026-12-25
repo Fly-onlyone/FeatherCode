@@ -14,6 +14,8 @@ The buttons at the top right refresh the log, fetch, cherry-pick the selected co
 
 **Collapse Linear Branches** in **View Options** hides the commits between the first and the last one of a straight line. The first one says how many are hidden, for example **+12 commits**. Click that to see them. Commits with a branch or a tag stay visible. If you go to a hidden commit, its line opens.
 
+![The Git log with branches, the commit graph and the details of one commit](../.gitbook/assets/git-log.png)
+
 ## Several repositories in one project
 
 If a project has several repositories, the log lists the commits of all of them by their dates. The stripe at the left has one color for each repository. Point at it to see the name. The details of a commit name its repository too.

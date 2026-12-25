@@ -25,6 +25,9 @@ Click **Choose Folder…**, or type the full path into **Archive Path**. Use the
 ### Switch it on
 
 Turn on **Enable Backup and Sync**. If an archive is already there, Feather asks which settings to keep: those in the archive or those of this computer. The other ones are replaced.
+
+![The page Backup and Sync of Settings with the switch, the archive path and the status](../.gitbook/assets/backup-and-sync-page.png)
+
 {% endstep %}
 {% endstepper %}
 

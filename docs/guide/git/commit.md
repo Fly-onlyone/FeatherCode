@@ -64,6 +64,8 @@ The first checkbox of a chunk is for the whole chunk, the others are for single 
 
 At the last difference, press `F7` twice to go to the next file. The toolbar switches between one and two columns, ignores whitespace, and highlights words, characters or only lines. Feather remembers these choices.
 
+![The difference of a file in a commit, with two lines that are not ticked](../.gitbook/assets/commit-diff-lines.png)
+
 ## Changelists
 
 | To | Press in the list |
@@ -92,6 +94,8 @@ To put changes aside, right-click them and choose **Shelve Changes…**. `Ctrl+S
 You can unshelve single files or folders of an entry. Only what you did not unshelve stays in the entry. The rest is listed under **Already Unshelved**, which you show with **View Options**. There you also group the shelved files by directory, module or repository.
 
 Shelved changes are kept in `.idea/shelf`, unless your project names another folder.
+
+![The Shelf tab with one shelved change and the button Unshelve](../.gitbook/assets/shelf.png)
 
 ## Patches
 

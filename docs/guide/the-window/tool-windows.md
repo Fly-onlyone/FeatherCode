@@ -117,6 +117,8 @@ The TODO tool window has the tabs **Project**, **Current File**, **Scope Based**
 
 The **Filter TODO Items** button lists the items of one filter. **Edit Filters…** in the same menu changes the patterns: each has a regular expression, a case option, a colour such as `#ff8800` and a name. Patterns with one name are one filter. Nothing is written until you click **OK**.
 
+![The TODO tool window with the comments of the project](../.gitbook/assets/todo-window.png)
+
 ## Bookmarks
 
 Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` and a digit or letter to give it a mnemonic, which the mark beside the line shows. `Ctrl+Shift` and a digit does this at once, and `Ctrl` and the digit goes there. In the Project window, `F11` bookmarks a file or a folder.

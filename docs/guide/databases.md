@@ -71,6 +71,8 @@ Results appear in the Database Results window. Turn on **In-Editor Results** in 
 * A mark in the gutter shows whether a statement that ran succeeded. Press it to run the statement again.
 * The query history is kept on this computer. Statements that can hold a password are not kept.
 
+![A console with a query and its rows in Database Results](.gitbook/assets/database-console.png)
+
 ## Tables
 
 Double-click a table, or press `F4`, to open it in a tab of the editor.
@@ -110,6 +112,8 @@ The menu of a cell also has **Filter By**, **Go To** (the rows that a foreign ke
 
 If somebody else changed a row in the meantime, nothing is written. Not every result or column can be edited.
 
+![A table tab with the rows of the books and the tree of the data source](.gitbook/assets/database-table.png)
+
 ## The database tree
 
 Type to search the tree. The arrows go from match to match and `Escape` ends the search. The badge such as **1 of 3** at a data source chooses which schemas are shown. **View Options** puts tables, views and the rest in folders or not, shows empty folders, and hides kinds of objects.
@@ -148,7 +152,7 @@ Choose **Diagrams**, **Show Diagram** in the menu of a schema or a table. A sche
 | Save as SVG | `Ctrl+S` |
 | Read the tables again and arrange them anew | `F5` |
 
-![A diagram tab with two tables and the line of their foreign key, beside the tree of the data source](.gitbook/assets/database-diagram.png)
+![A diagram tab with three tables and the lines of their foreign keys, beside the tree of the data source](.gitbook/assets/database-diagram.png)
 
 ## Export
 
