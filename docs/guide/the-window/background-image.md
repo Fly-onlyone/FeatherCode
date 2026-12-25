@@ -13,7 +13,7 @@ Open Settings with `Ctrl+Alt+S`, then **Appearance & Behavior**, **Appearance**,
 * Press `Ctrl+Shift+A` and choose **Set Background Image**.
 * Right-click a picture in the Project window, or in the editor when it is open, and choose **Set Background Image**.
 
-Enter the path of the picture, or click **Browse...**. An address on the web works too. A preview shows what you get. Click **OK** to keep it, or **Cancel** to change nothing.
+Enter the whole path of the picture, or click **Browse...**. An address on the web works too, if it starts with `https://` or `http://`. A preview shows what you get. Click **OK** to keep it, or **Cancel** to change nothing.
 
 The dialog has two tabs, and each has a picture of its own:
 
@@ -29,10 +29,10 @@ Menus, dialogs, messages, the main toolbar and the status bar keep their plain b
 | Option | What it does |
 | --- | --- |
 | **Opacity** | How much of the picture is seen, from 0 to 100. It starts with 15, so that the text stays easy to read. |
-| **Fill** | **One Copy** shows the picture in its own size. **Scale** makes it as large as the window. **Tile** puts copies side by side. |
-| **Place** | Where the picture lies: in the middle, at a side or in a corner. With **Scale** it decides which part is kept when the picture has another shape. |
+| **Fill** | **One Copy** shows the picture in its own size. **Scale** makes it large enough to cover the window and keeps its shape. **Tile** puts copies side by side. |
+| **Place** | Where the picture lies: in the middle, at a side or in a corner. With **Scale** it decides which part is kept when the picture has another shape. **Tile** has no place. |
 | **Mirror left and right**, **Mirror top and bottom** | Turns the picture around. |
-| **This project only** | Keeps the picture in the settings of the project. It wins over your own picture there. |
+| **This project only** | Keeps the picture in the settings of the project. It wins over your own picture there. It is there when a project folder is open. |
 
 With the keyboard, `Tab` goes from option to option. The arrow keys change the opacity and the place, and `Page Up` and `Page Down` change the opacity by 10.
 
@@ -68,4 +68,4 @@ A picture from the web is kept in the cache folder of Feather, so it is there wi
 }
 ```
 
-The other picture has the key `empty_frame`. `fill` is `once`, `scale` or `tile`. `mirror_horizontally` and `mirror_vertically` are `true` or `false`. In the settings of a project, a path can start at the folder of the project.
+The other picture has the key `empty_frame`. `fill` is `once`, `scale` or `tile`. `place` is `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left` or `bottom_right`. `mirror_horizontally` and `mirror_vertically` are `true` or `false`. In the settings of a project, a path can start at the folder of the project.

@@ -5,7 +5,7 @@ description: Screen reader support is experimental and off. How to turn it on, a
 # Accessibility
 
 {% hint style="warning" %}
-Screen reader support is **experimental** and **off** in Feather 1.0.0. Do not count on every part of the window being read out.
+Screen reader support is **experimental** and **off** in Feather 1.0. Do not count on every part of the window being read out.
 {% endhint %}
 
 ## Turn on screen reader support

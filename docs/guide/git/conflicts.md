@@ -12,7 +12,7 @@ If a command in a terminal left conflicts, open the dialog from the Commit windo
 
 ## Take one side
 
-Select one or more files with `Ctrl` or `Shift` and press **Accept Yours** or **Accept Theirs**. This is the only way for binary files, very long files and files that one side deleted. If you edited the file after the conflict, Feather asks first.
+Select one or more files with `Ctrl` or `Shift` and press **Accept Yours** or **Accept Theirs**. This is the only way for binary files, very long files and files that one side deleted. If you edited the file after the conflict, or it is too long to check, Feather asks first.
 
 ## Resolve the simple ones
 

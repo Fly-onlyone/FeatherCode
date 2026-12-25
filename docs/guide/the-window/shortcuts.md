@@ -170,7 +170,7 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 
 ## Change the shortcuts
 
-The **Keymap** page shows all actions in a tree by category. Search by name, or select the keyboard icon and press a shortcut.
+The **Keymap** page shows all actions in a tree by category. Search by name, or select the keyboard icon and press a shortcut. Beside each shortcut, the page says in plain words where it works. The tooltip has the key context.
 
 Select an action, then **Add Keyboard Shortcut**, or right-click it. When other actions have the shortcut already, Feather names them and asks: **Remove** takes it from them, **Keep** leaves them. **Reset Shortcuts** gives an action its shortcuts of the keymap back. Only your changes are written to `keymap.json`, and your comments stay.
 

@@ -39,7 +39,7 @@ You can switch each group off.
 
 | Group | Holds |
 | --- | --- |
-| User Interface | Themes, fonts, window layout, tabs and panels. |
+| User Interface | Themes, fonts, window layout, tabs and tool windows. |
 | Keymap | The keymap and its copies, the base keymap, and Vim and Helix mode. |
 | Code Editing | Indentation, formatting, completion, language settings and snippets. |
 | Tools | Terminal, version control, debugger, AI and task settings. |
@@ -50,4 +50,4 @@ For each group, the newest change wins.
 
 ## What is never synced
 
-Passwords, API keys, connections, project files and paths of this computer are not written to the archive. Tasks and debug configurations that set environment variables stay on this computer.
+Passwords, API keys, connections, project files and paths of this computer are not written to the archive. Tasks and debug configurations that set environment variables stay on this computer. So does the choice of a [background image](../the-window/background-image.md).

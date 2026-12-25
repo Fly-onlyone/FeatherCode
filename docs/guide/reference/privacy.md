@@ -36,6 +36,8 @@ To turn off all AI features, set `"disable_ai": true`.
 
 Databases, the HTTP client, Git, tasks and the terminal connect to what you tell them to. Nothing connects to a database by itself, and no request file sends from a project you do not trust.
 
+A [background image](../the-window/background-image.md) from the web is loaded only when you name one in your own settings. The settings of a project cannot name one.
+
 ## Crash reports
 
 Crash reports are **off** until you turn them on. Use **Send crash reports** on the welcome page, or **Send Crash Reports** in Settings.

@@ -6,7 +6,9 @@ description: Change settings in the dialog or the settings file, and find your f
 
 ## Change a setting
 
-Press `Ctrl+Alt+S` to open Settings. Search for the setting you want. The search shows only the pages that have it, marks the matching options and dims the others.
+Press `Ctrl+Alt+S` to open Settings. Search for the setting you want. The search shows only the pages that have it, marks the matching options and dims the others. It also knows some other words for an option: `zoom`, for example, finds **Font Size** too.
+
+Feather opens the best hit and marks it. The tree shows the number of hits. `Enter` or `F3` goes to the next one, `Shift+F3` back.
 
 The pages are sorted as in JetBrains IDEs. The path at the top shows where you are. The arrows beside it, or `Alt+Left` and `Alt+Right`, go back and forward. A change takes effect at once. **OK** keeps it. **Cancel** gives back what was there when the dialog opened, or at the last **Apply**. This also holds for the keymap, color schemes and templates. **Reset** in the path line takes back the changes of one page.
 
@@ -42,6 +44,7 @@ Type a path into the address bar of File Explorer to open it.
 | Logs | `%LOCALAPPDATA%\FeatherCode\logs\FeatherCode.log` |
 | Scratch files | `%LOCALAPPDATA%\FeatherCode\scratches` |
 | Local History | `%LOCALAPPDATA%\FeatherCode\local_history` |
+| Pictures from the web, for the [background image](../the-window/background-image.md) | `%LOCALAPPDATA%\FeatherCode\background_images` |
 | Window layouts and recent projects | `%LOCALAPPDATA%\FeatherCode\db` |
 | Language support and language servers | `%LOCALAPPDATA%\FeatherCode\extensions` and `languages` |
 | The program | `%LOCALAPPDATA%\Programs\Feather` |
