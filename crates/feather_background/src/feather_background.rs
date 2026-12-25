@@ -23,6 +23,10 @@ const LONGEST_MESSAGE: usize = 127;
 const READ_ATTEMPTS: usize = 5;
 const READ_PAUSE: Duration = Duration::from_millis(40);
 
+/// Stands among the jobs of a session that may have jobs which are not known. An older tray shows it
+/// as it is, and a newer one knows it from an older IDE, so the text does not change.
+pub const UNKNOWN_JOBS: &str = "Scheduled jobs that are not known yet";
+
 /// The sessions that work, wait for an answer, or left something running. The IDE and the tray are
 /// not always of the same version, so what a field means does not change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -64,7 +64,7 @@ impl Fixture {
             // Without it the test platform shows no toast.
             cx.set_app_identity("feathercode.test", "Feather");
             cx.set_global(acp_thread::StubSessionCounter(AtomicUsize::new(0)));
-            start(Some(visibility.clone()), status_path, cx);
+            start(Some(visibility.clone()), status_path, false, cx);
         });
         Self {
             app_state,
@@ -307,6 +307,13 @@ fn toast(text: &str, cx: &TestAppContext) -> Option<SystemNotification> {
         .find(|toast| toast.title.contains(text) || toast.body.contains(text))
 }
 
+fn jobs_toasts(cx: &TestAppContext) -> Vec<SystemNotification> {
+    cx.shown_system_notifications()
+        .into_iter()
+        .filter(|toast| toast.title == "Waits for its next scheduled run")
+        .collect()
+}
+
 fn exit(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
     cx.dispatch_action(window.into(), Quit);
     cx.run_until_parked();
@@ -467,6 +474,10 @@ async fn test_opening_the_project_shows_the_hidden_window(cx: &mut TestAppContex
     // From the list of projects, in another window.
     shop.close(cx);
     assert!(shop.is_hidden(cx));
+    assert!(
+        toast("still working", cx).is_none(),
+        "only the first time says it"
+    );
     blog.window
         .update(cx, |multi_workspace, window, cx| {
             multi_workspace.open_project(
@@ -501,9 +512,10 @@ async fn test_a_start_without_a_project_shows_the_window_that_was_closed_last(
 
     shop.close(cx);
     blog.close(cx);
-    assert_eq!(
-        toast("2 agents are still working.", cx).unwrap().body,
-        "Feather closes when they finish."
+    assert!(toast("1 agent is still working.", cx).is_some());
+    assert!(
+        toast("2 agents", cx).is_none(),
+        "only the first time says it"
     );
     let app_state = fixture.app_state.clone();
     cx.spawn(async move |mut cx| crate::restore_or_create_workspace(app_state, &mut cx).await)
@@ -609,14 +621,16 @@ async fn test_commands_that_an_agent_left_keep_the_window(cx: &mut TestAppContex
     let fixture = Fixture::new(cx);
     let project = fixture.open_new(path!("/shop"), cx).await;
     let connection = StubAgentConnection::new();
-    project.send_and_finish(&connection, cx);
+    let session_id = project.send(&connection, cx);
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
     connection.set_running_commands(vec![RunningCommand {
         process_id: NO_PROCESS,
         name: "npm run dev".into(),
     }]);
-
-    project.close(cx);
-    assert!(project.is_hidden(cx));
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
     wait(Duration::from_secs(3600), cx);
     assert!(project.is_open(cx));
     let shown = cx
@@ -634,6 +648,27 @@ async fn test_commands_that_an_agent_left_keep_the_window(cx: &mut TestAppContex
     cx.run_until_parked();
     wait(Duration::from_secs(10), cx);
     assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_commands_that_ran_when_the_window_closed_are_not_named(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let connection = StubAgentConnection::new();
+    project.send_and_finish(&connection, cx);
+    connection.set_running_commands(vec![RunningCommand {
+        process_id: NO_PROCESS,
+        name: "npm run dev".into(),
+    }]);
+
+    project.close(cx);
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.is_hidden(cx) && project.is_open(cx));
+    assert!(
+        cx.shown_system_notifications()
+            .iter()
+            .all(|toast| !toast.body.contains("npm run dev"))
+    );
 }
 
 fn hourly_job() -> ScheduledJob {
@@ -750,6 +785,10 @@ async fn test_the_setting_decides_about_jobs_that_are_not_known(cx: &mut TestApp
     project.close(cx);
     assert!(!cx.has_pending_prompt());
     assert!(project.is_hidden(cx));
+    assert_eq!(
+        toast("1 agent may have scheduled jobs.", cx).unwrap().body,
+        "Feather stays until you stop it."
+    );
 
     assert!(cx.update(show_latest));
     cx.run_until_parked();
@@ -896,11 +935,26 @@ async fn test_an_agent_that_waits_for_a_job_keeps_the_window(cx: &mut TestAppCon
 
     wait(Duration::from_secs(3600), cx);
     assert!(project.is_open(cx));
-    let shown = cx
-        .shown_system_notifications()
-        .into_iter()
-        .filter(|toast| toast.title == "Waits for its next scheduled run")
-        .collect::<Vec<_>>();
+    // It waited already when the window closed.
+    assert!(jobs_toasts(cx).is_empty());
+    feather_background::remove_status(&path).unwrap();
+}
+
+#[gpui::test]
+async fn test_a_job_that_an_agent_leaves_without_a_window_is_named(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!(
+        "feather-background-agents-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+
+    project.close(cx);
+    project.report_jobs(terminal_id, vec![hourly_job()], cx);
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.is_open(cx));
+    let shown = jobs_toasts(cx);
     assert_eq!(shown.len(), 1);
     assert_eq!(
         shown[0].body,
@@ -918,6 +972,38 @@ async fn test_an_agent_that_waits_for_a_job_keeps_the_window(cx: &mut TestAppCon
     wait(Duration::from_secs(10), cx);
     assert!(!project.is_open(cx));
     assert_eq!(feather_background::read_status(&path).unwrap(), None);
+}
+
+#[gpui::test]
+async fn test_a_session_with_unknown_jobs_is_not_said_to_wait_for_one(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    // Before the other one, which makes the jobs of the conversation of the tests known.
+    let unknown = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(unknown, ReportedState::Ready, None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let working = project.open_agent_terminal(Some(ReportedState::Working), cx);
+
+    project.close(cx);
+    assert_eq!(
+        toast("1 agent is still working.", cx).unwrap().body,
+        "Feather also stays for a session that may have scheduled jobs, until you stop it."
+    );
+    wait(Duration::from_secs(60), cx);
+    project.report_jobs(working, vec![hourly_job()], cx);
+    wait(Duration::from_secs(60), cx);
+    let shown = jobs_toasts(cx);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].body,
+        "Check the build, every hour at :23. Another session may have scheduled jobs. Feather \
+         stays until you stop them."
+    );
 }
 
 #[gpui::test]

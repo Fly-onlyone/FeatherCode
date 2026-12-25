@@ -14,8 +14,9 @@ use agent_ui::{
 };
 use anyhow::Result;
 use collections::{HashMap, HashSet};
+use db::kvp::KeyValueStore;
 use feather_background::{
-    BackgroundAgent, BackgroundAgentState, BackgroundRequest, BackgroundStatus,
+    BackgroundAgent, BackgroundAgentState, BackgroundRequest, BackgroundStatus, UNKNOWN_JOBS,
 };
 use feather_run_window::RunPanel;
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
@@ -52,6 +53,8 @@ const STATUS_DELAY: Duration = Duration::from_millis(500);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const STOP_ACTION: &str = "stop";
+/// Set once the user was told that Feather goes on without a window.
+const TOLD_ABOUT_BACKGROUND_KEY: &str = "feather_told_about_background";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
 struct BackgroundAgentSettings {
@@ -111,6 +114,7 @@ struct BackgroundWindows {
     visibility: Option<Rc<dyn WindowVisibility>>,
     status_path: Option<PathBuf>,
     written_status: Option<BackgroundStatus>,
+    has_told_about_background: bool,
     hidden: Vec<HiddenWindow>,
     open: Vec<OpenWindow>,
     /// A session can have changed since the last look at the open windows began.
@@ -143,9 +147,15 @@ impl Global for BackgroundWindows {}
 /// `requests` come from the pipe of this instance only, so neither a link nor an argument of the
 /// command line can stop an agent.
 pub fn init(mut requests: UnboundedReceiver<BackgroundRequest>, cx: &mut App) {
+    let has_told_about_background = KeyValueStore::global(cx)
+        .read_kvp(TOLD_ABOUT_BACKGROUND_KEY)
+        .log_err()
+        .flatten()
+        .is_some();
     start(
         native_visibility(),
         Some(feather_background::status_path()),
+        has_told_about_background,
         cx,
     );
     cx.spawn(async move |cx| {
@@ -159,7 +169,12 @@ pub fn init(mut requests: UnboundedReceiver<BackgroundRequest>, cx: &mut App) {
     .detach();
 }
 
-fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathBuf>, cx: &mut App) {
+fn start(
+    visibility: Option<Rc<dyn WindowVisibility>>,
+    status_path: Option<PathBuf>,
+    has_told_about_background: bool,
+    cx: &mut App,
+) {
     if let Some(path) = &status_path {
         // An IDE that crashed leaves its file behind.
         feather_background::remove_status(path).log_err();
@@ -168,6 +183,7 @@ fn start(visibility: Option<Rc<dyn WindowVisibility>>, status_path: Option<PathB
         visibility,
         status_path,
         written_status: None,
+        has_told_about_background,
         hidden: Vec::new(),
         open: Vec::new(),
         has_changes: false,
@@ -359,8 +375,6 @@ impl ObservedSession {
         })
     }
 }
-
-const UNKNOWN_JOBS: &str = "Scheduled jobs that are not known yet";
 
 /// "Check the build, every hour at :23"
 fn job_text(job: &ScheduledJob) -> String {
@@ -719,7 +733,7 @@ fn window_was_hidden(
         .hidden
         .push(HiddenWindow {
             window,
-            watch: WindowWatch::default(),
+            watch: WindowWatch::new(&reports(sessions)),
             agents: sessions
                 .iter()
                 .filter_map(ObservedSession::background_agent)
@@ -1391,7 +1405,20 @@ fn jobs_tag(window: WindowHandle<MultiWorkspace>) -> NotificationTag {
     NotificationTag::new(format!("feather-jobs-{}", window.window_id().as_u64()))
 }
 
+/// Only the first time that a window ever hides, so that a new user learns that Feather goes on.
 fn show_closing_toast(closes_app: bool, cx: &mut App) {
+    let state = cx.global_mut::<BackgroundWindows>();
+    if std::mem::replace(&mut state.has_told_about_background, true) {
+        return;
+    }
+    let store = KeyValueStore::global(cx);
+    cx.background_executor()
+        .spawn(async move {
+            store
+                .write_kvp(TOLD_ABOUT_BACKGROUND_KEY.to_string(), "true".to_string())
+                .await
+        })
+        .detach_and_log_err(cx);
     let agents = cx
         .global::<BackgroundWindows>()
         .hidden
@@ -1402,8 +1429,12 @@ fn show_closing_toast(closes_app: bool, cx: &mut App) {
         .iter()
         .filter(|agent| waits_for_job(&agent.state))
         .count();
-    let (title, body) = if waiting > 0 {
-        closing_toast_with_jobs(agents.len(), waiting)
+    let unknown = agents
+        .iter()
+        .filter(|agent| only_may_have_jobs(&agent.state))
+        .count();
+    let (title, body) = if waiting > 0 || unknown > 0 {
+        closing_toast_with_jobs(agents.len(), waiting, unknown)
     } else {
         closing_toast(agents.len(), closes_app)
     };
@@ -1426,32 +1457,90 @@ fn closing_toast(agents: usize, closes_app: bool) -> (String, &'static str) {
     (title, body)
 }
 
+/// Whether the agent waits for a job that it has named.
 fn waits_for_job(state: &BackgroundAgentState) -> bool {
-    matches!(state, BackgroundAgentState::CommandsLeft { jobs, .. } if !jobs.is_empty())
+    matches!(state, BackgroundAgentState::CommandsLeft { jobs, .. }
+        if jobs.iter().any(|job| job != UNKNOWN_JOBS))
 }
 
-/// An agent that waits for a job never finishes by itself.
-fn closing_toast_with_jobs(agents: usize, waiting: usize) -> (String, &'static str) {
-    if agents > waiting {
-        let title = closing_toast(agents - waiting, false).0;
-        return (
-            title,
-            "Feather also stays for scheduled jobs, until you stop them.",
-        );
+/// Whether the agent may have jobs, and has named none.
+fn only_may_have_jobs(state: &BackgroundAgentState) -> bool {
+    matches!(state, BackgroundAgentState::CommandsLeft { jobs, .. } if !jobs.is_empty())
+        && !waits_for_job(state)
+}
+
+/// An agent that waits for a job, or may have one, never finishes by itself.
+fn closing_toast_with_jobs(
+    agents: usize,
+    waiting: usize,
+    unknown: usize,
+) -> (String, &'static str) {
+    let working = agents.saturating_sub(waiting + unknown);
+    if working > 0 {
+        let title = closing_toast(working, false).0;
+        let body = match (waiting, unknown) {
+            (0, 1) => {
+                "Feather also stays for a session that may have scheduled jobs, until you stop it."
+            }
+            (0, _) => {
+                "Feather also stays for sessions that may have scheduled jobs, until you stop them."
+            }
+            _ => "Feather also stays for scheduled jobs, until you stop them.",
+        };
+        return (title, body);
+    }
+    if waiting == 0 {
+        return match unknown {
+            1 => (
+                "1 agent may have scheduled jobs.".to_string(),
+                "Feather stays until you stop it.",
+            ),
+            _ => (
+                format!("{unknown} agents may have scheduled jobs."),
+                "Feather stays until you stop them.",
+            ),
+        };
     }
     let title = match waiting {
         1 => "1 agent waits for its next scheduled run.".to_string(),
         _ => format!("{waiting} agents wait for their next scheduled runs."),
     };
-    (title, "Feather stays until you stop it.")
+    let body = match unknown {
+        0 => "Feather stays until you stop it.",
+        1 => "Feather also stays for a session that may have scheduled jobs, until you stop them.",
+        _ => "Feather also stays for sessions that may have scheduled jobs, until you stop them.",
+    };
+    (title, body)
+}
+
+/// `jobs` has one `UNKNOWN_JOBS` for each session whose jobs are not known. `None` when the agents
+/// have named no job.
+fn jobs_toast_body(jobs: &[String]) -> Option<String> {
+    let named = jobs
+        .iter()
+        .map(String::as_str)
+        .filter(|job| *job != UNKNOWN_JOBS)
+        .collect::<Vec<_>>();
+    if named.is_empty() {
+        return None;
+    }
+    let end = match jobs.len() - named.len() {
+        0 => "Feather stays until you stop it.",
+        1 => "Another session may have scheduled jobs. Feather stays until you stop them.",
+        _ => "Other sessions may have scheduled jobs. Feather stays until you stop them.",
+    };
+    Some(format!("{}. {end}", named.join("; ")))
 }
 
 fn show_jobs_toast(window: WindowHandle<MultiWorkspace>, jobs: &[String], cx: &mut App) {
+    let Some(body) = jobs_toast_body(jobs) else {
+        return;
+    };
     show_toast_with_stop(
         window,
         jobs_tag(window),
         "Waits for its next scheduled run",
-        format!("{}. Feather stays until you stop it.", jobs.join("; ")),
+        body,
         ObservedSession::waits_for_job,
         cx,
     );

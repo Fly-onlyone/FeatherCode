@@ -124,7 +124,8 @@ impl PlanningCall<'_> {
 }
 
 fn time_of(milliseconds: &Value) -> Option<NaiveDateTime> {
-    local_time(milliseconds.as_i64()?)
+    // Claude Code writes some times with a fraction.
+    local_time(milliseconds.as_f64()? as i64)
 }
 
 /// "Scheduled recurring job 1a2b3c4d (Every hour)."

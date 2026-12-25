@@ -291,6 +291,118 @@ async fn test_the_jobs_of_a_conversation_from_elsewhere_are_not_known(cx: &mut T
     assert!(!report("claude", None, cx));
 }
 
+/// Starts Claude Code, writes these lines as the file of its session, and continues the session in a
+/// terminal where the jobs of its conversation are not remembered.
+async fn continue_with_file(
+    panel: &Entity<AgentPanel>,
+    lines: &[serde_json::Value],
+    cx: &mut VisualTestContext,
+) -> (TerminalId, String) {
+    install(panel, &["claude"], cx).await;
+    cx.update(|_, cx| cx.set_global(ClaudeFolder(PathBuf::from(path!("/claude")))));
+    let agent = TerminalAgent::by_id("claude").unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+    });
+    cx.run_until_parked();
+    let terminal_id = panel
+        .read_with(cx, |panel, _| panel.active_terminal_id())
+        .unwrap();
+    let (fs, conversation) = panel.read_with(cx, |panel, _| {
+        let session = &panel.terminal_agents.sessions[&terminal_id];
+        (panel.fs.clone(), session.conversation.clone().unwrap())
+    });
+    let content = lines.iter().map(|line| format!("{line}\n")).collect();
+    let file =
+        Path::new(path!("/claude/projects/-elsewhere")).join(format!("{conversation}.jsonl"));
+    fs.atomic_write(file, content).await.unwrap();
+
+    panel.update_in(cx, |panel, window, cx| {
+        let conversation = SessionConversation::Terminal(terminal_id);
+        panel.stop_session(conversation, window, cx);
+        assert!(panel.show_session(conversation, window, cx));
+    });
+    cx.run_until_parked();
+    // The agent says that it is there, which does not tell its jobs.
+    panel.update_in(cx, |panel, window, cx| {
+        let report = AgentReport {
+            state: ReportedState::Ready,
+            conversation: None,
+            time: 1,
+            total_cost_usd: None,
+            jobs: None,
+        };
+        panel.apply_report(terminal_id, report, window, cx);
+    });
+    cx.run_until_parked();
+    (terminal_id, conversation)
+}
+
+/// Whether the only session with a report may have jobs, and the prompts of those that it has.
+fn known_jobs(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> (bool, Vec<String>) {
+    let may_have_jobs = panel.read_with(cx, |panel, cx| {
+        let sessions = panel.agent_sessions(cx);
+        assert_eq!(sessions.len(), 1);
+        sessions[0].may_have_jobs
+    });
+    (may_have_jobs, prompts(panel, cx))
+}
+
+#[gpui::test]
+async fn test_a_continued_session_whose_file_names_no_job_has_none(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let line = json!({ "type": "user", "message": { "role": "user", "content": "Fix it" } });
+    let (_, conversation) = continue_with_file(&panel, &[line], cx).await;
+    assert_eq!(known_jobs(&panel, cx), (false, Vec::new()));
+    // The next start knows it without the file.
+    let remembered = cx.update(|_, cx| remembered_jobs(&conversation, cx));
+    assert_eq!(remembered, Some(Vec::new()));
+}
+
+#[gpui::test]
+async fn test_a_continued_session_has_the_job_that_its_file_names(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let planned = json!({
+        "type": "assistant",
+        "timestamp": Utc::now().to_rfc3339(),
+        "message": { "content": [{
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "CronCreate",
+            "input": { "cron": "23 * * * *", "prompt": "Check the build" },
+        }] },
+    });
+    let answered = json!({
+        "type": "user",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_1" }] },
+        "toolUseResult": { "id": "1a2b3c4d" },
+    });
+    let (terminal_id, conversation) = continue_with_file(&panel, &[planned, answered], cx).await;
+    let expected = (false, vec!["Check the build".to_string()]);
+    assert_eq!(known_jobs(&panel, cx), expected);
+    let remembered = cx.update(|_, cx| remembered_jobs(&conversation, cx));
+    assert_eq!(remembered.map(|jobs| jobs.len()), Some(1));
+
+    // A report of the conversation that the program goes on with reads its file too.
+    panel.update_in(cx, |panel, window, cx| {
+        let report = |conversation: &str, time| AgentReport {
+            state: ReportedState::Ready,
+            conversation: Some(conversation.to_string()),
+            time,
+            total_cost_usd: None,
+            jobs: None,
+        };
+        let other = "0b7f1c5e-3a52-4d0e-9d0a-2f6f1f8f6a11";
+        panel.apply_report(terminal_id, report(other, 2), window, cx);
+        assert!(panel.terminal_agents.sessions[&terminal_id].may_have_jobs);
+    });
+    cx.run_until_parked();
+    // It has no file, so its jobs stay unknown.
+    assert_eq!(known_jobs(&panel, cx), (true, Vec::new()));
+}
+
 #[gpui::test]
 async fn test_a_remembered_job_ends_with_its_age(cx: &mut TestAppContext) {
     let (panel, mut cx) = setup(cx).await;

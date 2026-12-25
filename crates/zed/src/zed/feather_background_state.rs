@@ -57,9 +57,24 @@ pub struct WindowWatch {
     ended_sessions: HashSet<u64>,
     /// A session was ended on purpose, and nothing has worked since.
     skips_idle_time: bool,
+    /// The sessions that were done when the window closed, and have not worked since. The user has
+    /// closed the window on what they left, so it is no news.
+    done_at_closing: HashSet<u64>,
 }
 
 impl WindowWatch {
+    /// `at_closing` is what the sessions did when the window closed.
+    pub fn new(at_closing: &[SessionReport]) -> Self {
+        Self {
+            done_at_closing: at_closing
+                .iter()
+                .filter(|session| session.work == ThreadWork::Idle)
+                .map(|session| session.id)
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     /// `answer_limit` is `None` when an agent may wait forever.
     pub fn check(
         &mut self,
@@ -92,6 +107,16 @@ impl WindowWatch {
         }
 
         let sessions = self.live_sessions(sessions);
+        for session in &sessions {
+            if session.work != ThreadWork::Idle {
+                self.done_at_closing.remove(&session.id);
+            } else if self.done_at_closing.contains(&session.id) {
+                // Some of it can show only later, such as jobs that are read meanwhile.
+                self.shown_jobs
+                    .extend(session.jobs.iter().map(|job| job.name.clone()));
+                self.shown_commands.extend(session.commands.iter().cloned());
+            }
+        }
         if sessions
             .iter()
             .any(|session| session.work != ThreadWork::Idle)
@@ -366,6 +391,49 @@ mod tests {
         watch.check(&waits, LIMIT, start);
         watch.end_session(1);
         assert_eq!(watch.check(&waits, LIMIT, after(start, 5)), [Step::Close]);
+    }
+
+    #[test]
+    fn test_what_was_left_when_the_window_closed_is_no_news() {
+        let start = Instant::now();
+        let at_closing = [
+            with_job(1, "Check the build", "today at 15:10"),
+            with_commands(2, &["vite"]),
+            session(3, ThreadWork::Working),
+        ];
+        let mut watch = WindowWatch::new(&at_closing);
+        assert_eq!(watch.check(&at_closing, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&at_closing, LIMIT, after(start, 600)), NOTHING);
+
+        let mut finished = at_closing.clone();
+        finished[2] = SessionReport {
+            commands: vec!["npm run dev".into()],
+            ..with_job(3, "Water the plants", "today at 16:00")
+        };
+        assert_eq!(watch.check(&finished, LIMIT, after(start, 605)), NOTHING);
+        assert_eq!(
+            watch.check(&finished, LIMIT, after(start, 615)),
+            [Step::ShowJobs(vec![
+                "Check the build, today at 15:10".into(),
+                "Water the plants, today at 16:00".into()
+            ])]
+        );
+        assert_eq!(
+            watch.check(&finished, LIMIT, after(start, 635)),
+            [Step::ShowCommands(vec![
+                "vite".into(),
+                "npm run dev".into()
+            ])]
+        );
+
+        let done = [
+            with_job(1, "Check the build", "today at 15:10"),
+            with_commands(2, &["vite"]),
+        ];
+        let mut watch = WindowWatch::new(&done);
+        for seconds in [0, 10, 30, 1_000_000] {
+            assert_eq!(watch.check(&done, LIMIT, after(start, seconds)), NOTHING);
+        }
     }
 
     #[test]

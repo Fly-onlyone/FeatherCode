@@ -1,12 +1,15 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::anyhow;
-use feather_background::{BackgroundAgent, BackgroundAgentState};
+use feather_background::{BackgroundAgent, BackgroundAgentState, UNKNOWN_JOBS};
 use feather_update::{InstallerChecksum, Sha256Digest};
 use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture};
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
-use super::{page::RowKey, *};
+use super::{
+    page::{RowKey, state_in_words},
+    *,
+};
 use crate::releases::KnownReleases;
 
 #[derive(Default)]
@@ -870,6 +873,28 @@ fn the_list_of_agents_follows_the_ide(cx: &mut TestAppContext) {
         assert!(popup.running_sessions.is_empty());
         assert_eq!(popup.problem, None);
     });
+}
+
+#[test]
+fn an_idle_session_with_unknown_jobs_is_not_said_to_wait_for_a_run() {
+    let in_words = |commands: &[&str], jobs: &[&str]| {
+        state_in_words(&BackgroundAgentState::CommandsLeft {
+            commands: commands.iter().map(ToString::to_string).collect(),
+            jobs: jobs.iter().map(ToString::to_string).collect(),
+        })
+    };
+    assert_eq!(
+        in_words(&[], &[UNKNOWN_JOBS]),
+        "Idle. It may have scheduled jobs."
+    );
+    assert_eq!(
+        in_words(&["npm run dev"], &[UNKNOWN_JOBS]),
+        "Still running: npm run dev. It may have scheduled jobs."
+    );
+    assert_eq!(
+        in_words(&[], &["Check the build, every hour at :23"]),
+        "Waits for its next scheduled run: Check the build, every hour at :23"
+    );
 }
 
 #[gpui::test]
