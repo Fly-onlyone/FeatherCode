@@ -35,6 +35,25 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
 - [ ] **Language support can get lost when its update fails twice**: the new folder cannot be moved into place, and the old one cannot be moved back. The only copy of the old version is then deleted, and Feather takes it for removed by you.
   - Where: `StagedExtension::swap_in` in `crates/extension_host/src/feather_install.rs`.
   - Done when: the staging folder stays as long as it holds the only copy, with a test.
+- [ ] **A character that the encoding of a file does not know is changed without a word.** In a Windows-1252 file, `→` is saved as `&#8594;`. The same in the original editor.
+  - Where: `encode_text` in `crates/file_content/src/file_content.rs` throws away the answer whether every character could be written.
+  - Done when: saving asks first, with **Save as UTF-8** as one answer, and a test covers both answers.
+- [ ] **Replace Selected and Exclude can act on a hit that a filter has hidden.** The selection stays on it although its row is gone.
+  - Where: `Results::rebuild` and `under_selection` in `crates/feather_find/src/results.rs`.
+  - Done when: a hidden hit loses the selection, with a test.
+- [ ] **Comments of a review can go to another session of the same folder**, when both started from the same commit.
+  - Where: `review_key` in `crates/feather_sessions/src/session_changes.rs` knows only the folder and the commit.
+
+### Smaller ones
+
+| What happens | Where |
+| --- | --- |
+| New Project shows `cargo new` but runs `cargo init` when the folder exists already. | `render_preview` in `crates/feather_welcome/src/new_project.rs` |
+| The list of line separators always starts on LF. `Enter` at once then converts a CRLF file. | `LineEndingSelectorDelegate::new` in `crates/line_ending_selector` |
+| Switching between light and dark replaces one fixed theme by One Light and One Dark, and by the mode of Windows. | `set_mode` in `crates/theme_settings/src/settings.rs` |
+| The snippets of a deleted snippet file stay until a restart. | `process_updates` in `crates/snippet_provider/src/lib.rs` |
+| In the list of toolchains, the trash button takes the wrong row off the list while a search is typed. | `render_match` in `crates/toolchain_selector/src/toolchain_selector.rs` |
+| In Feather's own question window, the keys for the first and the last button are swapped. | `select_first` and `select_last` in `crates/ui_prompt/src/ui_prompt.rs` |
 
 ## Small improvements
 
