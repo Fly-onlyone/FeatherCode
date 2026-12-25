@@ -47,6 +47,14 @@ impl<const KIND: u8> Panel for TestToolWindow<KIND> {
             STRUCTURE => "Structure",
             TERMINAL => "Terminal",
             FIND => "Find Panel",
+            5 => "Window 5",
+            6 => "Window 6",
+            7 => "Window 7",
+            8 => "Window 8",
+            9 => "Window 9",
+            10 => "Window 10",
+            11 => "Window 11",
+            12 => "Window 12",
             _ => "Debugger",
         }
     }
@@ -82,6 +90,7 @@ impl<const KIND: u8> Panel for TestToolWindow<KIND> {
             STRUCTURE => Some(IconName::ListTree),
             TERMINAL => Some(IconName::Terminal),
             FIND => None,
+            5.. => Some(IconName::Blocks),
             _ => Some(IconName::Debug),
         }
     }
@@ -367,6 +376,138 @@ async fn test_a_window_without_a_button_has_one_while_it_is_open(cx: &mut TestAp
     cx.run_until_parked();
     assert!(!workspace.read_with(cx, is_open));
     assert!(all_titles(&workspace, cx)[0].is_empty());
+}
+
+fn zoom_to_200_percent(height: f32, cx: &mut VisualTestContext) {
+    cx.update_global(|store: &mut SettingsStore, cx| {
+        store.update_user_settings(cx, |settings| settings.theme.ide_zoom = Some(200));
+    });
+    cx.simulate_resize(gpui::size(px(1024.), px(height)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_buttons_without_room_are_among_the_others(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.register_action(|workspace, _: &ToggleTestToolWindow, window, cx| {
+            workspace.toggle_panel_focus::<TestToolWindow<8>>(window, cx);
+        });
+    });
+    add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<STRUCTURE>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<5>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<6>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<7>(&workspace, DockPosition::Left, cx);
+    let panel = add_tool_window::<8>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<TERMINAL>(&workspace, DockPosition::Bottom, cx);
+    add_tool_window::<9>(&workspace, DockPosition::Bottom, cx);
+    add_tool_window::<10>(&workspace, DockPosition::Bottom, cx);
+    add_tool_window::<11>(&workspace, DockPosition::Bottom, cx);
+    let names = [
+        "stripe-button-Project",
+        "stripe-button-Structure",
+        "stripe-button-Window 5",
+        "stripe-button-Window 6",
+        "stripe-button-Window 7",
+        "stripe-button-Window 8",
+        "stripe-button-Terminal",
+        "stripe-button-Window 9",
+        "stripe-button-Window 10",
+        "stripe-button-Window 11",
+    ];
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    assert!(
+        names
+            .into_iter()
+            .all(|name| cx.debug_bounds(name).is_some())
+    );
+    assert!(cx.debug_bounds("ICON-Ellipsis").is_none());
+
+    zoom_to_200_percent(768., cx);
+
+    for name in names {
+        if let Some(bounds) = cx.debug_bounds(name) {
+            assert!(bounds.bottom() <= px(768.), "{name}: {bounds:?}");
+        }
+    }
+    assert!(cx.debug_bounds("stripe-button-Project").is_some());
+    assert!(cx.debug_bounds("stripe-button-Terminal").is_some());
+    assert!(cx.debug_bounds("stripe-button-Window 8").is_none());
+    let more = cx.debug_bounds("ICON-Ellipsis").expect("More button");
+    assert!(more.bottom() <= px(768.), "{more:?}");
+
+    cx.simulate_click(more.center(), Modifiers::none());
+    cx.run_until_parked();
+    let entry = cx
+        .debug_bounds("MENU_ITEM-Window 8")
+        .expect("the entry of the menu");
+    cx.simulate_click(entry.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    let is_open = |workspace: &Workspace, cx: &App| {
+        is_shown(workspace.left_dock().read(cx), panel.entity_id())
+    };
+    assert!(workspace.read_with(cx, is_open));
+    cx.update(|_, cx| {
+        assert!(!ToolWindowLayout::preferences("Window 8", cx).is_hidden_from_stripe);
+    });
+    let button = cx
+        .debug_bounds("stripe-button-Window 8")
+        .expect("an open window has its button");
+    assert!(button.bottom() <= px(768.), "{button:?}");
+
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, is_open));
+}
+
+#[gpui::test]
+async fn test_the_left_stripe_lists_what_the_right_one_has_no_room_for(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    add_tool_window::<5>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<6>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<7>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<8>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<9>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<10>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<11>(&workspace, DockPosition::Right, cx);
+    add_tool_window::<12>(&workspace, DockPosition::Right, cx);
+    cx.run_until_parked();
+
+    zoom_to_200_percent(500., cx);
+
+    assert!(cx.debug_bounds("stripe-button-Window 12").is_none());
+    let more = cx.debug_bounds("ICON-Ellipsis").expect("More button");
+    cx.simulate_click(more.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("MENU_ITEM-Window 12").is_some());
+}
+
+#[gpui::test]
+async fn test_a_zoomed_tool_window_is_as_wide_as_its_header_needs(cx: &mut TestAppContext) {
+    let (workspace, cx) = init_workspace(cx).await;
+    add_tool_window::<PROJECT>(&workspace, DockPosition::Left, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_panel::<TestToolWindow<PROJECT>>(window, cx);
+    });
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    let usual = cx.debug_bounds("Project").expect("Project window");
+    assert!(
+        usual.size.width > px(290.) && usual.size.width <= px(300.),
+        "{usual:?}"
+    );
+
+    zoom_to_200_percent(768., cx);
+
+    let zoomed = cx.debug_bounds("Project").expect("Project window");
+    assert!(zoomed.size.width > px(500.), "{zoomed:?}");
+    // The editor keeps its own width, 10 rems of 32 pixels.
+    assert!(zoomed.right() <= px(1024. - 320.), "{zoomed:?}");
 }
 
 #[gpui::test]

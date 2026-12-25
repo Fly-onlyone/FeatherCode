@@ -291,7 +291,7 @@ impl ModalLayer {
 }
 
 impl Render for ModalLayer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(active_modal) = &self.active_modal else {
             return div().into_any_element();
         };
@@ -299,6 +299,9 @@ impl Render for ModalLayer {
             // Feather: this frame is as wide as the modal asks for, also when the modal limits
             // itself to less with a maximum.
             .justify_center()
+            // Feather: also a dialog that asks for a fixed width in rems stays inside the window.
+            // This covers those that set no maximum of their own.
+            .max_w(ui::modal_max_width(window))
             .occlude()
             .child(active_modal.modal.view())
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -371,6 +374,47 @@ mod tests {
 
     impl EventEmitter<DismissEvent> for WideModal {}
     impl ModalView for WideModal {}
+
+    struct FixedModal {
+        focus_handle: FocusHandle,
+    }
+
+    impl Render for FixedModal {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "fixed-modal".into())
+                .track_focus(&self.focus_handle)
+                .w(rems(64.))
+                .h_10()
+        }
+    }
+
+    impl Focusable for FixedModal {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl EventEmitter<DismissEvent> for FixedModal {}
+    impl ModalView for FixedModal {}
+
+    #[gpui::test]
+    fn test_feather_modal_wider_than_the_window_stays_inside_it(cx: &mut TestAppContext) {
+        let (layer, cx) = cx.add_window_view(|_, _| ModalLayer::new());
+        cx.simulate_resize(size(px(800.), px(600.)));
+        layer.update_in(cx, |layer, window, cx| {
+            layer.toggle_modal(window, cx, |_, cx| FixedModal {
+                focus_handle: cx.focus_handle(),
+            });
+        });
+        cx.run_until_parked();
+
+        let bounds = cx
+            .debug_bounds("fixed-modal")
+            .expect("the modal is painted");
+        assert!(bounds.left() >= px(0.), "{bounds:?}");
+        assert!(bounds.right() <= px(800.), "{bounds:?}");
+    }
 
     #[gpui::test]
     fn test_feather_modal_narrower_than_it_asks_for_is_centered(cx: &mut TestAppContext) {

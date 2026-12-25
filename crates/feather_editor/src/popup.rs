@@ -78,10 +78,11 @@ impl ChoicePopup {
 }
 
 impl Render for ChoicePopup {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("FeatherChoicePopup")
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .child(self.picker.clone())
     }

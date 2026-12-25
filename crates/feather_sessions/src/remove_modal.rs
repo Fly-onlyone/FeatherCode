@@ -416,6 +416,7 @@ impl Render for RemoveModal {
             .id("remove-session")
             .key_context("FeatherSession")
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()

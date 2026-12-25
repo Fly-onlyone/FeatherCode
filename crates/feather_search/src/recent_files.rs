@@ -227,13 +227,19 @@ impl TwoColumns {
     pub fn render<V: 'static>(
         &self,
         on_click: fn(&mut V, Column, usize, &mut Window, &mut Context<V>),
+        window: &Window,
         cx: &Context<V>,
     ) -> Div {
+        // Inside a small window, with room for what the popup has over the columns.
+        let rem_size = window.rem_size();
+        let max_height =
+            (rem_size * COLUMN_MAX_HEIGHT_REMS).min(modal_room_height(window) - rem_size * 3.);
         h_flex()
             .w_full()
             .items_start()
             .child(
                 self.render_column(Column::ToolWindows, on_click, cx)
+                    .max_h(max_height)
                     .w(rems(TOOL_WINDOW_COLUMN_WIDTH_REMS))
                     .flex_none()
                     .border_r_1()
@@ -241,6 +247,7 @@ impl TwoColumns {
             )
             .child(
                 self.render_column(Column::Files, on_click, cx)
+                    .max_h(max_height)
                     .flex_1()
                     .min_w_0(),
             )
@@ -305,7 +312,6 @@ impl TwoColumns {
         v_flex()
             .id(id)
             .py(metrics.popup_inset.rems())
-            .max_h(rems(COLUMN_MAX_HEIGHT_REMS))
             .overflow_y_scroll()
             .track_scroll(&entries.scroll_handle)
             .children(rows)
@@ -751,10 +757,13 @@ impl RecentFiles {
 }
 
 impl Render for RecentFiles {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = self.columns.render(Self::click, window, cx);
         v_flex()
             .key_context("FeatherRecentFiles")
+            .debug_selector(|| "recent-files".into())
             .w(rems(POPUP_WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
@@ -784,6 +793,6 @@ impl Render for RecentFiles {
                     ),
             )
             .child(Divider::horizontal())
-            .child(self.columns.render(Self::click, cx))
+            .child(columns)
     }
 }

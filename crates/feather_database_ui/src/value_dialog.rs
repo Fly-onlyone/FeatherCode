@@ -240,6 +240,7 @@ impl Render for ValueDialog {
             .on_action(cx.listener(Self::save))
             .elevation_3(cx)
             .w(rems(48.))
+            .max_w(modal_max_width(window))
             .h(rems(32.))
             .max_h(modal_max_height(window))
             .px(metrics.dialog_inset_x.rems())

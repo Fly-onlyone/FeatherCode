@@ -205,13 +205,14 @@ impl QuickDefinition {
 }
 
 impl Render for QuickDefinition {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = StyledText::new(self.source.clone()).with_highlights(self.highlights.clone());
         v_flex()
             .id("quick_definition")
             .key_context("FeatherQuickDefinition")
             .track_focus(&self.focus_handle)
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.jump(window, cx)))

@@ -550,6 +550,7 @@ impl Render for ImportModal {
             .id("jetbrains-import")
             .key_context("JetbrainsImport")
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()

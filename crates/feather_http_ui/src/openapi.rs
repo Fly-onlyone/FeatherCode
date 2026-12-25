@@ -784,10 +784,11 @@ impl Focusable for EndpointPicker {
 }
 
 impl Render for EndpointPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .elevation_3(cx)
             .w(rems(34.))
+            .max_w(modal_max_width(window))
             .overflow_hidden()
             .child(self.picker.clone())
     }

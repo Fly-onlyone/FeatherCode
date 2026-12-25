@@ -15,6 +15,10 @@ pub struct ToolWindowHeader {
     tabs: SmallVec<[ToolWindowTab; 2]>,
     children: SmallVec<[AnyElement; 2]>,
     actions: SmallVec<[AnyElement; 4]>,
+    /// The actions that give way in a narrow tool window. They stand after the first
+    /// `minor_position` of `actions`.
+    minor_actions: SmallVec<[AnyElement; 4]>,
+    minor_position: usize,
     has_divider: bool,
 }
 
@@ -26,6 +30,8 @@ impl ToolWindowHeader {
             tabs: SmallVec::new(),
             children: SmallVec::new(),
             actions: SmallVec::new(),
+            minor_actions: SmallVec::new(),
+            minor_position: 0,
             has_divider: true,
         }
     }
@@ -46,7 +52,7 @@ impl ToolWindowHeader {
     }
 
     /// Adds an element at the right end. A narrow panel cuts off the title and the children, but
-    /// never the actions.
+    /// never the actions. With a [`Self::minor_action`] it is the other way around for those.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
         self
@@ -55,6 +61,17 @@ impl ToolWindowHeader {
     pub fn actions(mut self, actions: impl IntoIterator<Item = impl IntoElement>) -> Self {
         self.actions
             .extend(actions.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    /// Like [`Self::action`], for a button that gives way in a narrow tool window, so that the
+    /// title stays whole. What it does has to be in a menu too. The minor actions of a header
+    /// stand together, where the first of them was added.
+    pub fn minor_action(mut self, action: impl IntoElement) -> Self {
+        if self.minor_actions.is_empty() {
+            self.minor_position = self.actions.len();
+        }
+        self.minor_actions.push(action.into_any_element());
         self
     }
 
@@ -89,6 +106,22 @@ impl RenderOnce for ToolWindowHeader {
         let metrics = Metrics::get(cx);
         // A tab brings its own inset.
         let starts_with_tab = self.title.is_none() && !self.tabs.is_empty();
+        let has_minor_actions = !self.minor_actions.is_empty();
+        // The title keeps its length while there are minor actions to take room from, up to a
+        // share that leaves the other actions theirs.
+        let keep_whole = move |element: Div| match has_minor_actions {
+            true => element.flex_shrink_0().max_w(relative(0.6)),
+            false => element.min_w_0(),
+        };
+        let mut actions = self.actions;
+        let after_minor_actions = if has_minor_actions {
+            actions
+                .drain(self.minor_position.min(actions.len())..)
+                .collect::<SmallVec<[AnyElement; 4]>>()
+        } else {
+            SmallVec::new()
+        };
+        let has_actions_before = !actions.is_empty();
 
         h_flex()
             .id(self.id)
@@ -106,12 +139,14 @@ impl RenderOnce for ToolWindowHeader {
             })
             .when_some(self.title, |this, title| {
                 this.child(
-                    div().min_w_0().child(
-                        Label::new(title)
-                            .size(metrics.bar_label_size())
-                            .weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    ),
+                    keep_whole(div())
+                        .debug_selector(|| "tool-window-title".into())
+                        .child(
+                            Label::new(title)
+                                .size(metrics.bar_label_size())
+                                .weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        ),
                 )
             })
             .when(!self.tabs.is_empty(), |this| {
@@ -124,22 +159,47 @@ impl RenderOnce for ToolWindowHeader {
                         .children(self.tabs),
                 )
             })
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
+            .when(!has_minor_actions || !self.children.is_empty(), |this| {
+                let children = h_flex()
                     .h_full()
                     .overflow_hidden()
                     .gap(metrics.row_icon_gap.rems())
-                    .children(self.children),
-            )
-            .when(!self.actions.is_empty(), |this| {
+                    .children(self.children);
+                this.child(match has_minor_actions {
+                    true => keep_whole(children),
+                    false => children.flex_1().min_w_0(),
+                })
+            })
+            .when(has_actions_before, |this| {
                 this.child(
                     h_flex()
                         .flex_none()
+                        .when(has_minor_actions, |this| this.ml_auto())
                         .gap(metrics.action_gap.rems())
-                        .children(self.actions),
+                        .children(actions),
                 )
+            })
+            .when(has_minor_actions, |this| {
+                // What has no room in the one line wraps to a second one, which is not seen.
+                this.child(
+                    h_flex()
+                        .when(!has_actions_before, |this| this.ml_auto())
+                        .flex_wrap()
+                        .justify_end()
+                        .min_w_0()
+                        .h(ButtonSize::Default.rems())
+                        .overflow_hidden()
+                        .gap(metrics.action_gap.rems())
+                        .children(self.minor_actions),
+                )
+                .when(!after_minor_actions.is_empty(), |this| {
+                    this.child(
+                        h_flex()
+                            .flex_none()
+                            .gap(metrics.action_gap.rems())
+                            .children(after_minor_actions),
+                    )
+                })
             })
     }
 }
@@ -283,5 +343,66 @@ impl RenderOnce for ToolWindowTab {
             })
             .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext, size};
+    use settings::SettingsStore;
+
+    use super::*;
+
+    struct Header;
+
+    impl Render for Header {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |name: &'static str| {
+                div()
+                    .debug_selector(move || name.into())
+                    .flex_none()
+                    .size(ButtonSize::Default.rems())
+            };
+            div().size_full().child(
+                ToolWindowHeader::new("header")
+                    .title("Database")
+                    .action(button("new"))
+                    .minor_action(button("console"))
+                    .minor_action(button("table"))
+                    .minor_action(button("disconnect"))
+                    .action(button("hide")),
+            )
+        }
+    }
+
+    fn resize(width: f32, cx: &mut VisualTestContext) {
+        cx.simulate_resize(size(px(width), px(400.)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn test_minor_actions_give_way_before_the_title(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Header);
+
+        resize(600., cx);
+        let title = cx.debug_bounds("tool-window-title").expect("the title");
+        let console = cx.debug_bounds("console").expect("a minor action");
+        let new = cx.debug_bounds("new").expect("an action");
+        assert!(new.right() < console.left());
+        assert_eq!(console.top(), new.top());
+
+        resize(160., cx);
+        let narrow_title = cx.debug_bounds("tool-window-title").expect("the title");
+        assert_eq!(narrow_title.size.width, title.size.width);
+        let hide = cx.debug_bounds("hide").expect("an action");
+        assert!(hide.right() <= px(160.), "{hide:?}");
+        let disconnect = cx.debug_bounds("disconnect").expect("a minor action");
+        let new = cx.debug_bounds("new").expect("an action");
+        assert!(disconnect.top() > new.bottom() - px(1.), "{disconnect:?}");
     }
 }

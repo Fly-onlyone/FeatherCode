@@ -107,7 +107,7 @@ impl ChoicePopup {
 }
 
 impl Render for ChoicePopup {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context(if self.editable {
                 "FeatherScratchFiles"
@@ -115,6 +115,7 @@ impl Render for ChoicePopup {
                 "FeatherTemplateChoices"
             })
             .w(rems(LIST_WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .when(self.editable, |this| {
                 this.on_action(cx.listener(|this, _: &RenameScratch, window, cx| {
@@ -429,7 +430,7 @@ impl Form {
 }
 
 impl Render for Form {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
             .gap_3()
             .children(self.fields.iter().cloned())
@@ -442,6 +443,7 @@ impl Render for Form {
         v_flex()
             .key_context("FeatherTemplateForm")
             .w(rems(FORM_WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .overflow_hidden()
             .track_focus(&self.focus_handle)

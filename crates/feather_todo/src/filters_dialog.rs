@@ -196,7 +196,7 @@ impl FiltersDialog {
 }
 
 impl Render for FiltersDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self
             .rows
             .iter()
@@ -208,6 +208,7 @@ impl Render for FiltersDialog {
             .key_context("FeatherTodoFilters")
             .track_focus(&self.focus_handle)
             .w(rems(48.))
+            .max_w(modal_max_width(window))
             .p_3()
             .gap_2()
             .elevation_3(cx)

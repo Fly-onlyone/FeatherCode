@@ -590,7 +590,7 @@ impl CustomizeToolbarDialog {
 }
 
 impl Render for CustomizeToolbarDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |id: &'static str, label: &'static str| {
             Button::new(id, label)
                 .style(ButtonStyle::OutlinedGhost)
@@ -632,6 +632,7 @@ impl Render for CustomizeToolbarDialog {
             .key_context("FeatherCustomizeToolbar menu")
             .track_focus(&self.focus_handle)
             .w(rems(36.))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .overflow_hidden()
             .on_action(cx.listener(Self::confirm))

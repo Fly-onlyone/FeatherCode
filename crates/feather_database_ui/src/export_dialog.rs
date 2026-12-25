@@ -300,6 +300,7 @@ impl Render for ExportDialog {
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(30.))
+            .max_w(modal_max_width(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap_3()

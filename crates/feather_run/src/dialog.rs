@@ -2232,7 +2232,7 @@ impl Render for RunConfigurationsDialog {
             .key_context("FeatherRunConfigurationsDialog")
             .w(rems(WIDTH_REMS))
             .h(rems(HEIGHT_REMS))
-            .max_w(vw(0.96, window))
+            .max_w(modal_max_width(window))
             .max_h(modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()

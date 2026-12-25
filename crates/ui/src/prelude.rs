@@ -15,7 +15,8 @@ pub use ui_macros::RegisterComponent;
 pub use crate::DynamicSpacing;
 pub use crate::animation::{AnimationDirection, AnimationDuration, DefaultAnimations};
 pub use crate::styles::{
-    PlatformStyle, Severity, StyledTypography, TextSize, modal_max_height, rems_from_px, vh, vw,
+    PlatformStyle, Severity, StyledTypography, TextSize, modal_max_height, modal_max_width,
+    modal_room_height, rems_from_px, vh, vw,
 };
 pub use crate::traits::clickable::*;
 pub use crate::traits::disableable::*;

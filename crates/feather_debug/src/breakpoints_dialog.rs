@@ -911,7 +911,7 @@ impl Render for BreakpointsDialog {
             .key_context("FeatherBreakpoints")
             .w(rems(46.))
             .h(rems(34.))
-            .max_w(ui::vw(0.96, window))
+            .max_w(ui::modal_max_width(window))
             .max_h(ui::modal_max_height(window))
             .elevation_3(cx)
             .overflow_hidden()

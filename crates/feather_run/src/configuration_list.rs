@@ -98,10 +98,11 @@ impl ConfigurationList {
 }
 
 impl Render for ConfigurationList {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("FeatherRunConfigurations")
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .when(self.mode == ListMode::Run, |this| this.elevation_3(cx))
             .child(self.picker.clone())
     }

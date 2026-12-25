@@ -640,6 +640,7 @@ impl Render for SchemaDialog {
             .on_action(|_: &SelectPrevious, window, cx| window.focus_prev(cx))
             .elevation_3(cx)
             .w(rems(48.))
+            .max_w(modal_max_width(window))
             .max_h(modal_max_height(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())

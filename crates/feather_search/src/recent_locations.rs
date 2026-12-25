@@ -252,12 +252,13 @@ impl RecentLocations {
 }
 
 impl Render for RecentLocations {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let edited_only = self.picker.read(cx).delegate.edited_only;
         let metrics = Metrics::get(cx);
         v_flex()
             .key_context("FeatherRecentLocations")
             .w(rems(WIDTH_REMS))
+            .max_w(modal_max_width(window))
             .elevation_3(cx)
             .child(
                 h_flex()

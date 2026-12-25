@@ -1272,6 +1272,7 @@ impl Render for ConflictsDialog {
             .on_action(cx.listener(Self::select_all))
             .elevation_3(cx)
             .w(rems(50.))
+            .max_w(modal_max_width(window))
             .px(metrics.dialog_inset_x.rems())
             .py(metrics.dialog_inset_y.rems())
             .gap(metrics.dialog_button_gap.rems())
