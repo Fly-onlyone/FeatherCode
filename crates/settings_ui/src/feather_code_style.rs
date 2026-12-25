@@ -16,7 +16,7 @@ const PAGE_TITLE: &str = "Code Style";
 
 const ALL_LANGUAGES: &str = "All Languages";
 
-const SECTIONS: &[&str] = &["Indentation", "Wrapping", "Formatting", "Whitespace"];
+pub(crate) const SECTIONS: &[&str] = &["Indentation", "Wrapping", "Formatting", "Whitespace"];
 
 /// The settings of the items, and the keys of `.editorconfig` that win over them.
 const EDITORCONFIG_KEYS: &[(&str, &str)] = &[
@@ -37,7 +37,7 @@ const EDITORCONFIG_KEYS: &[(&str, &str)] = &[
     ("languages.$(language).line_ending", "end_of_line"),
 ];
 
-fn items() -> Vec<SettingsPageItem> {
+pub(crate) fn items() -> Vec<SettingsPageItem> {
     let mut wanted = false;
     page_data::language_settings_data()
         .into_vec()

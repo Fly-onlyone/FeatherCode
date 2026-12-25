@@ -3644,7 +3644,8 @@ fn editor_page() -> SettingsPage {
         minimap_section(),
         toolbar_section(),
         vim_settings_section(),
-        language_settings_data(),
+        // Feather: the settings of all languages stand behind Code Style and on the pages that
+        // take them from the language defaults, not a second time here.
     );
 
     SettingsPage {
@@ -12463,7 +12464,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn miscellaneous_section() -> [SettingsPageItem; 9] {
+    fn miscellaneous_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Miscellaneous"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -12521,33 +12522,6 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 files: USER | PROJECT,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Debuggers",
-                description: "Preferred debuggers for this language.",
-                field: Box::new(
-                    SettingField {
-                        organization_override: None,
-                        json_path: Some("languages.$(language).debuggers"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.debuggers.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.debuggers = value;
-                                },
-                            )
-                        },
-                    }
-                    .unimplemented(),
-                ),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
                 title: "Middle Click Paste",
                 description: "Enable middle-click paste on Linux.",
                 field: Box::new(SettingField {
@@ -12575,26 +12549,6 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                     write: |settings_content, value, _| {
                         language_settings_field_mut(settings_content, value, |language, value| {
                             language.extend_comment_on_newline = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Colorize Brackets",
-                description: "Whether to colorize brackets in the editor.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("languages.$(language).colorize_brackets"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.colorize_brackets.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.colorize_brackets = value;
                         })
                     },
                 }),

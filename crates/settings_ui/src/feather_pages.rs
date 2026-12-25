@@ -104,6 +104,12 @@ const REGROUPED: &[(&str, &[(&str, &str)])] = &[
             ("Search & Files", "Search"),
             ("Search & Files", "Command Palette"),
             ("Search & Files", "File Finder"),
+            // What Code Style has no page for.
+            (LANGUAGE_DEFAULTS, "Indent Guides"),
+            (LANGUAGE_DEFAULTS, "Autoclose"),
+            (LANGUAGE_DEFAULTS, "Completions"),
+            (LANGUAGE_DEFAULTS, "Tasks"),
+            (LANGUAGE_DEFAULTS, "Miscellaneous"),
         ],
     ),
     (
@@ -189,7 +195,13 @@ pub(crate) fn catalog(cx: &App) -> SettingsDialogContents {
     let mut switches = Vec::new();
     for page in &pages {
         let mut section = page.title;
-        for item in page.items.iter() {
+        // The settings of all languages stand behind a button of Code Style.
+        let behind = if page.title == "Code Style" {
+            crate::feather_code_style::items()
+        } else {
+            Vec::new()
+        };
+        for item in page.items.iter().chain(&behind) {
             let setting = match item {
                 SettingsPageItem::SectionHeader(header) => {
                     section = *header;
@@ -1634,11 +1646,28 @@ pub(crate) mod tests {
             let mut pages = page_data::settings_data(cx);
             // Replaced by a page that draws its own content.
             pages.retain(|page| page.title != "File Templates");
+            let is_placed = |key: &(&'static str, &'static str)| {
+                REGROUPED.iter().any(|(_, wanted)| wanted.contains(key))
+            };
             let (sections, _) = sections_of(pages);
             let unplaced: Vec<_> = sections
                 .iter()
                 .map(|(key, _)| *key)
-                .filter(|key| !REGROUPED.iter().any(|(_, wanted)| wanted.contains(key)))
+                .filter(|key| !is_placed(key))
+                .collect();
+            assert!(unplaced.is_empty(), "{unplaced:?}");
+
+            // The language defaults stand on the pages above or behind Code Style.
+            let (sections, _) = sections_of(vec![SettingsPage {
+                title: LANGUAGE_DEFAULTS,
+                items: page_data::language_settings_data(),
+            }]);
+            let unplaced: Vec<_> = sections
+                .iter()
+                .map(|(key, _)| *key)
+                .filter(|key| {
+                    !is_placed(key) && !crate::feather_code_style::SECTIONS.contains(&key.1)
+                })
                 .collect();
             assert!(unplaced.is_empty(), "{unplaced:?}");
         });
@@ -1660,13 +1689,44 @@ pub(crate) mod tests {
                     })
                     .collect::<Vec<_>>()
             };
-            let before = paths(page_data::settings_data(cx));
-            let after = paths(regroup(page_data::settings_data(cx)));
+            let mut before = paths(page_data::settings_data(cx));
+            before.extend(paths(vec![SettingsPage {
+                title: LANGUAGE_DEFAULTS,
+                items: page_data::language_settings_data(),
+            }]));
+            let mut after = paths(regroup(page_data::settings_data(cx)));
+            after.extend(crate::feather_code_style::paths());
             for path in before {
                 assert!(after.contains(&path), "{path}");
             }
             for page in regroup(page_data::settings_data(cx)) {
                 assert!(!page.items.is_empty(), "{} is empty", page.title);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn no_setting_of_the_languages_stands_twice(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::test::register_settings(cx);
+            let app_state = workspace::AppState::test(cx);
+            workspace::AppState::set_global(app_state, cx);
+            let mut seen = crate::feather_code_style::paths();
+            for page in regroup(page_data::settings_data(cx)) {
+                for item in page.items.iter() {
+                    let path = match item {
+                        SettingsPageItem::SettingItem(setting) => setting.field.json_path(),
+                        SettingsPageItem::DynamicItem(dynamic) => {
+                            dynamic.discriminant.field.json_path()
+                        }
+                        _ => None,
+                    };
+                    let Some(path) = path.filter(|path| path.starts_with(LANGUAGE_PATH)) else {
+                        continue;
+                    };
+                    assert!(!seen.contains(&path), "{path} again on {}", page.title);
+                    seen.push(path);
+                }
             }
         });
     }
@@ -1688,6 +1748,13 @@ pub(crate) mod tests {
                 .expect("the switch of the line numbers");
             let settings = SettingsStore::global(cx).merged_settings();
             assert_eq!((line_numbers.pick)(settings), Some(&true));
+            assert!(
+                contents
+                    .switches
+                    .iter()
+                    .any(|switch| switch.page == "Code Style"
+                        && switch.title == "Remove Trailing Whitespace On Save")
+            );
         });
     }
 
