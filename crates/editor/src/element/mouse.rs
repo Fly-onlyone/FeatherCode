@@ -517,6 +517,11 @@ impl EditorElement {
                         && EditorSettings::get_global(cx).mouse_wheel_zoom
                     {
                         theme_settings::adjust_buffer_font_size_for_scroll(event.delta, cx);
+                        // Feather: says the size, with a link back to the one of the settings.
+                        workspace::feather_zoom::show_zoom_bubble(
+                            workspace::feather_zoom::Zoomed::CodeFont,
+                            cx,
+                        );
                         cx.stop_propagation();
                     } else {
                         let scroll_sensitivity = {

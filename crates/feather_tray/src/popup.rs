@@ -61,7 +61,7 @@ const WINDOW_SIZE: Size<Pixels> = Size {
     height: px(700.),
 };
 const DEFAULT_FONT_SIZE: Pixels = px(16.);
-const LARGEST_SCALE: f32 = 1.5;
+const LARGEST_SCALE: f32 = 2.;
 const MARGIN: Pixels = px(12.);
 /// How often the list of the agents that work in the background is read again.
 const AGENTS_REFRESH: Duration = Duration::from_secs(2);

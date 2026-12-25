@@ -182,8 +182,9 @@ impl Checkbox {
         }
     }
 
-    pub fn container_size() -> Pixels {
-        px(20.0)
+    /// Feather: in rems, so that the box inside still fits at a large font size and zoom.
+    pub fn container_size() -> Rems {
+        rems_from_px(20_f32)
     }
 }
 
@@ -264,7 +265,7 @@ impl RenderOnce for Checkbox {
                                 .flex_none()
                                 .rounded_full()
                                 .bg(color.color(cx).alpha(0.5))
-                                .size(px(4.)),
+                                .size(rems_from_px(4_f32)),
                         )
                     })
                     .children(icon),

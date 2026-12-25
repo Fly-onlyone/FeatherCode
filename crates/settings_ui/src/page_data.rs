@@ -1192,9 +1192,23 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
-    fn ui_font_section() -> [SettingsPageItem; 6] {
+    fn ui_font_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("UI Font"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "IDE Zoom",
+                description: "Size of the whole window in percent, from 75 to 200. It does not change your font sizes.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("ide_zoom"),
+                    pick: |settings_content| settings_content.theme.ide_zoom.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.theme.ide_zoom = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Font Family",
                 description: "Font family for UI elements.",

@@ -64,7 +64,7 @@ impl SessionListEntry {
 
         h_flex()
             .id("session-label")
-            .ml(depth * px(16.0))
+            .ml(depth * ui::utils::zoomed(px(16.0), cx))
             .gap_2()
             .when_some(icon, |this, indicator| this.child(indicator))
             .justify_between()

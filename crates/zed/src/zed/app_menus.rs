@@ -49,16 +49,21 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             name: "Appearance".into(),
             disabled: false,
             items: vec![
+                // Feather: the zoom of the whole window, then that of the code alone.
+                MenuItem::action("Zoom In", zed_actions::ZoomIdeIn),
+                MenuItem::action("Zoom Out", zed_actions::ZoomIdeOut),
+                MenuItem::action("Reset Zoom", zed_actions::ResetIdeZoom),
+                MenuItem::separator(),
                 MenuItem::action(
-                    "Zoom In",
+                    "Increase Code Font Size",
                     zed_actions::IncreaseBufferFontSize { persist: false },
                 ),
                 MenuItem::action(
-                    "Zoom Out",
+                    "Decrease Code Font Size",
                     zed_actions::DecreaseBufferFontSize { persist: false },
                 ),
                 MenuItem::action(
-                    "Reset Zoom",
+                    "Reset Code Font Size",
                     zed_actions::ResetBufferFontSize { persist: false },
                 ),
                 MenuItem::action(

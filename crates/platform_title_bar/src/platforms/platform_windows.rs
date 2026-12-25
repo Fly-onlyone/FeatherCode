@@ -1,6 +1,9 @@
 use gpui::{Hsla, Rgba, WindowControlArea, prelude::*};
 
-use ui::{prelude::*, utils::platform_title_bar_height};
+use ui::{
+    prelude::*,
+    utils::{platform_title_bar_height, zoomed},
+};
 
 #[derive(IntoElement)]
 pub struct WindowsWindowControls;
@@ -125,9 +128,10 @@ impl RenderOnce for WindowsCaptionButton {
             .justify_center()
             .content_center()
             .occlude()
-            .w(px(36.))
+            // Feather: the buttons grow with the zoom of the window.
+            .w(zoomed(px(36.), cx))
             .h_full()
-            .text_size(px(10.0))
+            .text_size(zoomed(px(10.0), cx))
             .when(!enabled, |style| {
                 style.text_color(cx.theme().colors().text_disabled)
             })

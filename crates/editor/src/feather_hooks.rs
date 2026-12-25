@@ -426,8 +426,10 @@ fn stripe_text(problems: &[StripeProblem]) -> Option<SharedString> {
 /// The documentation font size of the popup, applied to its text and its code.
 pub(crate) fn apply_documentation_font_size(style: &mut MarkdownStyle, cx: &App) {
     if let Some(size) = cx.try_global::<DocumentationFontSize>() {
-        style.base_text_style.font_size = size.0.into();
-        style.code_block.text.font_size = Some(size.0.into());
+        // The size is kept without the zoom of the window, so that it follows a later zoom.
+        let size = size.0 * theme_settings::ThemeSettings::get_global(cx).ide_zoom();
+        style.base_text_style.font_size = size.into();
+        style.code_block.text.font_size = Some(size.into());
     }
 }
 
@@ -466,7 +468,7 @@ fn change_font_size(step: f32, cx: &mut App) {
         .try_global::<DocumentationFontSize>()
         .map(|size| f32::from(size.0))
         .unwrap_or_else(|| {
-            f32::from(theme_settings::ThemeSettings::get_global(cx).ui_font_size(cx))
+            f32::from(theme_settings::ThemeSettings::get_global(cx).unzoomed_ui_font_size(cx))
         });
     let (smallest, largest) = DOCUMENTATION_FONT_SIZES;
     cx.set_global(DocumentationFontSize(gpui::px(

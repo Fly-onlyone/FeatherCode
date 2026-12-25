@@ -247,7 +247,8 @@ impl RenderOnce for KeybindingHint {
                     .child(
                         self.keybinding
                             .without_key_cap()
-                            .size(rems_from_px(kb_size)),
+                            // Feather: the rem has the zoom of the window already.
+                            .size(rems_from_px(kb_size / crate::utils::ide_zoom(cx))),
                     ),
             )
             .children(self.suffix)

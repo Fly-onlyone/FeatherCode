@@ -38,6 +38,27 @@ Your changes are kept in your settings file, under `theme_overrides`. The theme 
 
 Press ``Ctrl+` `` to change the color scheme, the light or dark mode, the keymap, the indentation or the density without opening Settings. The terminal stays on `Alt+F12`.
 
+## Zoom
+
+The zoom makes the whole window larger or smaller: text, icons, rows, tabs and bars. It holds for all windows and is kept after a restart. The steps are 75, 80, 90, 100, 110, 125, 150, 175 and 200 percent. A small bubble in the middle of the window shows the percent, with **Reset** when it is not 100.
+
+| Task | Shortcut | In **View**, **Appearance** |
+| --- | --- | --- |
+| Zoom in | `Alt+Shift+=` | **Zoom In** |
+| Zoom out | `Alt+Shift+-` | **Zoom Out** |
+| Back to 100 percent | `Alt+Shift+0` | **Reset Zoom** |
+
+The zoom does not change your font sizes. You can also set it in Settings, on the page **Appearance**, as **IDE Zoom**, or in the settings file as `ide_zoom`. The width of a tool window stays as you set it, as in JetBrains IDEs.
+
+To change the size of the code alone, in all editors:
+
+| Task | Shortcut | In **View**, **Appearance** |
+| --- | --- | --- |
+| Larger code | `Alt+Shift+.` | **Increase Code Font Size** |
+| Smaller code | `Alt+Shift+,` | **Decrease Code Font Size** |
+
+**Reset Code Font Size** in the same menu goes back to the size of your settings. It has no shortcut in the editor, as in JetBrains IDEs. A bubble shows the size. It lasts until you restart Feather. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel change the code size too. It is off by default, as in JetBrains IDEs. In the editor, `Ctrl+=` and `Ctrl+-` do not zoom: they unfold and fold.
+
 ## Accent color
 
 To change the accent of any theme, set `accent_color`:
@@ -56,8 +77,6 @@ To change the accent of any theme, set `accent_color`:
 | `buffer_font_size` | `12` |
 | `ui_font_family` | `Inter` |
 | `ui_font_size` | `16` |
-
-To zoom the code for now, open the main menu and choose **View**, **Appearance**, then **Zoom In**, **Zoom Out** or **Reset Zoom**. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel zoom too. In the editor, `Ctrl+=` and `Ctrl+-` do not zoom: they unfold and fold.
 
 Ligatures are under **Editor**, **Font** in Settings, with a preview.
 

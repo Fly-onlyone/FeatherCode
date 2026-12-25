@@ -2661,7 +2661,9 @@ impl Render for MultiWorkspace {
                     self.pending_bindings_popup
                         .clone()
                         .map(|popup| deferred(popup).with_priority(3)),
-                ),
+                )
+                // Feather: the size while the window or the code is zoomed.
+                .children(crate::feather_zoom::render_zoom_bubble(window, cx)),
             rounded_corners,
             window,
             cx,

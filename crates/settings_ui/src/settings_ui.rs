@@ -939,7 +939,12 @@ fn open_settings_editor_with(
         let default_rem_size = 16.0;
         let scale_factor = current_rem_size / default_rem_size;
         let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
-        let display_id = cx.active_display().map(|display| display.id());
+        let display = cx.active_display();
+        // Feather: at a large zoom the window would be larger than the screen.
+        let scaled_bounds = display.as_ref().map_or(scaled_bounds, |display| {
+            scaled_bounds.min(&display.visible_bounds().size)
+        });
+        let display_id = display.map(|display| display.id());
 
         let app_id = ReleaseChannel::global(cx).app_id();
         let window_decorations = match std::env::var("ZED_WINDOW_DECORATIONS") {
@@ -3264,7 +3269,7 @@ impl SettingsWindow {
                     cx,
                 );
             }))
-            .w(SIDEBAR_WIDTH)
+            .w(ui::utils::zoomed(SIDEBAR_WIDTH, cx))
             .h_full()
             .p_2p5()
             .when(cfg!(target_os = "macos"), |this| this.pt_10())
@@ -4784,7 +4789,8 @@ impl Render for SettingsWindow {
                         .child(self.render_page(window, cx)),
                 )
                 // Feather: OK, Cancel and Apply.
-                .child(self.render_dialog_footer(cx)),
+                .child(self.render_dialog_footer(cx))
+                .children(workspace::feather_zoom::render_zoom_bubble(window, cx)),
             window,
             cx,
         )

@@ -24,10 +24,21 @@ const CACHED_CELLS: usize = 20_000;
 
 /// The columns side by side. Only those on the screen are laid out, so a result with hundreds of
 /// columns costs no more than one that fits.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ColumnLayout {
-    /// The left edges, and the right edge of the last column.
+    /// The left edges, and the right edge of the last column, without the zoom of the window.
     edges: Vec<Pixels>,
+    /// The zoom of the window, by which every length that goes in or out is multiplied.
+    zoom: f32,
+}
+
+impl Default for ColumnLayout {
+    fn default() -> Self {
+        Self {
+            edges: Vec::new(),
+            zoom: 1.,
+        }
+    }
 }
 
 impl ColumnLayout {
@@ -53,11 +64,19 @@ impl ColumnLayout {
             edge += width.max(MINIMUM_WIDTH);
             edges.push(edge);
         }
-        Self { edges }
+        Self { edges, zoom: 1. }
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom;
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
 
     pub fn total_width(&self) -> Pixels {
-        self.edges.last().copied().unwrap_or(px(0.))
+        self.edges.last().copied().unwrap_or(px(0.)) * self.zoom
     }
 
     pub fn len(&self) -> usize {
@@ -67,8 +86,7 @@ impl ColumnLayout {
     pub fn left(&self, column: usize) -> Pixels {
         self.edges
             .get(column)
-            .copied()
-            .unwrap_or_else(|| self.total_width())
+            .map_or_else(|| self.total_width(), |edge| *edge * self.zoom)
     }
 
     pub fn width(&self, column: usize) -> Pixels {
@@ -77,6 +95,7 @@ impl ColumnLayout {
 
     /// The columns that are at least partly between `left` and `left + width`.
     pub fn visible(&self, left: Pixels, width: Pixels) -> Range<usize> {
+        let (left, width) = (left / self.zoom, width / self.zoom);
         let first = self
             .edges
             .partition_point(|edge| *edge <= left)
@@ -92,7 +111,7 @@ impl ColumnLayout {
         if column >= self.len() {
             return;
         }
-        let change = width.max(MINIMUM_WIDTH) - self.width(column);
+        let change = (width / self.zoom).max(MINIMUM_WIDTH) - self.width(column) / self.zoom;
         for edge in self.edges.iter_mut().skip(column + 1) {
             *edge += change;
         }
@@ -226,6 +245,19 @@ mod tests {
         layout.resize(1, px(1.));
         assert_eq!(layout.width(1), MINIMUM_WIDTH);
         assert_eq!(layout.width(2), px(100.));
+    }
+
+    #[test]
+    fn the_columns_grow_with_the_zoom_of_the_window() {
+        let mut layout = ColumnLayout::of_widths((0..3).map(|_| px(100.)));
+        layout.set_zoom(2.);
+        assert_eq!(layout.total_width(), px(600.));
+        assert_eq!(layout.left(1), px(200.));
+        assert_eq!(layout.visible(px(200.), px(200.)), 1..2);
+        layout.resize(1, px(300.));
+        assert_eq!(layout.width(1), px(300.));
+        layout.set_zoom(1.);
+        assert_eq!(layout.width(1), px(150.));
     }
 
     #[test]

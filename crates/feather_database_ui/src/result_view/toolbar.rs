@@ -691,7 +691,7 @@ impl ResultView {
             let metrics = Metrics::get(cx);
             let is_focused = editor.focus_handle(cx).is_focused(window);
             field_shape(h_flex(), is_focused, cx)
-                .min_w(px(160.))
+                .min_w(rems_from_px(160_f32))
                 .min_h(metrics.control_height.rems())
                 .px(metrics.control_inset.rems())
                 .gap_1p5()

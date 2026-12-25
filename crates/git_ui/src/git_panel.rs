@@ -5850,7 +5850,7 @@ impl GitPanel {
         if persist {
             update_settings_file(self.fs.clone(), cx, move |settings, cx| {
                 let git_commit_buffer_font_size =
-                    ThemeSettings::get_global(cx).git_commit_buffer_font_size(cx) + delta;
+                    ThemeSettings::get_global(cx).unzoomed_git_commit_buffer_font_size(cx) + delta;
 
                 let _ = settings.theme.git_commit_buffer_font_size.insert(
                     f32::from(theme_settings::clamp_font_size(git_commit_buffer_font_size)).into(),
@@ -8413,7 +8413,7 @@ impl GitPanel {
                                         author_email,
                                         remote.as_ref(),
                                     )
-                                    .size(px(14.))
+                                    .size(rems_from_px(14_f32))
                                     .render(window, cx);
 
                                     let is_unpushed = index < ahead_count;
@@ -8980,7 +8980,10 @@ impl GitPanel {
                         .when(is_tree_view, |list| {
                             list.with_decoration(
                                 ui::indent_guides(px(TREE_INDENT), IndentGuideColors::panel(cx))
-                                    .with_left_offset(INDENT_GUIDE_LEFT_OFFSET)
+                                    .with_left_offset(ui::utils::zoomed(
+                                        INDENT_GUIDE_LEFT_OFFSET,
+                                        cx,
+                                    ))
                                     .with_compute_indents_fn(
                                         cx.entity(),
                                         |this, range, _window, _cx| {
@@ -9548,11 +9551,12 @@ impl GitPanel {
             })
             .map(|this| {
                 if tree_view {
-                    this.pl(px(depth as f32 * TREE_INDENT)).child(
-                        self.entry_label(display_name, label_color)
-                            .when(status.is_deleted(), Label::strikethrough)
-                            .truncate(),
-                    )
+                    this.pl(ui::utils::zoomed(px(depth as f32 * TREE_INDENT), cx))
+                        .child(
+                            self.entry_label(display_name, label_color)
+                                .when(status.is_deleted(), Label::strikethrough)
+                                .truncate(),
+                        )
                 } else {
                     this.child(self.path_formatted(
                         entry.parent_dir(path_style),
@@ -9785,7 +9789,7 @@ impl GitPanel {
         let name_row = h_flex()
             .min_w_0()
             .gap_1()
-            .pl(px(entry.depth as f32 * TREE_INDENT))
+            .pl(ui::utils::zoomed(px(entry.depth as f32 * TREE_INDENT), cx))
             .child(h_flex().flex_none().gap_0p5().children({
                 let render_indicator = |themed: Option<SharedString>, fallback: IconName| {
                     themed

@@ -25,6 +25,9 @@
   // Feather: how much space the interface takes, as in a JetBrains IDE: "default" or "compact",
   // which uses less space.
   "unstable.ui_density": "default",
+  // Feather: the zoom of the whole window in percent, from 75 to 200, as "Zoom IDE" of a
+  // JetBrains IDE. It multiplies the font sizes of this file without changing them.
+  "ide_zoom": 100,
   // The name of a base set of key bindings to use.
   // This setting can take the following values:
   //

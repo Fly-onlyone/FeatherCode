@@ -1064,6 +1064,7 @@ impl VsCodeSettings {
             accent_color: None,
             ui_density: None,
             unnecessary_code_fade: None,
+            ide_zoom: None,
             experimental_theme_overrides: None,
             theme_overrides: Default::default(),
         }

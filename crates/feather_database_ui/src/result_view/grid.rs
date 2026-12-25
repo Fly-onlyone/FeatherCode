@@ -62,9 +62,13 @@ impl ResultView {
         }
     }
 
+    fn transposed_width(&self) -> Pixels {
+        TRANSPOSED_WIDTH * self.layout.zoom()
+    }
+
     fn field_left(&self, field: usize) -> Pixels {
         if self.is_transposed {
-            TRANSPOSED_WIDTH * field as f32
+            self.transposed_width() * field as f32
         } else {
             self.layout.left(field)
         }
@@ -72,7 +76,7 @@ impl ResultView {
 
     fn field_width(&self, field: usize) -> Pixels {
         if self.is_transposed {
-            TRANSPOSED_WIDTH
+            self.transposed_width()
         } else {
             self.layout.width(field)
         }
@@ -80,7 +84,7 @@ impl ResultView {
 
     fn fields_width(&self) -> Pixels {
         if self.is_transposed {
-            TRANSPOSED_WIDTH * self.field_count() as f32
+            self.transposed_width() * self.field_count() as f32
         } else {
             self.layout.total_width()
         }
@@ -95,10 +99,11 @@ impl ResultView {
                 .max()
                 .unwrap_or(0);
             px((longest as f32 * GUTTER_CHARACTER_WIDTH + 24.).clamp(80., 260.))
+                * self.layout.zoom()
         } else {
             let last = self.view.offset.saturating_add(self.row_count()).max(1);
             let digits = last.ilog10() + 1;
-            px(digits as f32 * 8. + 18.)
+            px(digits as f32 * 8. + 18.) * self.layout.zoom()
         }
     }
 
@@ -142,8 +147,10 @@ impl ResultView {
             return self.layout.visible(scrolled, width);
         }
         let count = self.field_count();
-        let first = (scrolled / TRANSPOSED_WIDTH).floor().max(0.) as usize;
-        let end = ((scrolled + width) / TRANSPOSED_WIDTH).ceil().max(0.) as usize;
+        let first = (scrolled / self.transposed_width()).floor().max(0.) as usize;
+        let end = ((scrolled + width) / self.transposed_width())
+            .ceil()
+            .max(0.) as usize;
         let end = end.min(count);
         first.min(end)..end
     }

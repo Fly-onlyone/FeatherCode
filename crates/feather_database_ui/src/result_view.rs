@@ -1915,6 +1915,7 @@ impl Focusable for ResultView {
 
 impl Render for ResultView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.layout.set_zoom(ui::utils::ide_zoom(cx));
         let content = match self.mode {
             ViewMode::Table => self.render_grid(window, cx),
             ViewMode::Tree => self.render_tree(window, cx),

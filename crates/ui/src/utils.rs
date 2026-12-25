@@ -1,6 +1,6 @@
 //! UI-related utilities
 
-use gpui::App;
+use gpui::{App, Pixels};
 use theme::ActiveTheme;
 
 mod apca_contrast;
@@ -22,6 +22,17 @@ pub use format_distance::*;
 pub use retained_focus::*;
 pub use search_input::*;
 pub use with_rem_size::*;
+
+/// Feather: the zoom of the whole window as a factor.
+pub fn ide_zoom(cx: &App) -> f32 {
+    theme::theme_settings(cx).ide_zoom(cx)
+}
+
+/// Feather: a length in pixels that holds text or icons, at the zoom of the window. Lengths in
+/// rems and font sizes of the settings follow the zoom by themselves.
+pub fn zoomed(length: Pixels, cx: &App) -> Pixels {
+    length * ide_zoom(cx)
+}
 
 /// Returns true if the current theme is light or vibrant light.
 pub fn is_light(cx: &mut App) -> bool {
