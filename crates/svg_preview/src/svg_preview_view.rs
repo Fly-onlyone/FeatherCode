@@ -81,23 +81,22 @@ impl SvgPreviewView {
             window,
             move |this: &mut SvgPreviewView, workspace, event: &workspace::Event, window, cx| {
                 if let workspace::Event::ActiveItemChanged = event {
-                    let workspace = workspace.read(cx);
-                    if let Some(active_item) = workspace.active_item(cx)
-                        && let Some(buffer) = active_item.downcast::<MultiBuffer>()
-                        && Self::is_svg_file(&buffer, cx)
-                    {
-                        let Some(buffer) = buffer.read(cx).as_singleton() else {
-                            return;
-                        };
-                        if this.buffer.as_ref() != Some(&buffer) {
-                            this._buffer_subscription =
-                                Some(Self::create_buffer_subscription(&buffer, window, cx));
-                            this.buffer = Some(buffer);
-                            this.render_image(window, cx);
-                            cx.notify();
-                        }
-                    } else {
-                        this.set_current(None, window, cx);
+                    // Feather: any other item, the preview itself too, leaves the last picture.
+                    let Some(buffer) = workspace
+                        .read(cx)
+                        .active_item(cx)
+                        .and_then(|item| item.act_as::<MultiBuffer>(cx))
+                        .filter(|buffer| Self::is_svg_file(buffer, cx))
+                        .and_then(|buffer| buffer.read(cx).as_singleton())
+                    else {
+                        return;
+                    };
+                    if this.buffer.as_ref() != Some(&buffer) {
+                        this._buffer_subscription =
+                            Some(Self::create_buffer_subscription(&buffer, window, cx));
+                        this.buffer = Some(buffer);
+                        this.render_image(window, cx);
+                        cx.notify();
                     }
                 }
             },
@@ -373,4 +372,94 @@ impl Item for SvgPreviewView {
     }
 
     fn to_item_events(_event: &Self::Event, _f: &mut dyn FnMut(workspace::item::ItemEvent)) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::{path, rel_path::rel_path};
+
+    async fn open_file(
+        workspace: &Entity<Workspace>,
+        name: &str,
+        cx: &mut VisualTestContext,
+    ) -> Box<dyn workspace::item::ItemHandle> {
+        let item = workspace
+            .update_in(cx, |workspace, window, cx| {
+                let worktree_id = workspace
+                    .project()
+                    .read(cx)
+                    .worktrees(cx)
+                    .next()
+                    .expect("the project has a folder")
+                    .read(cx)
+                    .id();
+                let path = ProjectPath {
+                    worktree_id,
+                    path: rel_path(name).into(),
+                };
+                workspace.open_path(path, None, true, window, cx)
+            })
+            .await
+            .expect("the file opens");
+        cx.run_until_parked();
+        item
+    }
+
+    #[gpui::test]
+    async fn test_following_preview_keeps_the_picture_on_other_tabs(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let picture = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#;
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ "first.svg": picture, "second.svg": picture, "notes.txt": "" }),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+
+        let first = open_file(&workspace, "first.svg", cx).await;
+        let preview = workspace.update_in(cx, |workspace, window, cx| {
+            let buffer = first
+                .act_as::<MultiBuffer>(cx)
+                .expect("an editor has a buffer");
+            let preview = SvgPreviewView::new(
+                SvgPreviewMode::Follow,
+                buffer,
+                workspace.weak_handle(),
+                window,
+                cx,
+            );
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(preview.clone()), true, true, None, window, cx)
+            });
+            preview
+        });
+        cx.run_until_parked();
+
+        let shown = |cx: &mut VisualTestContext| {
+            preview.read_with(cx, |preview, cx| {
+                assert!(matches!(preview.current_svg, Some(Ok(_))));
+                preview.tab_content_text(0, cx)
+            })
+        };
+        assert_eq!(shown(cx), "Preview first.svg");
+
+        open_file(&workspace, "notes.txt", cx).await;
+        assert_eq!(shown(cx), "Preview first.svg");
+
+        open_file(&workspace, "second.svg", cx).await;
+        assert_eq!(shown(cx), "Preview second.svg");
+    }
 }

@@ -450,6 +450,9 @@ impl DebugAdapter for GoDebugAdapter {
 
         let delve_path = if let Some(path) = user_installed_path {
             path.to_string_lossy().into_owned()
+        } else if task_definition.tcp_connection.is_some() {
+            // Feather: a Delve that runs already is only connected to, so none is installed.
+            dlv_binary
         } else if let Some(path) = delegate.which(OsStr::new("dlv")).await {
             path.to_string_lossy().into_owned()
         } else {
@@ -630,4 +633,40 @@ async fn handle_envs(
     // remove envFile now that it's been handled
     config.remove("envFile");
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn test_no_delve_is_installed_for_a_running_one(cx: &mut TestAppContext) {
+        let (delegate, _) = test_mocks::MockDelegate::with(
+            fs::FakeFs::new(cx.executor()),
+            http_client::FakeHttpClient::with_404_response(),
+        );
+        let task = DebugTaskDefinition {
+            label: "test".into(),
+            adapter: GoDebugAdapter::ADAPTER_NAME.into(),
+            config: json!({ "request": "attach", "mode": "remote" }),
+            tcp_connection: Some(TcpArgumentsTemplate {
+                host: None,
+                port: Some(2345),
+                timeout: None,
+            }),
+        };
+
+        // There is neither Go nor Delve on this computer.
+        let binary = GoDebugAdapter::default()
+            .get_binary(&delegate, &task, None, None, None, &mut cx.to_async())
+            .await
+            .expect("a running Delve needs neither");
+
+        assert_eq!(binary.command, None);
+        assert_eq!(
+            binary.connection.map(|connection| connection.port),
+            Some(2345)
+        );
+    }
 }

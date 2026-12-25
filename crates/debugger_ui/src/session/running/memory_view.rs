@@ -383,10 +383,7 @@ impl MemoryView {
     }
     fn page_up(&mut self, _: &menu::SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
         let mut view_state = self.view_state();
-        view_state.base_row = view_state
-            .base_row
-            .overflowing_sub(view_state.row_count())
-            .0;
+        view_state.base_row = view_state.base_row.saturating_sub(view_state.row_count());
         cx.notify();
     }
 
@@ -429,7 +426,8 @@ impl MemoryView {
         let range = selection.memory_range();
         let context = Arc::new(DataBreakpointContext::Address {
             address: range.start().to_string(),
-            bytes: Some(*range.end() - *range.start()),
+            // Feather: both ends of the selection belong to it.
+            bytes: Some((*range.end() - *range.start()).saturating_add(1)),
         });
 
         self.session.update(cx, |this, cx| {
@@ -928,5 +926,81 @@ impl Render for MemoryView {
                         cx,
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::result_large_err)]
+mod tests {
+    use super::*;
+    use crate::tests::{
+        active_debug_session_panel, init_test, init_test_workspace, start_debug_session,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use std::sync::Mutex;
+    use util::path;
+
+    #[gpui::test]
+    async fn test_selected_memory_is_watched_whole_and_page_up_stops_at_the_start(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let workspace = init_test_workspace(&project, cx).await;
+
+        let requested_bytes = Arc::new(Mutex::new(Vec::new()));
+        start_debug_session(&workspace, cx, {
+            let requested_bytes = requested_bytes.clone();
+            move |client| {
+                client.on_request::<dap::requests::Initialize, _>(|_, _| {
+                    Ok(dap::Capabilities {
+                        supports_data_breakpoints: Some(true),
+                        ..Default::default()
+                    })
+                });
+                let requested_bytes = requested_bytes.clone();
+                client.on_request::<dap::requests::DataBreakpointInfo, _>(move |_, arguments| {
+                    requested_bytes.lock().unwrap().push(arguments.bytes);
+                    Ok(dap::DataBreakpointInfoResponse {
+                        data_id: None,
+                        description: String::new(),
+                        access_types: None,
+                        can_persist: None,
+                    })
+                });
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let memory_view = active_debug_session_panel(workspace, cx)
+            .update(cx, |session, _| session.running_state().clone())
+            .read_with(cx, |running_state, _| running_state.memory_view.clone());
+        let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+        // Four bytes, then one, selected from the higher address down.
+        for (lowest, highest) in [(16, 19), (32, 32)] {
+            memory_view.update_in(cx, |memory_view, window, cx| {
+                memory_view.view_state().selection =
+                    Some(SelectedMemoryRange::DragComplete(Drag {
+                        start_address: highest,
+                        end_address: lowest,
+                    }));
+                memory_view.toggle_data_breakpoint(&Default::default(), window, cx);
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(*requested_bytes.lock().unwrap(), vec![Some(4), Some(1)]);
+
+        memory_view.update_in(cx, |memory_view, window, cx| {
+            memory_view.page_up(&menu::SelectFirst, window, cx);
+            assert_eq!(memory_view.view_state().base_row, 0);
+        });
     }
 }

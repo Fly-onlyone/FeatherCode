@@ -1770,14 +1770,21 @@ impl PyLspAdapter {
         let mut path = PathBuf::from(work_dir.as_ref());
         path.push("pylsp-venv");
         if !path.exists() {
-            util::command::new_command(python_path)
+            let output = util::command::new_command(python_path)
                 .arg("-m")
                 .arg("venv")
                 .arg("pylsp-venv")
                 .current_dir(work_dir)
-                .spawn()?
                 .output()
                 .await?;
+            if !output.status.success() {
+                // Feather: a half-made folder would be taken for a good one from now on.
+                smol::fs::remove_dir_all(&path).await.log_err();
+                anyhow::bail!(
+                    "Could not create the virtual environment for PyLSP: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
         }
 
         Ok(path.into())
@@ -2852,10 +2859,10 @@ impl LspAdapter for PyreflyLspAdapter {
             let object = user_settings.as_object_mut().unwrap();
 
             if let Some(interpreter_path) = &env.environment.executable {
-                object.insert(
-                    "pythonPath".to_owned(),
-                    Value::String(interpreter_path.to_string_lossy().into_owned()),
-                );
+                // Feather: a `pythonPath` of the settings wins over the chosen toolchain.
+                object.entry("pythonPath").or_insert_with(|| {
+                    Value::String(interpreter_path.to_string_lossy().into_owned())
+                });
             }
         }
 
@@ -3246,6 +3253,97 @@ mod tests {
             "Script should contain quoted malicious name, actual: {:?}",
             script
         );
+    }
+
+    #[gpui::test]
+    async fn test_a_failed_venv_for_pylsp_leaves_no_folder(cx: &mut TestAppContext) {
+        use crate::{python::PyLspAdapter, test_delegate::FakeDelegate};
+
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("a folder for the test");
+
+        // A Python that answers, but fails halfway through `venv`.
+        #[cfg(windows)]
+        let (name, script) = (
+            "python.cmd",
+            "@echo off\r\nif \"%~1\"==\"-c\" goto check\r\nmkdir pylsp-venv\r\nexit /b 1\r\n:check\r\necho 3\r\n",
+        );
+        #[cfg(not(windows))]
+        let (name, script) = (
+            "python",
+            "#!/bin/sh\nif [ \"$1\" = -c ]; then echo 3; else mkdir pylsp-venv; exit 1; fi\n",
+        );
+        let python = directory.path().join(name);
+        std::fs::write(&python, script).expect("the script is written");
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755))
+                .expect("the script is made executable");
+        }
+
+        let delegate = FakeDelegate {
+            program: Some(python),
+            download_dir: Some(directory.path().into()),
+        };
+        PyLspAdapter::ensure_venv(&delegate)
+            .await
+            .expect_err("venv failed");
+
+        assert!(!directory.path().join("pylsp-venv").exists());
+    }
+
+    #[gpui::test]
+    async fn test_pyrefly_keeps_the_python_path_of_the_settings(cx: &mut TestAppContext) {
+        use crate::{python::PyreflyLspAdapter, test_delegate::FakeDelegate};
+        use language::{LanguageName, LspAdapter, LspAdapterDelegate, Toolchain};
+        use std::sync::Arc;
+
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let adapter = Arc::new(PyreflyLspAdapter {
+            fs: project::FakeFs::new(cx.executor()),
+        });
+        let delegate: Arc<dyn LspAdapterDelegate> = Arc::new(FakeDelegate {
+            program: None,
+            download_dir: None,
+        });
+        let toolchain = Toolchain {
+            name: "test".into(),
+            path: "/venv/python".into(),
+            language_name: LanguageName::new_static("Python"),
+            as_json: serde_json::json!({ "executable": "/venv/python" }),
+        };
+
+        for (settings, expected) in [
+            ("{}", "/venv/python"),
+            (
+                r#"{ "lsp": { "pyrefly": { "settings": { "pythonPath": "/mine/python" } } } }"#,
+                "/mine/python",
+            ),
+        ] {
+            cx.update(|cx| {
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store
+                        .set_user_settings(settings, cx)
+                        .result()
+                        .expect("valid settings");
+                });
+            });
+            let configuration = adapter
+                .clone()
+                .workspace_configuration(
+                    &delegate,
+                    Some(toolchain.clone()),
+                    None,
+                    &mut cx.to_async(),
+                )
+                .await
+                .expect("a configuration");
+            assert_eq!(configuration["pythonPath"], expected);
+        }
     }
 
     #[gpui::test]

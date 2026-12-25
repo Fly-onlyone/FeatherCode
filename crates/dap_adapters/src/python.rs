@@ -181,9 +181,10 @@ impl PythonDebugAdapter {
         &self,
         toolchain: Option<Toolchain>,
         delegate: &Arc<dyn DapDelegate>,
+        unpack_to: &Path,
     ) -> Result<Arc<Path>> {
         let download_dir = debug_adapters_dir().join(Self::ADAPTER_NAME).join("wheels");
-        std::fs::create_dir_all(&download_dir)?;
+        delegate.fs().create_dir(&download_dir).await?;
         let venv_python = self.base_venv_path(toolchain, delegate).await?;
 
         let installation_succeeded = util::command::new_command(venv_python.as_ref())
@@ -214,11 +215,7 @@ impl PythonDebugAdapter {
             })
             .with_context(|| format!("Did not find a .whl in {download_dir:?}"))?;
 
-        util::archive::extract_zip(
-            &debug_adapters_dir().join(Self::ADAPTER_NAME),
-            File::open(&wheel_path.path()).await?,
-        )
-        .await?;
+        util::archive::extract_zip(unpack_to, File::open(&wheel_path.path()).await?).await?;
 
         Ok(Arc::from(wheel_path.path()))
     }
@@ -241,8 +238,8 @@ impl PythonDebugAdapter {
             .filter(|response| response.status().is_success())
             .context("getting latest release")?;
 
-        let download_dir = debug_adapters_dir().join(Self::ADAPTER_NAME);
-        std::fs::create_dir_all(&download_dir)?;
+        let adapter_directory = debug_adapters_dir().join(Self::ADAPTER_NAME);
+        delegate.fs().create_dir(&adapter_directory).await?;
 
         let mut output = String::new();
         response.into_body().read_to_string(&mut output).await?;
@@ -267,17 +264,25 @@ impl PythonDebugAdapter {
             .await;
 
         if !is_up_to_date {
-            delegate
-                .fs()
-                .remove_dir(
-                    &debug_adapters_dir().join(Self::ADAPTER_NAME),
-                    RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
-                    },
-                )
-                .await?;
-            self.fetch_wheel(toolchain, delegate).await?;
+            let unpacked = adapter_directory.join("download");
+            // Feather: these only serve the download and are made new for it. `fetch_wheel`
+            // takes the first wheel that it finds.
+            for leftover in ["download", "wheels", "zed_base_venv"] {
+                delegate
+                    .fs()
+                    .remove_dir(
+                        &adapter_directory.join(leftover),
+                        RemoveOptions {
+                            recursive: true,
+                            ignore_if_not_exists: true,
+                        },
+                    )
+                    .await?;
+            }
+            delegate.fs().create_dir(&unpacked).await?;
+            self.fetch_wheel(toolchain, delegate, &unpacked).await?;
+            // Only now does the old debugpy go, so that a failed download leaves one to use.
+            replace_debugpy(delegate.fs().as_ref(), &unpacked, &adapter_directory).await?;
         }
         anyhow::Ok(())
     }
@@ -447,7 +452,8 @@ impl PythonDebugAdapter {
             if let Some(hostname) = config_host {
                 tcp_connection.host = Some(hostname.parse().context("invalid IP address")?);
             }
-            tcp_connection.port = config_port;
+            // Feather: the port of `tcp_connection` stays when the configuration names none.
+            tcp_connection.port = config_port.or(tcp_connection.port);
             DebugpyLaunchMode::AttachWithConnect { host: config_host }
         } else {
             DebugpyLaunchMode::Normal
@@ -493,6 +499,39 @@ impl PythonDebugAdapter {
             request_args: self.request_args(delegate, config).await?,
         })
     }
+}
+
+/// Feather: moves the debugpy that was unpacked into the place of the installed one.
+async fn replace_debugpy(fs: &dyn Fs, unpacked: &Path, adapter_directory: &Path) -> Result<()> {
+    let mut new_folders = fs.read_dir(unpacked).await?.try_collect::<Vec<_>>().await?;
+    let mut old_folders = fs
+        .read_dir(adapter_directory)
+        .await?
+        .try_collect::<Vec<_>>()
+        .await?;
+    old_folders.retain(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("debugpy"))
+    });
+    // `debugpy-<version>.dist-info` marks a complete installation, so it goes first and comes last.
+    old_folders.sort();
+    new_folders.sort();
+
+    let remove = RemoveOptions {
+        recursive: true,
+        ignore_if_not_exists: true,
+    };
+    for folder in old_folders.iter().rev() {
+        fs.remove_dir(folder, remove).await?;
+    }
+    for folder in &new_folders {
+        let name = folder
+            .file_name()
+            .context("an unpacked folder has no name")?;
+        fs.rename(folder, &adapter_directory.join(name), Default::default())
+            .await?;
+    }
+    fs.remove_dir(unpacked, remove).await
 }
 
 #[async_trait(?Send)]
@@ -1080,6 +1119,110 @@ mod tests {
                 .to_string()
                 .contains("Cannot have two different hosts")
         );
+    }
+
+    #[gpui::test]
+    async fn test_attach_keeps_a_port_that_stands_alone(cx: &mut gpui::TestAppContext) {
+        let (delegate, _) = test_mocks::MockDelegate::with(
+            fs::FakeFs::new(cx.executor()),
+            http_client::FakeHttpClient::with_404_response(),
+        );
+        let task = DebugTaskDefinition {
+            label: "test".into(),
+            adapter: PythonDebugAdapter::ADAPTER_NAME.into(),
+            config: json!({ "request": "attach" }),
+            tcp_connection: Some(TcpArgumentsTemplate {
+                host: None,
+                port: Some(5678),
+                timeout: None,
+            }),
+        };
+
+        let binary = PythonDebugAdapter::default()
+            .get_installed_binary(
+                &delegate,
+                &task,
+                None,
+                None,
+                None,
+                Some("python3".to_string()),
+            )
+            .await
+            .expect("a port is enough to attach");
+
+        assert_eq!(binary.arguments.last().map(String::as_str), Some("5678"));
+        assert_eq!(
+            binary.connection.map(|connection| connection.port),
+            Some(5678)
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_failed_download_keeps_the_installed_debugpy(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        let adapter_directory = debug_adapters_dir().join(PythonDebugAdapter::ADAPTER_NAME);
+        fs.insert_tree(
+            &adapter_directory,
+            json!({ "debugpy": { "adapter": "old" }, "debugpy-1.0.dist-info": {} }),
+        )
+        .await;
+        let http_client = http_client::FakeHttpClient::create(|_| async {
+            anyhow::Ok(http_client::Response::builder().status(200).body(
+                http_client::AsyncBody::from(r#"{ "info": { "version": "2.0" } }"#),
+            )?)
+        });
+        // No Python is found, so nothing can be downloaded.
+        let (delegate, _) = test_mocks::MockDelegate::with(fs.clone(), http_client);
+
+        PythonDebugAdapter::default()
+            .maybe_fetch_new_wheel(None, &delegate)
+            .await
+            .expect_err("the download fails");
+
+        assert!(
+            fs.is_file(&adapter_directory.join("debugpy").join("adapter"))
+                .await
+        );
+        assert!(
+            fs.is_dir(&adapter_directory.join("debugpy-1.0.dist-info"))
+                .await
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_downloaded_debugpy_replaces_the_installed_one(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        let adapter_directory = Path::new(path!("/adapters/Debugpy"));
+        fs.insert_tree(
+            adapter_directory,
+            json!({
+                "debugpy": { "old.py": "" },
+                "debugpy-1.0.dist-info": {},
+                "download": { "debugpy": { "new.py": "" }, "debugpy-2.0.dist-info": {} },
+            }),
+        )
+        .await;
+
+        replace_debugpy(
+            fs.as_ref(),
+            &adapter_directory.join("download"),
+            adapter_directory,
+        )
+        .await
+        .expect("the folders can be moved");
+
+        let debugpy = adapter_directory.join("debugpy");
+        assert!(fs.is_file(&debugpy.join("new.py")).await);
+        assert!(!fs.is_file(&debugpy.join("old.py")).await);
+        assert!(
+            fs.is_dir(&adapter_directory.join("debugpy-2.0.dist-info"))
+                .await
+        );
+        assert!(
+            !fs.is_dir(&adapter_directory.join("debugpy-1.0.dist-info"))
+                .await
+        );
+        assert!(!fs.is_dir(&adapter_directory.join("download")).await);
     }
 
     #[gpui::test]

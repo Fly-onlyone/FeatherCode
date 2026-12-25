@@ -116,3 +116,52 @@ async fn test_dap_logger_captures_all_session_rpc_messages(
         }))
         .await;
 }
+
+#[gpui::test]
+async fn test_dap_logger_keeps_the_newest_ended_sessions(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    let log_store_cell = std::rc::Rc::new(OnceCell::new());
+
+    cx.update(|cx| {
+        let log_store_cell = log_store_cell.clone();
+        cx.observe_new::<LogStore>(move |_, _, cx| {
+            log_store_cell.set(cx.entity()).unwrap();
+        })
+        .detach();
+        debugger_tools::init(cx);
+    });
+    init_test(cx);
+
+    let log_store = log_store_cell.get().unwrap().clone();
+
+    let fs = project::FakeFs::new(executor.clone());
+    fs.insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+    let mut session_ids = Vec::new();
+    for _ in 0..11 {
+        let session = start_debug_session(&workspace, cx, |_| {}).unwrap();
+        let session_id = session.read_with(cx, |session, _| session.session_id());
+        session_ids.push(session_id);
+        project
+            .update(cx, |project, cx| {
+                project.dap_store().update(cx, |dap_store, cx| {
+                    dap_store.shutdown_session(session_id, cx)
+                })
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        log_store.read_with(cx, |log_store, _| log_store
+            .contained_session_ids(&project.downgrade())),
+        session_ids[2..],
+    );
+}

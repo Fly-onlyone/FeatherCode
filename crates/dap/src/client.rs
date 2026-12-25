@@ -433,6 +433,68 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_requests_fail_after_the_adapter_died(cx: &mut TestAppContext) {
+        #![allow(clippy::result_large_err)]
+        use crate::{adapters::TcpArguments, transport::RequestHandling};
+        use dap_types::{StartDebuggingRequestArgumentsRequest, requests::Threads};
+        use futures::FutureExt as _;
+
+        init_test(cx);
+
+        // A TCP connection, because the fake one can be opened again.
+        let client = DebugAdapterClient::start(
+            SessionId(1),
+            DebugAdapterBinary {
+                command: Some("command".into()),
+                arguments: Default::default(),
+                envs: Default::default(),
+                connection: Some(TcpArguments {
+                    host: std::net::Ipv4Addr::LOCALHOST.into(),
+                    port: 1234,
+                    timeout: None,
+                    stdio_proxy: None,
+                }),
+                cwd: None,
+                request_args: StartDebuggingRequestArguments {
+                    configuration: serde_json::Value::Null,
+                    request: StartDebuggingRequestArgumentsRequest::Launch,
+                },
+            },
+            Box::new(|_| {}),
+            &mut cx.to_async(),
+        )
+        .await
+        .expect("the connection starts");
+
+        client.on_request_ext::<Threads, _>(|_, _| RequestHandling::Exit);
+        client
+            .request::<Threads>(dap_types::ThreadsArgument {})
+            .await
+            .expect_err("the request that waits must end with the adapter");
+        cx.run_until_parked();
+
+        client
+            .request::<Threads>(dap_types::ThreadsArgument {})
+            .now_or_never()
+            .expect("a later request must not wait")
+            .expect_err("nothing answers it");
+
+        client
+            .connect(Box::new(|_| {}), &mut cx.to_async())
+            .await
+            .expect("the connection opens again");
+        client.on_request::<Threads, _>(|_, _| {
+            Ok(dap_types::ThreadsResponse {
+                threads: Vec::new(),
+            })
+        });
+        client
+            .request::<Threads>(dap_types::ThreadsArgument {})
+            .await
+            .expect("a new connection takes requests");
+    }
+
+    #[gpui::test]
     pub async fn test_calls_event_handler(cx: &mut TestAppContext) {
         init_test(cx);
 

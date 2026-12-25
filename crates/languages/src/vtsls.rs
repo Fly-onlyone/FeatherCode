@@ -116,8 +116,9 @@ impl LspInstaller for VtslsLspAdapter {
         let env = delegate.shell_env().await;
         let path = delegate.which(SERVER_NAME.as_ref()).await?;
         Some(LanguageServerBinary {
-            path: path.clone(),
-            arguments: typescript_server_binary_arguments(&path),
+            path,
+            // Feather: the program of the `PATH` is run itself, not handed to Node.js.
+            arguments: vec!["--stdio".into()],
             env: Some(env),
         })
     }
@@ -615,6 +616,28 @@ esac
             fs::read_to_string(npm.with_extension("args")).expect("registry lookup ran");
         assert!(arguments.lines().any(|argument| argument == "info"));
         assert!(!arguments.lines().any(|argument| argument == "install"));
+    }
+
+    #[gpui::test]
+    async fn test_a_vtsls_of_the_path_gets_no_path_argument(cx: &mut TestAppContext) {
+        use crate::test_delegate::FakeDelegate;
+        use language::LspInstaller as _;
+
+        let adapter = VtslsLspAdapter::new(
+            cx.new(|_| ManagedResourceStore::default()),
+            FakeFs::new(cx.executor()),
+        );
+        let delegate: Arc<dyn LspAdapterDelegate> = Arc::new(FakeDelegate {
+            program: Some("/usr/bin/vtsls".into()),
+            download_dir: None,
+        });
+
+        let binary = adapter
+            .check_if_user_installed(&delegate, None, &cx.to_async())
+            .await
+            .expect("vtsls is installed");
+
+        assert_eq!(binary.arguments, vec![std::ffi::OsString::from("--stdio")]);
     }
 
     #[gpui::test]

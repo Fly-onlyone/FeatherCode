@@ -10,7 +10,6 @@ workspace = true
 
 [lib]
 path = "src/svg_preview.rs"
-test = false
 doctest = false
 
 [dependencies]
@@ -22,3 +21,14 @@ project.workspace = true
 ui.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
+
+[dev-dependencies]
+editor = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+theme = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true
+util = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

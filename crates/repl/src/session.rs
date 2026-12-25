@@ -4,7 +4,7 @@ use crate::{
     KernelStatus,
     kernels::{
         Kernel, KernelSession, KernelSpecification, NativeRunningKernel, RemoteRunningKernel,
-        SshRunningKernel, WslRunningKernel,
+        RunningKernel, SshRunningKernel, WslRunningKernel,
     },
     outputs::{
         ExecutionStatus, ExecutionView, ExecutionViewFinishedEmpty, ExecutionViewFinishedSmall,
@@ -30,7 +30,8 @@ enum ReplExecutedRange {}
 
 use futures::FutureExt as _;
 use gpui::{
-    Context, Entity, EventEmitter, Render, Subscription, Task, WeakEntity, Window, div, prelude::*,
+    AsyncWindowContext, Context, Entity, EventEmitter, Render, Subscription, Task, WeakEntity,
+    Window, div, prelude::*,
 };
 use jupyter_protocol::{
     ExecuteRequest, ExecutionState, InputReply, InterruptRequest, JupyterMessage,
@@ -365,7 +366,7 @@ impl Session {
 
         let pending_kernel = cx
             .spawn(async move |this, cx| {
-                let kernel: anyhow::Result<Box<dyn crate::kernels::RunningKernel>> = kernel.await;
+                let kernel: anyhow::Result<Box<dyn RunningKernel>> = kernel.await;
 
                 match kernel {
                     Ok(kernel) => {
@@ -576,34 +577,40 @@ impl Session {
             return;
         };
 
-        let (block_id, code_range, msg_id) = {
+        let (msg_id, code_range) = {
             let snapshot = editor.read(cx).buffer().read(cx).read(cx);
             let pos_range = position..position;
 
-            let block_to_remove = self
+            // Feather: a short result stands in the line of its code and has no block anymore.
+            let blocks = self
                 .blocks
                 .iter()
-                .find(|(_, block)| block.code_range.includes(&pos_range, &snapshot));
+                .map(|(msg_id, block)| (msg_id, &block.code_range));
+            let inlays = self
+                .result_inlays
+                .iter()
+                .map(|(msg_id, (_, code_range, _))| (msg_id, code_range));
+            let output_to_remove = blocks
+                .chain(inlays)
+                .find(|(_, code_range)| code_range.includes(&pos_range, &snapshot));
 
-            let Some((msg_id, block)) = block_to_remove else {
+            let Some((msg_id, code_range)) = output_to_remove else {
                 return;
             };
 
-            (block.block_id, block.code_range.clone(), msg_id.clone())
+            (msg_id.clone(), code_range.clone())
         };
 
-        let inlay_to_remove = self.result_inlays.get(&msg_id).map(|(id, _, _)| *id);
-
-        self.blocks.remove(&msg_id);
-        if inlay_to_remove.is_some() {
-            self.result_inlays.remove(&msg_id);
-        }
+        let block_to_remove = self.blocks.remove(&msg_id).map(|block| block.block_id);
+        let inlay_to_remove = self.result_inlays.remove(&msg_id).map(|(id, _, _)| id);
 
         self.editor
             .update(cx, |editor, cx| {
-                let mut block_ids = HashSet::default();
-                block_ids.insert(block_id);
-                editor.remove_blocks(block_ids, None, cx);
+                if let Some(block_id) = block_to_remove {
+                    let mut block_ids = HashSet::default();
+                    block_ids.insert(block_id);
+                    editor.remove_blocks(block_ids, None, cx);
+                }
 
                 if let Some(inlay_id) = inlay_to_remove {
                     editor.splice_inlays(&[inlay_id], vec![], cx);
@@ -836,23 +843,35 @@ impl Session {
         self.kernel = kernel;
     }
 
+    /// Feather: asks the kernel to leave, gives it time to clean up and only then ends it. Ending
+    /// it first closes the channel, and the request never arrives.
+    async fn ask_to_shut_down(
+        mut kernel: Box<dyn RunningKernel>,
+        restart: bool,
+        time_to_clean_up: Duration,
+        cx: &mut AsyncWindowContext,
+    ) {
+        let message: JupyterMessage = ShutdownRequest { restart }.into();
+        kernel.request_tx().try_send(message).log_err();
+
+        cx.background_executor().timer(time_to_clean_up).await;
+
+        match cx.update(|window, cx| kernel.force_shutdown(window, cx)) {
+            Ok(forced) => {
+                forced.await.log_err();
+            }
+            // The window is closed.
+            Err(_) => kernel.kill(),
+        }
+    }
+
     pub fn shutdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kernel = std::mem::replace(&mut self.kernel, Kernel::ShuttingDown);
 
         match kernel {
-            Kernel::RunningKernel(mut kernel) => {
-                let mut request_tx = kernel.request_tx();
-
-                let forced = kernel.force_shutdown(window, cx);
-
-                cx.spawn(async move |this, cx| {
-                    let message: JupyterMessage = ShutdownRequest { restart: false }.into();
-                    request_tx.try_send(message).ok();
-
-                    forced.await.log_err();
-
-                    // Give the kernel a bit of time to clean up
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
+            Kernel::RunningKernel(kernel) => {
+                cx.spawn_in(window, async move |this, cx| {
+                    Self::ask_to_shut_down(kernel, false, Duration::from_secs(3), cx).await;
 
                     this.update(cx, |session, cx| {
                         session.clear_outputs(cx);
@@ -877,22 +896,10 @@ impl Session {
             Kernel::Restarting => {
                 // Do nothing if already restarting
             }
-            Kernel::RunningKernel(mut kernel) => {
-                let mut request_tx = kernel.request_tx();
-
-                let forced = kernel.force_shutdown(window, cx);
-
+            Kernel::RunningKernel(kernel) => {
                 cx.spawn_in(window, async move |this, cx| {
-                    // Send shutdown request with restart flag
                     log::debug!("restarting kernel");
-                    let message: JupyterMessage = ShutdownRequest { restart: true }.into();
-                    request_tx.try_send(message).ok();
-
-                    // Wait for kernel to shutdown
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-
-                    // Force kill the kernel if it hasn't shut down
-                    forced.await.log_err();
+                    Self::ask_to_shut_down(kernel, true, Duration::from_secs(1), cx).await;
 
                     // Start a new kernel
                     this.update_in(cx, |session, window, cx| {
@@ -1023,5 +1030,170 @@ impl KernelSession for Session {
 
     fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
         self.kernel_errored(error_message, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernels::LocalKernelSpecification;
+    use futures::channel::mpsc;
+    use gpui::{TestAppContext, VisualTestContext};
+    use jupyter_protocol::{JupyterKernelspec, KernelInfoReply};
+    use settings::SettingsStore;
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct FakeKernel {
+        request_tx: mpsc::Sender<JupyterMessage>,
+        working_directory: PathBuf,
+        execution_state: ExecutionState,
+        killed: Arc<AtomicBool>,
+    }
+
+    impl RunningKernel for FakeKernel {
+        fn request_tx(&self) -> mpsc::Sender<JupyterMessage> {
+            self.request_tx.clone()
+        }
+
+        fn stdin_tx(&self) -> mpsc::Sender<JupyterMessage> {
+            self.request_tx.clone()
+        }
+
+        fn working_directory(&self) -> &PathBuf {
+            &self.working_directory
+        }
+
+        fn execution_state(&self) -> &ExecutionState {
+            &self.execution_state
+        }
+
+        fn set_execution_state(&mut self, state: ExecutionState) {
+            self.execution_state = state;
+        }
+
+        fn kernel_info(&self) -> Option<&KernelInfoReply> {
+            None
+        }
+
+        fn set_kernel_info(&mut self, _: KernelInfoReply) {}
+
+        // Like a native kernel: it ends at once and takes no more requests.
+        fn force_shutdown(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> Task<anyhow::Result<()>> {
+            self.kill();
+            Task::ready(Ok(()))
+        }
+
+        fn kill(&mut self) {
+            self.killed.store(true, Ordering::SeqCst);
+            self.request_tx.close_channel();
+        }
+    }
+
+    /// A session without a kernel, over an editor with one line of code.
+    fn open_session(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, Entity<Session>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let fs = project::FakeFs::new(cx.executor());
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut editor = Editor::multi_line(window, cx);
+            editor.set_text("x = 1", window, cx);
+            editor
+        });
+        let weak_editor = editor.downgrade();
+        let session = cx.new(|_| Session {
+            fs,
+            editor: weak_editor,
+            kernel: Kernel::Shutdown,
+            kernel_specification: KernelSpecification::Jupyter(LocalKernelSpecification {
+                name: "python".into(),
+                kernelspec: JupyterKernelspec {
+                    argv: Vec::new(),
+                    display_name: "Python".into(),
+                    language: "python".into(),
+                    interrupt_mode: None,
+                    metadata: None,
+                    env: None,
+                },
+                path: PathBuf::new(),
+            }),
+            blocks: HashMap::default(),
+            result_inlays: HashMap::default(),
+            next_inlay_id: 0,
+            _subscriptions: Vec::new(),
+        });
+        (editor, session, cx)
+    }
+
+    #[gpui::test]
+    async fn test_clearing_the_current_output_removes_a_result_in_the_line(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, session, cx) = open_session(cx);
+
+        let (position, code_range) = editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let start = snapshot.anchor_before(Point::new(0, 0));
+            let end = snapshot.anchor_after(Point::new(0, 5));
+            editor.splice_inlays(&[], vec![Inlay::repl_result(0, end, "    42")], cx);
+            (snapshot.anchor_before(Point::new(0, 2)), start..end)
+        });
+        session.update(cx, |session, cx| {
+            session.result_inlays.insert(
+                "message".to_string(),
+                (InlayId::ReplResult(0), code_range, 5),
+            );
+            session.clear_output_at_position(position, cx);
+            assert!(session.result_inlays.is_empty());
+        });
+
+        let text = editor.update(cx, |editor, cx| editor.display_text(cx));
+        assert_eq!(text, "x = 1");
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_is_asked_to_shut_down_before_it_is_ended(cx: &mut TestAppContext) {
+        let (_editor, session, cx) = open_session(cx);
+        let (request_tx, mut request_rx) = mpsc::channel(8);
+        let killed = Arc::new(AtomicBool::new(false));
+
+        session.update_in(cx, |session, window, cx| {
+            session.kernel = Kernel::RunningKernel(Box::new(FakeKernel {
+                request_tx,
+                working_directory: PathBuf::new(),
+                execution_state: ExecutionState::Idle,
+                killed: killed.clone(),
+            }));
+            session.shutdown(window, cx);
+        });
+        cx.run_until_parked();
+
+        let request = request_rx.try_recv().expect("the kernel is asked");
+        assert!(matches!(
+            request.content,
+            JupyterMessageContent::ShutdownRequest(_)
+        ));
+        assert!(!killed.load(Ordering::SeqCst), "it has time to clean up");
+
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+
+        assert!(killed.load(Ordering::SeqCst));
+        session.read_with(cx, |session, _| {
+            assert!(matches!(session.kernel, Kernel::Shutdown));
+        });
     }
 }
