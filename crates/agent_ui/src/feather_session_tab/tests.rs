@@ -12,6 +12,7 @@ use feather_terminal_agents::ReportedState;
 use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
 use project::{FakeFs, WorktreePaths};
 use serde_json::json;
+use settings::NotifyWhenAgentWaiting;
 use std::path::Path;
 use util::path;
 use workspace::{SaveIntent, SessionTabs, notifications::NotificationId};
