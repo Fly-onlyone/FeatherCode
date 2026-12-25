@@ -346,6 +346,29 @@ async fn test_a_failed_save_does_not_hide_what_was_pushed(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn test_pull_knows_a_remote_with_a_slash_in_its_name(cx: &mut TestAppContext) {
+    let repositories = Repositories::new();
+    git(
+        &repositories.work(),
+        &["remote", "rename", "origin", "team/fork"],
+    );
+    let (_project, workspace, cx) = open(&repositories, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::feather_branches_dialogs::open_pull(workspace, window, cx);
+    });
+    cx.run_until_parked();
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<GitOptionsDialog>(cx)
+        })
+        .expect("the Pull dialog is not open");
+    let editor = dialog.read_with(cx, |dialog, _| dialog.branch_editor());
+    wait_for(cx, "the remotes", |cx| {
+        editor.read_with(cx, |editor, cx| editor.text(cx) == "main")
+    });
+}
+
+#[gpui::test]
 async fn test_a_force_push_names_what_is_lost_and_asks(cx: &mut TestAppContext) {
     let repositories = Repositories::new();
     let work = repositories.work();
