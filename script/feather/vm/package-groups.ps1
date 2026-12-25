@@ -5430,7 +5430,8 @@ function Invoke-LanguageGroup {
         Wait-ScreenSettled -TimeoutSec 10 -MinSec 2 -What "the callers are listed"
         Add-Picture "typescript-call-hierarchy"
         $mark = Get-LogMark
-        Select-Named "Expand"
+        # A caller that nobody calls in turn has no arrow.
+        if (Invoke-NamedControl "Expand" -TimeoutSec 3) { Wait-Settled "the row opens" 1 }
         $failed = Wait-LogLine 'callHierarchy/incomingCalls|Cannot read properties' $mark 8
         $onScreen = @(Get-AppElements -TimeoutSec 2 | ForEach-Object { $_.Name }) -like "*failed with message*"
         Add-Picture "typescript-call-hierarchy-expanded"
@@ -5596,12 +5597,12 @@ if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
         Send-Keys "f9"
         Wait-ScreenSettled -TimeoutSec 15 -MinSec 4 -What "the stop at the exception"
         Add-Picture "python-exception-stop"
-        $said = @(Get-AppElements -TimeoutSec 2 | ForEach-Object { $_.Name }) -like "*KeyError*"
         $values = Get-Evaluated "values"
         Send-Keys "ctrl+f2"
         Wait-ScreenSettled -TimeoutSec 8 -What "the session is stopped"
-        Set-Checks @((New-Check "a stop in fail()" ($values.Name -like "values = *'a': 1*") $values.Name),
-            (New-Check "the name of the exception on the screen" ([bool]$said) "no 'KeyError' in any control"))
+        # The exception has no name for UI Automation.
+        Set-Checks @(New-Check "a stop in fail()" ($values.Name -like "values = *'a': 1*") $values.Name) `
+            -Look "'KeyError: 'b'' at the top of the variables and beside the line, in 'python-exception-stop'"
     }
 
     Invoke-Step -Id "T45.18" -Title "Rust: rustup, rust-analyzer, completion" -Expect "rustup with a minimal toolchain; the type error is marked, 'circles[0].rad' completes" -LimitSec 420 {
@@ -5656,6 +5657,1170 @@ if (-not $process.WaitForExit(330000)) { throw 'rustup still installs' }
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T46 to T50, what is new in 1.0.1
+
+# The pixels of two pictures that differ, above the line -Bottom: the taskbar below it has a clock.
+function Get-PictureDifference {
+    param([string]$First, [string]$Second, [int]$Bottom = 720)
+    Add-Type -AssemblyName System.Drawing
+    $one = [System.Drawing.Bitmap]::new($First)
+    $two = [System.Drawing.Bitmap]::new($Second)
+    try {
+        if ($one.Width -ne $two.Width -or $one.Height -ne $two.Height) { return [int]::MaxValue }
+        $height = [math]::Min($Bottom, $one.Height)
+        $area = [System.Drawing.Rectangle]::new(0, 0, $one.Width, $height)
+        $rows = foreach ($picture in $one, $two) {
+            $data = $picture.LockBits($area, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $bytes = [byte[]]::new($data.Stride * $height)
+            [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+            $picture.UnlockBits($data)
+            , $bytes
+        }
+        $count = 0
+        for ($at = 0; $at -lt $rows[0].Length; $at += 4) {
+            if ($rows[0][$at] -ne $rows[1][$at] -or $rows[0][$at + 1] -ne $rows[1][$at + 1] -or $rows[0][$at + 2] -ne $rows[1][$at + 2]) { $count++ }
+        }
+        $count
+    } finally { $one.Dispose(); $two.Dispose() }
+}
+
+# The last picture of the step, by its path.
+function Get-LastPicture { Join-Path $shots $script:pictures[$script:pictures.Count - 1] }
+
+# The window at this zoom, by the keys a user has. The steps are those of the app.
+function Set-Zoom {
+    param([int]$Percent)
+    $steps = 75, 80, 90, 100, 110, 125, 150, 175, 200
+    $count = [array]::IndexOf($steps, $Percent) - 3
+    Send-Keys "alt+shift+0"
+    Wait-ScreenSettled -TimeoutSec 8 -MinSec 1 -What "the window at 100 percent"
+    for ($i = 0; $i -lt [math]::Abs($count); $i++) {
+        Send-Keys $(if ($count -gt 0) { "alt+shift+equals" } else { "alt+shift+minus" })
+        Wait-ScreenSettled -TimeoutSec 6 -What "one zoom step"
+    }
+    Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the window at $Percent percent"
+}
+
+function Get-ZoomSetting {
+    if ((Get-SettingsText) -match '"ide_zoom"\s*:\s*(\d+)') { [int]$Matches[1] } else { 100 }
+}
+
+# The app's window over the whole screen again.
+function Show-Maximized {
+    $code = $script:GuestTypes + "`n" + $script:GuestWindowOf + "`n" + @'
+[void][VmTest.Windows]::ShowWindow((Get-MainWindow 'feathercode'), 3)
+'@
+    [void](Invoke-GuestScript -InProcess -TimeoutSec 60 -Script $code)
+    Wait-Settled "the maximized window" 2
+}
+
+function Wait-Settled {
+    param([string]$What = "the screen", [double]$Min = 1)
+    Wait-ScreenSettled -TimeoutSec 10 -MinSec $Min -What $What
+}
+
+# Where the app's window is on the guest's screen.
+function Get-WindowRect {
+    $code = $script:GuestTypes + "`n" + $script:GuestWindowOf + "`n" + @'
+[void][VmTest.Windows]::SetProcessDPIAware()
+$window = Get-MainWindow 'feathercode'
+$rect = New-Object VmTest.Windows+Rect
+[void][VmTest.Windows]::GetWindowRect($window, [ref]$rect)
+"rect=$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
+'@
+    $run = Invoke-GuestScript -InProcess -TimeoutSec 60 -Script $code
+    if ($run.Output -notmatch 'rect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)') { throw "no window of the app: $($run.Output) $($run.Stderr)" }
+    [pscustomobject]@{ Left = [int]$Matches[1]; Top = [int]$Matches[2]; Right = [int]$Matches[3]; Bottom = [int]$Matches[4] }
+}
+
+# A project with something in every window that the zoom is looked at in.
+function Start-NewsProject {
+    param([string]$Project, [hashtable]$Settings = @{}, [hashtable]$Files = @{}, [string]$Keymap = "")
+    $all = [ordered]@{
+        "src/inventory.py" = (@("from dataclasses import dataclass", "", "", "@dataclass", "class Item:", "    name: str", "    count: int = 0", "", "") +
+            @(1..40 | ForEach-Object { "def restock_shelf_$_(items: list[Item], amount: int) -> int:`n    return sum(item.count + amount for item in items)`n" })) -join "`n"
+        "README.md" = "# Inventory`n`nA **small** shop.`n`n- one`n- two`n`n| Name | Count |`n| --- | ---: |`n| Apple | 3 |`n`n``````python`nprint('hello')`n```````n"
+        "a-rather-long-file-name-that-must-not-be-cut-off-badly.txt" = "long`n"
+        "notes.md" = "notes`n"
+        ".gitignore" = "*.log`n"
+    }
+    foreach ($name in $Files.Keys) { $all[$name] = $Files[$name] }
+    $script = @'
+Invoke-Git init -q -b main
+Set-Identity
+Invoke-Git add -A
+Invoke-Git commit -q -m 'Start the inventory'
+$bare = "$project.git"
+if (Test-Path $bare) { Remove-Item $bare -Recurse -Force }
+Invoke-Git clone -q --bare . $bare
+Invoke-Git remote add origin $bare
+Invoke-Git push -q -u origin main
+Add-Content README.md 'A second line for the shop.'
+Invoke-Git commit -q -am 'Say more about the shop'
+Add-Content src/inventory.py '# a change that is not committed'
+Set-File 'new-file.txt' 'not added yet'
+'@
+    Install-IfMissing
+    if (-not $script:gitProblem) { Install-GuestGit }
+    Start-PackageProject $Project (Get-Fixture -Project $Project -Files $all -GitFolder $script:guestGit -Script $script) -Settings $Settings -Keymap $Keymap
+}
+
+# The views of the zoom steps. Each opens, is pictured and closes. No closures: they would not see the
+# functions of this script.
+function Open-ZoomToolWindow {
+    param([string]$Key)
+    Send-Keys $Key
+    Wait-Settled "the tool window of $Key"
+}
+
+function Close-ZoomDocks {
+    # Shift+Escape first: a terminal with the focus keeps Ctrl+Shift+A, and the command would be typed
+    # into the shell.
+    Send-Keys "shift+esc", "esc"
+    Invoke-Palette "workspace: close all docks"
+    Wait-Settled "the tool windows close"
+}
+
+function Close-ZoomDialog {
+    Send-Keys "esc"
+    Wait-Settled "the dialog closes"
+    Send-Keys "esc"
+}
+
+function Get-ZoomViews {
+    param([string]$Project)
+    $script:zoomFile = "$Project\src\inventory.py"
+    [ordered]@{
+        "project"           = @{ Open = { Open-InApp $script:zoomFile; Invoke-Palette "project panel: toggle focus" }; Close = { Close-ZoomDocks } }
+        "commit"            = @{ Open = { Open-ZoomToolWindow "alt+0" }; Close = { Close-ZoomDocks } }
+        "git-log"           = @{ Open = { Open-ZoomToolWindow "alt+9" }; Close = { Close-ZoomDocks } }
+        "debug"             = @{ Open = { Open-ZoomToolWindow "alt+5" }; Close = { Close-ZoomDocks } }
+        "database"          = @{ Open = { Invoke-Palette "feather database: toggle focus" }; Close = { Close-ZoomDocks } }
+        "agent-sessions"    = @{ Open = { Invoke-Palette "feather agent sessions: toggle focus" }; Close = { Invoke-Palette "feather agent sessions: toggle focus" } }
+        "terminal"          = @{ Open = { Open-ZoomToolWindow "alt+f12"; Wait-Settled "the prompt" 3 }; Close = { Close-ZoomDocks } }
+        "structure"         = @{ Open = { Open-InApp $script:zoomFile; Open-ZoomToolWindow "alt+7" }; Close = { Close-ZoomDocks } }
+        "settings"          = @{ Open = { Send-Keys "ctrl+alt+s"; Wait-Settled "Settings" 3 }; Close = { Send-Keys "esc"; Wait-Settled "Settings closes" } }
+        "find-in-files"     = @{ Open = { Send-Keys "ctrl+shift+f"; Wait-Settled "Find in Files"; Send-Text "count"; Wait-Settled "the hits" 2 }; Close = { Close-ZoomDialog } }
+        "search-everywhere" = @{ Open = { Send-Keys "shift", "shift"; Wait-Settled "Search Everywhere"; Send-Text "inv"; Wait-Settled "the hits" 2 }; Close = { Close-ZoomDialog } }
+        "commit-dialog"     = @{ Open = { Send-Keys "ctrl+k"; Wait-Settled "the commit dialog" 2 }; Close = { Close-ZoomDocks } }
+        "push-dialog"       = @{ Open = { Send-Keys "ctrl+shift+k"; Wait-Settled "Push Commits" 3 }; Close = { Close-ZoomDialog } }
+        "menu"              = @{ Open = { Send-Keys "f10"; Wait-Settled "the main menu" }; Close = { Send-Keys "esc", "esc"; Wait-Settled "the menu closes" } }
+        # Up from the top goes to the last entry: a menu that is higher than the window has to show it.
+        "menu-end"          = @{ Open = { Send-Keys "f10"; Wait-Settled "the main menu"; Send-Keys "up"; Wait-Settled "the last entry" }; Close = { Send-Keys "esc", "esc"; Wait-Settled "the menu closes" } }
+        "tooltip"           = @{ Open = {
+                $search = Get-ControlPoint "Search Everywhere" 5
+                if ($search) { Move-Pointer -X $search.X -Y $search.Y }
+                Wait-Settled "the tooltip" 2
+            }; Close = { Move-Pointer -X 500 -Y 300; Wait-Settled "the tooltip goes" }
+        }
+    }
+}
+
+function Add-ZoomPictures {
+    param([string]$Project, [int]$Percent, [string[]]$Only)
+    Set-Zoom $Percent
+    $views = Get-ZoomViews $Project
+    $failed = @()
+    foreach ($name in $views.Keys) {
+        if ($Only -and $Only -notcontains $name) { continue }
+        try {
+            & $views[$name].Open
+            Add-Picture "zoom$Percent-$name"
+            & $views[$name].Close
+        } catch {
+            $failed += "${name}: $($_.Exception.Message)"
+            Send-Keys "esc", "esc", "shift+esc"
+        }
+    }
+    $failed
+}
+
+# The name of the control that has the keyboard, as UI Automation gives it.
+function Get-FocusedName {
+    $code = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+"focused=$([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name)"
+'@
+    $said = Invoke-GuestCode -Code $code
+    if ($said -match '(?m)^focused=(.*?)\s*$') { $Matches[1] } else { "" }
+}
+
+# Tab until the button has the keyboard. The names on the way are in $script:tabbed.
+function Set-FocusByTab {
+    param([string]$Name, [int]$Most = 20)
+    $script:tabbed = @()
+    for ($i = 0; $i -lt $Most; $i++) {
+        Send-Keys "tab"
+        $focused = Get-FocusedName
+        $script:tabbed += $focused
+        if ($focused -like $Name) { return $true }
+    }
+    $false
+}
+
+function Invoke-NewZoomGroup {
+    $project = "$guestHome\Documents\Feather zoom"
+    Start-PackageGroup -Minutes 45
+    $screen = Get-GuestScreenSize
+    $tag = "$($screen.Width)x$($screen.Height)"
+
+    Invoke-Step -Id "T46.0" -Title "A project for the zoom, on a $tag screen" -Expect "the app opens it" -LimitSec 150 -Setup {
+        Start-NewsProject $project
+        Set-Check $true "project opened on $tag"
+    }
+
+    # On a large screen only the ends are looked at.
+    $percents = if ($screen.Width -gt 1280) { 100, 200 } else { 75, 100, 125, 150, 200 }
+    foreach ($percent in $percents) {
+        Invoke-Step -Id "T46.$percent" -Title "Zoom $percent percent: the windows and dialogs, $tag" -Expect "nothing cut, overlapping, or off the screen" -LimitSec 420 {
+            $failed = @(Add-ZoomPictures $project $percent)
+            $setting = Get-ZoomSetting
+            Set-Verdict -Status $(if ($failed -or $setting -ne $percent) { "fail" } else { "note" }) `
+                -Observed "ide_zoom $setting; views that did not open: $($failed -join ' | '); read the pictures for clipped text, low rows, small icons, overlaps and things off the screen"
+        }
+    }
+
+    Invoke-Step -Id "T46.1" -Title "The zoom bubble, and the zoom after a restart" -Expect "a bubble says the percent; 125 percent is kept after a restart" -LimitSec 120 {
+        Set-Zoom 100
+        Send-Keys "alt+shift+equals"
+        Start-Sleep -Milliseconds 300
+        Add-Picture "zoom-bubble-110"
+        Send-Keys "alt+shift+equals"
+        Wait-Settled "125 percent" 2
+        Add-Picture "zoom-before-restart"
+        Close-AllWindows
+        $script:openProject = ""
+        Start-Feather $project
+        Wait-Settled "the restarted window" 3
+        Add-Picture "zoom-after-restart"
+        $kept = Get-ZoomSetting
+        Send-Keys "alt+shift+0"
+        Wait-Settled "100 percent" 2
+        Set-Checks @(New-Check "125 percent after a restart" ($kept -eq 125) "$kept") -Look "the bubble 'Zoom: 110%' with 'Reset', and the same size before and after the restart"
+    }
+
+    Invoke-Step -Id "T46.2" -Title "The code alone: Alt+Shift+. and , and Ctrl with the wheel" -Expect "only the code grows; the wheel only with mouse_wheel_zoom" -LimitSec 150 {
+        Set-Zoom 100
+        Open-InApp "$project\src\inventory.py"
+        Add-Picture "code-size-before"
+        $before = Get-LastPicture
+        Send-Keys "alt+shift+period", "alt+shift+period", "alt+shift+period"
+        Wait-Settled "larger code" 3
+        Add-Picture "code-size-larger"
+        Send-Keys "alt+shift+comma", "alt+shift+comma", "alt+shift+comma"
+        Wait-Settled "the code as before" 3
+        Add-Picture "code-size-back"
+        $back = Get-PictureDifference $before (Get-LastPicture)
+        $wheel = {
+            Move-Pointer -X 600 -Y 300
+            Invoke-Device Keyboard PressKey @{ KeyCode = [uint32]0x11 }
+            try { Send-Scroll 3 } finally { Invoke-Device Keyboard ReleaseKey @{ KeyCode = [uint32]0x11 } }
+            Wait-Settled "the wheel" 2
+        }
+        & $wheel
+        Add-Picture "wheel-without-setting"
+        Set-GuestSettings @{ mouse_wheel_zoom = $true }
+        Wait-Settled "the setting is read" 3
+        & $wheel
+        Add-Picture "wheel-with-setting"
+        Set-GuestSettings
+        Wait-Settled "the settings without it" 2
+        Send-Keys "ctrl+home"
+        Set-Checks @(New-Check "the same picture after three steps larger and three smaller" ($back -lt 2000) "$back pixels differ") `
+            -Look "larger code in 'code-size-larger' with the rest unchanged; the wheel zooms the code only in 'wheel-with-setting'"
+    }
+
+    Invoke-Step -Id "T46.3" -Title "The title bar at 150 percent: drag, maximize, its buttons" -Expect "the window moves when the empty title bar is dragged" -LimitSec 100 {
+        Set-Zoom 150
+        $window = Set-GuestWindowSize -ProcessName "feathercode" -Width ([int]($screen.Width * 0.8)) -Height ([int]($screen.Height * 0.75))
+        Wait-Settled "a smaller window" 2
+        Add-Picture "title-bar-150-small"
+        $from = Get-WindowRect
+        # The bar has little empty room at this zoom: between the last button of the main toolbar and
+        # those of the window, and at the left end.
+        $search = Get-ControlPoint "Search Everywhere" 5
+        $points = @(if ($search) { $search.X + 30 }) + @(($from.Left + 14), [int](($from.Left + $from.Right) / 2))
+        foreach ($grab in $points) {
+            Send-Drag -FromX $grab -FromY ($from.Top + 20) -ToX ($grab - 60) -ToY ($from.Top + 80)
+            Wait-Settled "the window has moved" 2
+            $to = Get-WindowRect
+            if ($to.Left -ne $from.Left -or $to.Top -ne $from.Top) { break }
+        }
+        Add-Picture "title-bar-150-dragged"
+        Set-Zoom 100
+        Show-Maximized
+        # A button that the bar has cut off keeps its name, so only the picture says whether it is there.
+        Set-Checks @(New-Check "the window moved by a drag of the empty title bar" ($to.Left -ne $from.Left -or $to.Top -ne $from.Top) "from $($from.Left),$($from.Top) to $($to.Left),$($to.Top), tried at x $($points -join ', ')") `
+            -Look "the buttons of the title bar are whole and in line, and the main menu button and the project are at its left end"
+    }
+
+    Invoke-Step -Id "T46.4" -Title "Background Image: Tab to Cancel and press Enter" -Expect "nothing is saved" -LimitSec 150 {
+        Set-GuestSettings
+        New-GuestPicture "$guestHome\Pictures\keys.png" 800 450
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "set background image"
+        Send-Text "$guestHome\Pictures\keys.png"
+        Wait-Settled "the preview" 3
+        $there = Set-FocusByTab "Cancel"
+        Add-Picture "dialog-keys-cancel-focused"
+        Send-Keys "enter"
+        Wait-Settled "the dialog closes" 3
+        Add-Picture "dialog-keys-after-cancel"
+        $text = Get-SettingsText
+        $open = [bool](Get-ControlPoint "Clear and Close" 2)
+        if ($open) { Send-Keys "esc" }
+        Set-Checks @((New-Check "Tab reaches 'Cancel'" $there ($script:tabbed -join ', ')), (New-Check "the dialog is closed" (-not $open) "still open"),
+            (New-Check "no picture in the settings" ($text -notmatch 'keys\.png') $text)) -Look "the focus ring on Cancel, and no picture behind the code afterwards"
+    }
+
+    Invoke-Step -Id "T46.5" -Title "Background Image: Tab to Clear and Close and press Enter" -Expect "the picture is taken away" -LimitSec 150 {
+        New-GuestPicture "$guestHome\Pictures\keys.png" 800 450
+        Set-Backdrop "$guestHome\Pictures\keys.png" @{ opacity = 40 }
+        Open-InApp "$project\src\inventory.py"
+        Add-Picture "dialog-keys-with-picture"
+        Invoke-Palette "set background image"
+        Wait-Settled "the preview" 3
+        $there = Set-FocusByTab "Clear and Close"
+        Add-Picture "dialog-keys-clear-focused"
+        Send-Keys "enter"
+        Wait-Settled "the dialog closes" 3
+        Add-Picture "dialog-keys-after-clear"
+        $text = Get-SettingsText
+        $open = [bool](Get-ControlPoint "Clear and Close" 2)
+        if ($open) { Send-Keys "esc" }
+        Set-GuestSettings
+        Set-Checks @((New-Check "Tab reaches 'Clear and Close'" $there ($script:tabbed -join ', ')), (New-Check "the dialog is closed" (-not $open) "still open"),
+            (New-Check "no picture in the settings" ($text -notmatch 'keys\.png') $text)) -Look "the picture is gone behind the code"
+    }
+
+    Invoke-Step -Id "T46.6" -Title "A new file, then a deleted file, in a Git project" -Expect "'Add to Git', then 'Remove from Git', each answered" -LimitSec 180 {
+        Set-GuestSettings
+        Open-InApp "$project\src\inventory.py"
+        Invoke-Palette "workspace: close all docks"
+        Select-ProjectEntry "src"
+        Send-Keys "alt+insert"
+        Wait-Settled "the New menu"
+        Send-Keys "enter"
+        Wait-Settled "the name"
+        Send-Text "made.txt"
+        Send-Keys "enter"
+        # The questions of the app have no names for UI Automation: the pictures show them, and git the answers.
+        Wait-Settled "the question about the new file" 4
+        Add-Picture "file-question-add"
+        Send-Keys "enter"
+        Wait-Settled "answered" 3
+        $status = Get-GuestGit $project "status --short"
+        Select-ProjectEntry "notes"
+        Send-Keys "delete"
+        Wait-Settled "the question before the delete" 2
+        Add-Picture "file-question-before-delete"
+        Send-Keys "enter"
+        Wait-Settled "the question about the deleted file" 4
+        Add-Picture "file-question-remove"
+        Send-Keys "enter"
+        Wait-Settled "answered" 3
+        $after = Get-GuestGit $project "status --short"
+        Add-Picture "file-question-done"
+        Set-Checks @((New-Check "the new file added to Git by the answer" ($status -match 'A\s+(src/)?made\.txt') $status),
+            (New-Check "the deleted file removed from Git by the answer" ($after -match '(?m)^D\s+notes\.md') $after)) `
+            -Look "'Add to Git' with src/made.txt, later 'Remove from Git' with notes.md, one question at a time"
+    }
+
+    Set-Zoom 100
+    Stop-App
+    $script:openProject = ""
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T47, background image
+
+# A gradient with a grid and marked corners, so that a seam, a second layer or a wrong place shows.
+function New-GuestPicture {
+    param([string]$Path, [int]$Width, [int]$Height, [int]$Blue = 40)
+    $code = @'
+Add-Type -AssemblyName System.Drawing
+$width = __WIDTH__; $height = __HEIGHT__
+$picture = New-Object System.Drawing.Bitmap $width, $height
+$graphics = [System.Drawing.Graphics]::FromImage($picture)
+$area = New-Object System.Drawing.Rectangle 0, 0, $width, $height
+$brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush $area, ([System.Drawing.Color]::FromArgb(255, 0, __BLUE__)), ([System.Drawing.Color]::FromArgb(0, 255, __BLUE__)), 35.0
+$graphics.FillRectangle($brush, $area)
+$pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 2
+for ($x = 0; $x -le $width; $x += 100) { $graphics.DrawLine($pen, $x, 0, $x, $height) }
+for ($y = 0; $y -le $height; $y += 100) { $graphics.DrawLine($pen, 0, $y, $width, $y) }
+$font = New-Object System.Drawing.Font 'Segoe UI', 48
+$white = [System.Drawing.Brushes]::White
+$graphics.DrawString('TOP LEFT', $font, $white, 10, 10)
+$graphics.DrawString('TOP RIGHT', $font, $white, $width - 360, 10)
+$graphics.DrawString('BOTTOM LEFT', $font, $white, 10, $height - 100)
+$graphics.DrawString('BOTTOM RIGHT', $font, $white, $width - 480, $height - 100)
+$graphics.FillEllipse([System.Drawing.Brushes]::Black, $width / 2 - 60, $height / 2 - 60, 120, 120)
+New-Item -ItemType Directory -Force (Split-Path -Parent '__PATH__') | Out-Null
+$picture.Save('__PATH__', [System.Drawing.Imaging.ImageFormat]::Png)
+'@.Replace('__PATH__', $Path).Replace('__WIDTH__', "$Width").Replace('__HEIGHT__', "$Height").Replace('__BLUE__', "$Blue")
+    [void](Invoke-GuestCode -Code $code -TimeoutSec 120)
+}
+
+# The settings with this picture behind the editor and the tool windows.
+function Set-Backdrop {
+    param([string]$Path, [hashtable]$Options = @{}, [hashtable]$Extra = @{})
+    $image = @{ image = $Path.Replace('\', '/'); opacity = 50; fill = "scale"; place = "center"; mirror_horizontally = $false; mirror_vertically = $false }
+    foreach ($key in $Options.Keys) { $image[$key] = $Options[$key] }
+    $settings = @{ cursor_blink = $false; background_image = @{ editor_and_tools = $image } }
+    foreach ($key in $Extra.Keys) { $settings[$key] = $Extra[$key] }
+    Set-GuestSettings $settings
+    Wait-Settled "the picture is read" 3
+}
+
+# Typing and scrolling, then the app's own histogram of the time from input to the drawn frame.
+function Measure-Frames {
+    param([string]$Project, [string]$Name)
+    Close-AllWindows
+    $script:openProject = ""
+    Start-Feather $Project
+    Open-InApp "$Project\src\inventory.py"
+    Send-Keys "ctrl+home"
+    Move-Pointer -X 600 -Y 350
+    foreach ($i in 1..30) { Send-Scroll -3 }
+    foreach ($i in 1..30) { Send-Scroll 3 }
+    Send-Keys "ctrl+end", "enter"
+    Send-Text "# the quick brown fox jumps over the lazy dog and counts the shelves again and again"
+    Wait-Settled "the typing is drawn" 2
+    Add-Picture "frames-$Name"
+    Invoke-Palette "dev: dump input latency histogram"
+    Wait-Settled "the report" 3
+    Send-Keys "ctrl+a"
+    Set-GuestClipboard "nothing"
+    Send-Keys "ctrl+c"
+    $report = Get-GuestClipboard
+    Set-Content (Join-Path $logs "frames-$Name.txt") $report
+    Add-Picture "frames-$Name-report"
+    Send-Keys "ctrl+f4"
+    # The report was never saved, so closing it asks.
+    if ((Wait-Question "save").Asked) { Send-Answer "Don't Save" }
+    [void](Get-GuestGit $Project "checkout -q -- src/inventory.py")
+    $report
+}
+
+function Invoke-NewBackdropGroup {
+    $project = "$guestHome\Documents\Feather backdrop"
+    $pictures = "$guestHome\Pictures"
+    $grid = "$pictures\grid.png"
+    $large = "$pictures\large.png"
+    $small = "$pictures\small.png"
+    $inventory = "$project\src\inventory.py"
+    Start-PackageGroup -Minutes 45
+
+    Invoke-Step -Id "T47.0" -Title "A project and made-up pictures" -Expect "the app opens it" -LimitSec 240 -Setup {
+        New-GuestPicture $grid 1600 900
+        New-GuestPicture $large 3840 2160
+        New-GuestPicture $small 500 300
+        Start-NewsProject $project -Settings @{ cursor_blink = $false } -Files @{ "grid.png" = "" }
+        [void](Invoke-GuestCode -Code "Copy-Item '$grid' '$project\grid.png' -Force")
+        Open-InApp $inventory
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T47.1" -Title "The dialog from Find Action, by keyboard only" -Expect "path, Tab to the opacity, Page Up, Enter: the picture shows at 25" -LimitSec 120 {
+        Open-InApp $inventory
+        Send-Keys "ctrl+home"
+        Move-Pointer -X 700 -Y 500
+        Wait-Settled "before any picture" 3
+        Add-Picture "backdrop-before"
+        Copy-Item (Get-LastPicture) (Join-Path $logs "backdrop-before.png") -Force
+        Invoke-Palette "set background image"
+        Add-Picture "backdrop-dialog-empty"
+        Send-Text $grid
+        Wait-Settled "the preview" 3
+        Add-Picture "backdrop-dialog-preview"
+        Send-Keys "tab", "tab"
+        Send-Keys "pgup"
+        Wait-Settled "the opacity" 1
+        Add-Picture "backdrop-dialog-keyboard"
+        Send-Keys "enter"
+        $written = Wait-Value "the setting" { Get-SettingsText } { param($text) $text -match '"image"\s*:\s*"[^"]*grid\.png"' } 15
+        Wait-Settled "the picture behind the code" 3
+        Add-Picture "backdrop-set-by-keyboard"
+        Set-Checks @(
+            (New-Check "the path written to the settings" $written.Ok $written.Value),
+            (New-Check "opacity 25 by Page Up" ($written.Value -match '"opacity"\s*:\s*25') $written.Value)) -Look "the keyboard focus is seen in the dialog; the picture is behind the code"
+    }
+
+    Invoke-Step -Id "T47.2" -Title "The dialog from Settings and from a picture in the Project window" -Expect "both open it; the picture's path is filled in" -LimitSec 150 {
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        Send-Text "background image"
+        Wait-Settled "the search" 2
+        Add-Picture "backdrop-settings-search"
+        # The last character of the name is an ellipsis; this file is ASCII.
+        Select-Named "Background Image?"
+        $fromSettings = [bool](Get-ControlPoint "Browse*" 6)
+        Add-Picture "backdrop-dialog-from-settings"
+        Send-Keys "esc"
+        Wait-Settled "the dialog closes"
+        Send-Keys "esc"
+        Wait-Settled "Settings closes"
+        # The rows of the tree have no names here: the row is found by typing, and its menu by its key.
+        Select-ProjectEntry "grid"
+        Send-Keys "menu"
+        Wait-Settled "the menu of grid.png" 1
+        Add-Picture "backdrop-picture-menu"
+        Select-Named "Set Background Image"
+        $fromProject = [bool](Get-ControlPoint "Browse*" 6)
+        Add-Picture "backdrop-dialog-from-project"
+        Send-Keys "esc"
+        Wait-Settled "the dialog closes"
+        Set-Checks @((New-Check "'Browse' in the dialog opened from Settings" $fromSettings "none"),
+            (New-Check "'Browse' in the dialog opened from the Project window" $fromProject "none"))
+    }
+
+    Invoke-Step -Id "T47.3" -Title "Opacity 15, 50, 100 and the fills" -Expect "one layer, no seam; copies only with tile" -LimitSec 240 {
+        Open-InApp $inventory
+        foreach ($opacity in 15, 50, 100) {
+            Set-Backdrop $grid @{ opacity = $opacity }
+            Add-Picture "backdrop-opacity-$opacity"
+        }
+        Set-Backdrop $small @{ fill = "once"; place = "bottom_right" }
+        Add-Picture "backdrop-once-bottom-right"
+        Set-Backdrop $small @{ fill = "once"; place = "top_left" }
+        Add-Picture "backdrop-once-top-left"
+        Set-Backdrop $small @{ fill = "tile" }
+        Add-Picture "backdrop-tile"
+        Set-Backdrop $small @{ fill = "once"; place = "center"; mirror_horizontally = $true; mirror_vertically = $true }
+        Add-Picture "backdrop-mirrored-both"
+        Set-Verdict -Status note -Observed "read the pictures: the whole window has one layer of the picture without a seam between editor, tool windows and tabs; at 100 the text; the corner of the place; the letters mirrored in both ways"
+    }
+
+    Invoke-Step -Id "T47.4" -Title "Dark and light, split editors, sticky scroll, minimap" -Expect "the picture stays one layer and the text stays readable" -LimitSec 180 {
+        Open-InApp $inventory
+        Set-Backdrop $grid @{ opacity = 30 } @{ theme = @{ mode = "light"; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+        Add-Picture "backdrop-light"
+        Set-Backdrop $grid @{ opacity = 30 } @{ sticky_scroll = @{ enabled = $true }; minimap = @{ show = "always" } }
+        Send-Keys "ctrl+g"
+        Send-Text "100"
+        Send-Keys "enter"
+        Wait-Settled "scrolled" 2
+        Add-Picture "backdrop-sticky-minimap"
+        Invoke-Palette "pane: split right"
+        Open-InApp "$project\README.md"
+        Add-Picture "backdrop-split"
+        Invoke-Palette "pane: close all items"
+        Set-Verdict -Status note -Observed "read the pictures: light theme, sticky lines, minimap and two editors have one layer of the picture"
+    }
+
+    Invoke-Step -Id "T47.5" -Title "Tool windows: docked, floating, maximized; terminal; Markdown preview; agents" -Expect "each shows the picture once, in its place" -LimitSec 240 {
+        Set-Backdrop $grid @{ opacity = 30 }
+        Open-InApp $inventory
+        Invoke-Palette "workspace: close all docks"
+        Send-Keys "alt+f12"
+        Wait-Settled "the terminal" 4
+        Add-Picture "backdrop-terminal"
+        Invoke-Palette "workspace: close all docks"
+        # Only the Project window is open: "Options" is then its button.
+        Invoke-Palette "project panel: toggle focus"
+        Set-ViewMode "Float"
+        Wait-Settled "a floating window" 2
+        Add-Picture "backdrop-floating"
+        Set-ViewMode "Dock Pinned"
+        Send-Keys "ctrl+shift+quote"
+        Wait-Settled "maximized" 2
+        Add-Picture "backdrop-maximized"
+        Send-Keys "ctrl+shift+quote"
+        Invoke-Palette "workspace: close all docks"
+        Open-InApp "$project\README.md"
+        Invoke-Palette "markdown: open preview to the side"
+        Add-Picture "backdrop-markdown-preview"
+        Invoke-Palette "pane: close all items"
+        Invoke-Palette "agent: toggle focus"
+        Wait-Settled "the agent panel" 3
+        Add-Picture "backdrop-agent-panel"
+        Invoke-Palette "agent: toggle focus"
+        Set-Verdict -Status note -Observed "read the pictures: terminal, floating and maximized tool window, preview and agent panel"
+    }
+
+    Invoke-Step -Id "T47.6" -Title "The empty window, the welcome screen, and zoom 150" -Expect "the other picture or none, and the zoom does not move it" -LimitSec 180 {
+        Set-Backdrop $grid @{ opacity = 30 } @{ }
+        Invoke-Palette "pane: close all items"
+        Add-Picture "backdrop-empty-frame-without-own-picture"
+        Set-GuestSettings @{ background_image = @{ editor_and_tools = @{ image = $grid.Replace('\', '/'); opacity = 30 }
+                empty_frame = @{ image = $small.Replace('\', '/'); opacity = 60; fill = "once"; place = "center" } } }
+        Wait-Settled "the picture of the empty window" 3
+        Add-Picture "backdrop-empty-frame"
+        Set-Zoom 150
+        Add-Picture "backdrop-empty-frame-150"
+        Open-InApp $inventory
+        Add-Picture "backdrop-editor-150"
+        Set-Zoom 100
+        Invoke-Palette "workspace: close project"
+        Wait-Settled "the welcome screen" 3
+        Add-Picture "backdrop-welcome"
+        $script:openProject = ""
+        Stop-App
+        Start-Feather $project
+        Set-Verdict -Status note -Observed "read the pictures: the picture of the empty frame in the empty window and on the welcome screen; at 150 percent the same place"
+    }
+
+    Invoke-Step -Id "T47.7" -Title "The picture file changes while Feather runs" -Expect "the new picture shows by itself" -LimitSec 90 {
+        Set-Backdrop $grid @{ opacity = 60 }
+        Open-InApp $inventory
+        Add-Picture "backdrop-file-before"
+        $before = Get-LastPicture
+        New-GuestPicture $grid 1600 900 -Blue 255
+        Wait-Settled "the changed file is read" 4
+        Add-Picture "backdrop-file-after"
+        $changed = Get-PictureDifference $before (Get-LastPicture)
+        New-GuestPicture $grid 1600 900
+        Set-Checks @(New-Check "another picture on the screen" ($changed -gt 50000) "$changed pixels differ")
+    }
+
+    Invoke-Step -Id "T47.8" -Title "A web address in the settings of a project is refused" -Expect "a message; nothing is loaded" -LimitSec 120 {
+        Set-GuestSettings @{ cursor_blink = $false }
+        $xml = "<?xml version=`"1.0`" encoding=`"UTF-8`"?>`n<project version=`"4`">`n  <component name=`"FeatherSettings`"><![CDATA[{`n  `"background_image`": { `"editor_and_tools`": { `"image`": `"https://example.invalid/picture.png`", `"opacity`": 50 } }`n}]]></component>`n</project>`n"
+        Close-AllWindows
+        $script:openProject = ""
+        Set-GuestFile "$project\.idea\feather.xml" $xml
+        $mark = Get-LogMark
+        Start-Feather $project
+        Open-InApp $inventory
+        # The message has no accessible name: it is judged by the picture.
+        Wait-Settled "the message" 5
+        Add-Picture "backdrop-project-web-refused"
+        $text = (Get-GuestText $app.Log)
+        $asked = $text.Substring([math]::Min($mark, $text.Length)) -match 'example\.invalid'
+        [void](Invoke-GuestCode -Code "Remove-Item '$project\.idea\feather.xml' -Force")
+        Set-Checks @(New-Check "no request to the address" (-not $asked) "the log names example.invalid") -Look "the message 'Feather loads a picture from the web only from your own settings'"
+    }
+
+    Invoke-Step -Id "T47.9" -Title "Removing the picture gives back the pixels of before" -Expect "after Clear and Close the window is as before the picture" -LimitSec 150 {
+        Set-GuestSettings @{ cursor_blink = $false }
+        Close-AllWindows
+        $script:openProject = ""
+        Start-Feather $project
+        Invoke-Palette "pane: close all items"
+        Invoke-Palette "workspace: close all docks"
+        Open-InApp $inventory
+        Send-Keys "ctrl+home"
+        Move-Pointer -X 700 -Y 500
+        Wait-Settled "the window without a picture" 6
+        Add-Picture "backdrop-none"
+        $before = Get-LastPicture
+        Set-Backdrop $grid @{ opacity = 30 }
+        Add-Picture "backdrop-there"
+        Invoke-Palette "set background image"
+        Select-Named "Clear and Close"
+        Move-Pointer -X 700 -Y 500
+        Wait-Settled "the picture is gone" 4
+        Add-Picture "backdrop-removed"
+        $different = Get-PictureDifference $before (Get-LastPicture)
+        Set-Checks @(New-Check "no pixel differs from the picture of before" ($different -eq 0) "$different pixels differ") -Look "compare 'backdrop-none' and 'backdrop-removed'"
+    }
+
+    Invoke-Step -Id "T47.10" -Title "Frame times of typing and scrolling: a 4K picture against none" -Expect "no clear difference" -LimitSec 420 {
+        Set-GuestSettings @{ cursor_blink = $false }
+        $none = Measure-Frames $project "none"
+        Set-Backdrop $large @{ opacity = 30 }
+        $with = Measure-Frames $project "4k"
+        Set-GuestSettings
+        Set-Verdict -Status note -Observed "read logs\frames-none.txt and logs\frames-4k.txt" -Output "NONE:`n$none`n4K:`n$with"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T48, the other repairs of 1.0.1
+
+function Invoke-NewRepairGroup {
+    $project = "$guestHome\Documents\Feather repairs"
+    $claude = "$guestHome\.claude"
+    $folder = "$claude\projects\$($project -replace '[^a-zA-Z0-9]', '-')"
+    $western = "$project\western.txt"
+    $arrow = [string][char]0x2192
+    # Feather logs each save that it refuses for a character, also the ones at a change of the window.
+    $expected = $app.ExpectedErrors
+    $app.ExpectedErrors += 'has no character for'
+    Start-PackageGroup -Minutes 30
+
+    Invoke-Step -Id "T48.0" -Title "A project with a Windows-1252 file, a CRLF file and a Markdown file" -Expect "the app opens it" -LimitSec 150 -Setup {
+        # The key that Show-SessionList presses.
+        Start-NewsProject $project -Files @{ "crlf.txt" = "one`r`ntwo`r`n" } -Keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        # Words with letters of Windows-1252, as that code page writes them.
+        $code = @'
+$text = "Caf$([char]0xE9) cr$([char]0xE8)me br$([char]0xFB)l$([char]0xE9)e, na$([char]0xEF)ve r$([char]0xE9)sum$([char]0xE9), d$([char]0xE9)j$([char]0xE0) vu $([char]0x97) $([char]0xE7)a c$([char]0xF4)te 5 $([char]0x80).`r`nLe c$([char]0x9C)ur a ses raisons.`r`n"
+$bytes = [byte[]]@($text.ToCharArray() | ForEach-Object { [byte][int]$_ })
+[IO.File]::WriteAllBytes('__FILE__', $bytes)
+'@.Replace('__FILE__', $western)
+        [void](Invoke-GuestCode -Code $code)
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T48.1" -Title "A character that the encoding lacks: Cancel, Save anyway, Save as UTF-8" -Expect "Ctrl+S asks; each answer does what it says" -LimitSec 240 {
+        $bytes = { (Invoke-GuestCode -Code "([IO.File]::ReadAllBytes('$western') | ForEach-Object { '{0:X2}' -f `$_ }) -join ' '" -InProcess).Trim() }
+        Open-InApp $western
+        Add-Picture "western-open"
+        $original = & $bytes
+        $type = {
+            Open-InApp $western
+            Send-Keys "ctrl+end"
+            Set-GuestClipboard "x $arrow y"
+            Send-Keys "ctrl+v", "ctrl+s"
+            Wait-Settled "the question" 2
+        }
+        & $type
+        $asked = Wait-Name "*cannot be saved as*" 10
+        Add-Picture "western-question"
+        Select-Named "Cancel"
+        $afterCancel = & $bytes
+        Add-Picture "western-after-cancel"
+        Send-Keys "ctrl+s"
+        Wait-Settled "the question again" 2
+        Select-Named "Save anyway"
+        Wait-Settled "saved with codes" 3
+        Add-Picture "western-saved-anyway"
+        $anyway = & $bytes
+        $anywayText = Get-GuestText $western
+        [void](Get-GuestGit $project "status --short")
+        & $type
+        Select-Named "Save as UTF-8"
+        Wait-Settled "saved as UTF-8" 3
+        Add-Picture "western-saved-utf8"
+        $utf8 = & $bytes
+        Set-Checks @(
+            (New-Check "a question that names the encoding" $asked.Ok $asked.Names),
+            (New-Check "the file unchanged after Cancel" ($afterCancel -eq $original) "changed"),
+            (New-Check "'&#8594;' in the file after Save anyway, still one byte per letter" ($anywayText -match '&#8594;' -and $anyway -match ' E9 ') $anywayText),
+            (New-Check "UTF-8 bytes of the arrow after Save as UTF-8" ($utf8 -match 'E2 86 92' -and $utf8 -match 'C3 A9') $utf8))
+    }
+
+    Invoke-Step -Id "T48.2" -Title "An automatic save says it once" -Expect "one message; the file stays unsaved" -LimitSec 150 {
+        $latin = "$project\latin.txt"
+        [void](Invoke-GuestCode -Code "[IO.File]::WriteAllBytes('$latin', [byte[]](0x43, 0x61, 0x66, 0xE9, 0x20, 0x6E, 0x61, 0xEF, 0x76, 0x65, 0x20, 0x72, 0xE9, 0x73, 0x75, 0x6D, 0xE9, 0x0D, 0x0A))")
+        Set-GuestSettings @{ autosave = @{ after_delay = @{ milliseconds = 1000 } } }
+        Open-InApp $latin
+        Send-Keys "ctrl+end"
+        Set-GuestClipboard $arrow
+        Send-Keys "ctrl+v"
+        Wait-Settled "the automatic save" 4
+        # The message has no accessible name, so the pictures say whether it is there once.
+        Add-Picture "western-autosave"
+        Send-Text "abc"
+        Wait-Settled "the next automatic save" 4
+        Send-Text "def"
+        Wait-Settled "one more" 4
+        Add-Picture "western-autosave-later"
+        $disk = (Invoke-GuestCode -Code "([IO.File]::ReadAllBytes('$latin')).Length" -InProcess).Trim()
+        Set-GuestSettings
+        Set-Checks @(New-Check "the file on disk unchanged" ($disk -eq "19") "$disk bytes") `
+            -Look "one message in plain words, the same after three automatic saves, and not over the text being typed"
+    }
+
+    Invoke-Step -Id "T48.3" -Title "The status bar beside a Markdown preview; line separators of a CRLF file" -Expect "position, separator, encoding and language stay; the list starts on CRLF" -LimitSec 120 {
+        Invoke-Palette "pane: close all items"
+        Open-InApp "$project\notes.md"
+        Invoke-Palette "markdown: open preview to the side"
+        Add-Picture "preview-status-bar"
+        $names = @(Get-AppElements -Until "Language: *" -TimeoutSec 4 | ForEach-Object { $_.Name })
+        Invoke-Palette "pane: close all items"
+        Open-InApp "$project\crlf.txt"
+        Select-Named "CRLF"
+        Add-Picture "line-separator-list"
+        Send-Keys "esc"
+        Set-Checks @(New-Check "LF, UTF-8 and the language beside the preview" (($names -like "Line *, column *") -and ($names -like "LF") -and ($names -like "UTF-8") -and ($names -like "Language: *")) ($names -join ', ')) `
+            -Look "'CRLF' is the marked row of the list"
+    }
+
+    Invoke-Step -Id "T48.4" -Title "Settings search: zoom, dark mode, word wrap, wallpaper, nonsense; Enter and F3" -Expect "the best hit opens and is marked; the tree counts; nonsense says so" -LimitSec 240 {
+        Set-GuestSettings
+        foreach ($query in "zoom", "dark mode", "word wrap", "wallpaper", "qqzzxx") {
+            Send-Keys "ctrl+alt+s"
+            Wait-Settled "Settings" 3
+            Send-Text $query
+            Wait-Settled "the hits of $query" 3
+            Add-Picture "settings-search-$($query -replace ' ', '-')"
+            if ($query -ne "qqzzxx") {
+                Send-Keys "enter"
+                Wait-Settled "the next hit" 1
+                Add-Picture "settings-search-$($query -replace ' ', '-')-enter"
+                Send-Keys "f3"
+                Wait-Settled "the hit after it" 1
+                Add-Picture "settings-search-$($query -replace ' ', '-')-f3"
+            }
+            Send-Keys "esc"
+            Wait-Settled "the search or Settings closes"
+            if (Get-ControlPoint "Cancel" 1) { Send-Keys "esc"; Wait-Settled "Settings closes" }
+        }
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        Select-Named "Keymap"
+        Wait-Settled "the Keymap page" 3
+        Add-Picture "settings-keymap"
+        Send-Keys "esc"
+        Set-Verdict -Status note -Observed "read the pictures: the hit, its mark, the counts in the tree, the page for nonsense, and the words of the Keymap page"
+    }
+
+    Invoke-Step -Id "T48.5" -Title "Vim :1w and :sav, without and with a folder" -Expect "without: 'Open a folder first.'; with: the files are written" -LimitSec 200 {
+        Stop-App
+        $script:openProject = ""
+        Set-GuestSettings @{ vim_mode = $true }
+        Invoke-GuestCode -Code "Start-Process -FilePath '$($app.Target)\feathercode.exe'" | Out-Null
+        [void](Wait-Until -What "a window without a folder" -TimeoutSec 60 -IntervalMs 700 { @(Get-AppWindows).Count })
+        Wait-Settled "the window" 4
+        Invoke-Palette "workspace: new file"
+        Send-Keys "i"
+        Send-Text "first line"
+        Send-Keys "enter"
+        Send-Text "second line"
+        Send-Keys "esc"
+        # Vim takes its keys as keys: typed characters do not open its command line.
+        $said = foreach ($command in "1w one.txt", "sav two.txt") {
+            Send-Keys "shift+semicolon"
+            Send-Text $command
+            Send-Keys "enter"
+            $question = Wait-Name "Open a folder first*" 8
+            Add-Picture "vim-no-folder-$($command -replace '[^a-z0-9]+', '-')"
+            Invoke-NamedControl "Cancel" -TimeoutSec 3 | Out-Null
+            Wait-Settled "the question closes"
+            $question
+        }
+        $alive = @(Get-AppWindows).Count -ge 1
+        Stop-App
+        $script:openProject = ""
+        Start-Feather $project
+        Set-GuestSettings @{ vim_mode = $true }
+        Wait-Settled "Vim mode" 3
+        Open-InApp "$project\notes.md"
+        Send-Keys "shift+semicolon"
+        Send-Text "1w one.txt"
+        Send-Keys "enter"
+        Wait-Settled "written" 2
+        Add-Picture "vim-1w-with-folder"
+        Send-Keys "shift+semicolon"
+        Send-Text "sav two.txt"
+        Send-Keys "enter"
+        Wait-Settled "saved as" 3
+        Add-Picture "vim-sav-with-folder"
+        $one = Test-GuestPath "$project\one.txt"
+        $two = Test-GuestPath "$project\two.txt"
+        Set-GuestSettings
+        Set-Checks @((New-Check "'Open a folder first' for :1w" $said[0].Ok $said[0].Names), (New-Check "'Open a folder first' for :sav" $said[1].Ok $said[1].Names),
+            (New-Check "the app still open" $alive "no window"), (New-Check "one.txt written with a folder" $one "missing"), (New-Check "two.txt saved with a folder" $two "missing"))
+    }
+
+    Invoke-Step -Id "T48.6" -Title "Sessions of claude -p, and the title of a narrow Agent Sessions window" -Expect "a print run is listed only with the switch; no counter is cut" -LimitSec 200 {
+        $lines = @'
+$claude = "$env:USERPROFILE\.claude"
+$target = New-Item -ItemType Directory -Force '__FOLDER__'
+foreach ($session in @(@{ id = '00000000-0000-4000-8000-000000000011'; text = 'Typed in a terminal'; by = 'cli' },
+        @{ id = '00000000-0000-4000-8000-000000000012'; text = 'Run by a script'; by = 'sdk-cli' })) {
+    $written = foreach ($kind in 'user', 'assistant') {
+        @{ isSidechain = $false; cwd = '__PROJECT__'; gitBranch = 'main'; type = $kind; entrypoint = $session.by
+            message = @{ role = $kind; content = $session.text }; timestamp = (Get-Date).AddHours(-2).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress
+    }
+    [IO.File]::WriteAllText("$target\$($session.id).jsonl", ($written -join "`n") + "`n")
+}
+'@.Replace('__FOLDER__', $folder).Replace('__PROJECT__', $project)
+        [void](Invoke-GuestCode -Code $lines)
+        Invoke-Palette "pane: close all items"
+        Show-SessionList
+        $typed = [bool](Get-ControlPoint "Typed in a terminal, *" 12)
+        $hiddenAtFirst = Test-SessionGone "Run by a script, *"
+        Add-Picture "print-runs-off"
+        Select-Named "View Options"
+        Add-Picture "print-runs-menu"
+        Select-Named "Sessions of claude -p"
+        $shown = [bool](Get-ControlPoint "Run by a script, *" 12)
+        Add-Picture "print-runs-on"
+        $written = Wait-Value "the setting" { Get-SettingsText } { param($text) $text -match '"show_claude_print_sessions"\s*:\s*true' } 10
+        Set-GuestSettings
+        $window = Set-GuestWindowSize -ProcessName "feathercode" -Width 700 -Height 650
+        Wait-Settled "a small window" 2
+        Add-Picture "sessions-small-window"
+        foreach ($i in 1..12) { Invoke-Palette "workspace: decrease active dock size" }
+        Add-Picture "sessions-narrowest"
+        Invoke-Palette "workspace: reset active dock size"
+        Show-Maximized
+        [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$folder' -Recurse -Force" -InProcess)
+        Set-Checks @((New-Check "the session of the terminal is listed" $typed "none"), (New-Check "the print run is not listed at first" $hiddenAtFirst "listed"),
+            (New-Check "the print run is listed with the switch" $shown "none"), (New-Check "show_claude_print_sessions true" $written.Ok $written.Value)) `
+            -Look "at the narrowest the title and the counters are whole or end with dots, nothing is cut in half"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $app.ExpectedErrors = $expected
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T49, the update helper's hard cases
+
+function Get-ProgramVersion {
+    (Invoke-GuestCode -Code "(Get-Item '$($app.Target)\feathercode.exe').VersionInfo.ProductVersion" -InProcess).Trim()
+}
+
+# A process that keeps a file open so that others may read it and may not move or replace it. It runs as
+# SYSTEM, as a virus scanner does: the updater asks a program of the user that holds a file to end,
+# which the Restart Manager of Windows does for it.
+function Start-FileLock {
+    param([string]$Path, [int]$Seconds = 900)
+    $code = @'
+Set-Content 'C:\vmtest\lock.ps1' "`$file = [IO.File]::Open('__PATH__', 'Open', 'Read', 'Read'); Set-Content 'C:\vmtest\locked.txt' `$PID; Start-Sleep __SECONDS__"
+Remove-Item 'C:\vmtest\locked.txt' -ErrorAction SilentlyContinue
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\vmtest\lock.ps1'
+Register-ScheduledTask -TaskName 'vmtest-lock' -Action $action -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+Start-ScheduledTask -TaskName 'vmtest-lock'
+for ($i = 0; $i -lt 200 -and -not (Test-Path 'C:\vmtest\locked.txt'); $i++) { Start-Sleep -Milliseconds 100 }
+if (-not (Test-Path 'C:\vmtest\locked.txt')) { throw 'the file was not locked' }
+"pid=$((Get-Content 'C:\vmtest\locked.txt' | Select-Object -First 1))"
+'@.Replace('__PATH__', $Path).Replace('__SECONDS__', "$Seconds")
+    $run = Invoke-GuestScript -Background -TimeoutSec 120 -Script $code
+    if ($run.Output -notmatch 'pid=(\d+)') { throw "no process holds the file: $($run.Output) $($run.Stderr)" }
+    [int]$Matches[1]
+}
+
+# Whether the process still ran, and ends it. Elevated, for the holder of a file.
+function Stop-GuestProcess {
+    param([int]$Id)
+    $code = "`$there = [bool](Get-Process -Id $Id -ErrorAction SilentlyContinue); Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue; `"there=`$there`""
+    (Invoke-GuestScript -Background -TimeoutSec 60 -Script $code).Output -match 'there=True'
+}
+
+# The files that the updater moves, and its folders.
+function Get-UpdateFiles {
+    $code = @'
+$target = '__TARGET__'
+foreach ($folder in '', 'install', 'old') {
+    foreach ($file in 'feathercode.exe', 'conpty.dll', 'bin\feathercode.exe') {
+        $path = Join-Path (Join-Path $target $folder) $file
+        if (Test-Path $path) { "$folder\$file=$((Get-Item $path).Length)" }
+    }
+}
+"updates=$(@(Get-ChildItem "$target\updates" -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+'@.Replace('__TARGET__', $app.Target)
+    ((Invoke-GuestCode -Code $code -InProcess).Trim() -split "`r?`n") -join '; '
+}
+
+# Installs the older version anew and stages the new one, as Feather's own update does.
+function Start-StagedUpdate {
+    param([string]$OldSetup)
+    Stop-App
+    $script:openProject = ""
+    [void](Invoke-GuestCode -Code "Get-Process auto_update_helper -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$($app.Target)\install', '$($app.Target)\old', '$($app.Target)\updates' -Recurse -Force -ErrorAction SilentlyContinue")
+    $run = Invoke-GuestSetup -Exe $OldSetup -LogName "setup-old"
+    if ($run.Output -notmatch 'setup exit: 0') { throw "the older version was not installed: $($run.Output)" }
+    Stop-App
+    $code = @'
+# Feather has made this folder and downloaded the installer into it when it starts the installer.
+New-Item -ItemType Directory -Force '__TARGET__\updates' | Out-Null
+Copy-Item -LiteralPath '__EXE__' -Destination '__TARGET__\updates\FeatherCode.exe' -Force
+$process = Start-Process -FilePath '__TARGET__\updates\FeatherCode.exe' -ArgumentList '/verysilent', '/update=true', '/MERGETASKS=!desktopicon', '/LOG=C:\vmtest\setup-update.log' -PassThru
+$null = $process.Handle
+if ($process.WaitForExit(300000)) { "setup exit: $($process.ExitCode)" } else { 'the setup still runs' }
+'@.Replace('__EXE__', $guestSetup).Replace('__TARGET__', $app.Target)
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 600
+    if ($said -notmatch 'setup exit: 0') { throw "the update was not staged: $said" }
+    $staged = Get-UpdateFiles
+    if ($staged -notmatch 'install\\feathercode\.exe' -or $staged -notmatch 'versions\.txt') { throw "the update was not staged: $staged" }
+    $staged
+}
+
+# The helper as Feather starts it when it ends.
+function Start-UpdateHelper {
+    $said = Invoke-GuestCode -Code "`$p = Start-Process '$($app.Target)\tools\auto_update_helper.exe' -ArgumentList '--launch', 'false' -PassThru; `"pid=`$(`$p.Id)`""
+    if ($said -notmatch 'pid=(\d+)') { throw "the helper did not start: $said" }
+    [int]$Matches[1]
+}
+
+# Until the helper has ended or shows its error window; the window's words, which stays open.
+function Wait-UpdateHelper {
+    param([int]$Id, [int]$TimeoutSec = 90)
+    $code = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$deadline = (Get-Date).AddSeconds(__TIMEOUT__)
+$said = @()
+while (-not $said -and (Get-Date) -lt $deadline) {
+    if (-not (Get-Process -Id __ID__ -ErrorAction SilentlyContinue)) { $said = @('ended'); break }
+    foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($window.Current.ProcessId -ne __ID__ -or $window.Current.Name -notlike 'Error*') { continue }
+        $said = @("window=$($window.Current.Name)")
+        $said += @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "text=$($_.Current.Name)" })
+        break
+    }
+    if (-not $said) { Start-Sleep -Milliseconds 500 }
+}
+if (-not $said) { $said = @('still running') }
+$said
+'@.Replace('__ID__', "$Id").Replace('__TIMEOUT__', "$TimeoutSec")
+    (Invoke-GuestCode -Code $code -TimeoutSec ($TimeoutSec + 30)).Trim()
+}
+
+# Feather starts and shows its window, and ends again as a user ends it, which tries the update once more.
+function Test-FeatherStarts {
+    param([string]$Name)
+    $before = Get-ProgramVersion
+    Invoke-GuestCode -Code "Start-Process -FilePath '$($app.Target)\feathercode.exe'" | Out-Null
+    $started = [bool](Wait-Until -What "a window of the app" -TimeoutSec 60 -IntervalMs 700 { @(Get-AppWindows).Count })
+    Wait-Settled "the window" 4
+    Add-Picture "update-$Name-started"
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Send-Keys "alt+f4"
+    [void](Wait-GuestProcessGone -Name $app.Process -TimeoutSec 30 -What "the app ends")
+    [void](Wait-Until -What "the helper has ended" -TimeoutSec 90 -IntervalMs 1500 { (Invoke-GuestCode -Code '"n=$(@(Get-Process auto_update_helper -ErrorAction SilentlyContinue).Count)"' -InProcess) -match 'n=0' })
+    [pscustomobject]@{ Started = $started; Version = $before; After = (Get-ProgramVersion) }
+}
+
+function Invoke-NewUpdateGroup {
+    Start-PackageGroup -Minutes 40
+    $oldSetup = "$guestHome\Downloads\FeatherCode-old.exe"
+    $script:newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+
+    Invoke-Step -Id "T49.0" -Title "The older installer in the guest" -Expect "given with -UpdateFrom" -LimitSec 150 -Setup {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; $script:groupEnd = Get-AwakeSeconds; return }
+        New-Item -ItemType Directory -Force (Join-Path $logs "older") | Out-Null
+        $copy = Join-Path $logs "older\FeatherCode-old.exe"
+        Copy-Item -LiteralPath $UpdateFrom -Destination $copy -Force
+        Copy-ToGuest -Path $copy -GuestDirectory "$guestHome\Downloads"
+        Remove-Item -LiteralPath $copy -Force
+        Set-Check $true "from $((Get-Item $UpdateFrom).VersionInfo.ProductVersion) to $($script:newVersion)"
+    }
+
+    $cases = @(
+        @{ Id = "T49.1"; Name = "nothing-locked"; Title = "No lock: the helper applies the update"; Lock = ""; Seconds = 0; Kill = $false }
+        @{ Id = "T49.2"; Name = "program-locked-briefly"; Title = "feathercode.exe held for 4 seconds"; Lock = "feathercode.exe"; Seconds = 4; Kill = $false }
+        @{ Id = "T49.3"; Name = "program-locked"; Title = "feathercode.exe held all along"; Lock = "feathercode.exe"; Seconds = 900; Kill = $false }
+        @{ Id = "T49.4"; Name = "conpty-locked"; Title = "conpty.dll held all along"; Lock = "conpty.dll"; Seconds = 900; Kill = $false }
+        @{ Id = "T49.5"; Name = "new-program-locked"; Title = "The new feathercode.exe held, as by a virus scanner"; Lock = "install\feathercode.exe"; Seconds = 900; Kill = $false }
+        @{ Id = "T49.6"; Name = "killed-at-conpty"; Title = "The helper ended half way, while it waits for conpty.dll"; Lock = "conpty.dll"; Seconds = 900; Kill = $true }
+        @{ Id = "T49.7"; Name = "killed-at-program"; Title = "The helper ended half way, while it waits for feathercode.exe"; Lock = "feathercode.exe"; Seconds = 900; Kill = $true }
+    )
+    foreach ($case in $cases) {
+        $expect = "Feather starts after it, and is the new version after the next end at the latest"
+        Invoke-Step -Id $case.Id -Title $case.Title -Expect $expect -LimitSec 420 {
+            $staged = Start-StagedUpdate $oldSetup
+            $holder = if ($case.Lock) { Start-FileLock "$($app.Target)\$($case.Lock)" $case.Seconds } else { 0 }
+            $helper = Start-UpdateHelper
+            $held = $false
+            if ($case.Kill) {
+                # Within the 10 seconds in which it retries the locked file.
+                Start-Sleep -Seconds 4
+                $alive = Stop-GuestProcess $helper
+                $said = if ($alive) { "ended by the test after 4 s" } else { "it had ended before the test could end it" }
+            } else {
+                $said = Wait-UpdateHelper $helper 90
+                Add-Picture "update-$($case.Name)-helper"
+                if ($said -match 'window=') { [void](Stop-GuestProcess $helper) }
+            }
+            $middle = Get-UpdateFiles
+            if ($holder) { $held = Stop-GuestProcess $holder }
+            $first = Test-FeatherStarts "$($case.Name)-1"
+            $second = Test-FeatherStarts "$($case.Name)-2"
+            $log = (Get-GuestText "$($app.Target)\tools\auto_update_helper.log") -split "`r?`n" | Select-Object -Last 40
+            Set-Checks @(
+                (New-Check "Feather starts after the helper" $first.Started "no window; files: $middle"),
+                (New-Check "Feather starts a second time" $second.Started "no window"),
+                (New-Check "version $($script:newVersion) at the end" ($second.After -like "$($script:newVersion)*") "after the first end $($first.After), after the second $($second.After)")) `
+                -Output "staged: $staged`nhelper: $said`nlock still held when released: $held`nfiles after the helper: $middle`nversion at first start: $($first.Version), at second: $($second.Version)`n$($log -join "`n")"
+        }
+    }
+
+    Stop-App
+    $script:openProject = ""
+}
+
+# ---------------------------------------------------------------- T50, for the build after the first one of 1.0.1
+
+# The entry of an open menu by its exact name: "Status Bar" is not the region "Status bar".
+function Select-MenuEntry {
+    param([string]$Name)
+    $found = @(Get-AppElements -Until $Name -TimeoutSec 8 | Where-Object { $_.Name -ceq $Name }) | Select-Object -First 1
+    if (-not $found) { throw "the menu has no '$Name'" }
+    Send-Click -X $found.X -Y $found.Y
+    Wait-Settled "'$Name' was clicked"
+}
+
+# View and one of its submenus. The pointer only goes over "View": a click on the title of the
+# menu that is open would close it.
+function Open-ViewSubmenu {
+    param([string]$Name)
+    Send-Keys "f10"
+    Wait-Settled "the main menu"
+    $view = @(Get-AppElements -Until "View" -TimeoutSec 8 | Where-Object { $_.Name -ceq "View" }) | Select-Object -First 1
+    if (-not $view) { throw "the menu bar has no 'View'" }
+    Move-Pointer -X ($view.X - 20) -Y $view.Y
+    Start-Sleep -Milliseconds 300
+    Move-Pointer -X $view.X -Y $view.Y
+    Wait-Settled "the View menu"
+    Select-MenuEntry $Name
+}
+
+function Invoke-NextBuildGroup {
+    $project = "$guestHome\Documents\Feather next"
+    $file = "$project\spaces.txt"
+    Start-PackageGroup -Minutes 15
+
+    Invoke-Step -Id "T50.0" -Title "A repository with trailing spaces" -Expect "the app opens it" -LimitSec 150 -Setup {
+        Start-NewsProject $project -Files @{ "spaces.txt" = "kept one   `nkept two   `nchange me`nlast   `n" }
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T50.1" -Title "View: each switch hides its part and shows it again" -Expect "Appearance and Active Editor with check marks" -LimitSec 300 {
+        Open-InApp "$project\src\inventory.py"
+        Open-ViewSubmenu "Appearance"
+        Add-Picture "view-appearance"
+        $names = @(Get-AppElements -Until "Status Bar" | ForEach-Object { $_.Name })
+        Send-Keys "esc", "esc", "esc"
+        $checks = @(New-Check "the switches under View, Appearance" (($names -like "Toolbar*") -and ($names -like "Navigation Bar*") -and ($names -like "Tool Window Bars*") -and ($names -like "Status Bar*") -and ($names -like "Compact Mode*")) ($names -join ', '))
+        foreach ($entry in "Toolbar", "Navigation Bar", "Tool Window Bars", "Status Bar", "Main Menu") {
+            foreach ($state in "switched", "back") {
+                Open-ViewSubmenu "Appearance"
+                Select-MenuEntry $entry
+                Add-Picture "view-$($entry -replace ' ', '-')-$state"
+            }
+        }
+        Open-ViewSubmenu "Active Editor"
+        Add-Picture "view-active-editor"
+        Send-Keys "esc", "esc", "esc"
+        Set-Checks $checks -Look "each switch hides only its part and gives it back; the submenus open beside the menu; marks say what is shown; no shortcut in the menu that does something else in the editor"
+    }
+
+    Invoke-Step -Id "T50.2" -Title "Language settings in one place" -Expect "a search finds each language once" -LimitSec 120 {
+        Send-Keys "ctrl+alt+s"
+        Wait-Settled "Settings" 3
+        Send-Text "python"
+        Wait-Settled "the hits" 3
+        Add-Picture "settings-languages"
+        Send-Keys "esc", "esc"
+        Set-Verdict -Status note -Observed "read the picture: the settings of a language appear under Editor, Code Style only"
+    }
+
+    Invoke-Step -Id "T50.3" -Title "The zoom bubble at the top" -Expect "it stands near the top of the window" -LimitSec 60 {
+        Set-Zoom 100
+        Send-Keys "alt+shift+equals"
+        Start-Sleep -Milliseconds 300
+        $reset = Get-ControlPoint "Reset" 2
+        Add-Picture "bubble-at-top"
+        Send-Keys "alt+shift+0"
+        Set-Checks @(New-Check "the bubble in the upper third" ($reset -and $reset.Y -lt (Get-GuestScreenSize).Height / 3) "Reset at $($reset.X),$($reset.Y)")
+    }
+
+    Invoke-Step -Id "T50.4" -Title "Trailing spaces go only from changed lines" -Expect "Ctrl+S keeps the spaces of lines that were not changed" -LimitSec 90 {
+        Open-InApp $file
+        Send-Keys "ctrl+g"
+        Send-Text "3"
+        Send-Keys "enter", "end"
+        Send-Text " now   "
+        Send-Keys "up", "ctrl+s"
+        Wait-Settled "saved" 3
+        $text = Get-GuestText $file
+        Set-Checks @((New-Check "untouched lines keep their spaces" ($text -match 'kept one   \r?\nkept two   ' -and $text -match 'last   ') $text),
+            (New-Check "the changed line lost them" ($text -match 'change me now\r?\n') $text))
+    }
+
+    Stop-App
+    $script:openProject = ""
+    Set-GuestSettings
+}
+
 # ---------------------------------------------------------------- the list
 
 $script:packageGroups = @(
@@ -5690,4 +6855,9 @@ $script:packageGroups = @(
     @{ Id = "T43"; Title = "Scheduled jobs of agents"; Body = { Invoke-ScheduleGroup } }
     @{ Id = "T44"; Title = "Projects on other computers are off"; Body = { Invoke-RemoteOffGroup } }
     @{ Id = "T45"; Title = "Language servers and debugger"; Body = { Invoke-LanguageGroup } }
+    @{ Id = "T46"; Title = "1.0.1: zoom, dialog keys, file questions"; Body = { Invoke-NewZoomGroup } }
+    @{ Id = "T47"; Title = "1.0.1: background image"; Body = { Invoke-NewBackdropGroup } }
+    @{ Id = "T48"; Title = "1.0.1: settings search, encodings, status bar, Vim, sessions"; Body = { Invoke-NewRepairGroup } }
+    @{ Id = "T49"; Title = "1.0.1: the update helpers hard cases"; Body = { Invoke-NewUpdateGroup } }
+    @{ Id = "T50"; Title = "1.0.1, later builds: View, languages, bubble, trailing spaces"; Body = { Invoke-NextBuildGroup } }
 )

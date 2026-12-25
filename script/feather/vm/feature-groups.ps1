@@ -230,9 +230,11 @@ $script:openedProjects = [System.Collections.Generic.List[string]]::new()
 # A folder that a group puts in front of the app's PATH, for its made-up programs.
 $script:guestExtraPath = ""
 
+# -Only names cases, and steps of a group as "T46.3": the group then runs with its setup and those
+# steps. "T6.4" is a group of its own.
 function Test-Selected {
     param([string]$Id)
-    (-not $Only -or $Only -contains $Id) -and -not ($Skip | Where-Object { $Id -like $_ })
+    (-not $Only -or $Only -contains $Id -or (@($Only -like "$Id.*" -ne "T6.4").Count -gt 0)) -and -not ($Skip | Where-Object { $Id -like $_ })
 }
 
 # Before the guest starts, so that a download that fails is known at once.
@@ -433,6 +435,8 @@ function Start-GroupClock {
 # does not stop the next one.
 function Invoke-Step {
     param([string]$Id, [string]$Title, [string]$Expect, [int]$LimitSec, [scriptblock]$Body, [switch]$Setup)
+    $parent = $Id -replace '\.[^.]+$', ''
+    if (-not $Setup -and $Only -and $Only -notcontains $parent -and $Only -like "$parent.*" -and $Only -notcontains $Id) { return }
     if ((Get-AwakeSeconds) -ge $script:groupEnd) {
         Add-Result -Id $Id -Title $Title -Expect $Expect -Status inconclusive -Observed "not run: the group's time was used up, or its setup failed"
         return

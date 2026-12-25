@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T45 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T50 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -64,6 +64,16 @@
 #   T45  limit 30: real language servers and debuggers for TypeScript, JSON, Python
 #        and Rust. The guest needs the internet; Python and rustup come from
 #        target\vm-cache, downloaded there on the first run.
+# T46 to T50, what is new in 1.0.1; the minutes are not yet measured:
+#   T46  zoom from 75 to 200 percent in every window and dialog. Run it again with
+#        -Screen 1920x1080, where it looks at 100 and 200 percent. Also the keys of
+#        the Background Image dialog and the questions about new and deleted files.
+#   T47  the background image, and frame times with a 4K picture.
+#   T48  settings search, a character the encoding lacks, status bar, Vim, sessions.
+#   T49  the update helper with locked files and ended half way. Needs -UpdateFrom
+#        with the installer of the version before.
+#   T50  what later builds of 1.0.1 add: the menu View, languages, the bubble,
+#        trailing spaces.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -91,7 +101,7 @@
 #   T6   about 2 min, limit 2.5: the tray program, its memory and its popup.
 #   T6.4 about 1.5 min, limit 2.5: the popup's installed version, published
 #        builds (from GitHub) and projects.
-# T14 to T45, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
+# T14 to T50, T8, T5, T9 and T10 need git in the guest: -GitZip, else the MinGit zip in
 # target\vm-cache, else the newest one is downloaded there before the guest
 # starts.
 #
@@ -111,7 +121,8 @@ param(
     # Give the guest a share of the host's graphics card.
     [switch]$Gpu,
     # Run only these cases (their IDs), after the usual setup of the guest. Most
-    # cases build on the install and first-start cases before them.
+    # cases build on the install and first-start cases before them. A step of a
+    # group, as T46.3, runs with the group's setup and without its other steps.
     [string[]]$Only,
     # An older installer. After the normal cases, on a fresh checkpoint, cases
     # UP1 to UP10 install it and let the app update itself to the newest GitHub
@@ -135,7 +146,9 @@ param(
     # Run every guest script as a scheduled task of its own, without the helper.
     [switch]$NoGuestAgent,
     # A MinGit zip for the guest, for the groups that need git.
-    [string]$GitZip
+    [string]$GitZip,
+    # The size of the guest's screen, as "1920x1080". Default: what the VM has.
+    [ValidatePattern('^\d+x\d+$')][string]$Screen
 )
 $ErrorActionPreference = "Stop"
 # "pwsh -File ... -Only A1,C1" hands the list over as one text.
@@ -263,8 +276,7 @@ function Add-ErrorCheck {
 
 function Test-Case {
     param([string]$Id, [string]$Title, [string]$Expect, [scriptblock]$Body)
-    if ($Only -and $Only -notcontains $Id) { return }
-    if ($Skip | Where-Object { $Id -like $_ }) { return }
+    if (-not (Test-Selected $Id)) { return }
     $first = $results.Count
     $began = Get-Date
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -606,6 +618,10 @@ if ($UpdateFrom) {
 function Start-FreshGuest {
     "restoring checkpoint '$Snapshot'"
     Measure-Step "restore checkpoint" { Restore-Guest -Snapshot $Snapshot }
+    if ($Screen) {
+        $width, $height = $Screen -split "x"
+        Set-VMVideo -VMName $VmName -ResolutionType Single -HorizontalResolution $width -VerticalResolution $height
+    }
     # A checkpoint does not keep the card, so it is attached after every restore.
     # A restore without -Gpu leaves none attached.
     if ($Gpu) { Enable-GuestGpu }
@@ -699,6 +715,7 @@ function Add-UpdateResult {
 $freshFiles = $null
 $updateLogs = $null
 Initialize-FeatureGroups -GitZip $GitZip -Cache (Join-Path $root "target\vm-cache")
+$videoBefore = if ($Screen) { Get-VMVideo -VMName $VmName }
 try {
     Start-FreshGuest
     $app = New-AppSettings $guestHome
@@ -1313,6 +1330,9 @@ $global:LASTEXITCODE = 0
     Copy-GuestLogs $(if ($updateLogs) { $updateLogs } else { $logs })
     Stop-Recording
     if (-not $KeepRunning) { Stop-Guest } else { Stop-GuestAgent }
+    if ($videoBefore -and (Get-VmState) -eq "Off") {
+        Set-VMVideo -VMName $VmName -ResolutionType $videoBefore.ResolutionType -HorizontalResolution $videoBefore.HorizontalResolution -VerticalResolution $videoBefore.VerticalResolution
+    }
 }
 Get-VM -Name $VmName | Select-Object Name, Generation, ProcessorCount, @{ n = "MemoryMb"; e = { $_.MemoryStartup / 1MB } }, Version |
     ConvertTo-Json | Set-Content (Join-Path $logs "vm.json")
