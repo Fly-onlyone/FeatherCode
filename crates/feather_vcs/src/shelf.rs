@@ -452,7 +452,7 @@ impl Shelf {
 
         if let Some(lines) = &file.chosen_lines {
             return self.plan_lines(file, lines).with_context(|| {
-                format!("{name} cannot be shelved in part. Choose the whole file.")
+                format!("{name} cannot be shelved in part, choose the whole file")
             });
         }
         let rest = before.map(|before| before.content.clone());
@@ -540,7 +540,10 @@ impl Shelf {
         let patch = self
             .text_patch(Some(&without_chosen), Some(after))
             .filter(|patch| restores(patch, file, Some(&rest)))
-            .context("the patch would not hold all of it")?;
+            .context(
+                "a patch cannot hold these lines, for example because the file mixes two kinds of \
+                 line breaks",
+            )?;
         Ok(PlannedFile {
             patch: Some(patch),
             rest: Some(rest),
