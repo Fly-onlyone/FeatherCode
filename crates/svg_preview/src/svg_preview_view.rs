@@ -82,9 +82,12 @@ impl SvgPreviewView {
             move |this: &mut SvgPreviewView, workspace, event: &workspace::Event, window, cx| {
                 if let workspace::Event::ActiveItemChanged = event {
                     // Feather: any other item, the preview itself too, leaves the last picture.
+                    // Asking the preview itself would read it while it is updated.
+                    let preview_id = cx.entity_id();
                     let Some(buffer) = workspace
                         .read(cx)
                         .active_item(cx)
+                        .filter(|item| item.item_id() != preview_id)
                         .and_then(|item| item.act_as::<MultiBuffer>(cx))
                         .filter(|buffer| Self::is_svg_file(buffer, cx))
                         .and_then(|buffer| buffer.read(cx).as_singleton())
@@ -410,6 +413,37 @@ mod tests {
         item
     }
 
+    fn add_following_preview(
+        workspace: &mut Workspace,
+        editor: &dyn workspace::item::ItemHandle,
+        pane: Entity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<SvgPreviewView> {
+        let buffer = editor
+            .act_as::<MultiBuffer>(cx)
+            .expect("an editor has a buffer");
+        let preview = SvgPreviewView::new(
+            SvgPreviewMode::Follow,
+            buffer,
+            workspace.weak_handle(),
+            window,
+            cx,
+        );
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(preview.clone()), true, true, None, window, cx)
+        });
+        preview
+    }
+
+    /// The name on the tab of a preview that shows a picture.
+    fn shown(preview: &Entity<SvgPreviewView>, cx: &mut VisualTestContext) -> SharedString {
+        preview.read_with(cx, |preview, cx| {
+            assert!(matches!(preview.current_svg, Some(Ok(_))));
+            preview.tab_content_text(0, cx)
+        })
+    }
+
     #[gpui::test]
     async fn test_following_preview_keeps_the_picture_on_other_tabs(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -430,36 +464,38 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 
         let first = open_file(&workspace, "first.svg", cx).await;
+        // The new preview is the active tab.
         let preview = workspace.update_in(cx, |workspace, window, cx| {
-            let buffer = first
-                .act_as::<MultiBuffer>(cx)
-                .expect("an editor has a buffer");
-            let preview = SvgPreviewView::new(
-                SvgPreviewMode::Follow,
-                buffer,
-                workspace.weak_handle(),
+            let pane = workspace.active_pane().clone();
+            add_following_preview(workspace, first.as_ref(), pane, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(&preview, cx), "Preview first.svg");
+
+        open_file(&workspace, "notes.txt", cx).await;
+        assert_eq!(shown(&preview, cx), "Preview first.svg");
+
+        let second = open_file(&workspace, "second.svg", cx).await;
+        assert_eq!(shown(&preview, cx), "Preview second.svg");
+
+        // A second preview, the active tab of a split pane.
+        let other_preview = workspace.update_in(cx, |workspace, window, cx| {
+            let pane = workspace.split_pane(
+                workspace.active_pane().clone(),
+                workspace::SplitDirection::Right,
                 window,
                 cx,
             );
-            workspace.active_pane().update(cx, |pane, cx| {
-                pane.add_item(Box::new(preview.clone()), true, true, None, window, cx)
-            });
-            preview
+            let other_preview = add_following_preview(workspace, second.as_ref(), pane, window, cx);
+            workspace.activate_item(&other_preview, true, true, window, cx);
+            other_preview
         });
         cx.run_until_parked();
+        assert_eq!(shown(&preview, cx), "Preview second.svg");
+        assert_eq!(shown(&other_preview, cx), "Preview second.svg");
 
-        let shown = |cx: &mut VisualTestContext| {
-            preview.read_with(cx, |preview, cx| {
-                assert!(matches!(preview.current_svg, Some(Ok(_))));
-                preview.tab_content_text(0, cx)
-            })
-        };
-        assert_eq!(shown(cx), "Preview first.svg");
-
-        open_file(&workspace, "notes.txt", cx).await;
-        assert_eq!(shown(cx), "Preview first.svg");
-
-        open_file(&workspace, "second.svg", cx).await;
-        assert_eq!(shown(cx), "Preview second.svg");
+        open_file(&workspace, "first.svg", cx).await;
+        assert_eq!(shown(&preview, cx), "Preview first.svg");
+        assert_eq!(shown(&other_preview, cx), "Preview first.svg");
     }
 }
