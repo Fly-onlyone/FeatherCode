@@ -14,7 +14,7 @@ use feather_update::{AvailableRelease, InstallerChecksum, Sha256Digest};
 use futures::executor::block_on;
 use http_client::{HttpClient, Url, read_proxy_from_env};
 use reqwest_client::ReqwestClient;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use util::ResultExt as _;
 
 use crate::installation::Installation;
@@ -154,8 +154,7 @@ fn checks_by_itself(settings_file: &Path, global_settings_file: &Path) -> Result
         if contents.trim().is_empty() {
             return Ok(UpdateSetting::default());
         }
-        settings::parse_json_with_comments(&contents)
-            .with_context(|| format!("failed to parse {}", path.display()))
+        parse_settings(&contents).with_context(|| format!("failed to parse {}", path.display()))
     }
 
     let user = read(settings_file)?;
@@ -169,6 +168,13 @@ fn checks_by_itself(settings_file: &Path, global_settings_file: &Path) -> Result
         .unwrap_or(true))
 }
 
+/// The settings of the IDE may have a comma after a last entry. The parser forgives that in a value
+/// that it keeps, and not in one that `T` skips.
+fn parse_settings<T: DeserializeOwned>(contents: &str) -> Result<T> {
+    let settings = settings::parse_json_with_comments::<serde_json::Value>(contents)?;
+    Ok(serde_json::from_value(settings)?)
+}
+
 /// Reads the IDE's `proxy` setting, without the IDE's settings, which `--check` does not load.
 fn proxy(settings_file: &Path) -> Option<Url> {
     #[derive(Default, Deserialize)]
@@ -180,8 +186,7 @@ fn proxy(settings_file: &Path) -> Option<Url> {
         fs::read_to_string(settings_file)
             .context("failed to read the settings")
             .and_then(|contents| {
-                settings::parse_json_with_comments::<ProxySetting>(&contents)
-                    .context("failed to parse the settings")
+                parse_settings::<ProxySetting>(&contents).context("failed to parse the settings")
             })
             .log_err()
             .unwrap_or_default()
@@ -247,6 +252,7 @@ mod tests {
                 false,
             ),
             (r#"{"auto_update": true}"#, true),
+            ("{\"theme\": {\"mode\": \"dark\",\n},\n}", true),
             (r#"{"windows": {"auto_update": false}}"#, false),
             (r#"{"stable": {"auto_update": false}}"#, false),
             (
