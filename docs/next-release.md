@@ -15,6 +15,10 @@ What Feather does not do at all is in the guide, in [Known limits](guide/referen
   Read in the code, not seen in a test.
   - Where: `update_visible_entries` in `crates/project_panel/src/project_panel.rs`. A replaced update hands over its focus and its scrolling, but not the file to select.
   - Done when: a test starts two updates in a row, the first one with a file to select, and that file is marked.
+- [ ] **A label with a highlighted range that ends beyond its text never finishes**, and the window would freeze.
+  Not reachable today: all six callers cut the range to the text first. It comes from the original editor.
+  - Where: `HighlightedLabel::from_ranges` in `crates/ui/src/components/label/highlighted_label.rs`. At the end of the text the loop adds 0 and stays where it is.
+  - Done when: the range is cut to the text there, and a test passes a range that is too long.
 
 ## Small improvements
 
