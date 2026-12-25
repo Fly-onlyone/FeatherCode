@@ -1,6 +1,7 @@
 use gpui::BackgroundExecutor;
 use path::{PathStyle, rel_path::RelPath};
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     sync::{
         Arc,
@@ -180,13 +181,11 @@ fn path_match_helper<'a>(
     path_prefix: &Arc<RelPath>,
     root_is_file: bool,
     relative_to: &Option<Arc<RelPath>>,
-    path_style: PathStyle,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(), Cancelled> {
+    // Feather: `/` on every system, as in the rest of the path and in the query.
     let mut candidate_buf = if !path_prefix.is_empty() && !root_is_file {
-        let mut s = path_prefix.display(path_style).to_string();
-        s.push_str(path_style.primary_separator());
-        s
+        format!("{}/", path_prefix.as_unix_str())
     } else {
         String::new()
     };
@@ -259,6 +258,14 @@ fn path_match_helper<'a>(
     Ok(())
 }
 
+fn with_unix_separators(query: &str, path_style: PathStyle) -> Cow<'_, str> {
+    if path_style.is_windows() {
+        query.replace('\\', "/").into()
+    } else {
+        query.into()
+    }
+}
+
 pub fn match_fixed_path_set(
     candidates: Vec<PathMatchCandidate>,
     worktree_id: usize,
@@ -272,7 +279,7 @@ pub fn match_fixed_path_set(
         cancel_flag,
         case,
     } = options;
-    let Some(query) = Query::build(query, case) else {
+    let Some(query) = Query::build(&with_unix_separators(query, path_style), case) else {
         return Vec::new();
     };
 
@@ -296,7 +303,6 @@ pub fn match_fixed_path_set(
         &path_prefix,
         root_is_file,
         &None,
-        path_style,
         cancel_flag,
     );
     matcher::return_matcher(matcher);
@@ -326,13 +332,7 @@ pub async fn match_path_sets<'a, Set: PathMatchCandidateSet<'a>>(
 
     let path_style = candidate_sets[0].path_style();
 
-    let query = if path_style.is_windows() {
-        query.replace('\\', "/")
-    } else {
-        query.to_owned()
-    };
-
-    let Some(query) = Query::build(&query, case) else {
+    let Some(query) = Query::build(&with_unix_separators(query, path_style), case) else {
         return Vec::new();
     };
 
@@ -376,7 +376,6 @@ pub async fn match_path_sets<'a, Set: PathMatchCandidateSet<'a>>(
                                 &candidate_set.prefix(),
                                 candidate_set.root_is_file(),
                                 &relative_to,
-                                path_style,
                                 cancel_flag,
                             )
                             .is_err()
@@ -452,6 +451,53 @@ mod tests {
                 PathMatchCandidate::new(RelPath::from_unix_str(path).unwrap(), false, None)
             })
             .collect()
+    }
+
+    #[test]
+    fn test_accents_are_ignored() {
+        let results = match_fixed_path_set(
+            candidates(&["café.txt", "Émile/note.md"]),
+            0,
+            None,
+            "cafe",
+            Default::default(),
+            PathStyle::Unix,
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].path.as_unix_str(), "café.txt");
+        assert_eq!(results[0].positions, vec![0, 1, 2, 3]);
+
+        let results = match_fixed_path_set(
+            candidates(&["Émile/note.md"]),
+            0,
+            None,
+            "emile",
+            Default::default(),
+            PathStyle::Unix,
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].positions, vec![0, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn test_query_with_a_folder_of_the_project() {
+        let root = RelPath::from_unix_str("backend").unwrap();
+        for query in ["backend/main", "backend\\main"] {
+            let results = match_fixed_path_set(
+                vec![PathMatchCandidate::new(
+                    RelPath::from_unix_str("main.rs").unwrap(),
+                    false,
+                    Some(root),
+                )],
+                0,
+                Some(root.into()),
+                query,
+                Default::default(),
+                PathStyle::Windows,
+            );
+            assert_eq!(results.len(), 1, "{query}");
+            assert_eq!(results[0].positions, (0..12).collect::<Vec<_>>(), "{query}");
+        }
     }
 
     #[test]

@@ -475,6 +475,17 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_accents_are_ignored(executor: BackgroundExecutor) {
+        let cs = candidates(&["café.txt", "cafd.txt"]);
+        for query in ["cafe", "café"] {
+            let results = match_strings_async(&cs, query, options(), executor.clone()).await;
+            assert_eq!(results.len(), 1, "{query}");
+            assert_eq!(results[0].string, "café.txt", "{query}");
+            assert_eq!(results[0].positions, vec![0, 1, 2, 3], "{query}");
+        }
+    }
+
+    #[gpui::test]
     async fn test_smart_case(executor: BackgroundExecutor) {
         let cs = candidates(&["FooBar", "foobar", "FOOBAR"]);
 

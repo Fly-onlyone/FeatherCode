@@ -187,6 +187,10 @@ impl DiffMultibuffer {
         &mut self.review
     }
 
+    pub(crate) fn review(&self) -> &feather_review::ReviewState {
+        &self.review
+    }
+
     pub(crate) fn diff_base<'a>(&'a self, cx: &'a App) -> &'a DiffBase {
         self.branch_diff.read(cx).diff_base()
     }

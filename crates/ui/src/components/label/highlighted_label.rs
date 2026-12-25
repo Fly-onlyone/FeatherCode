@@ -50,7 +50,9 @@ impl HighlightedLabel {
             .flat_map(|range| {
                 let mut indices = Vec::new();
                 let mut index = range.start;
-                while index < range.end {
+                // Feather: at the end of the text there is no character to step over.
+                let end = range.end.min(label.len());
+                while index < end {
                     indices.push(index);
                     index += label[index..].chars().next().map_or(0, |c| c.len_utf8());
                 }
@@ -348,6 +350,12 @@ impl Component for HighlightedLabel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_from_ranges_cuts_a_range_to_the_text() {
+        let label = HighlightedLabel::from_ranges("main", vec![2..10, 12..14]);
+        assert_eq!(label.highlight_indices(), &[2, 3]);
+    }
 
     #[test]
     fn test_single_line_replaces_control_characters() {

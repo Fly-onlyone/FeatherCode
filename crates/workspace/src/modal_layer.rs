@@ -296,6 +296,9 @@ impl Render for ModalLayer {
             return div().into_any_element();
         };
         let modal = h_flex()
+            // Feather: this frame is as wide as the modal asks for, also when the modal limits
+            // itself to less with a maximum.
+            .justify_center()
             .occlude()
             .child(active_modal.modal.view())
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -336,5 +339,57 @@ impl Render for ModalLayer {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, size};
+
+    use super::*;
+
+    struct WideModal {
+        focus_handle: FocusHandle,
+    }
+
+    impl Render for WideModal {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "wide-modal".into())
+                .track_focus(&self.focus_handle)
+                .w(rems(64.))
+                .max_w(ui::vw(0.95, window))
+                .h_10()
+        }
+    }
+
+    impl Focusable for WideModal {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl EventEmitter<DismissEvent> for WideModal {}
+    impl ModalView for WideModal {}
+
+    #[gpui::test]
+    fn test_feather_modal_narrower_than_it_asks_for_is_centered(cx: &mut TestAppContext) {
+        let (layer, cx) = cx.add_window_view(|_, _| ModalLayer::new());
+        cx.simulate_resize(size(px(1024.), px(768.)));
+        layer.update_in(cx, |layer, window, cx| {
+            layer.toggle_modal(window, cx, |_, cx| WideModal {
+                focus_handle: cx.focus_handle(),
+            });
+        });
+        cx.run_until_parked();
+
+        let bounds = cx.debug_bounds("wide-modal").expect("the modal is painted");
+        assert!(bounds.size.width < px(1024.));
+        let right_margin = px(1024.) - bounds.right();
+        assert!(
+            (bounds.left() - right_margin).abs() <= px(1.),
+            "{:?} at the left and {right_margin:?} at the right",
+            bounds.left()
+        );
     }
 }

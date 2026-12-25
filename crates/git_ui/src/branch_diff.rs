@@ -205,7 +205,7 @@ impl BranchDiff {
         entry: Option<GitStatusEntry>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) {
+    ) -> Entity<Self> {
         let existing = workspace.items_of_type::<Self>(cx).find(|item| {
             let item = item.read(cx);
             matches!(
@@ -227,7 +227,7 @@ impl BranchDiff {
                     branch_diff.move_to_entry(entry, window, cx);
                 });
             }
-            return;
+            return existing;
         }
 
         let workspace_handle = cx.entity();
@@ -248,6 +248,12 @@ impl BranchDiff {
                 branch_diff.move_to_entry(entry, window, cx);
             });
         }
+        branch_diff
+    }
+
+    // Feather: `feather_review` tells it which session a review is for.
+    pub(crate) fn diff_multibuffer(&self) -> &Entity<DiffMultibuffer> {
+        &self.diff
     }
 
     #[cfg(any(test, feature = "test-support"))]

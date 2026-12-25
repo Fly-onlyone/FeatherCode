@@ -8,13 +8,12 @@ use std::{
 
 use agent_ui::{AgentPanel, AgentSessionTab, LineCounts, SessionConversation, SessionStore};
 use anyhow::{Context as _, Result};
-use db::kvp::KeyValueStore;
 use git_ui::{
-    feather_review::{ShownReview, UNCOMMITTED, open_session_review, shown_review},
+    feather_review::{UNCOMMITTED, open_session_review, shown_review},
     project_diff::ProjectDiff,
 };
 use git_ui_core::feather_session_records::session_at;
-use gpui::{App, AppContext as _, Context, Entity, Task, TaskExt as _, Window};
+use gpui::{App, Context, Entity, SharedString, Task, Window};
 use project::{Project, git_store::Repository};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace};
@@ -28,8 +27,6 @@ use crate::{
 const LARGEST_NEW_FILE: u64 = 1024 * 1024;
 /// How much of a file Git looks at to find out whether it is text.
 const TEXT_CHECK_LENGTH: usize = 8000;
-/// Which session a review was opened for, so that the comments find their agent after a restart.
-const REVIEWS_NAMESPACE: &str = "feather_session_reviews";
 
 /// A repository of the project of a session.
 #[derive(Clone)]
@@ -320,6 +317,12 @@ pub fn open_review(
         return;
     }
 
+    let reviewer = session.and_then(|session| {
+        serde_json::to_string(&session)
+            .context("naming the session of a review")
+            .log_err()
+            .map(SharedString::from)
+    });
     // The last one that opens is in front.
     for changed in changed.into_iter().rev() {
         let has_commit = head_commit(changed.repository.read(cx)).is_some();
@@ -346,15 +349,13 @@ pub fn open_review(
             }
             continue;
         };
-        if let Some(session) = session {
-            remember_reviewed(session, &changed.folder, &base, cx);
-        }
         shown.update(cx, |workspace, cx| {
             open_session_review(
                 workspace,
                 project.clone(),
                 changed.repository,
                 base.into(),
+                reviewer.clone(),
                 window,
                 cx,
             );
@@ -368,26 +369,6 @@ impl ChangedRepository {
         repository.cached_status().next().is_some()
             || kind == ReviewKind::SinceStart && head_commit(repository) != self.base
     }
-}
-
-fn review_key(folder: &Path, base: &str) -> String {
-    format!("{}\n{base}", folder.display())
-}
-
-fn remember_reviewed(session: SessionConversation, folder: &Path, base: &str, cx: &App) {
-    let store = KeyValueStore::global(cx);
-    let key = review_key(folder, base);
-    let value = serde_json::to_string(&session).context("naming the session of a review");
-    cx.background_spawn(async move { store.scoped(REVIEWS_NAMESPACE).write(key, value?).await })
-        .detach_and_log_err(cx);
-}
-
-fn reviewed_session(review: &ShownReview, cx: &App) -> Option<SessionConversation> {
-    let value = KeyValueStore::global(cx)
-        .scoped(REVIEWS_NAMESPACE)
-        .read(&review_key(&review.folder, &review.base))
-        .log_err()??;
-    serde_json::from_str(&value).log_err()
 }
 
 /// What an action of a session is about.
@@ -412,7 +393,9 @@ impl Target {
         if let Some(review) = shown_review(workspace, cx) {
             return Some(Self {
                 owner: workspace_of(&review.project, workspace, cx)?,
-                session: reviewed_session(&review, cx),
+                session: review
+                    .session
+                    .and_then(|session| serde_json::from_str(&session).log_err()),
             });
         }
         Some(Self {

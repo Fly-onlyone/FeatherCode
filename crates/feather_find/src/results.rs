@@ -360,6 +360,15 @@ impl Results {
             }
         }
         self.rows = rows;
+        // Replace Selected and Exclude must not reach a hit that a filter has hidden.
+        if let Some(index) = self.selected_usage()
+            && !self
+                .usages
+                .get(index)
+                .is_some_and(|usage| self.filters.allows(usage.usage_type))
+        {
+            self.selection = None;
+        }
     }
 
     fn selection_of(row: &Row) -> Selection {
@@ -420,6 +429,10 @@ impl Results {
             self.collapsed.insert(key.clone());
         }
         self.rebuild();
+        // A hit inside the group that was just closed has no row any more.
+        if self.selection.is_some() && self.selected_row().is_none() {
+            self.selection = Some(Selection::Group(key.clone()));
+        }
     }
 
     pub fn expand_all(&mut self) {
@@ -718,6 +731,30 @@ mod tests {
             shown(&results),
             ["Value write 1", " src 1", "  a.rs 1", "   1"]
         );
+    }
+
+    #[gpui::test]
+    fn a_hit_that_loses_its_row_is_not_acted_on(cx: &mut TestAppContext) {
+        let mut results = sample(cx);
+        results.select(3);
+        assert_eq!(results.under_selection(), [2]);
+        results.filters.write = false;
+        results.rebuild();
+        assert_eq!(results.selected_usage(), None);
+        assert!(results.under_selection().is_empty());
+        results.toggle_excluded();
+        assert!(results.usages.iter().all(|usage| !usage.excluded));
+
+        results.filters.write = true;
+        results.rebuild();
+        results.select(3);
+        let file = match &results.rows[2] {
+            Row::Group { key, .. } => key.clone(),
+            Row::Usage { .. } => panic!("the third row is a file"),
+        };
+        results.toggle(&file);
+        assert_eq!(results.selected_usage(), None);
+        assert_eq!(results.selected_row(), Some(2), "the closed group");
     }
 
     #[test]

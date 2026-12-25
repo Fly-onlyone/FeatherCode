@@ -1081,7 +1081,16 @@ impl GitActions {
                     && request.force_from.is_none()
                 {
                     // An update may change files that have unsaved edits.
-                    crate::feather_git_actions::save_unsaved_files(project.clone(), cx).await?;
+                    if let Err(error) =
+                        crate::feather_git_actions::save_unsaved_files(project.clone(), cx).await
+                    {
+                        // Returning here would not say what was pushed already.
+                        failed.push(format!(
+                            "Nothing was pushed to {target}, because the files could not be \
+                             saved for the update.\n{error:#}"
+                        ));
+                        continue;
+                    }
                     outcome = match update_and_push(&actions, &repository, request, cx).await {
                         Ok(Some(outcome)) => Ok(outcome),
                         Ok(None) => continue,

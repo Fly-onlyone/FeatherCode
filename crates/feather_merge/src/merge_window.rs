@@ -10,18 +10,18 @@ use crate::{
     versions::{Unmergeable, Versions, is_edited_by_hand},
 };
 use anyhow::{Context as _, Result};
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use editor::{
     Anchor, Bias, Editor, EditorEvent, HighlightKey, MultiBufferOffset, RowHighlightOptions,
     ToOffset as _, ToPoint as _,
 };
 use git::repository::{
     ConflictContents, ConflictResolution, ConflictSide, ConflictVersions, ConflictedFile,
-    ExpectedFile, ResolveOutcome,
+    ExpectedFile, RepoPath, ResolveOutcome,
 };
 use gpui::{
-    AnyElement, App, AsyncApp, AsyncWindowContext, Bounds, ClickEvent, Context, Entity,
-    FocusHandle, Focusable, Hsla, PathBuilder, Pixels, PromptLevel, Render, SharedString,
+    AnyElement, App, AsyncApp, AsyncWindowContext, Bounds, ClickEvent, Context, Entity, EntityId,
+    FocusHandle, Focusable, Global, Hsla, PathBuilder, Pixels, PromptLevel, Render, SharedString,
     Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, canvas,
     fill, point, px, size,
 };
@@ -131,6 +131,12 @@ pub struct MergeWindow {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The files whose merge window is being loaded, and so is not among the windows yet.
+#[derive(Default)]
+struct LoadingMerges(HashSet<(EntityId, RepoPath)>);
+
+impl Global for LoadingMerges {}
+
 /// Opens the window, or says why the file can only be taken from one side.
 pub fn open(
     target: MergeTarget,
@@ -152,30 +158,42 @@ pub fn open(
             return Task::ready(Ok(None));
         }
     }
+    let key = (target.repository.entity_id(), target.file.path.clone());
+    if !cx.default_global::<LoadingMerges>().0.insert(key.clone()) {
+        return Task::ready(Ok(None));
+    }
     cx.spawn(async move |cx| {
-        let loaded = match load(&target, cx).await? {
-            Ok(loaded) => loaded,
-            Err(reason) => return Ok(Some(reason)),
-        };
-        let languages = target
-            .project
-            .read_with(cx, |project, _| project.languages().clone());
-        // A file without a known language is shown as plain text.
-        let language = languages
-            .load_language_for_file_path(target.file.path.as_std_path())
-            .await
-            .ok();
-        let window = cx.update(|cx| {
-            let options = window_options(&target, cx);
-            cx.open_window(options, move |window, cx| {
-                cx.new(|cx| {
-                    MergeWindow::new(target, loaded, language, Rc::new(on_finish), window, cx)
-                })
-            })
-        });
-        window.await?;
-        Ok(None)
+        let opened = open_new(target, on_finish, cx).await;
+        cx.update(|cx| cx.default_global::<LoadingMerges>().0.remove(&key));
+        opened
     })
+}
+
+async fn open_new(
+    target: MergeTarget,
+    on_finish: impl Fn(&mut App) + 'static,
+    cx: &mut AsyncApp,
+) -> Result<Option<Unmergeable>> {
+    let loaded = match load(&target, cx).await? {
+        Ok(loaded) => loaded,
+        Err(reason) => return Ok(Some(reason)),
+    };
+    let languages = target
+        .project
+        .read_with(cx, |project, _| project.languages().clone());
+    // A file without a known language is shown as plain text.
+    let language = languages
+        .load_language_for_file_path(target.file.path.as_std_path())
+        .await
+        .ok();
+    let window = cx.update(|cx| {
+        let options = window_options(&target, cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| MergeWindow::new(target, loaded, language, Rc::new(on_finish), window, cx))
+        })
+    });
+    window.await?;
+    Ok(None)
 }
 
 async fn load(target: &MergeTarget, cx: &mut AsyncApp) -> Result<Result<Loaded, Unmergeable>> {
