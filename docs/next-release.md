@@ -120,6 +120,13 @@ Read in the code; each needs an unusual setup or another failure first.
   - The README instead of the guide: **Help**, **Documentation** (`crates/zed/src/zed/app_menus.rs`, `DOCS_URL` in `crates/zed/src/zed.rs`, `docs_url` in `crates/client/src/zed_urls.rs`, `ZED_DOCS_URL` in `crates/release_channel/src/lib.rs`).
   - Messages that say "for troubleshooting see": the page Troubleshooting of the guide fits better (`crates/zed/src/main.rs`, `crates/zed/src/zed.rs`, `crates/workspace/src/notifications.rs`).
   - The addresses of the site have no `.md`, and a `README.md` is the address of its folder. Keep the address in one place.
+- [ ] **A background image**, missed by the owner. The JetBrains IDEs have it under **Appearance & Behavior**, **Appearance**, **Background Image**, described in [their help](https://www.jetbrains.com/help/idea/setting-background-image.html).
+  - The dialog: the image (a file or a web address), the opacity from 0 to 100, one copy, scaled or tiled, the place of a single copy, mirrored or not, **This project only**, **Clear and Close**, and a preview.
+  - Two images: one for the editor and the tool windows, one for the window without an open file.
+  - Ways in: a button on the page Appearance, the command **Set Background Image**, and the right-click menu of an image in the Project window.
+  - The image lies on the background colours and under the text. Every area paints a solid background today, so settle first where the image is drawn, and measure that scrolling and typing stay as fast as without one.
+  - An image that cannot be read shows a message and no image. A web address is loaded only when the owner of the settings typed it, never from the settings of a project that is not trusted.
+  - Done when: it is looked at in the virtual machine in a dark and a light theme, and the guide has a page for it.
 - [ ] **Zoom the whole window**, wanted by the owner. **Zoom In** and the mouse wheel change only the code. The menus, tool windows and tabs follow the **UI Font** size, which stands in Settings only.
   - One zoom for everything, like the one of the JetBrains IDEs, in **View**, **Appearance**, with keys and with the size in percent while it changes. The menu entries of today have to say that they zoom the code.
   - The commands are there already: `IncreaseUiFontSize`, `DecreaseUiFontSize` and `ResetUiFontSize` in `crates/zed_actions/src/lib.rs`.
