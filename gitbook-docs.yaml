@@ -8,5 +8,5 @@ site:
       path: feather
       default: true
       content:
-        directory: ./feather
+        directory: ./docs/guide
         language: en
