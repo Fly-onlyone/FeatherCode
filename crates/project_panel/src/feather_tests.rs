@@ -213,20 +213,37 @@ fn test_the_letters_that_a_speed_search_finds() {
 #[gpui::test]
 async fn test_a_replaced_update_still_marks_its_file(cx: &mut TestAppContext) {
     init(cx);
-    let mut panel = open_panel(json!({ "one.txt": "", "two.txt": "" }), cx).await;
+    let tree = json!({ "folder": { "inside.txt": "" }, "one.txt": "", "two.txt": "" });
+    let mut panel = open_panel(tree, cx).await;
+    // Asks for `target`, lets `then` run, and replaces the update before it is through.
+    let ask = |panel: &mut Panel, target: &str, then: fn(&mut ProjectPanel)| {
+        let entry_id = panel.entry(target);
+        panel.panel.update_in(panel.cx, |panel, window, cx| {
+            let worktree_id = panel
+                .project
+                .read(cx)
+                .worktree_id_for_entry(entry_id, cx)
+                .expect("the entry has a worktree");
+            panel.update_visible_entries(Some((worktree_id, entry_id)), false, false, window, cx);
+            then(panel);
+            panel.update_visible_entries(None, false, false, window, cx);
+        });
+        panel.cx.run_until_parked();
+    };
+
     panel.select("one.txt");
-    let entry_id = panel.entry("two.txt");
-    panel.panel.update_in(panel.cx, |panel, window, cx| {
-        let worktree_id = panel
-            .project
-            .read(cx)
-            .worktree_id_for_entry(entry_id, cx)
-            .expect("the entry has a worktree");
-        panel.update_visible_entries(Some((worktree_id, entry_id)), false, false, window, cx);
-        panel.update_visible_entries(None, false, false, window, cx);
-    });
-    panel.cx.run_until_parked();
+    ask(&mut panel, "two.txt", |_| {});
     assert_eq!(panel.selected_path().as_deref(), Some("two.txt"));
+
+    // What is selected after the request stays.
+    panel.select("one.txt");
+    ask(&mut panel, "two.txt", |panel| panel.selection = None);
+    assert_eq!(panel.selected_path(), None);
+
+    // An entry without a row, here in a closed folder, is not marked.
+    panel.select("one.txt");
+    ask(&mut panel, "folder/inside.txt", |_| {});
+    assert_eq!(panel.selected_path().as_deref(), Some("one.txt"));
 }
 
 #[gpui::test]
