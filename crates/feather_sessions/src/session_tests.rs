@@ -17,7 +17,7 @@ use project::Project;
 use settings::{AgentSessionPresetContent, SettingsStore};
 use tempfile::TempDir;
 use util::command::new_command;
-use workspace::{MultiWorkspace, PathList, SessionTabs, Workspace};
+use workspace::{Item as _, MultiWorkspace, PathList, SessionTabs, Workspace};
 use zed_actions::feather_sessions::NewSessionInWorktree;
 
 use crate::{
