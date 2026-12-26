@@ -565,6 +565,20 @@ pub fn is_conversation_id(id: &str) -> bool {
 
 /// The line that starts a program in a shell that waits for input.
 pub fn command_line(shell: ShellKind, program: &Path, arguments: &[String]) -> Result<String> {
+    // Another shell than cmd hands the arguments of a batch file to cmd without quotes that hold
+    // there, and cmd would run what stands behind such a character.
+    let is_batch_file = program.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+    });
+    if is_batch_file && shell != ShellKind::Cmd {
+        for argument in arguments {
+            ensure!(
+                !argument.contains(['"', '%', '&', '|', '<', '>', '^']),
+                "{} is a batch file, which cannot take {argument:?} as an argument.",
+                program.display()
+            );
+        }
+    }
     let mut line = String::new();
     // PowerShell takes a quoted path for a text otherwise.
     line.extend(shell.command_prefix());
@@ -612,11 +626,12 @@ fn quote(shell: ShellKind, word: &str) -> Result<String> {
     let is_plain = word.chars().all(|character| {
         character.is_alphanumeric() || matches!(character, '\\' | '/' | ':' | '.' | '-' | '_')
     });
-    Ok(if is_plain {
-        word.to_string()
-    } else {
-        format!("\"{word}\"")
-    })
+    if is_plain {
+        return Ok(word.to_string());
+    }
+    // One backslash before the closing quote would make it a part of the word.
+    let backslashes = word.len() - word.trim_end_matches('\\').len();
+    Ok(format!("\"{word}{}\"", "\\".repeat(backslashes)))
 }
 
 #[cfg(test)]
@@ -826,6 +841,48 @@ mod tests {
             agent("claude")
                 .option_arguments(&named_like_an_option)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn test_free_text_stays_one_argument() {
+        let line = |shell, program: &str, name: &str, folder: &str| {
+            let options = TerminalAgentOptions {
+                name: Some(name.to_string()),
+                more_folders: vec![PathBuf::from(folder)],
+                ..TerminalAgentOptions::default()
+            };
+            let mut arguments = agent("claude").option_arguments(&options).unwrap();
+            arguments.extend(["--settings".to_string(), "s.json".to_string()]);
+            command_line(shell, Path::new(program), &arguments)
+        };
+        for shell in [ShellKind::Pwsh, ShellKind::PowerShell] {
+            assert_eq!(
+                line(
+                    shell,
+                    "claude.exe",
+                    "x\u{2019}; calc; \u{2019}y",
+                    "D:\\R\u{2019}D"
+                )
+                .unwrap(),
+                "&claude.exe --name 'x\u{2019}\u{2019}; calc; \u{2019}\u{2019}y' --add-dir \
+                 'D:\\R\u{2019}\u{2019}D' --settings s.json"
+            );
+            assert_eq!(
+                line(shell, "claude.exe", "#12", "D:\\tasks").unwrap(),
+                "&claude.exe --name '#12' --add-dir D:\\tasks --settings s.json"
+            );
+        }
+        for name in ["x&calc", "%PATH%", "a \" b", "a|b", "a>b", "a^b"] {
+            for program in ["claude.cmd", "claude.BAT"] {
+                let error = line(ShellKind::Pwsh, program, name, "D:\\tasks").unwrap_err();
+                assert!(error.to_string().contains("batch file"), "{error}");
+            }
+            assert!(line(ShellKind::Pwsh, "claude.exe", name, "D:\\tasks").is_ok());
+        }
+        assert_eq!(
+            line(ShellKind::Cmd, "claude.cmd", "x&calc \\", "D:\\a b\\").unwrap(),
+            "claude.cmd --name \"x&calc \\\\\" --add-dir \"D:\\a b\\\\\" --settings s.json"
         );
     }
 

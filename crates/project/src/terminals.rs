@@ -749,7 +749,7 @@ fn quote_prepared_task_arg_for_activation<'a>(
 
 fn quote_cmd_command_arg_for_outer_shell(arg: &str, shell_kind: ShellKind) -> Option<String> {
     match shell_kind {
-        ShellKind::PowerShell | ShellKind::Pwsh => Some(format!("'{}'", arg.replace('\'', "''"))),
+        ShellKind::PowerShell | ShellKind::Pwsh => Some(ShellKind::powershell_literal(arg)),
         ShellKind::Cmd => Some(arg.to_string()),
         ShellKind::Posix
         | ShellKind::Csh
