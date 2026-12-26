@@ -890,7 +890,11 @@ async fn test_a_script_starts_a_session_in_a_new_worktree(cx: &mut TestAppContex
 async fn test_a_script_starts_nothing_where_the_user_would_not_see_it(cx: &mut TestAppContext) {
     let shown = project_folder(true);
     let other = project_folder(true);
-    let app = shown.path().join("app");
+    // As the app opens a project, without the short names of Windows.
+    let app = shown.path().join("app").canonicalize().unwrap();
+    let app = util::paths::SanitizedPath::new(&app)
+        .as_path()
+        .to_path_buf();
     let (multi_workspace, _, mut cx) = open_project(&app, cx).await;
     let cx = &mut cx;
     use_session_tabs(cx);
