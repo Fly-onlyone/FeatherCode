@@ -21,12 +21,9 @@ pub struct SessionArgs {
     ///
     /// The session opens as a tab behind the current one. Prints one line of JSON once the agent
     /// works. The exit code is 1 when nothing was started, and 3 when the agent is not ready yet.
-    #[arg(
-        long,
-        value_name = "FOLDER",
-        value_hint = clap::ValueHint::DirPath,
-        conflicts_with = "paths_with_position"
-    )]
+    // No `conflicts_with` for the paths to open: with them, clap would then accept the options below
+    // without this one.
+    #[arg(long, value_name = "FOLDER", value_hint = clap::ValueHint::DirPath)]
     new_session: Option<PathBuf>,
     /// The agent of the session, which runs in a terminal: claude, codex, gemini, copilot or
     /// opencode.
@@ -69,11 +66,15 @@ pub struct SessionArgs {
 }
 
 impl SessionArgs {
-    /// `None` when no session is asked for.
-    pub fn request(&self) -> Result<Option<SessionRequest>> {
+    /// `None` when no session is asked for. The paths are those that the app shall open.
+    pub fn request(&self, paths: &[String]) -> Result<Option<SessionRequest>> {
         let Some(folder) = &self.new_session else {
             return Ok(None);
         };
+        ensure!(
+            paths.is_empty(),
+            "--new-session takes one folder and opens no other path."
+        );
         let folder = existing_folder(folder)?;
         let more_folders = self
             .add_dir
@@ -179,9 +180,9 @@ mod tests {
     use crate::Args;
 
     fn request(arguments: &[&str]) -> Result<Option<SessionRequest>> {
-        Args::try_parse_from(std::iter::once("feathercode").chain(arguments.iter().copied()))?
-            .session
-            .request()
+        let arguments = std::iter::once("feathercode").chain(arguments.iter().copied());
+        let args = Args::try_parse_from(arguments)?;
+        args.session.request(&args.paths_with_position)
     }
 
     #[test]

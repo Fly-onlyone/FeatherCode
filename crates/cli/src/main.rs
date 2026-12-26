@@ -498,7 +498,7 @@ fn run() -> Result<()> {
     let app = Detect::detect(args.zed.as_deref()).context("Bundle detection")?;
 
     // Feather: never starts the app, and prints for a script.
-    if let Some(request) = args.session.request()? {
+    if let Some(request) = args.session.request(&args.paths_with_position)? {
         let status = feather_session::start(request, &app, user_data_dir.as_deref())?;
         std::process::exit(status);
     }
