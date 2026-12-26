@@ -8622,6 +8622,8 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
         Copy-FromGuest -GuestPath "$databaseFolder\db.sqlite*" -Destination $copy
         $file = Join-Path $copy "db.sqlite"
+        # As the app left it, for a look at the other columns.
+        Get-ChildItem $copy | Copy-Item -Destination (New-Item -ItemType Directory -Force (Join-Path $logs "t55-database-before")).FullName
         # Version 1.0.1 itself has no such table.
         $origin = if (Get-DatabaseRows $script:python $file "SELECT name FROM sqlite_master WHERE name = 'feather_project_origins'") { "(SELECT opened_by_user FROM feather_project_origins AS origins WHERE origins.workspace_id = workspaces.workspace_id)" } else { "'none'" }
         $rows = Get-DatabaseRows $script:python $file "SELECT paths, (SELECT count(*) FROM items WHERE items.workspace_id = workspaces.workspace_id), (SELECT count(*) FROM recent_navigation_history AS history WHERE history.workspace_id = workspaces.workspace_id), $origin FROM workspaces WHERE paths LIKE '%t55%' OR paths LIKE '%Documents\worktrees\%'"
