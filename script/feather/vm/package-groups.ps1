@@ -8785,7 +8785,8 @@ $global:LASTEXITCODE = 0
         Send-Keys "alt+f4"
         $hidden = Wait-Step "the window is closed" 15 { @(Get-AppWindows).Count -eq 0 }
         $there = Invoke-SessionCommand "--new-session `"$project`" --prompt `"Go on`""
-        $elsewhere = Invoke-SessionCommand "--new-session `"$plain`" --prompt `"Go on`""
+        # A folder that no step before has loaded into this window.
+        $elsewhere = Invoke-SessionCommand "--new-session `"$unknown`" --prompt `"Go on`""
         Add-Picture "script-session-no-window"
         $started = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' })
         Set-Checks @(
