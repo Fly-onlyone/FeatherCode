@@ -8,6 +8,7 @@
 )]
 
 mod completions;
+mod feather_session;
 
 use crate::completions::Shell;
 
@@ -39,6 +40,8 @@ struct Detect;
 trait InstalledApp {
     fn zed_version_string(&self) -> String;
     fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()>;
+    /// Feather: hands the address to the running app. Returns false when none runs.
+    fn send_to_running(&self, ipc_url: &str, user_data_dir: Option<&str>) -> anyhow::Result<bool>;
     fn run_foreground(
         &self,
         ipc_url: String,
@@ -158,6 +161,10 @@ struct Args {
     /// by having Zed act like netcat communicating over a Unix socket.
     #[arg(long, hide = true)]
     askpass: Option<String>,
+
+    // Feather: the last ones, because their heading holds for all that follow.
+    #[command(flatten)]
+    session: feather_session::SessionArgs,
 }
 
 /// Returns whether a `--diff` argument refers to an existing path, allowing a
@@ -489,6 +496,12 @@ fn run() -> Result<()> {
     let args = flatpak::set_bin_if_no_escape(args);
 
     let app = Detect::detect(args.zed.as_deref()).context("Bundle detection")?;
+
+    // Feather: never starts the app, and prints for a script.
+    if let Some(request) = args.session.request()? {
+        let status = feather_session::start(request, &app, user_data_dir.as_deref())?;
+        std::process::exit(status);
+    }
 
     if let Some(shell) = &args.completions {
         let file_path = std::env::current_exe()?;
@@ -920,6 +933,17 @@ mod linux {
         }
 
         fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            if !self.send_to_running(&ipc_url, user_data_dir)? {
+                self.boot_background(ipc_url, user_data_dir)?;
+            }
+            Ok(())
+        }
+
+        fn send_to_running(
+            &self,
+            ipc_url: &str,
+            user_data_dir: Option<&str>,
+        ) -> anyhow::Result<bool> {
             let data_dir = user_data_dir
                 .map(PathBuf::from)
                 .unwrap_or_else(|| paths::data_dir().clone());
@@ -930,11 +954,10 @@ mod linux {
             ));
             let sock = UnixDatagram::unbound()?;
             if sock.connect(&sock_path).is_err() {
-                self.boot_background(ipc_url, user_data_dir)?;
-            } else {
-                sock.send(ipc_url.as_bytes())?;
+                return Ok(false);
             }
-            Ok(())
+            sock.send(ipc_url.as_bytes())?;
+            Ok(true)
         }
 
         fn run_foreground(
@@ -1134,7 +1157,9 @@ mod windows {
     use release_channel::app_identifier;
     use windows::{
         Win32::{
-            Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GENERIC_WRITE, GetLastError},
+            Foundation::{
+                CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError,
+            },
             Storage::FileSystem::{
                 CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING, WriteFile,
             },
@@ -1147,6 +1172,11 @@ mod windows {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::{ExitStatus, Stdio};
+    use std::time::Duration;
+
+    // Feather: the app takes one message at a time, and a script can start several sessions at once.
+    const PIPE_ATTEMPTS: usize = 100;
+    const PIPE_INTERVAL: Duration = Duration::from_millis(20);
 
     fn check_single_instance() -> bool {
         let mutex = unsafe {
@@ -1183,7 +1213,7 @@ mod windows {
         }
 
         fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
-            if check_single_instance() {
+            if !self.send_to_running(&ipc_url, user_data_dir)? {
                 let mut cmd = std::process::Command::new(self.0.clone());
                 cmd.arg(ipc_url);
                 if let Some(dir) = user_data_dir {
@@ -1193,24 +1223,46 @@ mod windows {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 cmd.spawn()?;
-            } else {
-                unsafe {
-                    let pipe = CreateFileW(
-                        &HSTRING::from(format!("\\\\.\\pipe\\{}-Named-Pipe", app_identifier())),
+            }
+            Ok(())
+        }
+
+        fn send_to_running(&self, ipc_url: &str, _: Option<&str>) -> anyhow::Result<bool> {
+            if check_single_instance() {
+                return Ok(false);
+            }
+            let name = HSTRING::from(format!("\\\\.\\pipe\\{}-Named-Pipe", app_identifier()));
+            let mut attempt = 1;
+            let pipe = loop {
+                let opened = unsafe {
+                    CreateFileW(
+                        &name,
                         GENERIC_WRITE.0,
                         FILE_SHARE_MODE::default(),
                         None,
                         OPEN_EXISTING,
                         FILE_FLAGS_AND_ATTRIBUTES::default(),
                         None,
-                    )?;
-                    let message = ipc_url.as_bytes();
-                    let mut bytes_written = 0;
-                    WriteFile(pipe, Some(message), Some(&mut bytes_written), None)?;
-                    CloseHandle(pipe)?;
+                    )
+                };
+                match opened {
+                    Err(error)
+                        if error.code() == ERROR_PIPE_BUSY.to_hresult()
+                            && attempt < PIPE_ATTEMPTS =>
+                    {
+                        attempt += 1;
+                        std::thread::sleep(PIPE_INTERVAL);
+                    }
+                    opened => break opened?,
                 }
+            };
+            unsafe {
+                let message = ipc_url.as_bytes();
+                let mut bytes_written = 0;
+                WriteFile(pipe, Some(message), Some(&mut bytes_written), None)?;
+                CloseHandle(pipe)?;
             }
-            Ok(())
+            Ok(true)
         }
 
         fn run_foreground(
@@ -1413,6 +1465,10 @@ mod mac_os {
             }
 
             Ok(())
+        }
+
+        fn send_to_running(&self, _: &str, _: Option<&str>) -> anyhow::Result<bool> {
+            anyhow::bail!("This is not available on macOS.")
         }
 
         fn run_foreground(

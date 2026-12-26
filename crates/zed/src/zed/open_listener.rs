@@ -756,6 +756,51 @@ pub async fn handle_cli_request(
             responses.send(response).log_err();
             responses.send(CliResponse::Exit { status }).log_err();
         }
+        // Feather: the app stays where it is, because the user can be typing in another tab.
+        CliRequest::StartSession(request) => {
+            let (answers, status) = start_session(request, cx).await;
+            for answer in answers {
+                responses.send(answer).log_err();
+            }
+            responses.send(CliResponse::Exit { status }).log_err();
+        }
+    }
+}
+
+/// Feather: starts a session for a script, and says how that went in a form that a script can read.
+async fn start_session(request: cli::SessionRequest, cx: &mut AsyncApp) -> (Vec<CliResponse>, i32) {
+    let request = feather_sessions::OutsideStart {
+        folder: request.folder,
+        agent: request.agent,
+        options: feather_terminal_agents::TerminalAgentOptions {
+            model: request.model,
+            effort: None,
+            mode: request.permission_mode,
+            name: request.name,
+            more_folders: request.more_folders,
+        },
+        prompt: request.prompt,
+        in_new_worktree: request.in_new_worktree,
+        branch: request.branch,
+    };
+    let started = feather_sessions::start_from_outside(request, cx)
+        .await
+        .and_then(|session| Ok((serde_json::to_string(&session)?, session.problem)));
+    match started {
+        Ok((message, None)) => (Vec::from([CliResponse::Stdout { message }]), 0),
+        Ok((message, Some(problem))) => (
+            Vec::from([
+                CliResponse::Stdout { message },
+                CliResponse::Stderr { message: problem },
+            ]),
+            cli::SESSION_WAITS_STATUS,
+        ),
+        Err(error) => (
+            Vec::from([CliResponse::Stderr {
+                message: format!("error: {error:#}"),
+            }]),
+            1,
+        ),
     }
 }
 
@@ -1914,6 +1959,86 @@ mod tests {
                 );
             }
             _ => panic!("Expected AgentPanel kind"),
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_link_never_starts_a_session(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+        for url in [
+            "feathercode://agent?prompt=Go&new-session=C%3A%5Capp&name=x&permission-mode=auto",
+            "feathercode://new-session?folder=C%3A%5Capp&prompt=Go",
+            "feathercode://session/start?prompt=Go",
+        ] {
+            let kind = cx.update(|cx| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![url.into()],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .ok()
+                .and_then(|request| request.kind)
+            });
+            // The prompt of the first one is put into a chat, where the user reads it first.
+            assert!(
+                matches!(kind, None | Some(OpenRequestKind::AgentPanel { .. })),
+                "{url}: {kind:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_session_that_cannot_start_is_an_error_for_the_script(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/app"), json!({ "file.txt": "" }))
+            .await;
+        let request = |folder: &str, agent: &str| cli::SessionRequest {
+            folder: folder.into(),
+            agent: agent.into(),
+            name: None,
+            model: None,
+            permission_mode: None,
+            in_new_worktree: false,
+            branch: None,
+            more_folders: Vec::new(),
+            prompt: Some("Fix it".into()),
+        };
+        for (request, expected) in [
+            (request(path!("/nope"), "claude"), "is not a folder."),
+            (
+                request(path!("/app"), "nobody"),
+                "There is no agent \"nobody\".",
+            ),
+            (request(path!("/app"), "gemini"), "cannot take a prompt"),
+        ] {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let (_request_sender, requests) = mpsc::unbounded();
+            let app_state = app_state.clone();
+            cx.spawn(|mut cx| async move {
+                handle_cli_request(
+                    CliRequest::StartSession(request),
+                    requests,
+                    Box::new(SyncResponseSender(sender)),
+                    app_state,
+                    &mut cx,
+                )
+                .await
+            })
+            .await;
+            let responses = receiver.try_iter().collect::<Vec<_>>();
+            assert!(
+                matches!(
+                    responses.as_slice(),
+                    [CliResponse::Stderr { message }, CliResponse::Exit { status: 1 }]
+                        if message.starts_with("error: ") && message.contains(expected)
+                ),
+                "{responses:?}"
+            );
         }
     }
 
