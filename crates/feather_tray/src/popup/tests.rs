@@ -291,6 +291,31 @@ fn open_popup<'a>(
     (popup, cx)
 }
 
+#[gpui::test]
+fn the_zoom_of_the_ide_does_not_change_the_popup(cx: &mut TestAppContext) {
+    let backend = FakeBackend::new();
+    let (_, cx) = open_popup(&backend, Page::Tools, cx);
+    let mut sizes_at = |zoom: u32, font_size: f32| {
+        cx.update(|_, cx| {
+            SettingsStore::update(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ide_zoom = Some(zoom);
+                    settings.theme.ui_font_size = Some(font_size.into());
+                });
+            });
+            ThemeSettings::ignore_ide_zoom(cx);
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| (window_size(cx), window.rem_size()))
+    };
+
+    for zoom in [75, 100, 200] {
+        assert_eq!(sizes_at(zoom, 16.), (WINDOW_SIZE, px(16.)), "{zoom}");
+    }
+    assert_eq!(sizes_at(200, 20.), (size(px(550.), px(875.)), px(20.)));
+}
+
 fn press_enter(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("enter").unwrap();
     cx.simulate_event(KeyDownEvent {
