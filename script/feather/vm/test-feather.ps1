@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T54 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T55 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -80,7 +80,7 @@
 #        or hidden, a second start, notifications, continued sessions with and
 #        without a job, Tab in the dialogs, the tray's settings and the zoom; its
 #        zoom steps are for -Screen 1024x768.
-#   T54  the toolbox without the worktrees of sessions and at every zoom, and Ctrl
+#   T55  the toolbox without the worktrees of sessions and at every zoom, and Ctrl
 #        with =, - and 0 in the editor, terminal, tool windows, a session, Settings.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the

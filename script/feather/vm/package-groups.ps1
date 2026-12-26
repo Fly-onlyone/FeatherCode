@@ -8537,7 +8537,7 @@ $job = @"
     Set-GuestSettings
 }
 
-# ---------------------------------------------------------------- T54, the toolbox and the zoom keys
+# ---------------------------------------------------------------- T55, the toolbox and the zoom keys
 
 # What the page Projects of the toolbox names.
 function Get-ToolboxProjects {
@@ -8553,16 +8553,16 @@ function Get-ToolboxProjects {
 }
 
 function Invoke-ToolboxGroup {
-    $project = "$guestHome\Documents\Feather t54"
+    $project = "$guestHome\Documents\Feather t55"
     $mine = "$project\.claude\worktrees\mine"
     $databaseFolder = "$guestHome\AppData\Local\FeatherCode\db\0-stable"
-    $copy = Join-Path $logs "t54-database"
+    $copy = Join-Path $logs "t55-database"
     $keys = '[{"context":"Workspace","bindings":{"ctrl-alt-shift-g":["agent::NewExternalAgentThread",{"agent":"made-up"}]}},{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
-    $script:t54Session = ""
+    $script:t55Session = ""
     $script:python = Find-Python
     Start-PackageGroup -Minutes 30
 
-    Invoke-Step -Id "T54.0" -Title "A repository with a worktree that the user opened" -Expect "the app opened both" -LimitSec 200 -Setup {
+    Invoke-Step -Id "T55.0" -Title "A repository with a worktree that the user opened" -Expect "the app opened both" -LimitSec 200 -Setup {
         [void](Invoke-GuestCode -Code "Remove-Item '$($script:agentFolder)' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$($script:agentFolder)' | Out-Null" -InProcess)
         Copy-ToGuest -Path (Join-Path $PSScriptRoot "made-up-agent.ps1") -GuestDirectory $script:agentFolder
         $fixture = Get-Fixture -Project $project -GitFolder $script:guestGit -Clear "$guestHome\Documents\worktrees" -Files @{ "notes.md" = "# Notes`n"; "README.md" = "# Read me`n" } -Script @'
@@ -8585,7 +8585,7 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         Set-Check $true "both were opened"
     }
 
-    Invoke-Step -Id "T54.1" -Title "The toolbox lists no worktree of a session" -Expect "the repository and the worktree 'mine', and not the worktree of the session" -LimitSec 240 {
+    Invoke-Step -Id "T55.1" -Title "The toolbox lists no worktree of a session" -Expect "the repository and the worktree 'mine', and not the worktree of the session" -LimitSec 240 {
         Invoke-Palette "feather sessions: new session in worktree"
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the New Session dialog"
         if (-not (Invoke-NamedControl "made-up" -NoClick -TimeoutSec 3)) {
@@ -8598,25 +8598,25 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         Wait-ScreenSettled -TimeoutSec 8 -QuietMs 1500 -What "the session's tab"
         Hold-For 3 -Reason "the worktree of the session reaches the database"
         Add-Picture "session-in-worktree"
-        $script:t54Session = @($made.Value -split "`r?`n" | Where-Object { $_ -match 'Documents/worktrees/' } | ForEach-Object { ($_ -split '\s{2,}|\s+[0-9a-f]{7,}\s')[0].Replace('/', '\') })[0]
+        $script:t55Session = @($made.Value -split "`r?`n" | Where-Object { $_ -match 'Documents/worktrees/' } | ForEach-Object { ($_ -split '\s{2,}|\s+[0-9a-f]{7,}\s')[0].Replace('/', '\') })[0]
         Close-AllWindows
         Stop-App
         $script:openProject = ""
         $names = Get-ToolboxProjects "toolbox-projects"
         $all = $names -join " | "
-        Set-Checks @((New-Check "a worktree of the session" ($made.Ok -and $script:t54Session) $made.Value),
-            (New-Check "the repository" ($all -like "*Documents\Feather t54*") $all),
+        Set-Checks @((New-Check "a worktree of the session" ($made.Ok -and $script:t55Session) $made.Value),
+            (New-Check "the repository" ($all -like "*Documents\Feather t55*") $all),
             (New-Check "the worktree that the user opened" ($all -like "*worktrees\mine*") $all),
             (New-Check "not the worktree of the session" ($all -notlike "*Documents\worktrees\*") $all)) -Look "the list of projects in 'toolbox-projects'"
     }
 
     # What 1.0.1 left behind is the same database without the table, so it is taken out.
-    Invoke-Step -Id "T54.2" -Title "The same with the database of an older version" -Expect "the row of the session's worktree is there, without editors and history, and the list is the same" -LimitSec 200 {
+    Invoke-Step -Id "T55.2" -Title "The same with the database of an older version" -Expect "the row of the session's worktree is there, without editors and history, and the list is the same" -LimitSec 200 {
         if (-not $script:python) { throw "the host has no Python with sqlite3 to look into the database" }
         New-Item -ItemType Directory -Force $copy | Out-Null
         Copy-FromGuest -GuestPath "$databaseFolder\db.sqlite*" -Destination $copy
         $file = Join-Path $copy "db.sqlite"
-        $rows = Get-DatabaseRows $script:python $file "SELECT paths, (SELECT count(*) FROM items WHERE items.workspace_id = workspaces.workspace_id), (SELECT count(*) FROM recent_navigation_history AS history WHERE history.workspace_id = workspaces.workspace_id), (SELECT opened_by_user FROM feather_project_origins AS origins WHERE origins.workspace_id = workspaces.workspace_id) FROM workspaces WHERE paths LIKE '%t54%' OR paths LIKE '%Documents\worktrees\%'"
+        $rows = Get-DatabaseRows $script:python $file "SELECT paths, (SELECT count(*) FROM items WHERE items.workspace_id = workspaces.workspace_id), (SELECT count(*) FROM recent_navigation_history AS history WHERE history.workspace_id = workspaces.workspace_id), (SELECT opened_by_user FROM feather_project_origins AS origins WHERE origins.workspace_id = workspaces.workspace_id) FROM workspaces WHERE paths LIKE '%t55%' OR paths LIKE '%Documents\worktrees\%'"
         $code = "import sqlite3, sys; db = sqlite3.connect(sys.argv[1], isolation_level=None); db.execute('DROP TABLE feather_project_origins'); db.execute('DELETE FROM migrations WHERE domain = ?', ('ProjectOriginsDb',)); db.execute('PRAGMA wal_checkpoint(TRUNCATE)'); db.close()"
         $said = & $script:python -I -c $code $file 2>&1
         if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; throw "the table was not taken out: $said" }
@@ -8630,7 +8630,7 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         Remove-Item $copy -Recurse -Force
     }
 
-    Invoke-Step -Id "T54.3" -Title "The toolbox at 75, 100 and 200 percent" -Expect "the same window each time, and a larger one with a larger font" -LimitSec 200 {
+    Invoke-Step -Id "T55.3" -Title "The toolbox at 75, 100 and 200 percent" -Expect "the same window each time, and a larger one with a larger font" -LimitSec 200 {
         $sizes = [ordered]@{}
         foreach ($case in @(@{ Name = "75"; Zoom = 75; Font = 16 }, @{ Name = "100"; Zoom = 100; Font = 16 }, @{ Name = "200"; Zoom = 200; Font = 16 }, @{ Name = "200 with font 20"; Zoom = 200; Font = 20 })) {
             Set-GuestSettings @{ ide_zoom = $case.Zoom; ui_font_size = $case.Font }
@@ -8645,7 +8645,7 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
             (New-Check "another size with a larger font" ($sizes["200 with font 20"] -ne $sizes["200"]) $all)) -Look "text and icons as large in every 'toolbox-zoom-*-font-16'"
     }
 
-    Invoke-Step -Id "T54.4" -Title "Ctrl with =, - and 0 zooms the window from everywhere" -Expect "110, then 100, then 125, then 100 percent in each place" -LimitSec 420 {
+    Invoke-Step -Id "T55.4" -Title "Ctrl with =, - and 0 zooms the window from everywhere" -Expect "110, then 100, then 125, then 100 percent in each place" -LimitSec 420 {
         Set-AgentSettings
         Start-Feather $project
         $wrong = @()
@@ -8732,5 +8732,5 @@ $script:packageGroups = @(
     @{ Id = "T51"; Title = "1.0.1, last repairs"; Body = { Invoke-LastRepairGroup } }
     @{ Id = "T52"; Title = "1.0.1 over the published 1.0.0"; Body = { Invoke-OverOldGroup } }
     @{ Id = "T53"; Title = "1.0.1, the tray, the way back, jobs and Tab"; Body = { Invoke-TrayReturnGroup } }
-    @{ Id = "T54"; Title = "The projects and the size of the toolbox, and the zoom keys"; Body = { Invoke-ToolboxGroup } }
+    @{ Id = "T55"; Title = "The projects and the size of the toolbox, and the zoom keys"; Body = { Invoke-ToolboxGroup } }
 )
