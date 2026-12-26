@@ -2176,8 +2176,10 @@ impl WorkspaceDb {
     // Entries are deduplicated by git worktree identity, but preserve the original
     // serialized paths for reopening.
     pub async fn recent_project_workspaces(&self, fs: &dyn Fs) -> Result<Vec<RecentWorkspace>> {
+        // Feather: before the grouping, where the worktree of an agent would stand for the
+        // repository that the user opened.
         Ok(dedupe_recent_workspaces(
-            self.recent_project_workspaces_ungrouped(fs).await?,
+            self.projects_of_user_ungrouped(fs).await?,
         ))
     }
 

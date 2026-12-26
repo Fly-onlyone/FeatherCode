@@ -1,11 +1,11 @@
 //! The projects that were opened in the IDE.
 //!
-//! The IDE's own way to its database creates and changes tables, so the file is only read here,
-//! with a query that needs three columns.
+//! The IDE's own way to its database creates and changes tables, so the file is only read here.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use db::feather_project_origins::{ProjectOrigin, is_place_of_agent_worktrees, project_origin};
 use sqlez::connection::Connection;
 use util::{
     path_list::{PathList, SerializedPathList},
@@ -42,7 +42,7 @@ impl Project {
 }
 
 /// Returns the pinned projects, then the others with the last opened one first. Projects whose
-/// folders are gone are left out.
+/// folders are gone, and those that only agent sessions opened, are left out.
 pub fn load(database_path: &Path, pinned_projects: &[Vec<PathBuf>]) -> Result<Vec<Project>> {
     let recent = if database_path.try_exists()? {
         recent_projects(database_path).context("failed to read the recent projects")?
@@ -54,22 +54,35 @@ pub fn load(database_path: &Path, pinned_projects: &[Vec<PathBuf>]) -> Result<Ve
 
 fn recent_projects(database_path: &Path) -> Result<Vec<PathList>> {
     let connection = Connection::open_file_read_only(database_path)?;
-    let mut select_projects = connection.select::<(String, Option<String>)>(
-        "SELECT paths, paths_order
+    let mut select_projects = connection.select::<(i64, String, Option<String>)>(
+        "SELECT workspace_id, paths, paths_order
          FROM workspaces
          WHERE paths IS NOT NULL AND paths != '' AND remote_connection_id IS NULL
          ORDER BY timestamp DESC",
     )?;
-    let rows = select_projects()?;
-    Ok(rows
-        .into_iter()
-        .map(|(paths, order)| {
-            PathList::deserialize(&SerializedPathList {
-                paths,
-                order: order.unwrap_or_default(),
-            })
-        })
-        .collect())
+    let mut projects = Vec::new();
+    for (workspace_id, paths, order) in select_projects()? {
+        let paths = PathList::deserialize(&SerializedPathList {
+            paths,
+            order: order.unwrap_or_default(),
+        });
+        let is_only_for_sessions = match project_origin(&connection, workspace_id)? {
+            ProjectOrigin::User => false,
+            ProjectOrigin::AgentSession => true,
+            ProjectOrigin::Unknown => paths.paths().iter().any(|folder| is_agent_worktree(folder)),
+        };
+        if !is_only_for_sessions {
+            projects.push(paths);
+        }
+    }
+    Ok(projects)
+}
+
+fn is_agent_worktree(folder: &Path) -> bool {
+    // Asking for a file in WSL would start WSL. The `.git` of a worktree is a file.
+    is_place_of_agent_worktrees(folder)
+        && WslPath::from_path(folder).is_none()
+        && folder.join(".git").is_file()
 }
 
 fn merge(
@@ -141,7 +154,23 @@ mod tests {
             identity_paths_order TEXT
         ) STRICT;
         CREATE UNIQUE INDEX ix_workspaces_location ON workspaces(remote_connection_id, paths);
+        CREATE TABLE items(
+            item_id INTEGER NOT NULL,
+            workspace_id INTEGER NOT NULL,
+            PRIMARY KEY(item_id, workspace_id)
+        ) STRICT;
+        CREATE TABLE recent_navigation_history(
+            workspace_id INTEGER NOT NULL,
+            path BLOB NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY(workspace_id, path)
+        ) STRICT;
     ";
+    /// Databases of version 1.0.1 and before do not have it.
+    const ORIGINS: &str = "CREATE TABLE feather_project_origins(
+        workspace_id INTEGER PRIMARY KEY,
+        opened_by_user INTEGER NOT NULL
+    ) STRICT";
 
     struct TestDatabase {
         folder: tempfile::TempDir,
@@ -175,6 +204,22 @@ mod tests {
             let folder = self.folder.path().join("projects").join(name);
             fs::create_dir_all(&folder)?;
             Ok(folder)
+        }
+
+        fn create_worktree(&self, name: &str) -> Result<PathBuf> {
+            let folder = self.create_folder(name)?;
+            fs::write(folder.join(".git"), "gitdir: /app/.git/worktrees/fix")?;
+            Ok(folder)
+        }
+
+        /// Runs a statement for the row of a project.
+        fn mark(&self, folder: &PathBuf, statement: &str) -> Result<()> {
+            let paths = PathList::new(&[folder]).serialize().paths;
+            let id = self.connection.select_row_bound::<String, i64>(
+                "SELECT workspace_id FROM workspaces WHERE paths = ?",
+            )?(paths)?
+            .context("no row")?;
+            self.connection.exec_bound::<i64>(statement)?(id)
         }
 
         /// `minute` stands for the time at which the project was last opened.
@@ -230,6 +275,69 @@ mod tests {
         assert_eq!(folders(&projects), [vec![first, second], vec![odd]]);
         let names = projects.iter().map(Project::name).collect::<Vec<_>>();
         assert_eq!(names, ["z first, a second", "Größe, 100% & 'quoted' #1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn worktrees_that_only_a_session_opened_are_left_out() -> Result<()> {
+        let database = TestDatabase::new()?;
+        database.connection.exec(ORIGINS)?()?;
+        let by_user = database.create_worktree(".claude/worktrees/by user")?;
+        let by_session = database.create_worktree(".claude/worktrees/by session")?;
+        let elsewhere = database.create_folder("by session elsewhere")?;
+        let pinned = database.create_worktree("worktrees/app/pinned")?;
+        for (minute, folder) in [&by_user, &by_session, &elsewhere, &pinned]
+            .into_iter()
+            .enumerate()
+        {
+            database.insert(&[folder], minute as u32)?;
+            let opened_by_user = u8::from(folder == &by_user);
+            database.mark(
+                folder,
+                &format!("INSERT INTO feather_project_origins VALUES (?, {opened_by_user})"),
+            )?;
+        }
+
+        let projects = load(&database.path(), &[vec![pinned.clone()]])?;
+
+        assert_eq!(folders(&projects), [vec![pinned], vec![by_user]]);
+        Ok(())
+    }
+
+    #[test]
+    fn worktrees_of_sessions_from_before_the_origins_are_left_out() -> Result<()> {
+        let database = TestDatabase::new()?;
+        let of_claude = database.create_worktree(".claude/worktrees/of claude")?;
+        let of_feather = database.create_worktree("worktrees/app/of feather")?;
+        let with_editors = database.create_worktree(".claude/worktrees/with editors")?;
+        let with_history = database.create_worktree(".claude/worktrees/with history")?;
+        let no_worktree = database.create_folder("worktrees/no worktree")?;
+        let of_user = database.create_worktree("gpui-mui-feather")?;
+        for (minute, folder) in [
+            &of_claude,
+            &of_feather,
+            &with_editors,
+            &with_history,
+            &no_worktree,
+            &of_user,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            database.insert(&[folder], minute as u32)?;
+        }
+        database.mark(&with_editors, "INSERT INTO items VALUES (1, ?)")?;
+        database.mark(
+            &with_history,
+            "INSERT INTO recent_navigation_history VALUES (?, x'61', 0)",
+        )?;
+        let expected =
+            [of_user, no_worktree, with_history, with_editors].map(|folder| vec![folder]);
+
+        assert_eq!(folders(&load(&database.path(), &[])?), expected);
+        // The first start of a newer IDE adds the table and knows nothing about these rows.
+        database.connection.exec(ORIGINS)?()?;
+        assert_eq!(folders(&load(&database.path(), &[])?), expected);
         Ok(())
     }
 
