@@ -58,7 +58,8 @@ function Read-TypedLine {
         $key = [Console]::ReadKey($true)
         if ($key.KeyChar -eq "`r") {
             Write-Host ''
-            return ($text -replace "$([char]27)?\[20[01]~", '')
+            # The Escapes of the console tell that the focus went and came back.
+            return ($text -replace "$([char]27)?\[20[01]~", '' -replace '[\x00-\x1f]', '')
         }
         if ($key.KeyChar -eq "`b") {
             if ($text) { $text = $text.Substring(0, $text.Length - 1); Write-Host -NoNewline "`b `b" }

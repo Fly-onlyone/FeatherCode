@@ -8779,6 +8779,8 @@ $global:LASTEXITCODE = 0
         $asked = Invoke-NamedControl "Trust and Continue" -NoClick -TimeoutSec 3
         $draft = & $finishDraft
         $early = @(Get-ClaudeLines | Where-Object { $_ -match ' read work 2' })
+        # The tabs have no names for UI Automation, and the rows of the list have.
+        Switch-SessionList
         Select-Named "Vm trust*"
         Wait-Settled "the tab of the new session" 2
         Add-Picture "script-session-trust-question"
