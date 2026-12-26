@@ -70,7 +70,7 @@ A Windows notification tells you when an agent has answered or needs you. Click 
 
 It opens as a tab in this window. Its agent works in its own project, which Feather loads in the background.
 
-* Feather asks whether you trust a project that you have not trusted yet.
+* When you go to the tab, Feather asks whether you trust a project that you have not trusted yet.
 * A project that is open in another window shows the session there.
 
 ## In a new worktree
@@ -108,6 +108,45 @@ By default the worktree is created next to your project, in `..\worktrees\<proje
 When the agent runs in a terminal, the task is put into its input. Press `Enter` to send it.
 
 ![The New Session dialog with the fields Task, Agent, Starts From and Branch](../.gitbook/assets/new-session-dialog.png)
+
+## From a script
+
+A script, or an agent that directs others, can start a session in the running Feather:
+
+```powershell
+feathercode --new-session D:\Shop --name fix-login --model opus --permission-mode plan --worktree --prompt "Find out why the login fails."
+```
+
+The session opens as a tab **behind** the current one, and in the list under its project. The project need not be open. The focus stays where you work, and Feather does not come to the front.
+
+| Option | What it does |
+| --- | --- |
+| `--new-session <FOLDER>` | The folder of the project. |
+| `--agent <AGENT>` | `claude`, `codex`, `gemini`, `copilot` or `opencode`, in a terminal. Without it, `claude`. |
+| `--name <NAME>` | The name in Feather and in Claude Code. |
+| `--model <MODEL>`, `--permission-mode <MODE>` | As the agent calls them. See [Presets](#presets). |
+| `--worktree` | Works [in a new worktree](#in-a-new-worktree), without your uncommitted changes and with the copied ignored files. `--worktree=<BRANCH>` names the branch. |
+| `--add-dir <FOLDER>` | One more folder that Claude Code may use. Can be given several times. |
+| `--prompt <TEXT>` | The first prompt, which is **sent at once**. `--prompt -` reads it from the input, for a long text. |
+
+`--name`, `--add-dir` and `--prompt` work with Claude Code only.
+
+When the agent has taken the prompt, the command prints one line of JSON:
+
+```json
+{"name":"fix-login","agent":"claude","folder":"D:\\worktrees\\Shop\\fix-login\\Shop","branch":"feather/fix-login","session_id":"0b7f1c5e-3a52-4d0e-9d0a-2f6f1f8f6a11","prompt":"sent"}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The agent runs and has taken the prompt. |
+| 1 | Nothing was started. The message says why, for example that Feather is not running. |
+| 2 | An option is wrong. |
+| 3 | The session is there, and its agent was not ready after a minute. The JSON says `"prompt":"waiting"`. Look at the tab: the agent can be asking something. The prompt is sent as soon as it is ready. |
+
+* **Trust:** nothing is trusted for you. Claude Code asks in the tab whether you trust the folder, and the prompt waits for your answer. Feather asks when you go to the tab.
+* **After a restart of Feather** the session goes on, without the folders of `--add-dir`.
+* A link, such as one on a web page, cannot start a session. Only a program on your computer can.
 
 ## Presets
 
