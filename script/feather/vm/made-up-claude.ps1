@@ -11,6 +11,9 @@
 #   once    the same with a job that runs one time, three minutes from now
 #   unplan  UserPromptSubmit, then Stop with no job
 #   exit    ends
+# The made-up claude.exe hands over its arguments in a file, and a prompt after
+# "--" among them is the first line. A file trust.txt beside this one makes it ask
+# about the folder first, as Claude Code does for a new one.
 # Every step is written with its time and the process id to claude.log beside
 # this file, so that the test reads no text off the screen.
 # Keep this file ASCII: Windows PowerShell reads a script without a mark as ANSI.
@@ -24,15 +27,54 @@ function Write-Log([string]$Text) {
     [IO.File]::AppendAllText($logFile, ('{0} pid={1} {2}' -f (Get-Date).ToString('o'), $PID, $Text) + "`n", $utf8)
 }
 
-Write-Log "start arguments=$($args -join ' ')"
+$given = @($args)
+if ($env:MADE_UP_ARGUMENTS) {
+    $given = @([IO.File]::ReadAllLines($env:MADE_UP_ARGUMENTS) | ForEach-Object { $utf8.GetString([Convert]::FromBase64String($_)) })
+}
+$prompt = $null
+$dashes = [Array]::IndexOf($given, '--')
+if ($dashes -ge 0) {
+    $prompt = [string]$given[$dashes + 1]
+    $given = @($given | Select-Object -First $dashes)
+}
+
+Write-Log "start arguments=$($given -join ' ')"
 Write-Log "folder=$((Get-Location).ProviderPath)"
 Write-Log "report=$env:FEATHER_AGENT_REPORT"
 
 $settingsPath = $null
 $resumed = $null
-for ($index = 0; $index -lt $args.Count; $index++) {
-    if ($args[$index] -eq '--settings') { $settingsPath = [string]$args[++$index] }
-    elseif ($args[$index] -eq '--resume') { $resumed = [string]$args[++$index] }
+for ($index = 0; $index -lt $given.Count; $index++) {
+    if ($given[$index] -eq '--settings') { $settingsPath = [string]$given[++$index] }
+    elseif ($given[$index] -eq '--resume') { $resumed = [string]$given[++$index] }
+}
+
+# A line, key by key: the line editor of the console would take the escape sequences around a
+# pasted text for the key that clears the line.
+function Read-TypedLine {
+    if ([Console]::IsInputRedirected) { return [Console]::In.ReadLine() }
+    $text = ''
+    while ($true) {
+        $key = [Console]::ReadKey($true)
+        if ($key.KeyChar -eq "`r") {
+            Write-Host ''
+            return ($text -replace "$([char]27)?\[20[01]~", '')
+        }
+        if ($key.KeyChar -eq "`b") {
+            if ($text) { $text = $text.Substring(0, $text.Length - 1); Write-Host -NoNewline "`b `b" }
+        } elseif ($key.KeyChar -ne [char]0) {
+            $text += $key.KeyChar
+            if (-not [char]::IsControl($key.KeyChar)) { Write-Host -NoNewline $key.KeyChar }
+        }
+    }
+}
+
+# Bracketed paste, which Feather waits for before it types a prompt.
+Write-Host -NoNewline "$([char]27)[?2004h"
+if (Test-Path (Join-Path $PSScriptRoot 'trust.txt')) {
+    Write-Host 'Trust this folder? Type yes.'
+    Write-Log 'asks about the folder'
+    Write-Log "trust $(Read-TypedLine)"
 }
 
 # A hook's input must start with the JSON itself: a console in UTF-8 would put a
@@ -96,7 +138,14 @@ Write-Host 'work N, sub N, ask, wait, plan, once, unplan or exit'
 
 while ($true) {
     Write-Host -NoNewline '> '
-    $line = [Console]::In.ReadLine()
+    if ($prompt) {
+        Write-Log "prompt=$([Convert]::ToBase64String($utf8.GetBytes($prompt)))"
+        $line = @($prompt -split "`r?`n")[0]
+        $prompt = $null
+        Write-Host $line
+    } else {
+        $line = Read-TypedLine
+    }
     if ($null -eq $line) { break }
     $line = $line.Trim()
     if (-not $line) { continue }
@@ -118,7 +167,7 @@ while ($true) {
         Write-Host 'Done, a subagent still runs.'
     } elseif ($line -eq 'wait') {
         Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
-        $answer = [Console]::In.ReadLine()
+        $answer = Read-TypedLine
         if ($null -eq $answer) { break }
         Write-Log "answer $answer"
         Invoke-Hooks 'Stop'
@@ -127,7 +176,7 @@ while ($true) {
         Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
         Invoke-Hooks 'PermissionRequest' @{ tool_name = 'Bash' }
         Write-Host 'May I run a made-up command? Type a line.'
-        $answer = [Console]::In.ReadLine()
+        $answer = Read-TypedLine
         if ($null -eq $answer) { break }
         Write-Log "answer $answer"
         Invoke-Hooks 'PostToolUse' @{ tool_name = 'Bash' }

@@ -221,6 +221,11 @@ function Wait-GuestFile {
     Wait-Value "$(Split-Path -Leaf $Path) matches $Pattern" { Get-GuestText $Path } { param($text) $text -cmatch $Pattern } $Within
 }
 
+function Remove-GuestFile {
+    param([string]$Path)
+    [void](Invoke-GuestCode -Code "Remove-Item -LiteralPath '$Path' -Force -ErrorAction SilentlyContinue" -InProcess)
+}
+
 function Test-GuestPath {
     param([string]$Path)
     (Invoke-GuestCode -Code "`"there=`$(Test-Path -LiteralPath '$Path')`"" -InProcess) -match 'there=True'
@@ -8539,6 +8544,285 @@ $job = @"
 
 # ---------------------------------------------------------------- the list
 
+# ---------------------------------------------------------------- T54, a session from a script
+
+# A made-up claude.exe, which Feather gives a prompt on its command line. It hands its arguments to
+# made-up-claude.ps1 in a file, because Windows PowerShell would change them.
+function New-MadeUpClaudeProgram {
+    $code = @'
+$source = @"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+public static class Claude {
+    public static int Main(string[] arguments) {
+        var folder = AppDomain.CurrentDomain.BaseDirectory;
+        var file = Path.Combine(folder, "arguments-" + Process.GetCurrentProcess().Id + ".txt");
+        File.WriteAllLines(file, arguments.Select(one => Convert.ToBase64String(Encoding.UTF8.GetBytes(one))).ToArray());
+        Environment.SetEnvironmentVariable("MADE_UP_ARGUMENTS", file);
+        var shell = Environment.ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        var start = new ProcessStartInfo(shell, "-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(folder, "made-up-claude.ps1") + "\"");
+        start.UseShellExecute = false;
+        using (var process = Process.Start(start)) {
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+    }
+}
+"@
+Add-Type -TypeDefinition $source -OutputType ConsoleApplication -OutputAssembly '__FOLDER__\claude.exe'
+"built=$(Test-Path '__FOLDER__\claude.exe')"
+'@.Replace('__FOLDER__', $script:claudeFolder)
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 120
+    if ($said -notmatch 'built=True') { throw "the made-up claude.exe was not built: $said" }
+}
+
+# Runs Feather's command line program in the desktop session of the guest, as a script of the user
+# does. The prompt goes to its input.
+function Invoke-SessionCommand {
+    param([string]$Arguments, [string]$Prompt = "", [int]$TimeoutSec = 100)
+    $code = @'
+$start = New-Object System.Diagnostics.ProcessStartInfo
+$start.FileName = '__EXE__'
+$start.Arguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ARGUMENTS__'))
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$process = [System.Diagnostics.Process]::Start($start)
+$output = $process.StandardOutput.ReadToEndAsync()
+$problem = $process.StandardError.ReadToEndAsync()
+$bytes = [Convert]::FromBase64String('__PROMPT__')
+# A program that refuses its options does not read the input.
+try { $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length); $process.StandardInput.Close() } catch { }
+if ($process.WaitForExit(__TIMEOUT__)) { "exit=$($process.ExitCode)" } else { $process.Kill(); 'exit=-1' }
+'out=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($output.Result))
+'err=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($problem.Result))
+'@
+    $encode = { param($text) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
+    $code = $code.Replace('__EXE__', "$($app.Target)\bin\feathercode.exe").Replace('__ARGUMENTS__', (& $encode $Arguments)).
+        Replace('__PROMPT__', (& $encode $Prompt)).Replace('__TIMEOUT__', "$($TimeoutSec * 1000)")
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    # In short lines: the guest's answer breaks a long one.
+    $said = (Invoke-GuestCode -Code $code -TimeoutSec ($TimeoutSec + 40)) -replace '\r?\n(?!(exit|out|err)=)', ''
+    if ($said -notmatch '(?m)^exit=(-?\d+)') { throw "the guest did not run the command: $said" }
+    $exit = [int]$Matches[1]
+    $decode = { param($name) if ($said -match "(?m)^$name=(\S*)") { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1])).Trim() } }
+    $output = & $decode 'out'
+    $session = if ($output) { try { $output | ConvertFrom-Json } catch { $null } }
+    [pscustomobject]@{ Exit = $exit; Output = $output; Problem = (& $decode 'err'); Session = $session; Seconds = [int]$clock.Elapsed.TotalSeconds }
+}
+
+function Invoke-ScriptSessionGroup {
+    $project = "$guestHome\Documents\Feather director"
+    $other = "$guestHome\Documents\Feather target"
+    $plain = "$guestHome\Documents\Feather plain"
+    $unknown = "$guestHome\Documents\Feather unknown"
+    $tasks = "C:\vmtest\more tasks"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $script:director = $null
+    Start-PackageGroup -Minutes 22
+
+    # The director types in its session while the script starts another one.
+    $typeDraft = { Show-GuestWindow -ProcessName $app.Process | Out-Null; Send-Text "draft" }
+    $finishDraft = {
+        Send-Text " kept"
+        Send-Keys "enter"
+        Wait-ClaudeLine " pid=$($script:director) read " 15 "the line that the director typed"
+    }
+    # The program that began last, by the log of the made-up claude.
+    $newProgram = { [regex]::Match((Wait-ClaudeLine ' start arguments=' 5 "the start of the new session"), ' pid=(\d+) ').Groups[1].Value }
+
+    Invoke-Step -Id "T54.0" -Title "A session of the director, in a project of its own" -Expect "the made-up claude runs in a tab" -LimitSec 240 -Setup {
+        Stop-App
+        $script:openProject = ""
+        Install-MadeUpClaude
+        $code = @'
+$ErrorActionPreference = 'Stop'
+Remove-Item -LiteralPath '__PROJECT__', '__OTHER__', '__PLAIN__', '__UNKNOWN__', '__TASKS__', '__ROOT__\worktrees' -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force '__PROJECT__', '__OTHER__', '__PLAIN__', '__UNKNOWN__', '__TASKS__' | Out-Null
+foreach ($folder in '__PROJECT__', '__OTHER__', '__PLAIN__', '__UNKNOWN__') { [IO.File]::WriteAllText("$folder\notes.md", "# Notes`n") }
+$ErrorActionPreference = 'Continue'
+foreach ($folder in '__PROJECT__', '__OTHER__') {
+    Set-Location -LiteralPath $folder
+    & '__GIT__\git.exe' init -q -b main
+    & '__GIT__\git.exe' config user.name 'Vm Tester'
+    & '__GIT__\git.exe' config user.email 'vm@example.invalid'
+    & '__GIT__\git.exe' config core.autocrlf false
+    & '__GIT__\git.exe' config commit.gpgsign false
+    & '__GIT__\git.exe' add -A
+    & '__GIT__\git.exe' commit -q -m 'Initial commit'
+}
+$global:LASTEXITCODE = 0
+'@.Replace('__PROJECT__', $project).Replace('__OTHER__', $other).Replace('__PLAIN__', $plain).Replace('__UNKNOWN__', $unknown).
+            Replace('__TASKS__', $tasks).Replace('__ROOT__', "$guestHome\Documents").Replace('__GIT__', $script:guestGit)
+        [void](Invoke-GuestCode -Code $code)
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        Set-GuestSettings
+        Start-Feather $project
+        $script:stepProject = $project
+        Start-MadeUpSession
+        $script:director = & $newProgram
+        Set-Check ([bool]$script:director) "the director runs as process $($script:director)"
+    }
+
+    Invoke-Step -Id "T54.1" -Title "A script starts a session in a project that is not in the list" -Expect "a tab behind the current one, the prompt sent, every option at the program, and the focus where it was" -LimitSec 200 {
+        Skip-ClaudeLines
+        & $typeDraft
+        $run = Invoke-SessionCommand "--new-session `"$other`" --name `"Vm task`" --model opus --permission-mode plan --add-dir `"$tasks`" --prompt -" "work 3"
+        Add-Picture "script-session-behind"
+        $start = Wait-ClaudeLine ' start arguments=' 5 "the start of the new session"
+        $program = & $newProgram
+        $prompt = Wait-ClaudeLine " pid=$program read " 5 "the prompt at the new session"
+        $folder = Wait-ClaudeLine " pid=$program folder=" 5 "its folder"
+        $draft = & $finishDraft
+        Switch-SessionList
+        Wait-Settled "the list of sessions" 2
+        Add-Picture "script-session-list"
+        $rows = @(Get-AppElements -Until "Vm task*" | ForEach-Object { $_.Name })
+        Switch-SessionList
+        $session = $run.Session
+        Set-Checks @(
+            (New-Check "exit code 0" ($run.Exit -eq 0) "$($run.Exit) after $($run.Seconds) s: $($run.Output) $($run.Problem)"),
+            (New-Check "the JSON names the session" ($session.name -eq 'Vm task' -and $session.agent -eq 'claude' -and $session.prompt -eq 'sent' -and $session.folder -eq $other -and $null -eq $session.branch -and $session.session_id) $run.Output),
+            (New-Check "the options at the program" ($start -like "*--model opus --permission-mode plan --name Vm task --add-dir $tasks --settings *") $start),
+            (New-Check "the prompt was sent" ($prompt -match ' read work 3\s*$') $prompt),
+            (New-Check "it works in its project" ($folder -like "*folder=$other") $folder),
+            (New-Check "the director kept the focus" ($draft -match ' read draft kept\s*$') $draft),
+            (New-Check "one window" (@(Get-AppWindows).Count -eq 1) "$(@(Get-AppWindows) -join ', ')"),
+            (New-Check "a row 'Vm task'" (@($rows | Where-Object { $_ -like 'Vm task*' }).Count -ge 1) ($rows -join ', '))) `
+            -Look "a new tab 'Vm task' behind the director's, whose input shows 'draft'; then the list with 'Vm task' under 'Feather target'"
+    }
+
+    Invoke-Step -Id "T54.2" -Title "The same in new worktrees" -Expect "one on the branch that is named and one on a branch after the name of the session; the checkout stays" -LimitSec 240 {
+        $checks = @()
+        foreach ($case in @(
+                @{ Option = "--worktree=task/vm"; Name = "Vm tree"; Branch = "task/vm" },
+                @{ Option = "--worktree"; Name = "Vm second tree"; Branch = "feather/vm-second-tree" })) {
+            Skip-ClaudeLines
+            & $typeDraft
+            $run = Invoke-SessionCommand "--new-session `"$other`" $($case.Option) --name `"$($case.Name)`" --prompt -" "work 2"
+            $program = & $newProgram
+            $folder = Wait-ClaudeLine " pid=$program folder=" 5 "its folder"
+            $prompt = Wait-ClaudeLine " pid=$program read " 5 "the prompt at the new session"
+            $draft = & $finishDraft
+            $branch = if ($run.Session) { Get-GuestGit $run.Session.folder "branch --show-current" }
+            $checks += New-Check "$($case.Name): exit 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent' -and $prompt -match ' read work 2\s*$') "$($run.Exit): $($run.Output) $($run.Problem)"
+            $checks += New-Check "$($case.Name): on $($case.Branch)" ($run.Session.branch -eq $case.Branch -and $branch -eq $case.Branch) "$($run.Session.branch), Git says $branch"
+            $checks += New-Check "$($case.Name): the agent works in the worktree" ($run.Session.folder -like '*\worktrees\*' -and $folder -like "*folder=$($run.Session.folder)") $folder
+            $checks += New-Check "$($case.Name): the director kept the focus" ($draft -match ' read draft kept\s*$') $draft
+        }
+        $main = Get-GuestGit $other "status --short --branch"
+        $checks += New-Check "the checkout is still on main and clean" ($main -eq '## main') $main
+        Switch-SessionList
+        Wait-Settled "the list of sessions" 2
+        Add-Picture "script-session-worktrees"
+        Switch-SessionList
+        Set-Checks $checks -Look "'Vm tree' and 'Vm second tree' in the list, under 'Feather target' and not under a project of their own"
+    }
+
+    Invoke-Step -Id "T54.3" -Title "What cannot start says why" -Expect "a plain message, the exit code, and no new session" -LimitSec 200 {
+        Skip-ClaudeLines
+        $worktrees = Get-GuestGit $other "worktree list"
+        $checks = foreach ($case in @(
+                @{ Arguments = "--new-session `"$guestHome\Documents\nope`""; Exit = 1; Says = 'is not a folder\.' },
+                @{ Arguments = "--new-session `"$other`" --add-dir C:\nope"; Exit = 1; Says = 'C:\\nope is not a folder\.' },
+                @{ Arguments = "--new-session `"$other`" --agent codex"; Exit = 1; Says = 'Codex is not installed on this computer\.' },
+                @{ Arguments = "--new-session `"$other`" --agent nobody"; Exit = 1; Says = 'There is no agent' },
+                @{ Arguments = "--new-session `"$other`" --agent gemini --prompt Go"; Exit = 1; Says = 'cannot take a prompt' },
+                @{ Arguments = "--new-session `"$plain`" --worktree"; Exit = 1; Says = 'needs a Git repository with a commit' },
+                @{ Arguments = "--new-session `"$other`" --worktree=task/vm"; Exit = 1; Says = 'exists already\.' },
+                @{ Arguments = "--new-session `"$other`" --nothing"; Exit = 2; Says = '--nothing' },
+                @{ Arguments = "--prompt Go"; Exit = 2; Says = '--new-session' })) {
+            $run = Invoke-SessionCommand $case.Arguments
+            New-Check "$($case.Arguments): $($case.Exit)" ($run.Exit -eq $case.Exit -and $run.Problem -match $case.Says -and -not $run.Output) "$($run.Exit): $($run.Problem) $($run.Output)"
+        }
+        $started = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' })
+        $after = Get-GuestGit $other "worktree list"
+        $checks += New-Check "no agent started" ($started.Count -eq 0) ($started -join "`n")
+        $checks += New-Check "no worktree left" ($after -eq $worktrees) $after
+        Add-Picture "script-session-refused"
+        Set-Checks $checks -Look "the director's tab, and no message of Feather over it"
+    }
+
+    Invoke-Step -Id "T54.4" -Title "A prompt on the command line of claude.exe arrives as it is" -Expect "quotes, a second line, a percent sign, a variable and an umlaut" -LimitSec 120 {
+        New-MadeUpClaudeProgram
+        Skip-ClaudeLines
+        $prompt = "work 2`nSay `"it's done`" & 100% of `$env:PATH in C:\my dir\, " + [char]0xFC + " `"C:\end\\`""
+        $run = Invoke-SessionCommand "--new-session `"$other`" --name Exact --prompt -" $prompt
+        $line = Wait-ClaudeLine ' prompt=' 5 "the prompt of claude.exe"
+        $got = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([regex]::Match($line, ' prompt=(\S+)').Groups[1].Value))
+        Set-Checks @(
+            (New-Check "exit code 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent') "$($run.Exit): $($run.Output) $($run.Problem)"),
+            (New-Check "the same text" ($got -ceq $prompt) $got))
+    }
+
+    Invoke-Step -Id "T54.5" -Title "A folder that nobody has trusted" -Expect "the script learns that the prompt waits; no question over the director's tab; Feather asks in the tab, and the prompt is sent after the answer to claude" -LimitSec 330 {
+        $script:stepProject = ""
+        Stop-App
+        $script:openProject = ""
+        Remove-GuestFile "$($script:claudeFolder)\claude.exe"
+        Set-GuestSettings @{ session = @{ trust_all_worktrees = $false } }
+        Start-Feather $project
+        Select-Named "Trust and Continue"
+        $script:stepProject = $project
+        Start-MadeUpSession
+        $script:director = & $newProgram
+        Set-GuestFile "$($script:claudeFolder)\trust.txt" "ask`n"
+        Skip-ClaudeLines
+        & $typeDraft
+        $run = Invoke-SessionCommand "--new-session `"$unknown`" --name `"Vm trust`" --prompt -" "work 2"
+        Add-Picture "script-session-untrusted-behind"
+        $asked = Invoke-NamedControl "Trust and Continue" -NoClick -TimeoutSec 3
+        $draft = & $finishDraft
+        $early = @(Get-ClaudeLines | Where-Object { $_ -match ' read work 2' })
+        Select-Named "Vm trust*"
+        Wait-Settled "the tab of the new session" 2
+        Add-Picture "script-session-trust-question"
+        $question = Invoke-NamedControl "Trust and Continue" -TimeoutSec 8
+        Wait-Settled "the question is gone" 2
+        Send-Text "yes"
+        Send-Keys "enter"
+        $answer = Wait-ClaudeLine ' trust ' 15 "the answer about the folder"
+        $sent = Wait-ClaudeLine ' read work 2' 30 "the prompt after the answer"
+        Add-Picture "script-session-trusted"
+        Remove-GuestFile "$($script:claudeFolder)\trust.txt"
+        Set-Checks @(
+            (New-Check "exit code 3 after a minute" ($run.Exit -eq 3 -and $run.Session.prompt -eq 'waiting') "$($run.Exit) after $($run.Seconds) s: $($run.Output)"),
+            (New-Check "a message" ($run.Problem -match 'has not taken the prompt yet\. Look at its tab\.') $run.Problem),
+            (New-Check "no question while the director types" (-not $asked) "$asked"),
+            (New-Check "the director kept the focus" ($draft -match ' read draft kept\s*$') $draft),
+            (New-Check "no prompt before the answer" ($early.Count -eq 0) ($early -join "`n")),
+            (New-Check "Feather asks in the tab" $question "$question"),
+            (New-Check "the prompt is sent after the answer" ($answer -match ' trust yes' -and [bool]$sent) "$answer / $sent")) `
+            -Look "the director's tab without a question; then the question of Feather over the tab 'Vm trust'; then the session at work"
+    }
+
+    Invoke-Step -Id "T54.6" -Title "Feather does not run" -Expect "a message, exit code 1, and Feather is not started" -LimitSec 90 {
+        $script:stepProject = ""
+        Stop-App
+        $script:openProject = ""
+        $run = Invoke-SessionCommand "--new-session `"$other`" --prompt Go"
+        Hold-For 4 -Reason "T54.6: a Feather that was started would have a process by now"
+        $runs = Test-GuestProcess $app.Process
+        Set-Checks @(
+            (New-Check "exit code 1 and the reason" ($run.Exit -eq 1 -and $run.Problem -match 'Feather is not running\.') "$($run.Exit): $($run.Problem)"),
+            (New-Check "no process of Feather" (-not $runs) "$runs"))
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $log = Get-GuestText $script:claudeLog
+    if ($log) { Set-Content (Join-Path $logs "claude-script-sessions.log") $log -NoNewline }
+    Remove-GuestFile $keymap
+    Set-GuestSettings
+}
+
 $script:packageGroups = @(
     @{ Id = "T15"; Title = "Saving, stopping runs, status bar and tabs"; Body = { Invoke-QuickGroup } }
     @{ Id = "T16"; Title = "Commit window"; Body = { Invoke-CommitGroup } }
@@ -8579,4 +8863,5 @@ $script:packageGroups = @(
     @{ Id = "T51"; Title = "1.0.1, last repairs"; Body = { Invoke-LastRepairGroup } }
     @{ Id = "T52"; Title = "1.0.1 over the published 1.0.0"; Body = { Invoke-OverOldGroup } }
     @{ Id = "T53"; Title = "1.0.1, the tray, the way back, jobs and Tab"; Body = { Invoke-TrayReturnGroup } }
+    @{ Id = "T54"; Title = "A script starts agent sessions"; Body = { Invoke-ScriptSessionGroup } }
 )
