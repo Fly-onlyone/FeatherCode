@@ -8788,7 +8788,8 @@ $global:LASTEXITCODE = 0
         Wait-Settled "the question is gone" 2
         Send-Text "yes"
         Send-Keys "enter"
-        $answer = Wait-ClaudeLine ' trust ' 15 "the answer about the folder"
+        # The name of the session has the word as well.
+        $answer = Wait-ClaudeLine ' pid=\d+ trust ' 15 "the answer about the folder"
         $sent = Wait-ClaudeLine ' read work 2' 30 "the prompt after the answer"
         Add-Picture "script-session-trusted"
         Remove-GuestFile "$($script:claudeFolder)\trust.txt"
