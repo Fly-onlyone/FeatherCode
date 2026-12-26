@@ -26,10 +26,6 @@
       "shift-escape": "workspace::ToggleZoom",
       "ctrl-o": "workspace::OpenFiles",
       "ctrl-k ctrl-o": "workspace::Open",
-      "ctrl-=": ["zed::IncreaseBufferFontSize", { "persist": false }],
-      "ctrl-shift-=": ["zed::IncreaseBufferFontSize", { "persist": false }],
-      "ctrl--": ["zed::DecreaseBufferFontSize", { "persist": false }],
-      "ctrl-0": ["zed::ResetBufferFontSize", { "persist": false }],
       "ctrl-alt-,": "zed::OpenSettingsFile",
       "ctrl-q": "zed::Quit",
       "f4": "debugger::Start",
@@ -37,6 +33,19 @@
       "shift-alt-l": "lsp_tool::ToggleMenu",
       "ctrl-shift-alt-c": "editor::DisplayCursorNames",
       "ctrl-shift-alt-s": "workspace::ToggleWorktreeSecurity",
+    },
+  },
+  {
+    // Feather: the zoom of the whole window. A binding without a context would win over those of
+    // the user's keymap for a workspace or a pane, and over the zoom of images and diagrams. The
+    // second half is for windows without a workspace, such as the settings.
+    "context": "Workspace || !Workspace",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-=": "zed::ZoomIdeIn",
+      "ctrl-shift-=": "zed::ZoomIdeIn",
+      "ctrl--": "zed::ZoomIdeOut",
+      "ctrl-0": "zed::ResetIdeZoom",
     },
   },
   {
@@ -248,7 +257,6 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-n": "agent::NewThread",
-      "ctrl--": "pane::GoBack",
       "shift-alt-l": "agent::ManageSkills",
       "shift-alt-p": "agent::ManageProfiles",
       "ctrl-i": "agent::ToggleProfileSelector",
@@ -1503,10 +1511,6 @@
     "context": "Onboarding",
     "use_key_equivalents": true,
     "bindings": {
-      "ctrl-=": ["zed::IncreaseUiFontSize", { "persist": false }],
-      "ctrl-+": ["zed::IncreaseUiFontSize", { "persist": false }],
-      "ctrl--": ["zed::DecreaseUiFontSize", { "persist": false }],
-      "ctrl-0": ["zed::ResetUiFontSize", { "persist": false }],
       "ctrl-enter": "onboarding::Finish",
       "alt-shift-l": "onboarding::SignIn",
       "shift-alt-a": "onboarding::OpenAccount",
@@ -1517,10 +1521,6 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-n": "workspace::NewFile",
-      "ctrl-=": ["zed::IncreaseUiFontSize", { "persist": false }],
-      "ctrl-+": ["zed::IncreaseUiFontSize", { "persist": false }],
-      "ctrl--": ["zed::DecreaseUiFontSize", { "persist": false }],
-      "ctrl-0": ["zed::ResetUiFontSize", { "persist": false }],
       "ctrl-1": ["welcome::OpenRecentProject", 0],
       "ctrl-2": ["welcome::OpenRecentProject", 1],
       "ctrl-3": ["welcome::OpenRecentProject", 2],
@@ -1559,7 +1559,6 @@
       "ctrl-7": ["settings_editor::FocusFile", 6],
       "ctrl-8": ["settings_editor::FocusFile", 7],
       "ctrl-9": ["settings_editor::FocusFile", 8],
-      "ctrl-0": ["settings_editor::FocusFile", 9],
       "ctrl-pageup": "settings_editor::FocusPreviousFile",
       "ctrl-pagedown": "settings_editor::FocusNextFile",
     },

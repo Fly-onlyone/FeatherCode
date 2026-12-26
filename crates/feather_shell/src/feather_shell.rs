@@ -156,6 +156,9 @@ mod tests {
                 }
             }
             for (keys, action_name) in [
+                ("ctrl-=", "zed::ZoomIdeIn"),
+                ("ctrl--", "zed::ZoomIdeOut"),
+                ("ctrl-0", "zed::ResetIdeZoom"),
                 ("alt-shift-=", "zed::ZoomIdeIn"),
                 ("alt-shift--", "zed::ZoomIdeOut"),
                 ("alt-shift-0", "zed::ResetIdeZoom"),
@@ -169,6 +172,15 @@ mod tests {
                     &["Workspace", "Dock", "Terminal"],
                     &["Workspace", "Dock", "ProjectPanel"],
                     &["Workspace", "Dock", "GitPanel", "Editor mode=auto_height"],
+                    &["Workspace", "Pane", "AcpThread"],
+                    &["Workspace", "Pane", "AcpThread", "Editor mode=auto_height"],
+                    &["Workspace", "Dock", "ProjectPanel not_editing"],
+                    &["Workspace", "Dock", "CommitPanel not_editing"],
+                    &["Workspace", "Dock", "FindPanel not_editing"],
+                    &["Workspace", "Dock", "ProblemsPanel"],
+                    &["Workspace", "Pane", "Welcome"],
+                    &["SettingsWindow"],
+                    &["SettingsWindow", "Editor mode=single_line"],
                     &["Workspace"],
                 ] {
                     let context_stack = focused
@@ -185,6 +197,120 @@ mod tests {
                         "{keys} with {focused:?}"
                     );
                 }
+            }
+        });
+    }
+
+    /// Not every action is known here, so this reads the files.
+    #[test]
+    fn nothing_but_a_zoom_of_its_own_takes_the_zoom_keys() {
+        let mut taken = Vec::new();
+        for keymap in [
+            include_str!("../../../assets/keymaps/default-windows.json"),
+            include_str!("../../../assets/keymaps/linux/jetbrains.json"),
+            include_str!("../../../assets/keymaps/feather/default.json"),
+            include_str!("../../../assets/keymaps/feather/commit_window.json"),
+            include_str!("../../../assets/keymaps/feather/tool_windows.json"),
+            include_str!("../../../assets/keymaps/feather/templates.json"),
+            include_str!("../../../assets/keymaps/feather/database.json"),
+            include_str!("../../../assets/keymaps/feather/http_client.json"),
+            include_str!("../../../assets/keymaps/feather/editor.json"),
+            include_str!("../../../assets/keymaps/feather/git_history.json"),
+            include_str!("../../../assets/keymaps/feather/merge.json"),
+            include_str!("../../../assets/keymaps/feather/jetbrains.json"),
+            include_str!("../../../assets/keymaps/vim.json"),
+        ] {
+            let sections: Vec<Value> = settings::parse_json_with_comments(keymap).unwrap();
+            for section in sections {
+                let bindings = section["bindings"].as_object().into_iter().flatten();
+                for (keys, _) in bindings {
+                    if ["ctrl-=", "ctrl--", "ctrl-0"].contains(&keys.as_str()) {
+                        let context = section["context"].as_str().unwrap_or("none");
+                        taken.push(format!("{keys} in {context}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            taken,
+            [
+                "ctrl-= in Workspace || !Workspace",
+                "ctrl-- in Workspace || !Workspace",
+                "ctrl-0 in Workspace || !Workspace",
+                "ctrl-= in ImageViewer",
+                "ctrl-- in ImageViewer",
+                "ctrl-0 in ImageViewer",
+                // The digits of the Switcher name the tool windows.
+                "ctrl-0 in FeatherSwitcher",
+                "ctrl-= in DatabaseDiagram",
+                "ctrl-- in DatabaseDiagram",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn the_zoom_keys_of_the_user_and_of_images_win(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            let load = |asset_path, cx: &mut gpui::App| {
+                let bindings =
+                    KeymapFile::load_asset_allow_partial_failure(asset_path, cx).unwrap();
+                cx.bind_keys(bindings);
+            };
+            load(settings::DEFAULT_KEYMAP_PATH, cx);
+            load("keymaps/linux/jetbrains.json", cx);
+            load("keymaps/feather/jetbrains.json", cx);
+            let first = |keys: &str, focused: &[&str], cx: &gpui::App| {
+                let context_stack = focused
+                    .iter()
+                    .map(|context| KeyContext::parse(context).unwrap())
+                    .collect::<Vec<_>>();
+                let keystroke = Keystroke::parse(keys).unwrap();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[keystroke], &context_stack);
+                bindings.first().map(|binding| binding.action().name())
+            };
+            let editor = ["Workspace", "Pane", "Editor mode=full"];
+
+            // The crate of the image viewer is not linked, so its keys are bound by hand, in the
+            // place in which the program has them.
+            assert_eq!(first("ctrl-=", &editor, cx), Some("zed::ZoomIdeIn"));
+            cx.bind_keys([gpui::KeyBinding::new(
+                "ctrl-=",
+                workspace::NewFile,
+                Some("ImageViewer"),
+            )]);
+            assert_eq!(
+                first("ctrl-=", &["Workspace", "Pane", "ImageViewer"], cx),
+                Some("workspace::NewFile")
+            );
+            assert_eq!(first("ctrl-=", &editor, cx), Some("zed::ZoomIdeIn"));
+
+            for context in [None, Some("Workspace"), Some("Pane"), Some("Editor")] {
+                let count = cx.key_bindings().borrow().bindings().count();
+                cx.bind_keys([gpui::KeyBinding::new(
+                    "ctrl-0",
+                    workspace::NewWindow,
+                    context,
+                )]);
+                assert_eq!(
+                    first("ctrl-0", &editor, cx),
+                    Some("workspace::NewWindow"),
+                    "{context:?}"
+                );
+                let kept = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings()
+                    .take(count)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                cx.clear_key_bindings();
+                cx.bind_keys(kept);
+                assert_eq!(first("ctrl-0", &editor, cx), Some("zed::ResetIdeZoom"));
             }
         });
     }

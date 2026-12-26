@@ -729,8 +729,8 @@ mod tests {
             for (chord, action) in [
                 ("alt-up", "editor::GoToPreviousSymbol"),
                 ("alt-down", "editor::GoToNextSymbol"),
-                ("ctrl--", "editor::Fold"),
-                ("ctrl-=", "editor::UnfoldLines"),
+                ("ctrl-alt--", "editor::Fold"),
+                ("ctrl-alt-=", "editor::UnfoldLines"),
                 ("ctrl-shift--", "editor::FoldAll"),
                 ("ctrl-[", "feather_editor::MoveToCodeBlockStart"),
                 ("ctrl-shift-]", "feather_editor::SelectToCodeBlockEnd"),
