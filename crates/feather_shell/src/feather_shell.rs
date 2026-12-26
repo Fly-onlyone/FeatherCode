@@ -261,7 +261,7 @@ mod tests {
             load(settings::DEFAULT_KEYMAP_PATH, cx);
             load("keymaps/linux/jetbrains.json", cx);
             load("keymaps/feather/jetbrains.json", cx);
-            let first = |keys: &str, focused: &[&str], cx: &gpui::App| {
+            let first = |keys: &'static str, focused: &[&str], cx: &gpui::App| {
                 let context_stack = focused
                     .iter()
                     .map(|context| KeyContext::parse(context).unwrap())
