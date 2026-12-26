@@ -13,13 +13,16 @@ use anyhow::{Context as _, Result, bail, ensure};
 use icons::IconName;
 use report::REPORT_ARGUMENT;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use util::shell::ShellKind;
 
 const PROGRAM_VARIABLE: &str = "FEATHER_AGENT_PROGRAM";
 /// Seconds. Writing a report takes much less, and an agent waits for it.
 const REPORT_TIMEOUT: u64 = 5;
 const LONGEST_CONVERSATION_ID: usize = 128;
+const PROMPT_VARIABLE: &str = "FEATHER_AGENT_PROMPT";
+/// Windows takes 32,767 UTF-16 units for the whole command line.
+const LONGEST_PROMPT_ARGUMENT: usize = 28_000;
 
 /// https://code.claude.com/docs/en/hooks. Claude Code warns at each start about an event that its
 /// version does not know, so only old events are here. `ExitPlanMode` is not named on purpose:
@@ -136,12 +139,26 @@ pub struct TerminalAgent {
     kind: Kind,
 }
 
-/// What a preset chooses for an agent in a terminal. The agent knows the names, not Feather.
+/// What a preset or a command chooses for an agent in a terminal. The agent knows the names of the
+/// models, efforts and modes, not Feather.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerminalAgentOptions {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    /// The name under which the agent itself knows the session.
+    pub name: Option<String>,
+    /// Folders beside the project that the agent may use.
+    pub more_folders: Vec<PathBuf>,
+}
+
+/// A prompt on the command line of an agent.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PromptArgument {
+    /// The variable that the terminal needs, with its value.
+    pub variable: (String, String),
+    /// Comes after all other arguments, and is not quoted.
+    pub text: String,
 }
 
 impl TerminalAgent {
@@ -265,6 +282,12 @@ impl TerminalAgent {
         let model = self.option_value("model", options.model.as_deref())?;
         let effort = self.option_value("effort", options.effort.as_deref())?;
         let mode = self.option_value("mode", options.mode.as_deref())?;
+        let name = self.option_value("name", options.name.as_deref())?;
+        ensure!(
+            self.kind == Kind::Claude || (name.is_none() && options.more_folders.is_empty()),
+            "{} cannot take a name or more folders when it starts in a terminal.",
+            self.name
+        );
         let mut arguments = Vec::new();
         match self.kind {
             // https://code.claude.com/docs/en/cli-reference
@@ -272,6 +295,10 @@ impl TerminalAgent {
                 arguments.extend(flag("--model", model));
                 arguments.extend(flag("--effort", effort));
                 arguments.extend(flag("--permission-mode", mode));
+                arguments.extend(flag("--name", name));
+                for folder in &options.more_folders {
+                    arguments.extend(flag("--add-dir", Some(text_of(folder)?)));
+                }
             }
             // https://developers.openai.com/codex/cli/reference and
             // https://developers.openai.com/codex/config-reference
@@ -338,6 +365,36 @@ impl TerminalAgent {
             "{} cannot take the {what} when it starts in a terminal. Remove it from the preset.",
             self.name
         )
+    }
+
+    /// Hands the first prompt to the agent when it starts, which then sends it by itself. `None`
+    /// when the prompt would not arrive as it is, and has to be typed.
+    /// https://code.claude.com/docs/en/cli-reference
+    pub fn prompt_argument(
+        &self,
+        prompt: &str,
+        shell: ShellKind,
+        program: &Path,
+    ) -> Option<PromptArgument> {
+        // Batch files and scripts read their arguments once more.
+        let is_executable = program
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+        // Claude Code runs a single word such as "doctor" as a command of its own.
+        let is_sentence = prompt.trim().contains(char::is_whitespace);
+        if self.kind != Kind::Claude || !is_executable || !is_sentence || prompt.contains('\0') {
+            return None;
+        }
+        let value = match shell {
+            ShellKind::Pwsh => prompt.to_string(),
+            ShellKind::PowerShell => with_escaped_quotes(prompt),
+            _ => return None,
+        };
+        (value.encode_utf16().count() <= LONGEST_PROMPT_ARGUMENT).then(|| PromptArgument {
+            variable: (PROMPT_VARIABLE.to_string(), value),
+            // What follows the dashes is no option, whatever it looks like.
+            text: format!("-- $env:{PROMPT_VARIABLE}"),
+        })
     }
 
     /// The variables that the hooks of the agent inherit from the terminal.
@@ -441,6 +498,26 @@ fn is_title_of_shell(title: &str) -> bool {
     });
     // A path covers "C:\...\cmd.exe - claude", which cmd shows while it runs a batch file.
     is_name || is_git_bash || is_process_line || is_path(title)
+}
+
+/// Windows PowerShell puts quotes around an argument and leaves those in it as they are, which would
+/// end the argument there.
+fn with_escaped_quotes(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    let mut backslashes = 0;
+    for character in text.chars() {
+        if character == '"' {
+            escaped.extend(std::iter::repeat_n('\\', backslashes + 1));
+        }
+        backslashes = if character == '\\' {
+            backslashes + 1
+        } else {
+            0
+        };
+        escaped.push(character);
+    }
+    escaped.extend(std::iter::repeat_n('\\', backslashes));
+    escaped
 }
 
 /// An option with its value, or nothing.
@@ -644,6 +721,7 @@ mod tests {
             model: option(model),
             effort: option(effort),
             mode: option(mode),
+            ..TerminalAgentOptions::default()
         }
     }
 
@@ -705,6 +783,86 @@ mod tests {
         for agent in TerminalAgent::all() {
             assert!(agent.option_arguments(&empty).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn test_only_claude_code_takes_a_name_and_more_folders() {
+        let named = TerminalAgentOptions {
+            name: Some("Fix the login".to_string()),
+            ..options("opus", "", "plan")
+        };
+        let with_folders = TerminalAgentOptions {
+            more_folders: vec![PathBuf::from("/tasks"), PathBuf::from("/more notes")],
+            ..TerminalAgentOptions::default()
+        };
+        assert_eq!(
+            agent("claude").option_arguments(&named).unwrap(),
+            [
+                "--model",
+                "opus",
+                "--permission-mode",
+                "plan",
+                "--name",
+                "Fix the login"
+            ]
+        );
+        assert_eq!(
+            agent("claude").option_arguments(&with_folders).unwrap(),
+            ["--add-dir", "/tasks", "--add-dir", "/more notes"]
+        );
+        for agent in TerminalAgent::all()
+            .iter()
+            .filter(|agent| agent.id != "claude")
+        {
+            for options in [&named, &with_folders] {
+                assert!(agent.option_arguments(options).is_err(), "{}", agent.id);
+            }
+        }
+        let named_like_an_option = TerminalAgentOptions {
+            name: Some("--dangerously-skip-permissions".to_string()),
+            ..TerminalAgentOptions::default()
+        };
+        assert!(
+            agent("claude")
+                .option_arguments(&named_like_an_option)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_a_prompt_is_an_argument_only_where_it_arrives_unchanged() {
+        let program = Path::new("/tools/claude.exe");
+        let prompt = "--fix \"C:\\my dir\\\"\nand look in C:\\logs\\";
+        let argument =
+            |shell, prompt: &str| agent("claude").prompt_argument(prompt, shell, program);
+
+        let pwsh = argument(ShellKind::Pwsh, prompt).unwrap();
+        assert_eq!(pwsh.text, "-- $env:FEATHER_AGENT_PROMPT");
+        assert_eq!(
+            pwsh.variable,
+            ("FEATHER_AGENT_PROMPT".to_string(), prompt.to_string())
+        );
+        // As `CommandLineToArgvW` reads it back.
+        assert_eq!(
+            argument(ShellKind::PowerShell, prompt).unwrap().variable.1,
+            "--fix \\\"C:\\my dir\\\\\\\"\nand look in C:\\logs\\\\"
+        );
+
+        assert_eq!(argument(ShellKind::Cmd, prompt), None);
+        assert_eq!(argument(ShellKind::Posix, prompt), None);
+        assert_eq!(argument(ShellKind::Pwsh, " doctor "), None);
+        let long = "long ".repeat(LONGEST_PROMPT_ARGUMENT);
+        assert_eq!(argument(ShellKind::Pwsh, &long), None);
+        for script in ["/npm/claude.cmd", "/npm/claude.ps1"] {
+            assert_eq!(
+                agent("claude").prompt_argument(prompt, ShellKind::Pwsh, Path::new(script)),
+                None
+            );
+        }
+        assert_eq!(
+            agent("codex").prompt_argument(prompt, ShellKind::Pwsh, program),
+            None
+        );
     }
 
     #[test]
