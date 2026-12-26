@@ -8542,6 +8542,8 @@ $job = @"
 # What the page Projects of the toolbox names.
 function Get-ToolboxProjects {
     param([string]$Picture)
+    # The first start is the icon, and only the next one opens the window.
+    Restart-GuestTray
     $popup = Open-TrayPopup
     if (-not $popup.Alive) { throw "the toolbox did not open: $($popup.Crashes -join ' ')" }
     Show-TrayProjects $popup.Window
@@ -8614,17 +8616,23 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
     Invoke-Step -Id "T55.2" -Title "The same with the database of an older version" -Expect "the row of the session's worktree is there, without editors and history, and the list is the same" -LimitSec 200 {
         if (-not $script:python) { throw "the host has no Python with sqlite3 to look into the database" }
         New-Item -ItemType Directory -Force $copy | Out-Null
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20)
+        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
         Copy-FromGuest -GuestPath "$databaseFolder\db.sqlite*" -Destination $copy
         $file = Join-Path $copy "db.sqlite"
-        $rows = Get-DatabaseRows $script:python $file "SELECT paths, (SELECT count(*) FROM items WHERE items.workspace_id = workspaces.workspace_id), (SELECT count(*) FROM recent_navigation_history AS history WHERE history.workspace_id = workspaces.workspace_id), (SELECT opened_by_user FROM feather_project_origins AS origins WHERE origins.workspace_id = workspaces.workspace_id) FROM workspaces WHERE paths LIKE '%t55%' OR paths LIKE '%Documents\worktrees\%'"
-        $code = "import sqlite3, sys; db = sqlite3.connect(sys.argv[1], isolation_level=None); db.execute('DROP TABLE feather_project_origins'); db.execute('DELETE FROM migrations WHERE domain = ?', ('ProjectOriginsDb',)); db.execute('PRAGMA wal_checkpoint(TRUNCATE)'); db.close()"
+        # Version 1.0.1 itself has no such table.
+        $origin = if (Get-DatabaseRows $script:python $file "SELECT name FROM sqlite_master WHERE name = 'feather_project_origins'") { "(SELECT opened_by_user FROM feather_project_origins AS origins WHERE origins.workspace_id = workspaces.workspace_id)" } else { "'none'" }
+        $rows = Get-DatabaseRows $script:python $file "SELECT paths, (SELECT count(*) FROM items WHERE items.workspace_id = workspaces.workspace_id), (SELECT count(*) FROM recent_navigation_history AS history WHERE history.workspace_id = workspaces.workspace_id), $origin FROM workspaces WHERE paths LIKE '%t55%' OR paths LIKE '%Documents\worktrees\%'"
+        $code = "import sqlite3, sys; db = sqlite3.connect(sys.argv[1], isolation_level=None); db.execute('DROP TABLE IF EXISTS feather_project_origins'); db.execute('DELETE FROM migrations WHERE domain = ?', ('ProjectOriginsDb',)); db.execute('PRAGMA wal_checkpoint(TRUNCATE)'); db.close()"
         $said = & $script:python -I -c $code $file 2>&1
         if ($LASTEXITCODE) { $global:LASTEXITCODE = 0; throw "the table was not taken out: $said" }
         [void](Invoke-GuestCode -Code "Remove-Item '$databaseFolder\db.sqlite*' -Force" -InProcess)
         Copy-ToGuest -Path $file -GuestDirectory $databaseFolder
         $names = Get-ToolboxProjects "toolbox-projects-old-database"
         $all = $names -join " | "
-        Set-Checks @((New-Check "a row of the session's worktree without editors and history, opened by no user" ($rows -match '(?m)Documents\\worktrees\\.*\|0\|0\|0$') $rows),
+        Set-Checks @((New-Check "a row of the session's worktree without editors and history, opened by no user" ($rows -match '(?m)Documents\\worktrees\\.*\|0\|0\|(0|none)\r?$') $rows),
             (New-Check "the worktree that the user opened" ($all -like "*worktrees\mine*") $all),
             (New-Check "not the worktree of the session" ($all -notlike "*Documents\worktrees\*") $all)) -Output $rows
         Remove-Item $copy -Recurse -Force
