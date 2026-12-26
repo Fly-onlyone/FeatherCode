@@ -970,10 +970,12 @@ mod tests {
             if which::which(shell).is_err() {
                 continue;
             }
-            let output = crate::command::new_std_command(shell)
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .output()
-                .unwrap();
+            let output = smol::block_on(
+                crate::command::new_command(shell)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .output(),
+            )
+            .unwrap();
             let shown = String::from_utf8_lossy(&output.stdout).into_owned();
             let shown = shown.trim_start_matches('\u{feff}').lines();
             assert_eq!(
