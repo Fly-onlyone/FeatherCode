@@ -44,11 +44,13 @@ The zoom makes the whole window larger or smaller: text, icons, rows, tabs and b
 
 | Task | Shortcut | In **View**, **Appearance** |
 | --- | --- | --- |
-| Zoom in | `Alt+Shift+=` | **Zoom In** |
-| Zoom out | `Alt+Shift+-` | **Zoom Out** |
-| Back to 100 percent | `Alt+Shift+0` | **Reset Zoom** |
+| Zoom in | `Ctrl+=` or `Alt+Shift+=` | **Zoom In** |
+| Zoom out | `Ctrl+-` or `Alt+Shift+-` | **Zoom Out** |
+| Back to 100 percent | `Ctrl+0` or `Alt+Shift+0` | **Reset Zoom** |
 
-The zoom does not change your font sizes. You can also set it in Settings, on the page **Appearance**, as **IDE Zoom**, or in the settings file as `ide_zoom`. Above 100 percent, a tool window can be drawn wider than you set it, so that its header fits.
+An image and a database diagram have a zoom of their own on `Ctrl+=` and `Ctrl+-`. The `Alt+Shift` keys zoom the window there too.
+
+The zoom does not change your font sizes. You can also set it in Settings, on the page **Appearance**, as **IDE Zoom**, or in the settings file as `ide_zoom`. Above 100 percent, a tool window can be drawn wider than you set it, so that its header fits. The window of the [tray application](../tray.md) keeps its size.
 
 To change the size of the code alone, in all editors:
 
@@ -57,7 +59,7 @@ To change the size of the code alone, in all editors:
 | Larger code | `Alt+Shift+.` | **Increase Code Font Size** |
 | Smaller code | `Alt+Shift+,` | **Decrease Code Font Size** |
 
-**Reset Code Font Size** in the same menu goes back to the size of your settings. It has no shortcut in the editor, as in JetBrains IDEs. A bubble shows the size. It lasts until you restart Feather. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel change the code size too. It is off by default, as in JetBrains IDEs. In the editor, `Ctrl+=` and `Ctrl+-` do not zoom: they unfold and fold.
+**Reset Code Font Size** in the same menu goes back to the size of your settings. It has no shortcut in the editor, as in JetBrains IDEs. A bubble shows the size. It lasts until you restart Feather. With the setting `mouse_wheel_zoom` turned on, `Ctrl` and the mouse wheel change the code size too. It is off by default, as in JetBrains IDEs.
 
 ## Accent color
 

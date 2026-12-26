@@ -98,7 +98,7 @@ Each search gets a tab. The button of this window appears with the first result.
 | Exclude a result or a group, or take it back | `Delete` |
 | Search again | `Ctrl+F5` |
 | Switch tabs or close one | `Alt+Left`, `Alt+Right`, `Ctrl+Shift+F4` |
-| Expand or collapse all | `Ctrl+=`, `Ctrl+-` |
+| Expand or collapse all | `Ctrl+Alt+=`, `Ctrl+Alt+-` |
 
 Pin a tab to keep it. Feather keeps ten tabs that are not pinned. A list stops at 10,000 results and says so.
 
@@ -122,7 +122,7 @@ The **Filter TODO Items** button lists the items of one filter. **Edit Filtersâ€
 
 ## Bookmarks
 
-Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` and a digit or letter to give it a mnemonic, which the mark beside the line shows. `Ctrl+Shift` and a digit does this at once, and `Ctrl` and the digit goes there. In the Project window, `F11` bookmarks a file or a folder.
+Press `F11` to set or remove a bookmark on a line. Press `Ctrl+F11` and a digit or letter to give it a mnemonic, which the mark beside the line shows. `Ctrl+Shift` and a digit does this at once, and `Ctrl` and the digit goes there. `Ctrl+0` zooms instead: go to the bookmark `0` from the list. In the Project window, `F11` bookmarks a file or a folder.
 
 Bookmarks are kept in lists. New ones go to the top of the default list, which has the name of the project at first.
 

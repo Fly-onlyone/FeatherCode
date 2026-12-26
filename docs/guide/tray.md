@@ -27,7 +27,7 @@ Click the Feather row to start Feather. A green dot on its icon shows that Feath
 
 ### Projects
 
-The recent projects are under **Local**, which you can fold. Pinned projects come first. Click a project to open it. Its **⋮** menu has **Open**, **Open in New Window**, **Pin** or **Unpin**, **Show in Explorer** and **Copy Path**.
+The recent projects are under **Local**, which you can fold. Pinned projects come first. A folder that only an agent session opened, such as its worktree, is not in the list. Once you open it as a project, it is. Click a project to open it. Its **⋮** menu has **Open**, **Open in New Window**, **Pin** or **Unpin**, **Show in Explorer** and **Copy Path**.
 
 ![The page Projects of the tray window](.gitbook/assets/tray-projects.png)
 

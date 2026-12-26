@@ -37,7 +37,7 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Next or previous problem | `F2`, `Shift+F2` |
 | Set or remove a bookmark | `F11` |
 | Choose a bookmark mnemonic | `Ctrl+F11` |
-| Set or go to a numbered bookmark | `Ctrl+Shift+0`-`9`, `Ctrl+0`-`9` |
+| Set or go to a numbered bookmark | `Ctrl+Shift+0`-`9`, `Ctrl+1`-`9` |
 | Show bookmarks | `Shift+F11` |
 | Create a bookmark list (Bookmarks window) | `Alt+Insert` |
 | Move a bookmark up or down (Bookmarks window) | `Ctrl+Alt+Up`, `Ctrl+Alt+Down` |
@@ -74,7 +74,8 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Add the next match to the selection | `Alt+J` |
 | Select all matches | `Ctrl+Alt+Shift+J` |
 | Add a caret | `Alt+Click`, `Alt+Shift+Click` |
-| Fold or unfold (with `Shift` for everything) | `Ctrl+-`, `Ctrl+=` |
+| Fold or unfold | `Ctrl+Alt+-`, `Ctrl+Alt+=` |
+| Fold or unfold everything | `Ctrl+Shift+-`, `Ctrl+Shift+=` |
 | Remove the surrounding block | `Ctrl+Shift+Delete` |
 | Line comment | `Ctrl+/` |
 | Block comment | `Ctrl+Shift+/` |
@@ -163,8 +164,8 @@ Other refactorings come from the language server. Press `Alt+Enter` to see what 
 | Move the tab to a window of its own | `Shift+F4` |
 | Settings | `Ctrl+Alt+S` |
 | Quick Switch Scheme | ``Ctrl+` `` |
-| Zoom the whole window in or out | `Alt+Shift+=`, `Alt+Shift+-` |
-| Zoom the whole window back to 100 percent | `Alt+Shift+0` |
+| Zoom the whole window in or out | `Ctrl+=`, `Ctrl+-` (or `Alt+Shift+=`, `Alt+Shift+-`) |
+| Zoom the whole window back to 100 percent | `Ctrl+0` (or `Alt+Shift+0`) |
 | Larger or smaller code | `Alt+Shift+.`, `Alt+Shift+,` |
 | Project settings | `Ctrl+Alt+Shift+S` |
 
