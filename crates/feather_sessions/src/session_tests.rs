@@ -884,6 +884,47 @@ async fn test_a_script_starts_a_session_in_a_new_worktree(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn test_a_launch_that_fails_takes_the_worktree_back(cx: &mut TestAppContext) {
+    let shown = project_folder(true);
+    let app = shown.path().join("app");
+    let (multi_workspace, workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+    let before = git(&app, &["worktree", "list"]);
+
+    // Nothing is installed, and `start_session` does not look before it starts the agent.
+    let project = workspace.update(cx, |workspace, cx| load_project(workspace, cx));
+    let project = project.await.unwrap();
+    let claude = feather_terminal_agents::TerminalAgent::by_id("claude").unwrap();
+    let new_session = NewSession {
+        is_from_outside: true,
+        ..request(SessionAgent::AgentInTerminal(claude))
+    };
+    let started = cx.update(|window, cx| {
+        start_session(
+            workspace.downgrade(),
+            project,
+            new_session,
+            Cancellation::default(),
+            window,
+            cx,
+        )
+    });
+    let error = started.await.map(|_| ()).unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "Claude Code is not installed on this computer."
+    );
+    cx.run_until_parked();
+    assert_eq!(git(&app, &["worktree", "list"]), before);
+    assert_eq!(git(&app, &["branch", "--list", "feather/*"]), "");
+    assert!(terminal_ids(&multi_workspace, cx).is_empty());
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(multi_workspace.workspaces().count(), 1);
+    });
+}
+
+#[gpui::test]
 async fn test_a_script_learns_why_nothing_was_started(cx: &mut TestAppContext) {
     let shown = project_folder(false);
     let app = shown.path().join("app");
@@ -897,6 +938,13 @@ async fn test_a_script_learns_why_nothing_was_started(cx: &mut TestAppContext) {
         "Claude Code is not installed on this computer."
     );
     install_agent(&shown.path().join("tools"), cx);
+    let mut with_line_break = outside_start(&app);
+    with_line_break.options.name = Some("Fix\nthe login".into());
+    let error = start_outside(with_line_break, &multi_workspace, None, cx).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "A command line cannot have control characters."
+    );
     let in_worktree = OutsideStart {
         in_new_worktree: true,
         ..outside_start(&app)

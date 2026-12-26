@@ -155,14 +155,12 @@ async fn start_in_window(
     let workspace = cx
         .update(|window, cx| load_project(project, window, cx))?
         .await?;
-    let found = panel_of(&workspace, cx)?
-        .update(cx, |panel, cx| panel.look_for_terminal_agents(cx))
-        .await;
-    ensure!(
-        found.iter().any(|found| found.id == agent.id),
-        "{} is not installed on this computer.",
-        agent.name
-    );
+    // Before anything of the session is there.
+    panel_of(&workspace, cx)?
+        .update(cx, |panel, cx| {
+            panel.check_terminal_agent(agent, request.options.clone(), cx)
+        })
+        .await?;
 
     let name = request.options.name.clone();
     let has_prompt = request.prompt.is_some();
@@ -170,7 +168,7 @@ async fn start_in_window(
         let (session, branch) = start_in_worktree(request, agent, &workspace, cx).await?;
         (session, Some(branch))
     } else {
-        (start_in_project(request, agent, workspace, cx)?, None)
+        (start_in_project(request, agent, workspace, cx).await?, None)
     };
 
     let panel = panel_of(&session.workspace, cx)?;
@@ -214,13 +212,13 @@ fn panel_of(
         .context(NO_AGENT_PANEL)
 }
 
-fn start_in_project(
+async fn start_in_project(
     request: OutsideStart,
     agent: &'static TerminalAgent,
     workspace: Entity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> Result<StartedSession> {
-    cx.update(|window, cx| {
+    let conversation = cx.update(|window, cx| {
         let start = ConversationStart {
             agent: SessionAgent::AgentInTerminal(agent),
             title: request.options.name.clone().map(SharedString::from),
@@ -229,7 +227,12 @@ fn start_in_project(
             sends_text: true,
             is_from_outside: true,
         };
-        let conversation = start_conversation(&workspace, start, None, window, cx)?;
+        start_conversation(&workspace, start, None, window, cx)
+    })??;
+    panel_of(&workspace, cx)?
+        .update(cx, |panel, cx| panel.wait_for_start(conversation, cx))
+        .await?;
+    cx.update(|_, cx| {
         let project = workspace.read(cx).project().clone();
         remember_start(conversation, &project, cx);
         let folder = first_folder(&workspace, cx)?;

@@ -2314,6 +2314,16 @@ impl AgentPanel {
                 Ok(terminal) => terminal,
                 Err(error) => {
                     log::error!("failed to spawn agent panel terminal: {error:#}");
+                    // Feather: whoever started a session behind the others is told.
+                    let starts_behind = !select
+                        && this
+                            .read_with(cx, |this, _| this.starts_agent(terminal_id))
+                            .unwrap_or(false);
+                    if starts_behind {
+                        this.update(cx, |this, cx| this.start_failed(terminal_id, error, cx))
+                            .log_err();
+                        return anyhow::Ok(());
+                    }
                     workspace
                         .update(cx, |workspace, cx| workspace.show_error(error, cx))
                         .log_err();

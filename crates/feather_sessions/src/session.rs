@@ -13,7 +13,9 @@ use collections::HashSet;
 use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use fs::Fs;
 use git_ui_core::{
-    feather_session_records::{SessionRecord, SessionRepository, save_session, session_at},
+    feather_session_records::{
+        SessionRecord, SessionRepository, forget_worktree, save_session, session_at,
+    },
     feather_session_worktree::open_session_worktrees,
     worktree_service::classify_worktrees,
 };
@@ -301,20 +303,19 @@ pub fn start_session(
             .first()
             .map(|created| created.path.clone())
             .context("The session has no worktree.")?;
-        let conversation = cx
-            .update(|window, cx| {
-                // Without tabs only the panel of its own project shows the session.
-                if !session_tabs_enabled(cx)
-                    && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
-                {
-                    multi_workspace.update(cx, |multi_workspace, cx| {
-                        multi_workspace.activate(session_workspace.clone(), None, window, cx);
-                    });
-                }
-                let start = conversation_start(&request, title.into());
-                start_conversation(&session_workspace, start, Some(folder.clone()), window, cx)
-            })?
-            .context("The worktree is ready, and the agent did not start.")?;
+        let start = conversation_start(&request, title.into());
+        let started = start_in_worktree(&session_workspace, start, folder.clone(), cx).await;
+        let conversation = match started {
+            Ok(conversation) => conversation,
+            Err(error) if request.is_from_outside => {
+                return Err(
+                    take_back(&sources, created, &record, session_workspace, error, cx).await,
+                );
+            }
+            Err(error) => {
+                return Err(error.context("The worktree is ready, and the agent did not start."));
+            }
+        };
         record.conversation = Some(serde_json::to_string(&conversation)?);
         cx.update(|_, cx| save_session(&record, cx))?.await?;
         Ok(StartedSession {
@@ -323,6 +324,66 @@ pub fn start_session(
             folder,
         })
     })
+}
+
+async fn start_in_worktree(
+    workspace: &Entity<Workspace>,
+    start: ConversationStart,
+    folder: PathBuf,
+    cx: &mut AsyncWindowContext,
+) -> Result<SessionConversation> {
+    let is_from_outside = start.is_from_outside;
+    let conversation = cx.update(|window, cx| {
+        // Without tabs only the panel of its own project shows the session.
+        if !session_tabs_enabled(cx)
+            && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
+        {
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.activate(workspace.clone(), None, window, cx);
+            });
+        }
+        start_conversation(workspace, start, Some(folder), window, cx)
+    })??;
+    if is_from_outside {
+        // Nobody sees the message of an agent that does not start.
+        let panel = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx))
+            .context(NO_AGENT_PANEL)?;
+        panel
+            .update(cx, |panel, cx| panel.wait_for_start(conversation, cx))
+            .await?;
+    }
+    Ok(conversation)
+}
+
+/// Leaves nothing of a session whose agent did not start, and returns the error.
+async fn take_back(
+    sources: &[Source],
+    created: Vec<CreatedWorktree>,
+    record: &SessionRecord,
+    workspace: Entity<Workspace>,
+    error: anyhow::Error,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Error {
+    let mut record = record.clone();
+    while let Some(repository) = record.repositories.first().cloned() {
+        let forgotten = cx.update(|_, cx| forget_worktree(&record, &repository.worktree_path, cx));
+        if let Some(forgotten) = forgotten.log_err() {
+            forgotten.await.log_err();
+        }
+        record.repositories.remove(0);
+    }
+    // The project holds files of its folder as long as it is open.
+    cx.update(|window, cx| {
+        if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.unload_background(&workspace, cx);
+            });
+        }
+    })
+    .log_err();
+    drop(workspace);
+    discard(sources, created, error, cx).await
 }
 
 pub fn first_folder(workspace: &Entity<Workspace>, cx: &App) -> Result<PathBuf> {

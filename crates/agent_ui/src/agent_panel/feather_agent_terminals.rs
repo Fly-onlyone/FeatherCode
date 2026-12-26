@@ -33,6 +33,7 @@ use terminal::{Terminal, UserInput};
 use util::shell::ShellKind;
 use uuid::Uuid;
 
+const START_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 const REPORT_LATENCY: Duration = Duration::from_millis(50);
 /// How long after new output the agent is looked at. A program that ends leaves a prompt behind,
 /// which is output too.
@@ -68,6 +69,8 @@ pub(super) struct TerminalAgents {
     found: Vec<&'static TerminalAgent>,
     launches: HashMap<TerminalId, Launch>,
     sessions: HashMap<TerminalId, AgentSession>,
+    /// Why agents that nobody looked at did not start, until their starter asks.
+    failed_starts: HashMap<TerminalId, anyhow::Error>,
     watcher: Option<Task<()>>,
 }
 
@@ -174,6 +177,10 @@ impl AgentSession {
 
 // Files.
 
+fn not_installed(agent: &TerminalAgent) -> anyhow::Error {
+    anyhow!("{} is not installed on this computer.", agent.name)
+}
+
 fn reports_folder() -> PathBuf {
     paths::data_dir().join("terminal_agents")
 }
@@ -271,6 +278,19 @@ async fn find_program(
     None
 }
 
+fn launch_line(
+    agent: &TerminalAgent,
+    conversation: Option<&str>,
+    options: &TerminalAgentOptions,
+    settings_path: &Path,
+    program: &Path,
+    shell: ShellKind,
+) -> Result<String> {
+    let mut arguments = agent.option_arguments(options)?;
+    arguments.extend(agent.arguments(conversation, settings_path)?);
+    command_line(shell, program, &arguments)
+}
+
 async fn prepare_launch(
     fs: &dyn Fs,
     file_id: Uuid,
@@ -287,9 +307,7 @@ async fn prepare_launch(
     if let Some(settings) = agent.settings(&reporter)? {
         fs.atomic_write(settings_path.clone(), settings).await?;
     }
-    let mut arguments = agent.option_arguments(options)?;
-    arguments.extend(agent.arguments(conversation, &settings_path)?);
-    let mut line = command_line(shell, program, &arguments)?;
+    let mut line = launch_line(agent, conversation, options, &settings_path, program, shell)?;
     let mut variables = agent
         .environment(&report_path(file_id), &reporter)?
         .into_iter()
@@ -383,6 +401,80 @@ impl AgentPanel {
             }
             found
         })
+    }
+
+    /// Why this agent cannot start with these options, before anything of its session is there.
+    pub fn check_terminal_agent(
+        &self,
+        agent: &'static TerminalAgent,
+        options: TerminalAgentOptions,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let folder = self.project.read(cx).first_project_directory(cx);
+        let shell = self.shell_for_agents(&folder, cx);
+        let search = self.find_terminal_agents(folder, cx);
+        cx.background_spawn(async move {
+            let program = search
+                .await
+                .into_iter()
+                .find(|found| found.agent.id == agent.id)
+                .map(|found| found.program);
+            let (Some(program), Some(shell)) = (program, shell) else {
+                return Err(not_installed(agent));
+            };
+            // The file of the session gets another name of the same form.
+            let settings_path = settings_path(Uuid::nil());
+            launch_line(agent, None, &options, &settings_path, &program, shell).map(|_| ())
+        })
+    }
+
+    /// Ends when the terminal of a session is open. An error says why its agent could not start,
+    /// and then nothing of a session that started behind the others is left in the panel.
+    pub fn wait_for_start(
+        &self,
+        conversation: SessionConversation,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return Task::ready(Ok(()));
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                let result = this.update(cx, |this, _| {
+                    if let Some(error) = this.terminal_agents.failed_starts.remove(&terminal_id) {
+                        Some(Err(error))
+                    } else if this.terminals.contains_key(&terminal_id) {
+                        Some(Ok(()))
+                    } else if this.starts_agent(terminal_id) {
+                        None
+                    } else {
+                        Some(Err(anyhow!(
+                            "The session was closed before its agent started."
+                        )))
+                    }
+                })?;
+                if let Some(result) = result {
+                    return result;
+                }
+                cx.background_executor().timer(START_CHECK_INTERVAL).await;
+            }
+        })
+    }
+
+    /// For a session behind the others: no empty terminal stays, and `wait_for_start` says why.
+    pub(super) fn start_failed(
+        &mut self,
+        terminal_id: TerminalId,
+        error: anyhow::Error,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_terminal_tasks.remove(&terminal_id);
+        self.forget_agent(terminal_id, cx);
+        self.terminal_agents
+            .failed_starts
+            .insert(terminal_id, error);
+        cx.emit(AgentPanelEvent::EntryChanged);
+        cx.notify();
     }
 
     /// `None` when agents cannot run in the terminals of this project. A project on another
@@ -540,7 +632,7 @@ impl AgentPanel {
                     )
                     .await
                 }
-                _ => Err(anyhow!("{} is not installed on this computer.", agent.name)),
+                _ => Err(not_installed(agent)),
             };
             (launch, has_reported)
         });
@@ -558,13 +650,20 @@ impl AgentPanel {
                     return;
                 };
                 session.may_ask_about_reports = agent.asks_before_reporting() && !has_reported;
-                let launch = launch.unwrap_or_else(|error| {
-                    this.show_terminal_message(
-                        format!("{} did not start. {error:#}", agent.name),
-                        cx,
-                    );
-                    Launch::default()
-                });
+                let launch = match launch {
+                    Ok(launch) => launch,
+                    Err(error) if !request.select => {
+                        this.start_failed(request.terminal_id, error, cx);
+                        return;
+                    }
+                    Err(error) => {
+                        this.show_terminal_message(
+                            format!("{} did not start. {error:#}", agent.name),
+                            cx,
+                        );
+                        Launch::default()
+                    }
+                };
                 if launch.has_prompt || (launch.command.is_none() && request.prompt.is_some()) {
                     this.pending_terminal_tasks.remove(&request.terminal_id);
                 }

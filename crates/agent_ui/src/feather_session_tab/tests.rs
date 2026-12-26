@@ -1011,3 +1011,54 @@ async fn test_a_project_that_the_user_opens_a_session_of_asks_about_trust(cx: &m
     let owner = tab.read_with(cx, |tab, _| tab.owner().unwrap());
     assert!(asks_about_trust(&owner, cx));
 }
+
+#[gpui::test]
+async fn test_a_session_from_outside_that_cannot_start_leaves_nothing(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    start_terminal(&window.panel, "Director", cx);
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            TerminalThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .count()
+        })
+    };
+    let saved_before = saved(cx);
+
+    // The agent was removed after the check, so the launch fails when the session is there.
+    let session = window.panel.update_in(cx, |panel, window, cx| {
+        panel
+            .start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: "Fix the bug".into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from(path!("/shown")),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+            .unwrap()
+    });
+    let started = window
+        .panel
+        .update(cx, |panel, cx| panel.wait_for_start(session, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        started.await.unwrap_err().to_string(),
+        "Claude Code is not installed on this computer."
+    );
+    cx.run_until_parked();
+    assert_eq!(tabs(&window.workspace, cx).len(), 1);
+    assert_eq!(saved(cx), saved_before);
+    window.panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.terminals.len(), 1);
+        assert!(panel.pending_terminal_tasks.is_empty());
+        assert!(!panel.starts_agents());
+    });
+}
