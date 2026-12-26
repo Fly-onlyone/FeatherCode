@@ -4,6 +4,7 @@ use super::{feather_agent_terminals::AgentTerminalRequest, *};
 use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use futures::StreamExt as _;
 use terminal::Terminal;
+use workspace::TabPlacement;
 
 /// How long an agent in a terminal gets to start before its task is handed back to the user.
 const TERMINAL_AGENT_START_TIMEOUT: Duration = Duration::from_secs(60);
