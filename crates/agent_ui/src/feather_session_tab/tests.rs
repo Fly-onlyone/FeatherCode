@@ -9,7 +9,7 @@ use crate::{
 };
 use acp_thread::StubAgentConnection;
 use feather_terminal_agents::ReportedState;
-use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
+use gpui::{SystemNotificationResponse, TestAppContext, UpdateGlobal as _, VisualTestContext};
 use project::{FakeFs, WorktreePaths};
 use serde_json::json;
 use settings::NotifyWhenAgentWaiting;
@@ -908,6 +908,30 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     });
 }
 
+/// Puts Claude Code into a folder of the search path that terminals get.
+async fn install_claude(window: &TestWindow, cx: &mut VisualTestContext) {
+    let name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    window
+        .fs
+        .insert_tree(path!("/tools"), json!({ (name): "" }))
+        .await;
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.env =
+                    Some(HashMap::from_iter([(
+                        "PATH".to_string(),
+                        path!("/tools").to_string(),
+                    )]));
+            });
+        });
+    });
+}
+
 /// Starts a session as a script does, in a project that is only on the disk.
 async fn start_from_outside(
     folder: &str,
@@ -954,6 +978,7 @@ async fn test_a_session_from_outside_leaves_the_user_alone(cx: &mut TestAppConte
     cx.update(|_, cx| {
         project::trusted_worktrees::init(Default::default(), cx);
     });
+    install_claude(&window, cx).await;
     let workspace = &window.workspace;
     let first = start_terminal(&window.panel, "Director", cx);
     let director = tabs(workspace, cx).remove(0);
