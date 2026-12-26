@@ -311,6 +311,7 @@ mod tests {
         let of_feather = database.create_worktree("worktrees/app/of feather")?;
         let with_editors = database.create_worktree(".claude/worktrees/with editors")?;
         let with_history = database.create_worktree(".claude/worktrees/with history")?;
+        let without_a_file = database.create_worktree(".claude/worktrees/without a file")?;
         let no_worktree = database.create_folder("worktrees/no worktree")?;
         let of_user = database.create_worktree("gpui-mui-feather")?;
         for (minute, folder) in [
@@ -318,6 +319,7 @@ mod tests {
             &of_feather,
             &with_editors,
             &with_history,
+            &without_a_file,
             &no_worktree,
             &of_user,
         ]
@@ -331,8 +333,18 @@ mod tests {
             &with_history,
             "INSERT INTO recent_navigation_history VALUES (?, x'61', 0)",
         )?;
-        let expected =
-            [of_user, no_worktree, with_history, with_editors].map(|folder| vec![folder]);
+        database.mark(
+            &without_a_file,
+            "UPDATE workspaces SET session_id = 'of the app' WHERE workspace_id = ?",
+        )?;
+        let expected = [
+            of_user,
+            no_worktree,
+            without_a_file,
+            with_history,
+            with_editors,
+        ]
+        .map(|folder| vec![folder]);
 
         assert_eq!(folders(&load(&database.path(), &[])?), expected);
         // The first start of a newer IDE adds the table and knows nothing about these rows.

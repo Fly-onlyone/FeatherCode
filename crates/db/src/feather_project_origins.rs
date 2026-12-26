@@ -30,8 +30,13 @@ pub fn project_origin(connection: &Connection, workspace_id: i64) -> Result<Proj
             None => {}
         }
     }
-    // A project behind the window opens its files in the project on the screen, so it has none.
+    // A project behind the window belongs to no session of the app, and opens its files in the
+    // project on the screen.
     for (table, query) in [
+        (
+            "workspaces",
+            "SELECT 1 FROM workspaces WHERE workspace_id = ? AND session_id IS NOT NULL",
+        ),
         (
             "items",
             "SELECT 1 FROM items WHERE workspace_id = ? LIMIT 1",
