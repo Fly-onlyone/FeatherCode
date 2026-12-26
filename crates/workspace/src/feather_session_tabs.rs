@@ -265,7 +265,6 @@ mod tests {
         item::test::TestItem,
         notifications::NotificationId,
         persistence::model::{SerializedPane, SerializedPaneGroup, SerializedWorkspace},
-        security_modal::SecurityModal,
         tests::init_test,
     };
     use gpui::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
@@ -514,11 +513,18 @@ mod tests {
         let first = add(TabPlacement::Behind, cx);
         assert_eq!(active(cx), Some(first.entity_id()));
 
-        let elsewhere = cx.update(|window, cx| {
-            let elsewhere = cx.focus_handle();
-            window.focus(&elsewhere, cx);
-            elsewhere
+        // The user works in a tool window.
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 14, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            workspace.focus_panel::<TestPanel>(window, cx);
+            panel
         });
+        cx.run_until_parked();
+        let panel_has_focus = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx))
+        };
+        assert!(panel_has_focus(cx));
         let behind = add(TabPlacement::Behind, cx);
         assert_eq!(active(cx), Some(first.entity_id()));
         workspace.update_in(cx, |workspace, window, cx| {
@@ -528,7 +534,7 @@ mod tests {
 
         let shown = add(TabPlacement::Shown, cx);
         assert_eq!(active(cx), Some(shown.entity_id()));
-        cx.update(|window, _| assert!(elsewhere.is_focused(window)));
+        assert!(panel_has_focus(cx));
 
         let focused = add(TabPlacement::Focused, cx);
         cx.run_until_parked();
@@ -566,10 +572,11 @@ mod tests {
             multi_workspace.hold_in_background(workspace.clone(), window, cx);
             workspace
         });
+        // The dialog itself needs an editor, which this crate has none of. So the check that opens it
+        // is taken away before it runs.
         let is_asked = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            hidden.read_with(cx, |workspace, cx| {
-                workspace.active_modal::<SecurityModal>(cx).is_some()
+            hidden.update(cx, |workspace, _| {
+                workspace.worktree_trust_prompt_check.take().is_some()
             })
         };
 
@@ -577,6 +584,10 @@ mod tests {
             workspace.show_worktree_trust_security_modal(false, window, cx);
         });
         assert!(!is_asked(cx));
+        hidden.update_in(cx, |workspace, window, cx| {
+            workspace.ask_about_trust_in_tab(window, cx);
+        });
+        assert!(is_asked(cx));
 
         // The user opens the project.
         multi_workspace.update_in(cx, |multi_workspace, window, cx| {
