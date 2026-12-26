@@ -872,6 +872,10 @@ async fn test_a_prompt_that_must_be_typed_is_sent_once_the_agent_is_ready(cx: &m
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(typed(&panel, terminal_id, cx), "\r");
+    // The agent took the key for a part of the text, or is slow to say that it has the task.
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "\r");
     report(&panel, terminal_id, ReportedState::Working, cx);
     cx.executor().advance_clock(Duration::from_secs(600));
     cx.run_until_parked();

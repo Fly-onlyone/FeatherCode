@@ -951,7 +951,7 @@ impl AgentPanel {
             _ => None,
         };
         self.agent_state_changed(terminal_id, message, window, cx);
-        self.hand_over_task(terminal_id, &terminal, cx);
+        self.hand_over_task(terminal_id, &terminal, window, cx);
     }
 
     /// The list of sessions marks what the user has not seen yet.

@@ -11,6 +11,10 @@ const TERMINAL_AGENT_START_TIMEOUT: Duration = Duration::from_secs(60);
 const THREAD_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// Between a pasted text and the key that sends it. An agent can take both for one paste otherwise.
 const SEND_DELAY: Duration = Duration::from_millis(500);
+/// Until the agent says that it has the text. It can take long to say so, and a key at an empty input
+/// does nothing.
+const SEND_INTERVAL: Duration = Duration::from_secs(3);
+const SEND_ATTEMPTS: usize = 20;
 /// Programs often ring the bell together with a notification that says more.
 const REPEATED_NOTIFICATION_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -292,7 +296,7 @@ impl AgentPanel {
             cx.emit(AgentPanelEvent::EntryChanged);
         }
 
-        self.hand_over_task(terminal_id, terminal, cx);
+        self.hand_over_task(terminal_id, terminal, window, cx);
     }
 
     /// Puts the task of a new session into the input of the agent as soon as it takes text.
@@ -300,6 +304,7 @@ impl AgentPanel {
         &mut self,
         terminal_id: TerminalId,
         terminal: &Entity<Terminal>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.pending_terminal_tasks.contains_key(&terminal_id) {
@@ -324,17 +329,45 @@ impl AgentPanel {
                 terminal.insert_without_running(&task.text)
             });
             if task.is_sent {
-                let terminal = terminal.downgrade();
-                cx.spawn(async move |_, cx| {
-                    cx.background_executor().timer(SEND_DELAY).await;
-                    // The user can have closed the terminal.
-                    terminal
-                        .update(cx, |terminal, _| terminal.input(b"\r".as_slice()))
-                        .ok();
-                })
-                .detach();
+                self.send_typed_task(terminal_id, window, cx);
             }
         }
+    }
+
+    /// Presses Enter until the agent does not wait for a task any more, or the user is there and can
+    /// press it.
+    fn send_typed_task(
+        &self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut delay = SEND_DELAY;
+            for attempt in 0..SEND_ATTEMPTS {
+                cx.background_executor().timer(delay).await;
+                delay = SEND_INTERVAL;
+                let goes_on = this.update_in(cx, |this, window, cx| {
+                    let is_waiting =
+                        this.agent_state(terminal_id) == Some(TerminalAgentState::Ready);
+                    let Some(terminal) = this.terminals.get(&terminal_id) else {
+                        return false;
+                    };
+                    let is_user_there = terminal.view.focus_handle(cx).contains_focused(window, cx);
+                    if !is_waiting || (attempt > 0 && is_user_there) {
+                        return false;
+                    }
+                    let terminal = terminal.view.read(cx).terminal().clone();
+                    terminal.update(cx, |terminal, _| terminal.input(b"\r".as_slice()));
+                    true
+                });
+                // The panel is gone, and its terminals with it.
+                if !goes_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Sends text to a conversation, as if the user had typed it there. Without a conversation it
